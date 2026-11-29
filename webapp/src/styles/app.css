@@ -110,6 +110,7 @@
 
 :root {
   color-scheme: light;
+  --rs-vh: var(--tg-viewport-stable-height, 100dvh);
   --rs-canvas: #f2f2f7;
   --rs-surface: #ffffff;
   --rs-surface-2: #f4f4f8;

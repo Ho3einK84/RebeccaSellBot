@@ -174,11 +174,15 @@ export function registerAuthRoutes(
 
       const token = app.jwt.sign({ telegramId, role }, { expiresIn: '12h' });
 
+      const isSecureCookie = options.secureCookies ?? process.env.NODE_ENV === 'production';
       reply.setCookie('session', token, {
         path: '/',
         httpOnly: true,
-        secure: options.secureCookies ?? process.env.NODE_ENV === 'production',
-        sameSite: 'strict',
+        secure: isSecureCookie,
+        // Telegram Mini App webviews / desktop frames issue cross-site requests when
+        // embedded over HTTPS, so SameSite=None (+ Secure) is required in production
+        // while plain-HTTP local dev uses Lax.
+        sameSite: isSecureCookie ? 'none' : 'lax',
         maxAge: 12 * 3600,
       });
 

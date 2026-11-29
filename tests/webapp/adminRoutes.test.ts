@@ -798,7 +798,7 @@ describe('WebApp Server & Admin Routes', () => {
       expect(downloadRes.statusCode).toBe(200);
       expect(downloadRes.headers['content-type']).toBe('image/png');
       expect(downloadRes.headers['content-disposition']).toBe(
-        'attachment; filename="receipt-rec_1001.jpg"'
+        'attachment; filename="receipt-rec_1001.png"'
       );
 
       vi.stubGlobal(

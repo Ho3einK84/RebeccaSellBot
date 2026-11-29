@@ -12,6 +12,20 @@ interface State {
   error: Error | null;
 }
 
+const CHUNK_RELOAD_GUARD_KEY = 'rsbot_chunk_reloaded';
+
+function isChunkLoadError(error: Error | null): boolean {
+  if (!error) return false;
+  const text = `${error.name} ${error.message}`.toLowerCase();
+  return (
+    text.includes('chunkloaderror') ||
+    text.includes('loading chunk') ||
+    text.includes('failed to fetch dynamically imported module') ||
+    text.includes('importing a module script failed') ||
+    text.includes('error loading dynamically imported module')
+  );
+}
+
 export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
@@ -24,9 +38,23 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error in component tree:', error, errorInfo);
+    if (typeof window !== 'undefined' && isChunkLoadError(error)) {
+      try {
+        if (sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY) !== '1') {
+          sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, '1');
+          window.location.reload();
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+    }
   }
 
   private handleReset = () => {
+    if (typeof window !== 'undefined' && isChunkLoadError(this.state.error)) {
+      window.location.reload();
+      return;
+    }
     this.setState({ hasError: false, error: null });
   };
 
@@ -42,7 +70,7 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div
           dir={isEn ? 'ltr' : 'rtl'}
-          className="min-h-[100dvh] w-full flex items-center justify-center p-4 bg-canvas text-ink safe-top safe-bottom"
+          className="min-h-[var(--rs-vh)] w-full flex items-center justify-center p-4 bg-canvas text-ink safe-top safe-bottom"
         >
           <div className="rounded-card border border-line bg-surface p-6 max-w-md w-full text-center flex flex-col items-center gap-3.5 shadow-[var(--shadow-card)] anim-rise">
             <div className="w-12 h-12 rounded-tile bg-danger-soft border border-danger/25 flex items-center justify-center text-danger-fg">

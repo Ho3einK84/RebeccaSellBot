@@ -194,6 +194,9 @@ export const PaymentGatewaysModal: React.FC<PaymentGatewaysModalProps> = ({
       });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'forappDeposits'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.paymentGateways });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'userDossier'] });
       onNotify(t('admin.paymentGateways.depositMatchedNotify'), 'success');
     },
     onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),

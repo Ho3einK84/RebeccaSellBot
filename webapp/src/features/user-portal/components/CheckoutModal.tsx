@@ -1,5 +1,5 @@
 import React, { useReducer, useEffect, useCallback, useRef, useState } from 'react';
-import QRCode from 'qrcode';
+import { generateQrDataUrl } from '@/shared/lib/qrcode.js';
 import {
   ShoppingCart,
   CheckCircle2,
@@ -501,8 +501,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     !isRenewal && customServiceNameEnabled && normalizedCustomName.length > 0;
   const isCustomNameInvalid = customNameHasInput && !CUSTOM_NAME_REGEX.test(normalizedCustomName);
 
+  const confirmingRef = useRef(false);
+
   const handleConfirmCheckout = async () => {
-    if (!checkout || isProcessing || isCustomNameInvalid) return;
+    if (!checkout || isProcessing || isCustomNameInvalid || confirmingRef.current) return;
+    confirmingRef.current = true;
     dispatch({ type: 'CONFIRM_START' });
     triggerHaptic('medium');
 
@@ -550,7 +553,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         });
 
         if (!isRenewal && res.subUrl) {
-          QRCode.toDataURL(res.subUrl, {
+          generateQrDataUrl(res.subUrl, {
             width: 220,
             margin: 1.5,
             color: { dark: '#000000', light: '#ffffff' },
@@ -670,6 +673,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           message: t('user.shop.checkoutErrorGeneric'),
         });
       }
+    } finally {
+      confirmingRef.current = false;
     }
   };
 

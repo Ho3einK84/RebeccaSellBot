@@ -44,7 +44,7 @@ import {
 } from '../../../domain/services/FeatureSettings.js';
 import { validateRebeccaBaseUrl } from '../../../infra/rebeccaBaseUrl.js';
 import { getAppVersionInfo } from '../../../infra/appVersion.js';
-import { downloadTelegramFile } from '../../../infra/telegramFiles.js';
+import { downloadTelegramFile, extensionForContentType } from '../../../infra/telegramFiles.js';
 import {
   formatDuplicateReceiptBanner,
   sendReceiptApprovalNotification,
@@ -404,9 +404,10 @@ export function registerAdminRoutes(
       }
 
       const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const ext = extensionForContentType(downloaded.contentType);
       const disposition = request.query?.download
-        ? `attachment; filename="receipt-${safeId}.jpg"`
-        : `inline; filename="receipt-${safeId}.jpg"`;
+        ? `attachment; filename="receipt-${safeId}${ext}"`
+        : `inline; filename="receipt-${safeId}${ext}"`;
 
       return reply
         .header('Content-Type', downloaded.contentType)

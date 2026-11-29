@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Image as ImageIcon,
+  FileText,
+  ExternalLink,
   ZoomIn,
   ZoomOut,
   Download,
@@ -20,6 +22,24 @@ import { api } from '@/shared/lib/api.js';
 
 export function appendDownloadQuery(photoUrl: string): string {
   return photoUrl.includes('?') ? `${photoUrl}&download=1` : `${photoUrl}?download=1`;
+}
+
+export function extensionForReceiptMime(mimeType: string | undefined): string {
+  const normalized = (mimeType || '').split(';')[0]?.trim().toLowerCase() ?? '';
+  switch (normalized) {
+    case 'application/pdf':
+      return '.pdf';
+    case 'image/png':
+      return '.png';
+    case 'image/webp':
+      return '.webp';
+    case 'image/gif':
+      return '.gif';
+    case 'image/jpeg':
+    case 'image/jpg':
+    default:
+      return '.jpg';
+  }
 }
 
 interface ReceiptPhotoModalProps {
@@ -44,6 +64,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
   const [isDownloading, setIsDownloading] = useState(false);
   const [isLoadingPhoto, setIsLoadingPhoto] = useState(false);
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+  const [previewMimeType, setPreviewMimeType] = useState<string>('');
   const [hasError, setHasError] = useState(false);
   const { copy, isCopied } = useCopy();
 
@@ -54,6 +75,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
   useEffect(() => {
     setIsZoomed(false);
     setHasError(false);
+    setPreviewMimeType('');
 
     if (!photoUrl) {
       setPreviewSrc(null);
@@ -71,6 +93,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
       .then((blob) => {
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
+        setPreviewMimeType(blob.type || '');
         setPreviewSrc(objectUrl);
       })
       .catch((err) => {
@@ -109,9 +132,10 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
       const downloadEndpoint = appendDownloadQuery(photoUrl);
       const blob = await api.fetchBlob(downloadEndpoint);
       const blobUrl = URL.createObjectURL(blob);
+      const ext = extensionForReceiptMime(blob.type || previewMimeType);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `receipt-${receiptId || 'proof'}.jpg`;
+      a.download = `receipt-${receiptId || 'proof'}${ext}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -132,6 +156,8 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
     }
   };
 
+  const isPdfPreview = previewMimeType.toLowerCase().includes('application/pdf');
+
   return (
     <Modal
       isOpen={Boolean(photoUrl)}
@@ -146,7 +172,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
       }
       icon={
         <IconTile tone="brand" size="sm">
-          <ImageIcon />
+          {isPdfPreview ? <FileText /> : <ImageIcon />}
         </IconTile>
       }
       maxWidth="lg"
@@ -154,6 +180,7 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs text-ink-muted">
             {!hasError &&
+              !isPdfPreview &&
               (isZoomed ? t('admin.receipts.zoomHintActive') : t('admin.receipts.zoomHint'))}
           </span>
           <Button type="button" variant="secondary" size="sm" onClick={handleModalClose}>
@@ -181,15 +208,15 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
               </bdi>
             </button>
           )}
-          {mediaType === 'document' && (
+          {(mediaType === 'document' || isPdfPreview) && (
             <span className="text-xs text-warn-fg font-medium shrink-0">
-              {t('admin.receipts.documentFile')}
+              {isPdfPreview ? 'PDF' : t('admin.receipts.documentFile')}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!hasError && (
+          {!hasError && !isPdfPreview && (
             <button
               type="button"
               className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-ctl border text-xs font-medium press rs-focus cursor-pointer ${
@@ -203,6 +230,18 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
               {isZoomed ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />}
               <span>{isZoomed ? t('admin.receipts.zoomReset') : t('admin.receipts.zoomIn')}</span>
             </button>
+          )}
+
+          {isPdfPreview && previewSrc && (
+            <a
+              href={previewSrc}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-ctl border text-xs font-medium press rs-focus bg-surface-2 border-line hover:border-line-strong text-ink-soft no-underline"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>PDF</span>
+            </a>
           )}
 
           <button
@@ -252,6 +291,15 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
           <div className="p-8 text-center flex flex-col items-center justify-center gap-2 text-sky-400 text-xs m-auto">
             <Loader2 className="w-6 h-6 animate-spin" />
             <span>{t('common.loading')}</span>
+          </div>
+        ) : isPdfPreview ? (
+          <div className="w-full h-[55vh] flex flex-col gap-2">
+            <iframe
+              key={previewSrc}
+              src={previewSrc}
+              title={`Receipt PDF ${receiptId || ''}`}
+              className="w-full flex-1 rounded-tile bg-white border-0"
+            />
           </div>
         ) : (
           <div className={isZoomed ? 'w-[220%] max-w-none shrink-0' : 'w-auto max-w-full'}>

@@ -137,8 +137,11 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
     return order.map((idx) => raw[idx] ?? min);
   }, [wheelData?.minPrize, wheelData?.maxPrize]);
 
+  const spinningRef = useRef(false);
+
   const handleSpin = async () => {
-    if (isSpinning || !wheelData?.canSpin) return;
+    if (spinningRef.current || isSpinning || !wheelData?.canSpin) return;
+    spinningRef.current = true;
     setIsSpinning(true);
     setWinResult(null);
     triggerHaptic('medium');
@@ -175,6 +178,7 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
       );
 
       finishTimerRef.current = setTimeout(() => {
+        spinningRef.current = false;
         setIsSpinning(false);
         setWinResult(res);
         triggerHaptic('success');
@@ -189,6 +193,7 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
         void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
       }, 4300);
     } catch (err: unknown) {
+      spinningRef.current = false;
       setIsSpinning(false);
       triggerHaptic('error');
       let msg = t('user.wheel.errorGeneric');

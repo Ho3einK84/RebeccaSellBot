@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import { QrCode, Copy, Check, ExternalLink, AlertCircle, RefreshCw } from 'lucide-react';
+import { generateQrDataUrl } from '@/shared/lib/qrcode.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
@@ -38,7 +38,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
 
     let isCancelled = false;
 
-    QRCode.toDataURL(subUrl, {
+    generateQrDataUrl(subUrl, {
       width: 280,
       margin: 1.5,
       color: {

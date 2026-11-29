@@ -67,8 +67,10 @@ export const Modal: React.FC<ModalProps> = ({
   const { t } = useLanguage();
   const titleId = useId();
 
-  // Register native Telegram BackButton for every open modal cleanly
-  useTelegramBackButton(onClose, isOpen && closeOnBackdrop);
+  // Register native Telegram BackButton for EVERY open modal:
+  // when `closeOnBackdrop` is false (e.g. irreversible processing modal), claim the
+  // top BackButton slot with a no-op handler so presses never leak through to underlying tabs.
+  useTelegramBackButton(closeOnBackdrop ? onClose : () => undefined, isOpen);
 
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
@@ -110,7 +112,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       {/* Elevated modal / bottom-sheet surface */}
       <div
-        className={`relative z-10 w-full ${maxWidthClasses[maxWidth]} max-h-[92dvh] sm:max-h-[88dvh] flex flex-col overflow-hidden border-t sm:border rounded-t-sheet sm:rounded-card anim-sheet sm:anim-modal safe-bottom shadow-[0_-16px_48px_rgba(0,0,0,0.42)] sm:shadow-[var(--shadow-popover)] ${modalBoxClass}`}
+        className={`relative z-10 w-full ${maxWidthClasses[maxWidth]} max-h-[calc(var(--rs-vh)*0.92)] sm:max-h-[calc(var(--rs-vh)*0.88)] flex flex-col overflow-hidden border-t sm:border rounded-t-sheet sm:rounded-card anim-sheet sm:anim-modal safe-bottom shadow-[0_-16px_48px_rgba(0,0,0,0.42)] sm:shadow-[var(--shadow-popover)] ${modalBoxClass}`}
       >
         {/* Mobile sheet grab handle */}
         <div className="flex sm:hidden justify-center pt-2.5 pb-1 shrink-0" aria-hidden="true">

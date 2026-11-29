@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Gift, Sparkles, Copy, Check, Phone, CheckCircle2, Wifi, Send } from 'lucide-react';
-import QRCode from 'qrcode';
+import { generateQrDataUrl } from '@/shared/lib/qrcode.js';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -272,7 +272,7 @@ export const FreeTrialResultModal: React.FC<FreeTrialResultModalProps> = ({
       return;
     }
     let cancelled = false;
-    QRCode.toDataURL(result.subUrl, {
+    generateQrDataUrl(result.subUrl, {
       width: 210,
       margin: 1.5,
       color: { dark: '#000000', light: '#ffffff' },

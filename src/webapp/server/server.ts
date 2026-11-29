@@ -9,8 +9,12 @@ import fastifyCookie from '@fastify/cookie';
 import fastifyJwt from '@fastify/jwt';
 import fastifyRateLimit, { type FastifyRateLimitStoreCtor } from '@fastify/rate-limit';
 import fastifyCors from '@fastify/cors';
+import { sql } from 'drizzle-orm';
 import type { Config } from '../../infra/config.js';
 import type { BotServices } from '../../telegram/types.js';
+import { getDb, isDatabaseInitialized } from '../../infra/db.js';
+import { CredentialCipher } from '../../infra/CredentialCipher.js';
+import { metrics } from '../../infra/metrics.js';
 import { DomainRegistryService } from '../../domain/services/DomainRegistryService.js';
 import { PackageCategoryService } from '../../domain/services/PackageCategoryService.js';
 import { PricingService } from '../../domain/services/PricingService.js';
@@ -71,6 +75,108 @@ export function resolveCorsAllowlist(config: Config): string[] {
     }
   }
   return [...origins];
+}
+
+/**
+ * Build a live CORS allowlist that merges static environment URLs with the
+ * runtime `webapp_url` setting managed in the database.
+ */
+export function resolveLiveCorsAllowlist(config: Config, services: BotServices): string[] {
+  const origins = new Set<string>(resolveCorsAllowlist(config));
+  const dynamicCandidates = [
+    services.webAppUrl,
+    typeof services.translationService?.getSetting === 'function'
+      ? services.translationService.getSetting('webapp_url')
+      : undefined,
+  ];
+  for (const raw of dynamicCandidates) {
+    if (!raw || typeof raw !== 'string') continue;
+    try {
+      origins.add(new URL(raw).origin);
+    } catch {
+      // ignore malformed runtime URL
+    }
+  }
+  return [...origins];
+}
+
+const SESSION_SECRET_SETTING_KEY = 'webapp_session_secret_encrypted';
+
+/**
+ * Resolves the JWT/cookie signing secret for the WebApp server.
+ * Priority:
+ *  1. Explicit `ADMIN_SESSION_SECRET` env var.
+ *  2. Encrypted random 256-bit secret persisted in `bot_settings`
+ *     (`webapp_session_secret_encrypted`), generated once on first boot.
+ *  3. Ephemeral random 256-bit secret (isolated unit tests without settings store).
+ * Never derives the session secret deterministically from `BOT_TOKEN`.
+ */
+export async function resolveWebAppSessionSecret(
+  config: Config,
+  services: BotServices
+): Promise<string> {
+  if (config.ADMIN_SESSION_SECRET && config.ADMIN_SESSION_SECRET.trim().length > 0) {
+    return config.ADMIN_SESSION_SECRET;
+  }
+
+  const translationService = services.translationService;
+  const hasSettingsStore =
+    Boolean(translationService) && typeof translationService.getSetting === 'function';
+
+  if (hasSettingsStore) {
+    const cipher = new CredentialCipher(config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN);
+    const stored = translationService.getSetting(SESSION_SECRET_SETTING_KEY, '').trim();
+    if (stored) {
+      try {
+        const decrypted = cipher.decrypt(stored);
+        if (decrypted && decrypted.length >= 32) {
+          return decrypted;
+        }
+      } catch (err) {
+        logger.warn(
+          { err },
+          'Failed to decrypt persisted WebApp session secret; regenerating a fresh random secret'
+        );
+      }
+    }
+
+    const generated = crypto.randomBytes(32).toString('hex');
+    if (typeof translationService.updateSetting === 'function') {
+      try {
+        const encrypted = cipher.encrypt(generated);
+        if (encrypted) {
+          await translationService.updateSetting(SESSION_SECRET_SETTING_KEY, encrypted);
+        }
+      } catch (err) {
+        logger.warn(
+          { err },
+          'Could not persist generated WebApp session secret; continuing with in-memory secret'
+        );
+      }
+    }
+    return generated;
+  }
+
+  return crypto.randomBytes(32).toString('hex');
+}
+
+async function withProbeTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -166,6 +272,8 @@ export interface CreateWebAppServerOptions {
   serveStatic?: boolean;
   /** Optional custom @fastify/rate-limit store constructor (e.g. resettable store in tests). */
   rateLimitStore?: FastifyRateLimitStoreCtor;
+  /** Optional DB readiness probe override for `/api/health` (primarily for tests). */
+  probeDatabase?: () => Promise<void>;
 }
 
 /**
@@ -211,11 +319,75 @@ export async function createWebAppServer(
     trustProxy: resolveTrustProxy(config),
   });
 
-  const sessionSecret =
-    config.ADMIN_SESSION_SECRET ||
-    crypto.createHmac('sha256', config.BOT_TOKEN).update('WebAppSessionSecret').digest('hex');
+  const sessionSecret = await resolveWebAppSessionSecret(config, services);
 
-  await app.register(fastifyCors, resolveCorsOptions(config));
+  const allowWildcardCors =
+    (config as unknown as Record<string, unknown>).CORS_ALLOW_ALL === true ||
+    (config as unknown as Record<string, unknown>).CORS_ALLOW_ALL === 'true';
+
+  if (allowWildcardCors) {
+    await app.register(fastifyCors, {
+      origin: '*',
+      credentials: false,
+    });
+  } else {
+    await app.register(fastifyCors, {
+      origin: (origin, cb) => {
+        if (!origin) {
+          cb(null, false);
+          return;
+        }
+        const allowlist = resolveLiveCorsAllowlist(config, services);
+        cb(null, allowlist.includes(origin));
+      },
+      credentials: true,
+    });
+  }
+
+  // Record HTTP response status classes for Prometheus `/metrics`
+  app.addHook('onResponse', (_req, reply, done) => {
+    metrics.incHttpRequest(reply.statusCode);
+    done();
+  });
+
+  // Centralized error handler: never leak raw 5xx internal details or stacks to clients
+  app.setErrorHandler((err, request, reply) => {
+    const fastifyErr = err as Error & {
+      statusCode?: number;
+      validation?: unknown;
+      code?: string;
+    };
+    if (fastifyErr.validation) {
+      return reply.code(400).send({ error: 'Invalid request payload' });
+    }
+
+    const statusCode =
+      typeof fastifyErr.statusCode === 'number' &&
+      fastifyErr.statusCode >= 400 &&
+      fastifyErr.statusCode < 600
+        ? fastifyErr.statusCode
+        : 500;
+
+    if (statusCode === 429) {
+      return reply.code(429).send({ error: fastifyErr.message || 'Too Many Requests' });
+    }
+
+    if (statusCode >= 400 && statusCode < 500) {
+      return reply.code(statusCode).send({ error: fastifyErr.message || 'Bad Request' });
+    }
+
+    logger.error(
+      {
+        err,
+        method: request.method,
+        route: request.routeOptions?.url ?? request.url.split('?')[0],
+        statusCode,
+      },
+      'Unhandled WebApp server error'
+    );
+    metrics.incBotError('webapp');
+    return reply.code(500).send({ error: 'Internal Server Error' });
+  });
 
   await app.register(fastifyCookie, {
     secret: sessionSecret,
@@ -424,9 +596,44 @@ export async function createWebAppServer(
     req.raw.pipe(proxyReq);
   });
 
-  // Health check endpoint on webapp port
+  // Health check / readiness endpoint on webapp port
   app.get('/api/health', async (_req, reply) => {
     const appVersion = getAppVersionInfo();
+    const shouldProbeDb =
+      typeof options?.probeDatabase === 'function' ||
+      isDatabaseInitialized() ||
+      !process.env.VITEST;
+
+    if (shouldProbeDb) {
+      const startedAt = Date.now();
+      try {
+        const probePromise =
+          typeof options?.probeDatabase === 'function'
+            ? options.probeDatabase()
+            : getDb()
+                .execute(sql`SELECT 1`)
+                .then(() => undefined);
+        await withProbeTimeout(probePromise, 2_000, 'Database health probe timed out');
+        return reply.send({
+          status: 'ok',
+          component: 'webapp',
+          database: 'ok',
+          dbLatencyMs: Date.now() - startedAt,
+          version: appVersion.displayVersion,
+          channel: appVersion.channel,
+        });
+      } catch (err) {
+        logger.warn({ err }, 'WebApp /api/health database readiness probe failed');
+        return reply.code(503).send({
+          status: 'degraded',
+          component: 'webapp',
+          database: 'unavailable',
+          version: appVersion.displayVersion,
+          channel: appVersion.channel,
+        });
+      }
+    }
+
     return reply.send({
       status: 'ok',
       component: 'webapp',

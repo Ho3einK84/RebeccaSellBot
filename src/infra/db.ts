@@ -31,6 +31,10 @@ export function initDatabase(connectionString: string, maxPoolSize = 20) {
   return { db, pool };
 }
 
+export function isDatabaseInitialized(): boolean {
+  return db !== null && pool !== null;
+}
+
 export function getDb() {
   if (!db) throw new Error('Database not initialized. Call initDatabase first.');
   return db;

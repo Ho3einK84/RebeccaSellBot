@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Copy,
   Check,
@@ -151,14 +151,17 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
     }
   };
 
+  const mutatingRef = useRef(false);
+
   const handleToggleAutoRenew = async (nextValue: boolean) => {
-    if (isTogglingAutoRenew) return;
+    if (isTogglingAutoRenew || mutatingRef.current) return;
     if (nextValue) {
       triggerHaptic('selection');
       setIsAutoRenewModalOpen(true);
       return;
     }
 
+    mutatingRef.current = true;
     setAutoRenewOptimistic(false);
     setIsTogglingAutoRenew(true);
     try {
@@ -171,11 +174,14 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       triggerHaptic('error');
       onNotify(t('common.error'), 'error');
     } finally {
+      mutatingRef.current = false;
       setIsTogglingAutoRenew(false);
     }
   };
 
   const handleExecuteStatusToggle = async () => {
+    if (isTogglingStatus || mutatingRef.current) return;
+    mutatingRef.current = true;
     setIsTogglingStatus(true);
     triggerHaptic('selection');
     try {
@@ -196,11 +202,14 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
           : t('common.error');
       onNotify(msg, 'error');
     } finally {
+      mutatingRef.current = false;
       setIsTogglingStatus(false);
     }
   };
 
   const handleExecuteRevoke = async () => {
+    if (isRevoking || mutatingRef.current) return;
+    mutatingRef.current = true;
     setIsRevoking(true);
     triggerHaptic('selection');
     try {
@@ -217,6 +226,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
           : t('common.error');
       onNotify(msg, 'error');
     } finally {
+      mutatingRef.current = false;
       setIsRevoking(false);
     }
   };
@@ -228,13 +238,14 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   };
 
   const handleSaveLabel = async (nextLabel: string | null) => {
-    if (isSavingLabel) return;
+    if (isSavingLabel || mutatingRef.current) return;
     const trimmed = nextLabel === null ? null : nextLabel.trim() || null;
     if (trimmed && [...trimmed].length > 40) {
       triggerHaptic('error');
       onNotify(t('user.services.personalLabelTooLong'), 'error');
       return;
     }
+    mutatingRef.current = true;
     setIsSavingLabel(true);
     triggerHaptic('selection');
     try {
@@ -256,6 +267,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
           : t('user.services.personalLabelSaveError');
       onNotify(msg, 'error');
     } finally {
+      mutatingRef.current = false;
       setIsSavingLabel(false);
     }
   };

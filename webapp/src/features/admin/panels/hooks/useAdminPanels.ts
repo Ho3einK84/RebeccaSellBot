@@ -59,6 +59,7 @@ export function useAdminPanels() {
           };
         }
       );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.panels });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
     },
     onError: () => {

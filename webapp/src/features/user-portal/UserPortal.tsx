@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useRef, useEffect, useMemo } from 'react';
 import {
   AlertCircle,
   ShieldAlert,
@@ -13,15 +13,8 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { UserPortalHeader } from './components/UserPortalHeader.js';
 import { UserBottomNav } from './components/UserBottomNav.js';
-import { QrCodeModal } from './components/QrCodeModal.js';
-import { CheckoutModal } from './components/CheckoutModal.js';
-import { FreeTrialResultModal } from './components/FreeTrialSection.js';
 import { ForcedJoinFullScreen, extractForcedJoinPayload } from './components/ForcedJoinGate.js';
 import { DashboardTab } from './tabs/DashboardTab.js';
-import { ServicesTab } from './tabs/ServicesTab.js';
-import { ShopTab } from './tabs/ShopTab.js';
-import { WalletTab } from './tabs/WalletTab.js';
-import { ReferralTab } from './tabs/ReferralTab.js';
 import { useToast } from '@/shared/components/ui/Toast.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -53,6 +46,24 @@ import type {
   WalletDeficitContext,
   TrialClaimResponse,
 } from '@/shared/types/userPortal.js';
+
+const ServicesTab = lazy(() =>
+  import('./tabs/ServicesTab.js').then((m) => ({ default: m.ServicesTab }))
+);
+const ShopTab = lazy(() => import('./tabs/ShopTab.js').then((m) => ({ default: m.ShopTab })));
+const WalletTab = lazy(() => import('./tabs/WalletTab.js').then((m) => ({ default: m.WalletTab })));
+const ReferralTab = lazy(() =>
+  import('./tabs/ReferralTab.js').then((m) => ({ default: m.ReferralTab }))
+);
+const QrCodeModal = lazy(() =>
+  import('./components/QrCodeModal.js').then((m) => ({ default: m.QrCodeModal }))
+);
+const CheckoutModal = lazy(() =>
+  import('./components/CheckoutModal.js').then((m) => ({ default: m.CheckoutModal }))
+);
+const FreeTrialResultModal = lazy(() =>
+  import('./components/FreeTrialSection.js').then((m) => ({ default: m.FreeTrialResultModal }))
+);
 
 interface UserPortalProps {
   user: TelegramWebAppUser;
@@ -376,7 +387,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   // Dedicated 401 Session Expired Screen
   if (is401) {
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[100dvh] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
+      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
         <Card
           padding="lg"
           className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 text-center"
@@ -417,7 +428,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   if (isBanned) {
     const support = resolveSupportFromError(bannedError);
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[100dvh] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
+      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
         <Card
           padding="lg"
           className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-danger/30 text-center"
@@ -483,7 +494,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         : t('auth.registrationClosedMessage'));
 
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[100dvh] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
+      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
         <Card
           padding="lg"
           className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-warn/35 text-center"
@@ -533,7 +544,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   if (isMaintenance) {
     const support = resolveSupportFromError(maintenanceError);
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[100dvh] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
+      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
         <Card
           padding="lg"
           className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-warn/35 text-center"
@@ -671,121 +682,131 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             />
           ))}
 
-        {activeTab === 'services' &&
-          (isConfigsError && (!configsData || configs.length === 0) ? (
-            <SectionErrorCard onRetry={refetchConfigs} isRetrying={isRefetchingConfigs} />
-          ) : (
-            <ServicesTab
-              configs={configs}
-              botUsername={settings?.botUsername}
-              currency={settings?.currency}
-              customVolumeSettings={settings?.customVolume}
-              trial={trial}
-              initialConfigId={focusedConfigId}
-              onClearInitialConfig={() => setFocusedConfigId(null)}
-              onOpenQr={(subUrl, configUsername) =>
-                setQrModal({ isOpen: true, subUrl, configUsername })
-              }
-              onGoToShop={() => switchTab('shop')}
-              onRenewConfig={handleOpenRenewalModal}
-              onTrialClaimed={(res) => setTrialResult(res)}
-              onNotify={(msg, type) => notify(msg, type ?? 'success')}
-            />
-          ))}
+        <Suspense fallback={<SkeletonList count={3} />}>
+          {activeTab === 'services' &&
+            (isConfigsError && (!configsData || configs.length === 0) ? (
+              <SectionErrorCard onRetry={refetchConfigs} isRetrying={isRefetchingConfigs} />
+            ) : (
+              <ServicesTab
+                configs={configs}
+                botUsername={settings?.botUsername}
+                currency={settings?.currency}
+                customVolumeSettings={settings?.customVolume}
+                trial={trial}
+                initialConfigId={focusedConfigId}
+                onClearInitialConfig={() => setFocusedConfigId(null)}
+                onOpenQr={(subUrl, configUsername) =>
+                  setQrModal({ isOpen: true, subUrl, configUsername })
+                }
+                onGoToShop={() => switchTab('shop')}
+                onRenewConfig={handleOpenRenewalModal}
+                onTrialClaimed={(res) => setTrialResult(res)}
+                onNotify={(msg, type) => notify(msg, type ?? 'success')}
+              />
+            ))}
 
-        {activeTab === 'shop' &&
-          (isPackagesError && (!packagesData || packages.length === 0) ? (
-            <SectionErrorCard onRetry={refetchPackages} isRetrying={isRefetchingPackages} />
-          ) : (
-            <ShopTab
-              packages={packages}
-              categories={categories}
-              group={profile?.group}
-              currency={settings?.currency}
-              customVolumeSettings={
-                settings?.customVolume
-                  ? { ...settings.customVolume, tiers: volumePricingTiers }
-                  : undefined
-              }
-              trial={trial}
-              botUsername={settings?.botUsername}
-              onSelectPackage={(pkg) =>
-                setCheckoutModal({ isOpen: true, mode: 'purchase', pkg, targetConfig: null })
-              }
-              onTrialClaimed={(res) => setTrialResult(res)}
-              onNotify={(msg, type) => notify(msg, type ?? 'success')}
-            />
-          ))}
+          {activeTab === 'shop' &&
+            (isPackagesError && (!packagesData || packages.length === 0) ? (
+              <SectionErrorCard onRetry={refetchPackages} isRetrying={isRefetchingPackages} />
+            ) : (
+              <ShopTab
+                packages={packages}
+                categories={categories}
+                group={profile?.group}
+                currency={settings?.currency}
+                customVolumeSettings={
+                  settings?.customVolume
+                    ? { ...settings.customVolume, tiers: volumePricingTiers }
+                    : undefined
+                }
+                trial={trial}
+                botUsername={settings?.botUsername}
+                onSelectPackage={(pkg) =>
+                  setCheckoutModal({ isOpen: true, mode: 'purchase', pkg, targetConfig: null })
+                }
+                onTrialClaimed={(res) => setTrialResult(res)}
+                onNotify={(msg, type) => notify(msg, type ?? 'success')}
+              />
+            ))}
 
-        {activeTab === 'wallet' &&
-          (isProfileError && !profileData ? (
-            <SectionErrorCard onRetry={refetchProfile} isRetrying={isRefetchingProfile} />
-          ) : (
-            <WalletTab
+          {activeTab === 'wallet' &&
+            (isProfileError && !profileData ? (
+              <SectionErrorCard onRetry={refetchProfile} isRetrying={isRefetchingProfile} />
+            ) : (
+              <WalletTab
+                profile={profile}
+                settings={settings}
+                transactions={transactions}
+                pendingReceipt={pendingReceipt}
+                activePaymentOrder={activePaymentOrder}
+                deficitContext={walletDeficit}
+                onClearDeficit={() => setWalletDeficit(null)}
+                onNotify={(msg, type) => notify(msg, type ?? 'success')}
+              />
+            ))}
+
+          {activeTab === 'referral' && (
+            <ReferralTab
               profile={profile}
               settings={settings}
-              transactions={transactions}
-              pendingReceipt={pendingReceipt}
-              activePaymentOrder={activePaymentOrder}
-              deficitContext={walletDeficit}
-              onClearDeficit={() => setWalletDeficit(null)}
               onNotify={(msg, type) => notify(msg, type ?? 'success')}
             />
-          ))}
+          )}
+        </Suspense>
+      </div>
 
-        {activeTab === 'referral' && (
-          <ReferralTab
-            profile={profile}
-            settings={settings}
+      <Suspense fallback={null}>
+        {/* Free Trial Claim Success Modal */}
+        {trialResult && (
+          <FreeTrialResultModal
+            result={trialResult}
+            onClose={() => setTrialResult(null)}
+            onGoToServices={() => switchTab('services')}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
-      </div>
 
-      {/* Free Trial Claim Success Modal */}
-      <FreeTrialResultModal
-        result={trialResult}
-        onClose={() => setTrialResult(null)}
-        onGoToServices={() => switchTab('services')}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
+        {/* QR Code Modal */}
+        {qrModal.isOpen && (
+          <QrCodeModal
+            isOpen={qrModal.isOpen}
+            onClose={() => setQrModal({ isOpen: false, subUrl: '', configUsername: '' })}
+            subUrl={qrModal.subUrl}
+            configUsername={qrModal.configUsername}
+          />
+        )}
 
-      {/* QR Code Modal */}
-      <QrCodeModal
-        isOpen={qrModal.isOpen}
-        onClose={() => setQrModal({ isOpen: false, subUrl: '', configUsername: '' })}
-        subUrl={qrModal.subUrl}
-        configUsername={qrModal.configUsername}
-      />
-
-      {/* Checkout & Native Renewal Modal */}
-      <CheckoutModal
-        isOpen={checkoutModal.isOpen}
-        onClose={() =>
-          setCheckoutModal({ isOpen: false, mode: 'purchase', pkg: null, targetConfig: null })
-        }
-        mode={checkoutModal.mode}
-        pkg={checkoutModal.pkg}
-        targetConfig={checkoutModal.targetConfig}
-        availableBalance={profile?.availableBalance ?? 0}
-        creditLimit={profile?.creditLimit ?? 0}
-        purchasingPower={profile?.purchasingPower}
-        allowPromoCodes={settings?.allowPromoCodes ?? profile?.group?.allowPromoCodes ?? true}
-        currency={settings?.currency}
-        customServiceNameEnabled={settings?.customServiceNameEnabled}
-        botUsername={settings?.botUsername}
-        customVolumeSettings={settings?.customVolume}
-        onGoToWallet={() => switchTab('wallet')}
-        onGoToWalletWithDeficit={(deficit) => {
-          setWalletDeficit(deficit);
-          switchTab('wallet');
-        }}
-        onGoToServices={() => switchTab('services')}
-        onSuccess={(msg) => {
-          setWalletDeficit(null);
-          notify(msg, 'success');
-        }}
-      />
+        {/* Checkout & Native Renewal Modal */}
+        {checkoutModal.isOpen && (
+          <CheckoutModal
+            isOpen={checkoutModal.isOpen}
+            onClose={() =>
+              setCheckoutModal({ isOpen: false, mode: 'purchase', pkg: null, targetConfig: null })
+            }
+            mode={checkoutModal.mode}
+            pkg={checkoutModal.pkg}
+            targetConfig={checkoutModal.targetConfig}
+            availableBalance={profile?.availableBalance ?? 0}
+            creditLimit={profile?.creditLimit ?? 0}
+            purchasingPower={profile?.purchasingPower}
+            allowPromoCodes={settings?.allowPromoCodes ?? profile?.group?.allowPromoCodes ?? true}
+            currency={settings?.currency}
+            customServiceNameEnabled={settings?.customServiceNameEnabled}
+            botUsername={settings?.botUsername}
+            customVolumeSettings={settings?.customVolume}
+            onGoToWallet={() => switchTab('wallet')}
+            onGoToWalletWithDeficit={(deficit) => {
+              setWalletDeficit(deficit);
+              switchTab('wallet');
+            }}
+            onGoToServices={() => switchTab('services')}
+            onSuccess={(msg) => {
+              setWalletDeficit(null);
+              notify(msg, 'success');
+            }}
+          />
+        )}
+      </Suspense>
     </AppShell>
   );
 };

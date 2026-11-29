@@ -23,7 +23,38 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, '../dist/webapp'),
     emptyOutDir: true,
-    target: 'esnext',
+    target: ['es2020', 'chrome90', 'safari14'],
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (
+              id.includes('/react-dom/') ||
+              id.includes('/react/') ||
+              id.includes('/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            if (id.includes('/@tanstack/')) {
+              return 'vendor-query';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('/qrcode/')) {
+              return 'vendor-qr';
+            }
+          }
+          if (id.includes('/shared/i18n/locales/fa.ts')) {
+            return 'locale-fa';
+          }
+          if (id.includes('/shared/i18n/locales/en.ts')) {
+            return 'locale-en';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

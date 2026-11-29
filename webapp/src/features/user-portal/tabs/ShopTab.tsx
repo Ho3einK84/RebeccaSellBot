@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShoppingBag,
   Zap,
@@ -104,10 +104,22 @@ export const ShopTab: React.FC<ShopTabProps> = ({
   const { triggerHaptic } = useHaptic();
   const [, setClockTick] = useState(0);
 
+  const hasExpiringDiscount = useMemo(
+    () =>
+      packages.some((pkg) => {
+        if (!pkg.discountExpiresAt) return false;
+        const ts = new Date(pkg.discountExpiresAt).getTime();
+        return Number.isFinite(ts) && ts > Date.now();
+      }),
+    [packages]
+  );
+
+  // Only tick countdown timer when at least one package has an active expiring discount
   useEffect(() => {
+    if (!hasExpiringDiscount) return;
     const id = setInterval(() => setClockTick((n) => n + 1), 60_000);
     return () => clearInterval(id);
-  }, []);
+  }, [hasExpiringDiscount]);
 
   const currency = propCurrency || t('common.currency');
 
@@ -118,17 +130,43 @@ export const ShopTab: React.FC<ShopTabProps> = ({
   const pricePerDay = customVolumeSettings?.pricePerDay ?? 0;
   const defaultDays = customVolumeSettings?.defaultDays ?? 30;
 
+  const hasUserToggledSectionRef = useRef(false);
   const [mobileSection, setMobileSection] = useState<'preset' | 'custom'>(() =>
     packages.length > 0 ? 'preset' : 'custom'
   );
+
+  // If packages arrive asynchronously after initial mount, default mobile view to presets
+  // unless the user already manually switched sections.
+  useEffect(() => {
+    if (!hasUserToggledSectionRef.current && packages.length > 0 && mobileSection === 'custom') {
+      setMobileSection('preset');
+    }
+  }, [packages.length, mobileSection]);
+
+  const handleSelectMobileSection = (next: 'preset' | 'custom') => {
+    hasUserToggledSectionRef.current = true;
+    setMobileSection(next);
+  };
+
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [customGb, setCustomGb] = useState<number>(() => Math.min(Math.max(30, minGb), maxGb));
   const [typedGb, setTypedGb] = useState<string>(() =>
     String(Math.min(Math.max(30, minGb), maxGb))
   );
   const [customDays, setCustomDays] = useState<number>(defaultDays);
-  const [serverQuote, setServerQuote] = useState<CustomVolumeQuoteResponse | null>(null);
+  const [serverQuoteEntry, setServerQuoteEntry] = useState<{
+    gb: number;
+    days: number;
+    quote: CustomVolumeQuoteResponse;
+  } | null>(null);
   const [isFetchingQuote, setIsFetchingQuote] = useState<boolean>(false);
+
+  // Only surface the server quote when it matches the currently selected (gb, days),
+  // preventing stale price flashes while the slider moves.
+  const serverQuote =
+    serverQuoteEntry && serverQuoteEntry.gb === customGb && serverQuoteEntry.days === customDays
+      ? serverQuoteEntry.quote
+      : null;
 
   useEffect(() => {
     setCustomDays(defaultDays);
@@ -182,11 +220,11 @@ export const ShopTab: React.FC<ShopTabProps> = ({
       try {
         const quote = await api.getUserQuote(customGb, customDays);
         if (!isCancelled) {
-          setServerQuote(quote);
+          setServerQuoteEntry({ gb: customGb, days: customDays, quote });
         }
       } catch {
         if (!isCancelled) {
-          setServerQuote(null);
+          setServerQuoteEntry(null);
         }
       } finally {
         if (!isCancelled) {
@@ -413,7 +451,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
         <div className="lg:hidden">
           <SegmentedControl
             value={mobileSection}
-            onChange={setMobileSection}
+            onChange={handleSelectMobileSection}
             ariaLabel={t('user.shop.title')}
             options={[
               {

@@ -27,6 +27,7 @@ export function createLogger(destination?: pino.DestinationStream) {
         'secret',
         'apiKeyEncrypted',
         'adminPasswordEncrypted',
+        'webapp_session_secret_encrypted',
         '*.apiKey',
         '*.password',
         '*.token',

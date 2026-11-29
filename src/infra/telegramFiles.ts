@@ -8,7 +8,30 @@
 const DEFAULT_TELEGRAM_FILE_TIMEOUT_MS = 10_000;
 const DEFAULT_TELEGRAM_FILE_MAX_BYTES = 20 * 1024 * 1024;
 
-const ALLOWED_INLINE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const ALLOWED_INLINE_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+]);
+
+export function extensionForContentType(contentType: string): string {
+  switch (contentType.split(';', 1)[0]?.trim().toLowerCase()) {
+    case 'application/pdf':
+      return '.pdf';
+    case 'image/png':
+      return '.png';
+    case 'image/webp':
+      return '.webp';
+    case 'image/gif':
+      return '.gif';
+    case 'image/jpeg':
+      return '.jpg';
+    default:
+      return '.bin';
+  }
+}
 
 export interface TelegramFileRequestOptions {
   timeoutMs?: number;
@@ -47,9 +70,10 @@ function isSafeTelegramFilePath(filePath: string | undefined): filePath is strin
 }
 
 function resolveSafeContentType(headerValue: string | null, buffer: Buffer): string {
-  const normalizedHeader = headerValue?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-  if (ALLOWED_INLINE_IMAGE_TYPES.has(normalizedHeader)) {
-    return normalizedHeader;
+  // Always sniff PDF & image magic bytes before trusting Telegram's generic
+  // `application/octet-stream` document content-type header.
+  if (buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
   }
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return 'image/jpeg';
@@ -75,6 +99,10 @@ function resolveSafeContentType(headerValue: string | null, buffer: Buffer): str
     if (header === 'GIF87a' || header === 'GIF89a') {
       return 'image/gif';
     }
+  }
+  const normalizedHeader = headerValue?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  if (ALLOWED_INLINE_TYPES.has(normalizedHeader)) {
+    return normalizedHeader;
   }
   return 'application/octet-stream';
 }

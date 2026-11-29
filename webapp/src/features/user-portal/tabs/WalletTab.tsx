@@ -212,14 +212,23 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const canTransferBalance = settings?.walletTransferEnabled !== false;
   const transferMinAmount = settings?.walletTransferMinAmount ?? 5_000;
 
-  // Sync active order from profile load
+  // Sync active order from profile load — also clear stale orders that became
+  // terminal or disappeared on the server when profile refreshes.
+  const lastServerOrderIdRef = useRef<string | null>(activePaymentOrder?.id ?? null);
   useEffect(() => {
-    if (activePaymentOrder && !activeOrder) {
-      setActiveOrder(activePaymentOrder);
-      if (activePaymentOrder.provider === 'nowpayments') {
-        setPaymentMethod('crypto');
+    const serverId = activePaymentOrder?.id ?? null;
+    if (activePaymentOrder) {
+      if (!activeOrder || activeOrder.id === serverId) {
+        setActiveOrder(activePaymentOrder);
+        if (activePaymentOrder.provider === 'nowpayments') {
+          setPaymentMethod('crypto');
+        }
       }
+    } else if (lastServerOrderIdRef.current && activeOrder?.id === lastServerOrderIdRef.current) {
+      setActiveOrder(null);
+      setShowManualFallbackOnOrder(false);
     }
+    lastServerOrderIdRef.current = serverId;
   }, [activePaymentOrder, activeOrder]);
 
   // If no bank card is available but NOWPayments is enabled, default to crypto
@@ -250,13 +259,15 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     return () => clearInterval(timer);
   }, [activeOrder]);
 
-  // Background auto-poll every 10s while automated order is pending/confirming
+  // Background auto-poll every 10s while automated order is pending/confirming.
+  // Pauses automatically while the tab/WebView is hidden and polls immediately on return.
   useEffect(() => {
     if (!activeOrder || (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')) {
       return;
     }
     let cancelled = false;
     const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await api.checkUserPaymentOrderStatus(activeOrder.id);
         if (cancelled) return;
@@ -281,10 +292,21 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         // Silent background poll failure
       }
     };
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void poll();
+      }
+    };
     const interval = setInterval(() => void poll(), 10_000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       cancelled = true;
       clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [activeOrder, currency, formatToman, onClearDeficit, onNotify, queryClient, t, triggerHaptic]);
 
@@ -480,19 +502,39 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
     setTopupError(null);
+    const MAX_ENCODED_BYTES = 5 * 1024 * 1024;
+    // PDFs cannot be canvas-compressed; reject > 5 MB upfront, images allow up to 15 MB pre-compression.
+    if (file.type === 'application/pdf' && file.size > MAX_ENCODED_BYTES) {
+      setTopupError(t('user.wallet.uploadReceiptHint'));
+      inputEl.value = '';
+      return;
+    }
     if (file.size > 15 * 1024 * 1024) {
       setTopupError(t('user.wallet.uploadReceiptHint'));
+      inputEl.value = '';
       return;
     }
     try {
       const encoded = await encodeReceiptFile(file);
+      const base64Payload = encoded.base64.includes(',')
+        ? encoded.base64.slice(encoded.base64.indexOf(',') + 1)
+        : encoded.base64;
+      const estimatedBytes = Math.ceil((base64Payload.length * 3) / 4);
+      if (estimatedBytes > MAX_ENCODED_BYTES) {
+        setTopupError(t('user.wallet.uploadReceiptHint'));
+        return;
+      }
       setSelectedFile(encoded);
       triggerHaptic('selection');
     } catch {
       setTopupError(t('common.error'));
+    } finally {
+      // Allow re-selecting the exact same file after clearing or error
+      inputEl.value = '';
     }
   };
 

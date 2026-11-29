@@ -139,8 +139,11 @@ export class ApiClientError extends Error {
   }
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+
 let inMemoryToken: string | null = null;
 let refreshInFlight: Promise<void> | null = null;
+const sessionExpiredListeners = new Set<() => void>();
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
@@ -148,6 +151,61 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return inMemoryToken;
+}
+
+/**
+ * Subscribe to unrecoverable 401 session-expiration events (fired after
+ * single-flight Telegram re-auth fails or no initData is available).
+ * Returns an unsubscribe function.
+ */
+export function onSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+function notifySessionExpired(): void {
+  for (const listener of sessionExpiredListeners) {
+    try {
+      listener();
+    } catch {
+      // Never let a UI subscriber break request error flow
+    }
+  }
+}
+
+function createRequestSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+      return { signal: controller.signal, cleanup: () => undefined };
+    }
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    },
+  };
 }
 
 async function fetchWithAuth(
@@ -163,14 +221,21 @@ async function fetchWithAuth(
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
 
-  const response = await fetch(url, {
-    ...options,
-    // Same-origin is the production topology (Fastify serves /api + static),
-    // but the default must be explicit so the session cookie is also sent
-    // through the vite dev proxy and any same-site deployment.
-    credentials: options.credentials ?? 'same-origin',
-    headers,
-  });
+  const { signal, cleanup } = createRequestSignal(options.signal);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      signal,
+      // Same-origin is the production topology (Fastify serves /api + static),
+      // but the default must be explicit so the session cookie is also sent
+      // through the vite dev proxy and any same-site deployment.
+      credentials: options.credentials ?? 'same-origin',
+      headers,
+    });
+  } finally {
+    cleanup();
+  }
 
   if (response.status === 401 && !isRetry && !url.includes('/api/auth/')) {
     const initData = typeof window !== 'undefined' ? window.Telegram?.WebApp?.initData : undefined;
@@ -187,9 +252,14 @@ async function fetchWithAuth(
         await refreshInFlight;
         return await fetchWithAuth(url, options, true);
       } catch {
-        // Refresh failed, fall through to error handling
+        // Refresh failed; notify listeners and fall through to 401 error
+        notifySessionExpired();
       }
+    } else {
+      notifySessionExpired();
     }
+  } else if (response.status === 401 && isRetry && !url.includes('/api/auth/')) {
+    notifySessionExpired();
   }
 
   return response;

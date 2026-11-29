@@ -1,33 +1,74 @@
-import React, { useState } from 'react';
-import { LayoutDashboard, Receipt, Users, Server, Package, Settings2 } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  Receipt,
+  Users,
+  Server,
+  Package,
+  Settings2,
+  LogOut,
+  RefreshCw,
+  Send,
+} from 'lucide-react';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { OverviewTab } from './overview/OverviewTab.js';
-import { ReceiptsTab } from './receipts/ReceiptsTab.js';
-import { UsersTab } from './users/UsersTab.js';
-import { PanelsTab } from './panels/PanelsTab.js';
-import { PackagesTab } from './packages/PackagesTab.js';
-import { ModulesTab } from './modules/ModulesTab.js';
-import { BankCardsModal } from './bankCards/BankCardsModal.js';
-import { PaymentGatewaysModal } from './paymentGateways/PaymentGatewaysModal.js';
-import { ReceiptSettingsModal } from './receipts/components/ReceiptSettingsModal.js';
-import { ForcedJoinModal } from './forcedJoin/ForcedJoinModal.js';
-import { BulkGiftModal } from './bulkGift/BulkGiftModal.js';
-import { UserGroupsModal } from './userGroups/UserGroupsModal.js';
 import { AdminHeader } from './components/AdminHeader.js';
 import { AdminDesktopNav } from './components/AdminDesktopNav.js';
 import { AdminBottomNav, type TabConfig } from './components/AdminBottomNav.js';
 import { useAdminStats } from './overview/hooks/useAdminStats.js';
 import { AppShell } from '@/shared/components/layout/AppShell.js';
+import { Button } from '@/shared/components/ui/Button.js';
+import { Card } from '@/shared/components/ui/Card.js';
+import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { AppVersionFooter } from '@/shared/components/ui/VersionBadge.js';
 import { useToast } from '@/shared/components/ui/Toast.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useTelegramBackButton } from '@/shared/hooks/useTelegramBackButton.js';
+import { onSessionExpired } from '@/shared/lib/api.js';
 import { resolveClientAppVersion } from '@/shared/lib/appVersion.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
+import { minimizeOrCloseWebApp } from '@/shared/lib/telegramNavigation.js';
 import type { TelegramWebAppUser } from '@/shared/types/telegram.js';
 import type { TabType } from '@/shared/types/admin.js';
 import type { AppVersionInfo } from '@/shared/types/api.js';
+
+const ReceiptsTab = lazy(() =>
+  import('./receipts/ReceiptsTab.js').then((m) => ({ default: m.ReceiptsTab }))
+);
+const UsersTab = lazy(() => import('./users/UsersTab.js').then((m) => ({ default: m.UsersTab })));
+const PanelsTab = lazy(() =>
+  import('./panels/PanelsTab.js').then((m) => ({ default: m.PanelsTab }))
+);
+const PackagesTab = lazy(() =>
+  import('./packages/PackagesTab.js').then((m) => ({ default: m.PackagesTab }))
+);
+const ModulesTab = lazy(() =>
+  import('./modules/ModulesTab.js').then((m) => ({ default: m.ModulesTab }))
+);
+const BankCardsModal = lazy(() =>
+  import('./bankCards/BankCardsModal.js').then((m) => ({ default: m.BankCardsModal }))
+);
+const PaymentGatewaysModal = lazy(() =>
+  import('./paymentGateways/PaymentGatewaysModal.js').then((m) => ({
+    default: m.PaymentGatewaysModal,
+  }))
+);
+const ReceiptSettingsModal = lazy(() =>
+  import('./receipts/components/ReceiptSettingsModal.js').then((m) => ({
+    default: m.ReceiptSettingsModal,
+  }))
+);
+const ForcedJoinModal = lazy(() =>
+  import('./forcedJoin/ForcedJoinModal.js').then((m) => ({ default: m.ForcedJoinModal }))
+);
+const BulkGiftModal = lazy(() =>
+  import('./bulkGift/BulkGiftModal.js').then((m) => ({ default: m.BulkGiftModal }))
+);
+const UserGroupsModal = lazy(() =>
+  import('./userGroups/UserGroupsModal.js').then((m) => ({ default: m.UserGroupsModal }))
+);
 
 interface AdminLayoutProps {
   user: TelegramWebAppUser;
@@ -55,6 +96,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isForcedJoinModalOpen, setIsForcedJoinModalOpen] = useState(false);
   const [isBulkGiftModalOpen, setIsBulkGiftModalOpen] = useState(false);
   const [isUserGroupsModalOpen, setIsUserGroupsModalOpen] = useState(false);
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
+
+  useEffect(() => {
+    return onSessionExpired(() => {
+      setIsSessionExpired(true);
+    });
+  }, []);
 
   // Single lightweight query drives both dashboard stats, pending badge count, and panel health indicator.
   const {
@@ -190,6 +238,39 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     },
   ];
 
+  if (isSessionExpired) {
+    return (
+      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
+        <Card
+          padding="lg"
+          className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 text-center"
+        >
+          <IconTile tone="warn" size="lg">
+            <LogOut />
+          </IconTile>
+          <div className="flex flex-col gap-1.5">
+            <h2 className="m-0 text-base font-semibold sm:text-lg leading-[1.4]">
+              {t('user.sessionExpiredTitle')}
+            </h2>
+            <p className="m-0 text-xs leading-relaxed text-ink-muted">
+              {t('user.sessionExpiredDesc')}
+            </p>
+          </div>
+          <div className="w-full flex flex-col gap-2 pt-2 border-t border-line">
+            <Button variant="primary" size="md" block onClick={() => window.location.reload()}>
+              <RefreshCw className="w-4 h-4" />
+              <span>{t('user.reloadApp')}</span>
+            </Button>
+            <Button variant="secondary" size="md" block onClick={minimizeOrCloseWebApp}>
+              <Send className="w-3.5 h-3.5" />
+              <span>{t('user.backToBot')}</span>
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <AppShell
       width="wide"
@@ -214,68 +295,87 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
     >
       {activeTab === 'overview' && <OverviewTab onSwitchTab={switchTab} />}
-      {activeTab === 'receipts' && (
-        <ReceiptsTab
-          onInspectUser={handleInspectUserFromReceipts}
-          onNotify={(msg, type) => notify(msg, type ?? 'success')}
-        />
-      )}
-      {activeTab === 'users' && (
-        <UsersTab
-          onNotify={(msg, type) => notify(msg, type ?? 'success')}
-          inspectedUserId={inspectingUserId}
-          onClearInspectedUser={() => setInspectingUserId(null)}
-          onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
-        />
-      )}
-      {activeTab === 'panels' && (
-        <PanelsTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
-      )}
-      {activeTab === 'packages' && (
-        <PackagesTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
-      )}
-      {activeTab === 'coming-soon' && (
-        <ModulesTab
-          botUsername={botUsername}
-          appVersion={resolvedAppVersion}
-          onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
-          onOpenBankCards={() => setIsBankCardsModalOpen(true)}
-          onOpenPaymentGateways={() => setIsPaymentGatewaysModalOpen(true)}
-          onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
-          onOpenForcedJoin={() => setIsForcedJoinModalOpen(true)}
-          onOpenBulkGift={() => setIsBulkGiftModalOpen(true)}
-        />
-      )}
-      <UserGroupsModal
-        isOpen={isUserGroupsModalOpen}
-        onClose={() => setIsUserGroupsModalOpen(false)}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
-      <ForcedJoinModal
-        isOpen={isForcedJoinModalOpen}
-        onClose={() => setIsForcedJoinModalOpen(false)}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
-      <BulkGiftModal
-        isOpen={isBulkGiftModalOpen}
-        onClose={() => setIsBulkGiftModalOpen(false)}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
-      <BankCardsModal
-        isOpen={isBankCardsModalOpen}
-        onClose={() => setIsBankCardsModalOpen(false)}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
-      <PaymentGatewaysModal
-        isOpen={isPaymentGatewaysModalOpen}
-        onClose={() => setIsPaymentGatewaysModalOpen(false)}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
-      <ReceiptSettingsModal
-        isOpen={isReceiptSettingsModalOpen}
-        onClose={() => setIsReceiptSettingsModalOpen(false)}
-        onNotify={(msg, type) => notify(msg, type ?? 'success')}
-      />
+      <Suspense fallback={<SkeletonList count={3} />}>
+        {activeTab === 'receipts' && (
+          <ReceiptsTab
+            onInspectUser={handleInspectUserFromReceipts}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+            onOpenBankCards={() => setIsBankCardsModalOpen(true)}
+            onOpenPaymentGateways={() => setIsPaymentGatewaysModalOpen(true)}
+            onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
+          />
+        )}
+        {activeTab === 'users' && (
+          <UsersTab
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+            inspectedUserId={inspectingUserId}
+            onClearInspectedUser={() => setInspectingUserId(null)}
+            onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
+          />
+        )}
+        {activeTab === 'panels' && (
+          <PanelsTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
+        )}
+        {activeTab === 'packages' && (
+          <PackagesTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
+        )}
+        {activeTab === 'coming-soon' && (
+          <ModulesTab
+            botUsername={botUsername}
+            appVersion={resolvedAppVersion}
+            onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
+            onOpenBankCards={() => setIsBankCardsModalOpen(true)}
+            onOpenPaymentGateways={() => setIsPaymentGatewaysModalOpen(true)}
+            onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
+            onOpenForcedJoin={() => setIsForcedJoinModalOpen(true)}
+            onOpenBulkGift={() => setIsBulkGiftModalOpen(true)}
+          />
+        )}
+      </Suspense>
+      <Suspense fallback={null}>
+        {isUserGroupsModalOpen && (
+          <UserGroupsModal
+            isOpen={isUserGroupsModalOpen}
+            onClose={() => setIsUserGroupsModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isForcedJoinModalOpen && (
+          <ForcedJoinModal
+            isOpen={isForcedJoinModalOpen}
+            onClose={() => setIsForcedJoinModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isBulkGiftModalOpen && (
+          <BulkGiftModal
+            isOpen={isBulkGiftModalOpen}
+            onClose={() => setIsBulkGiftModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isBankCardsModalOpen && (
+          <BankCardsModal
+            isOpen={isBankCardsModalOpen}
+            onClose={() => setIsBankCardsModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isPaymentGatewaysModalOpen && (
+          <PaymentGatewaysModal
+            isOpen={isPaymentGatewaysModalOpen}
+            onClose={() => setIsPaymentGatewaysModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isReceiptSettingsModalOpen && (
+          <ReceiptSettingsModal
+            isOpen={isReceiptSettingsModalOpen}
+            onClose={() => setIsReceiptSettingsModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+      </Suspense>
     </AppShell>
   );
 };

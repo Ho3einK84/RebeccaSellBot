@@ -47,6 +47,7 @@ export function useAdminReceipts(options: number | UseAdminReceiptsOptions = 20)
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'userDossier'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bankCards });
     },
     onError: () => {
       triggerHaptic('error');
@@ -61,6 +62,8 @@ export function useAdminReceipts(options: number | UseAdminReceiptsOptions = 20)
       void queryClient.invalidateQueries({ queryKey: ['admin', 'receipts'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'userDossier'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bankCards });
     },
     onError: () => {
       triggerHaptic('error');
