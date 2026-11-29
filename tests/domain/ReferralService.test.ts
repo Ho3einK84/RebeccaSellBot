@@ -74,6 +74,7 @@ describe('ReferralService', () => {
         [
           {
             id: 'pi_snap_1',
+            amount: 80_000,
             status: 'completed',
             refundedAt: null,
             referrerTelegramId: 99,
@@ -86,7 +87,7 @@ describe('ReferralService', () => {
         [], // dedup lookup for ref_bonus_pi_snap_1
         [], // dedup lookup for cashback_pi_snap_1
       ],
-      returningResults: [[{ balance: 110_000 }], [{ balance: 18_000 }]],
+      returningResults: [[{ telegramId: 10 }], [{ balance: 110_000 }], [{ balance: 18_000 }]],
     });
     getDbMock.mockReturnValue(db as never);
 
@@ -162,7 +163,7 @@ describe('ReferralService', () => {
         [],
         [],
       ],
-      returningResults: [[{ balance: 12_000 }], [{ balance: 5_000 }]],
+      returningResults: [[{ telegramId: 10 }], [{ balance: 12_000 }], [{ balance: 5_000 }]],
     });
     getDbMock.mockReturnValue(legacyFirstDb.db as never);
     await service.processCompletedPurchase(10, 50_000, 'pi_legacy_first');
@@ -252,7 +253,7 @@ describe('ReferralService', () => {
         [], // no active refund
         [], // pre-check misses concurrent writer
       ],
-      returningResults: [[{ balance: 20_000 }]],
+      returningResults: [[{ telegramId: 10 }], [{ balance: 20_000 }]],
       insertError: () => pgUniqueViolationError('duplicate key wallet_transactions_ref_unique'),
     });
     getDbMock.mockReturnValue(race23505Db.db as never);
@@ -283,5 +284,78 @@ describe('ReferralService', () => {
     const activeBuyersWhereSql = extractSqlText(state.selectCalls[1]?.where);
     expect(activeBuyersWhereSql).toContain('refunded_at is null');
     expect(activeBuyersWhereSql).toContain('amount >');
+  });
+
+  it('blocks unlimited referral bonus exploit on 0-Toman purchases and enforces single payout per invited user (C1 regression)', async () => {
+    const service = createService({ referral_bonus_toman: 15_000, cashback_percent: 10 });
+
+    // 1. 0-Toman purchase snapshot must NEVER produce a referral bonus or cashback
+    const zeroTx = createMockDb({
+      selectResults: [[{ referrerId: 888, referralBonusPaidAt: null }]],
+    }).db;
+    await expect(service.calculateBonusSnapshot(zeroTx as never, 100, 0)).resolves.toEqual({
+      cashbackPercent: 10,
+      cashbackAmount: 0,
+      referrerTelegramId: null,
+      referralBonusAmount: 0,
+    });
+
+    // 2. Already-paid invited user (`referralBonusPaidAt != null`) never earns a second referral bonus
+    const alreadyPaidTx = createMockDb({
+      selectResults: [[{ referrerId: 888, referralBonusPaidAt: new Date() }]],
+    }).db;
+    await expect(
+      service.calculateBonusSnapshot(alreadyPaidTx as never, 100, 50_000)
+    ).resolves.toEqual({
+      cashbackPercent: 10,
+      cashbackAmount: 5_000,
+      referrerTelegramId: null,
+      referralBonusAmount: 0,
+    });
+
+    // 3. processCompletedPurchase refuses to credit referrer on a 0-Toman intent even if snapshot was tainted
+    const zeroIntentDb = createMockDb({
+      selectResults: [
+        [
+          {
+            id: 'pi_zero_exploit',
+            amount: 0,
+            status: 'completed',
+            refundedAt: null,
+            referrerTelegramId: 888,
+            referralBonusAmount: 15_000,
+            cashbackAmount: 0,
+            cashbackPercent: 0,
+          },
+        ],
+        [], // no active refund
+      ],
+    });
+    getDbMock.mockReturnValue(zeroIntentDb.db as never);
+    await service.processCompletedPurchase(100, 0, 'pi_zero_exploit');
+    expect(zeroIntentDb.state.insertCalls).toHaveLength(0);
+
+    // 4. Concurrent / second purchase where atomic referral_bonus_paid_at claim returns 0 rows skips credit
+    const secondClaimDb = createMockDb({
+      selectResults: [
+        [
+          {
+            id: 'pi_second_claim',
+            amount: 100_000,
+            status: 'completed',
+            refundedAt: null,
+            referrerTelegramId: 888,
+            referralBonusAmount: 15_000,
+            cashbackAmount: 0,
+            cashbackPercent: 0,
+          },
+        ],
+        [], // no active refund
+      ],
+      returningResults: [[]], // atomic UPDATE users WHERE referral_bonus_paid_at IS NULL matched 0 rows
+    });
+    getDbMock.mockReturnValue(secondClaimDb.db as never);
+    await service.processCompletedPurchase(100, 100_000, 'pi_second_claim');
+    expect(secondClaimDb.state.insertCalls).toHaveLength(0);
   });
 });

@@ -74,10 +74,12 @@ export class ReferralService {
   ): Promise<BonusSnapshot> {
     let referrerTelegramId: number | null = null;
     let referralBonusAmount = 0;
+    const safeAmount = asPositiveSafeInteger(purchaseAmount);
 
     const [user] = await tx
       .select({
         referrerId: users.referrerId,
+        referralBonusPaidAt: users.referralBonusPaidAt,
         groupId: users.groupId,
         groupExpiresAt: users.groupExpiresAt,
       })
@@ -85,7 +87,12 @@ export class ReferralService {
       .where(eq(users.telegramId, telegramId))
       .limit(1);
 
-    if (user?.referrerId && user.referrerId !== telegramId) {
+    if (
+      safeAmount > 0 &&
+      user?.referrerId &&
+      user.referrerId !== telegramId &&
+      !user.referralBonusPaidAt
+    ) {
       const [previousPaid] = await tx
         .select({ id: walletTransactions.id })
         .from(walletTransactions)
@@ -116,7 +123,6 @@ export class ReferralService {
       allowCashback === false
         ? 0
         : asPercent(this.translationService.getSettingNum('cashback_percent', 0));
-    const safeAmount = asPositiveSafeInteger(purchaseAmount);
     const cashbackAmount =
       cashbackPercent > 0 && safeAmount > 0 ? percentOf(safeAmount, cashbackPercent) : 0;
 
@@ -182,9 +188,13 @@ export class ReferralService {
       // when referrerTelegramId is null because there was no referrer or it was
       // a repeat purchase). Only legacy rows with NULL numeric snapshot columns
       // need the fallback query.
-      let referralBonus = intent.referralBonusAmount;
-      let referrerId = intent.referrerTelegramId;
-      let cashbackAmount = intent.cashbackAmount;
+      const effectivePurchaseAmount = asPositiveSafeInteger(
+        typeof intent.amount === 'number' ? intent.amount : amount
+      );
+
+      let referralBonus = effectivePurchaseAmount > 0 ? intent.referralBonusAmount : 0;
+      let referrerId = effectivePurchaseAmount > 0 ? intent.referrerTelegramId : null;
+      let cashbackAmount = effectivePurchaseAmount > 0 ? intent.cashbackAmount : 0;
       let cashbackPercent = intent.cashbackPercent;
 
       if (referralBonus === null || cashbackAmount === null || cashbackPercent === null) {
@@ -193,7 +203,13 @@ export class ReferralService {
           .from(users)
           .where(eq(users.telegramId, telegramId))
           .limit(1);
-        if (user?.referrerId && user.referrerId !== telegramId && referrerId === null) {
+        if (
+          effectivePurchaseAmount > 0 &&
+          user?.referrerId &&
+          user.referrerId !== telegramId &&
+          !user.referralBonusPaidAt &&
+          referrerId === null
+        ) {
           const [firstPurchase] = await tx
             .select({ intentId: walletTransactions.referenceId })
             .from(walletTransactions)
@@ -228,29 +244,37 @@ export class ReferralService {
             : 0;
         }
         if (cashbackAmount === null) {
-          const purchaseAmount = asPositiveSafeInteger(amount);
           cashbackAmount =
-            allowCashback && cashbackPercent > 0 && purchaseAmount > 0
-              ? percentOf(purchaseAmount, cashbackPercent)
+            allowCashback && cashbackPercent > 0 && effectivePurchaseAmount > 0
+              ? percentOf(effectivePurchaseAmount, cashbackPercent)
               : 0;
         }
       }
 
-      if (referrerId && (referralBonus ?? 0) > 0) {
-        const referenceId = `ref_bonus_${intentId}`;
-        const awarded = await this.creditWalletInTransaction(tx, {
-          telegramId: referrerId,
-          amount: referralBonus!,
-          type: 'referral_bonus',
-          referenceId,
-          description: `Referral bonus for user ${telegramId}`,
-        });
-        if (awarded) {
-          creditedUsers.add(referrerId);
-          logger.info(
-            { referrerId, bonusAmount: referralBonus, referenceId },
-            'Referral bonus awarded'
-          );
+      if (effectivePurchaseAmount > 0 && referrerId && (referralBonus ?? 0) > 0) {
+        // Atomically enforce at most one referral bonus payout per invited user at the DB level.
+        const [claimedReferral] = await tx
+          .update(users)
+          .set({ referralBonusPaidAt: new Date(), updatedAt: new Date() })
+          .where(and(eq(users.telegramId, telegramId), isNull(users.referralBonusPaidAt)))
+          .returning({ telegramId: users.telegramId });
+
+        if (claimedReferral) {
+          const referenceId = `ref_bonus_${intentId}`;
+          const awarded = await this.creditWalletInTransaction(tx, {
+            telegramId: referrerId,
+            amount: referralBonus!,
+            type: 'referral_bonus',
+            referenceId,
+            description: `Referral bonus for user ${telegramId}`,
+          });
+          if (awarded) {
+            creditedUsers.add(referrerId);
+            logger.info(
+              { referrerId, bonusAmount: referralBonus, referenceId },
+              'Referral bonus awarded'
+            );
+          }
         }
       }
 

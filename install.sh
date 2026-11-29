@@ -293,22 +293,39 @@ load_os_release() {
 is_complete_backup_bundle() {
   local backup_file="$1"
   tar -tzf "$backup_file" >/dev/null 2>&1 || return 1
-  local entries
-  entries="$(tar -tzf "$backup_file" 2>/dev/null)" || return 1
 
-  # Refuse symlinks, devices, pipes, sockets, or directory traversal / absolute paths
-  tar -tvzf "$backup_file" 2>/dev/null | awk '
-    $1 ~ /^[lspbc]/ { exit 1 }
-    $NF ~ /^\// || $NF ~ /\.\./ { exit 1 }
+  # Refuse hard-links (h), symlinks (l), devices, pipes, sockets, or non-regular entries
+  local verbose_listing
+  verbose_listing="$(tar -tvzf "$backup_file" 2>/dev/null)" || return 1
+  [[ -n "$verbose_listing" ]] || return 1
+  printf '%s\n' "$verbose_listing" | awk '
+    $1 ~ /^[hlspbc]/ { exit 1 }
+    $1 !~ /^-/ {
+      if ($1 ~ /^d/ && ($NF == "." || $NF == "./")) next
+      exit 1
+    }
   ' || return 1
 
-  local clean_entries
-  clean_entries="$(printf '%s\n' "$entries" | sed 's#^\./##g; /^$/d')"
+  # Validate every entry verbatim from tar -tzf against strict allowlist (safe with spaces)
+  local has_manifest=false has_dump=false entry normalized
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    if [[ "$entry" == /* || "$entry" == *".."* || "$entry" =~ [[:space:]] ]]; then
+      return 1
+    fi
+    if [[ "$entry" == "." || "$entry" == "./" ]]; then
+      continue
+    fi
+    normalized="${entry#./}"
+    case "$normalized" in
+      manifest.txt) has_manifest=true ;;
+      database.dump) has_dump=true ;;
+      .env|docker-compose.yml) ;;
+      *) return 1 ;;
+    esac
+  done < <(tar -tzf "$backup_file" 2>/dev/null)
 
-  # A bundle must contain manifest.txt and database.dump
-  printf '%s\n' "$clean_entries" | grep -q '^manifest\.txt$' || return 1
-  printf '%s\n' "$clean_entries" | grep -q '^database\.dump$' || return 1
-
+  [[ "$has_manifest" == true && "$has_dump" == true ]] || return 1
   return 0
 }
 
@@ -317,11 +334,31 @@ extract_complete_backup_bundle() {
   is_complete_backup_bundle "$backup_file" || return 1
   mkdir -p "$destination"
   chmod 700 "$destination"
-  tar --no-same-owner --no-same-permissions -xzf "$backup_file" -C "$destination"
+
+  # Extract ONLY allowlisted files explicitly so no unexpected paths can ever be written
+  local allowed_entries=() entry normalized
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    [[ "$entry" == "." || "$entry" == "./" ]] && continue
+    normalized="${entry#./}"
+    case "$normalized" in
+      manifest.txt|database.dump|.env|docker-compose.yml)
+        allowed_entries+=("$entry")
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done < <(tar -tzf "$backup_file" 2>/dev/null)
+
+  [[ ${#allowed_entries[@]} -ge 2 ]] || return 1
+  tar --no-same-owner --no-same-permissions -xzf "$backup_file" -C "$destination" -- "${allowed_entries[@]}"
 
   [[ -f "$destination/manifest.txt" && ! -L "$destination/manifest.txt" ]] || return 1
   [[ -f "$destination/database.dump" && ! -L "$destination/database.dump" ]] || return 1
-  chmod 0600 "$destination"/* 2>/dev/null || true
+  chmod 0600 "$destination/manifest.txt" "$destination/database.dump" 2>/dev/null || true
+  [[ ! -f "$destination/.env" ]] || chmod 0600 "$destination/.env" 2>/dev/null || true
+  [[ ! -f "$destination/docker-compose.yml" ]] || chmod 0600 "$destination/docker-compose.yml" 2>/dev/null || true
 }
 
 cleanup_workspaces() {
@@ -331,12 +368,16 @@ cleanup_workspaces() {
 }
 trap cleanup_workspaces EXIT
 
+validate_pg_identifier() { [[ "$1" =~ ^[a-zA-Z0-9_-]{1,63}$ ]]; }
+
 terminate_db_backends() {
   local db_user="$1" db_name="$2"
-  dc exec -T db psql -U "$db_user" -d "$db_name" -c "
+  validate_pg_identifier "$db_user" || die "Invalid PostgreSQL user identifier: $db_user"
+  validate_pg_identifier "$db_name" || die "Invalid PostgreSQL database identifier: $db_name"
+  dc exec -T db psql -U "$db_user" -d "$db_name" -v "target_db=$db_name" -c "
     SELECT pg_terminate_backend(pid)
     FROM pg_stat_activity
-    WHERE datname = '$db_name'
+    WHERE datname = :'target_db'
       AND pid <> pg_backend_pid();
   " >/dev/null 2>&1 || true
 }

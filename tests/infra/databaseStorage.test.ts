@@ -5,6 +5,7 @@ const hoistedMocks = vi.hoisted(() => ({
   migrate: vi.fn(),
   endPool: vi.fn(),
   poolQuery: vi.fn(),
+  poolConfigs: [] as Array<Record<string, unknown>>,
   dbSelectResult: vi.fn(),
   dbInsertExecute: vi.fn(),
   dbDeleteExecute: vi.fn(),
@@ -21,6 +22,9 @@ vi.mock('drizzle-orm/node-postgres', () => ({
 
 vi.mock('pg', () => {
   class MockPool {
+    constructor(config: Record<string, unknown>) {
+      hoistedMocks.poolConfigs.push(config);
+    }
     query = hoistedMocks.poolQuery;
     end = hoistedMocks.endPool;
     on = vi.fn();
@@ -49,12 +53,17 @@ describe('db & migrate — pool lifecycle, cwd-independent migrations, and safe 
     expect(() => dbMod.getDb()).toThrow(/not initialized/i);
     expect(() => dbMod.getPool()).toThrow(/not initialized/i);
 
+    hoistedMocks.poolConfigs.length = 0;
     const first = dbMod.initDatabase('postgres://u:p@localhost:5432/db');
     const second = dbMod.initDatabase('postgres://u:p@localhost:5432/other');
     expect(second.db).toBe(first.db);
     expect(second.pool).toBe(first.pool);
     expect(dbMod.getDb()).toBe(first.db);
     expect(dbMod.getPool()).toBe(first.pool);
+    expect(hoistedMocks.poolConfigs[0]).toMatchObject({
+      statement_timeout: dbMod.DEFAULT_STATEMENT_TIMEOUT_MS,
+      idle_in_transaction_session_timeout: dbMod.DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+    });
 
     await dbMod.closeDatabase();
     expect(hoistedMocks.endPool).toHaveBeenCalledTimes(1);

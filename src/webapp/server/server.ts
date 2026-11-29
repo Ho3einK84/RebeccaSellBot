@@ -168,6 +168,39 @@ export interface CreateWebAppServerOptions {
   rateLimitStore?: FastifyRateLimitStoreCtor;
 }
 
+/**
+ * Return true only for loopback or private RFC1918/link-local Docker bridge sockets.
+ * Used to guard internal-only endpoints (`/api/caddy-check`) and mesh hop headers.
+ */
+export function isInternalMeshOrLoopbackAddress(rawAddr: string | undefined): boolean {
+  if (!rawAddr || typeof rawAddr !== 'string') return false;
+  const trimmed = rawAddr.trim().toLowerCase();
+  const normalized = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+
+  if (normalized === '::1' || normalized === 'localhost') return true;
+  if (
+    normalized.startsWith('fc') ||
+    normalized.startsWith('fd') ||
+    normalized.startsWith('fe80:')
+  ) {
+    return true;
+  }
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(normalized);
+  if (!ipv4Match) return false;
+  const a = Number(ipv4Match[1]);
+  const b = Number(ipv4Match[2]);
+  const c = Number(ipv4Match[3]);
+  const d = Number(ipv4Match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 Docker bridge
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  return false;
+}
+
 export async function createWebAppServer(
   config: Config,
   services: BotServices,
@@ -272,8 +305,11 @@ export async function createWebAppServer(
       return;
     }
 
-    // Guard against circular or malformed proxy loop headers
-    const rawHopsHeader = req.headers['x-rsbot-proxy-hops'];
+    // Trust `x-rsbot-proxy-hops` ONLY when the TCP peer is inside the internal
+    // loopback/Docker mesh; ignore spoofed hop headers arriving directly from
+    // outside the mesh (Caddy also strips external X-Rsbot-Proxy-Hops).
+    const isInternalSocket = isInternalMeshOrLoopbackAddress(req.raw.socket?.remoteAddress);
+    const rawHopsHeader = isInternalSocket ? req.headers['x-rsbot-proxy-hops'] : undefined;
     const rawHopsStr = Array.isArray(rawHopsHeader) ? rawHopsHeader[0] : rawHopsHeader;
     let currentHops = 0;
     if (rawHopsStr !== undefined && rawHopsStr !== '') {
@@ -291,13 +327,19 @@ export async function createWebAppServer(
     try {
       targetUrl = new URL(peerRecord.target);
     } catch {
-      return reply.code(502).send({ error: `Invalid peer target URL: ${peerRecord.target}` });
+      logger.warn(
+        { target: peerRecord.target, instance: peerRecord.instance, host: incomingHost },
+        'Invalid peer target URL in domain registry'
+      );
+      return reply.code(502).send({ error: 'Bad Gateway' });
     }
 
     if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-      return reply
-        .code(502)
-        .send({ error: `Unsupported peer target protocol: ${targetUrl.protocol}` });
+      logger.warn(
+        { protocol: targetUrl.protocol, instance: peerRecord.instance, host: incomingHost },
+        'Unsupported peer target protocol in domain registry'
+      );
+      return reply.code(502).send({ error: 'Bad Gateway' });
     }
 
     reply.hijack();
@@ -313,7 +355,11 @@ export async function createWebAppServer(
     );
     for (const [key, value] of Object.entries(req.raw.headers)) {
       const lower = key.toLowerCase();
-      if (HOP_BY_HOP_HEADERS.has(lower) || connectionTokens.has(lower)) {
+      if (
+        HOP_BY_HOP_HEADERS.has(lower) ||
+        connectionTokens.has(lower) ||
+        lower === 'x-rsbot-proxy-hops'
+      ) {
         continue;
       }
       forwardHeaders[key] = value;
@@ -349,15 +395,19 @@ export async function createWebAppServer(
 
     proxyReq.on('error', (err) => {
       logger.warn(
-        { err: err.message, target: peerRecord.target, host: incomingHost },
+        {
+          err: err.message,
+          target: peerRecord.target,
+          instance: peerRecord.instance,
+          host: incomingHost,
+        },
         'Multi-instance mesh proxy request failed'
       );
       if (!reply.raw.headersSent) {
         reply.raw.writeHead(timedOut ? 504 : 502, { 'content-type': 'application/json' });
         reply.raw.end(
           JSON.stringify({
-            error: `Target instance '${peerRecord.instance}' is temporarily unreachable`,
-            details: err.message,
+            error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
           })
         );
       } else if (!reply.raw.writableEnded) {
@@ -386,9 +436,19 @@ export async function createWebAppServer(
   });
 
   // Caddy On-Demand TLS verification endpoint
-  // Caddy calls: GET /api/caddy-check?domain=...
-  // Returns HTTP 200 if the domain is authorized to obtain an SSL certificate, or 403 otherwise.
+  // Caddy calls: GET /api/caddy-check?domain=... directly over loopback/Docker bridge.
+  // Public/proxied requests are always denied (403) so external callers cannot enumerate tenants.
   app.get('/api/caddy-check', async (req, reply) => {
+    const rawRemote = req.raw.socket?.remoteAddress;
+    const isProxied = Boolean(
+      req.headers['x-forwarded-for'] ||
+      req.headers['x-forwarded-host'] ||
+      req.headers['x-forwarded-proto']
+    );
+    if (!isInternalMeshOrLoopbackAddress(rawRemote) || isProxied) {
+      return reply.code(403).send({ error: 'Forbidden' });
+    }
+
     const domainQuery = (req.query as { domain?: string })?.domain?.toLowerCase().trim();
     if (!domainQuery) {
       return reply.code(400).send({ error: 'Missing domain parameter' });

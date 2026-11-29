@@ -8,6 +8,9 @@ const { Pool } = pg;
 let pool: pg.Pool | null = null;
 let db: ReturnType<typeof drizzle<typeof schema>> | null = null;
 
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 30_000;
+export const DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000;
+
 export function initDatabase(connectionString: string, maxPoolSize = 20) {
   if (db && pool) return { db, pool };
 
@@ -16,6 +19,8 @@ export function initDatabase(connectionString: string, maxPoolSize = 20) {
     max: maxPoolSize,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,
+    statement_timeout: DEFAULT_STATEMENT_TIMEOUT_MS,
+    idle_in_transaction_session_timeout: DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   });
 
   pool.on('error', (err) => {

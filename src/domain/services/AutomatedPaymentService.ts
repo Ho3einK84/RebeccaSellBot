@@ -13,8 +13,8 @@
  *    and `forapp_deposits.idempotency_key` unique constraints guarantee strict idempotency.
  */
 import crypto from 'node:crypto';
-import { and, asc, count, desc, eq, gt, gte, inArray, lt, or } from 'drizzle-orm';
-import { getDb } from '../../infra/db.js';
+import { and, asc, count, desc, eq, gt, gte, inArray, lt, or, sql } from 'drizzle-orm';
+import { getDb, type DbClient, type DbTransaction } from '../../infra/db.js';
 import {
   auditLogs,
   forappDeposits,
@@ -49,7 +49,9 @@ import {
   type NowPaymentsRateMode,
 } from './FeatureSettings.js';
 import {
+  areIranianBanksCompatible,
   detectIranianBankName,
+  FORAPP_AMOUNT_COOLDOWN_MINUTES,
   normalizeCardNumber,
   NowPaymentsPaymentProvider,
   type PaymentService,
@@ -362,6 +364,64 @@ export function formatPaymentOrderShortId(orderId: string): string {
   const match = orderId.match(/_([a-zA-Z0-9]{4,8})$/u);
   if (match) return match[1]!;
   return orderId.length > 8 ? orderId.slice(-6) : orderId;
+}
+
+/** Maximum transactional retry attempts when a concurrent ForApp unique payable_amount collides (23505). */
+const MAX_FORAPP_ALLOCATION_ATTEMPTS = 8;
+
+function isPgUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; cause?: unknown };
+  if (rec.code === '23505') return true;
+  if (rec.cause && typeof rec.cause === 'object') {
+    return (rec.cause as { code?: unknown }).code === '23505';
+  }
+  return false;
+}
+
+/**
+ * Validate explicit card/last-4 fields in a ForApp webhook payload (when present)
+ * against the pending order's destination card number.
+ */
+export function isForAppCardCompatible(
+  payload: Record<string, unknown>,
+  orderCardNumber: string | null | undefined
+): boolean {
+  if (!orderCardNumber) return true;
+  const expectedDigits = normalizeCardNumber(orderCardNumber);
+  if (expectedDigits.length < 4) return true;
+
+  const candidateFields = [
+    payload.card,
+    payload.card_number,
+    payload.cardNumber,
+    payload.destination_card,
+    payload.dest_card,
+    payload.card_last4,
+    payload.last4,
+  ];
+
+  for (const raw of candidateFields) {
+    if (typeof raw !== 'string' && typeof raw !== 'number') continue;
+    const text = normalizeDigits(String(raw)).trim();
+    if (!text) continue;
+
+    const pureDigits = normalizeCardNumber(text);
+    if (/^\d{12,24}$/u.test(pureDigits)) {
+      if (pureDigits !== expectedDigits) return false;
+      continue;
+    }
+
+    // Masked card format such as `603799******1234` or `****1234` or bare 4 digits `1234`
+    const maskedMatch = /^(\d{4,6})?[\s*xX•-]*(\d{4})$/u.exec(text);
+    if (maskedMatch) {
+      const prefix = maskedMatch[1];
+      const last4 = maskedMatch[2]!;
+      if (!expectedDigits.endsWith(last4)) return false;
+      if (prefix && !expectedDigits.startsWith(prefix)) return false;
+    }
+  }
+  return true;
 }
 
 function parseOrderMetadata(raw: string | null | undefined): Record<string, unknown> {
@@ -768,61 +828,102 @@ export class AutomatedPaymentService {
     const expiryMinutes = forappOrderExpiryMinutes(this.translationService);
     const expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
 
-    // Expire overdue orders & cancel user's previous pending ForApp order so each user
-    // occupies at most one unique payable amount slot at a time.
-    await this.expireStaleOrders(now);
-    await this.cancelPendingForAppOrdersForUser(params.telegramId);
-
-    const allocation = await this.paymentService.allocateUniquePayableAmount(amount, {
-      mode: 'add',
-      minOffset: 1,
-      maxOffset: 999,
-      avoidRoundMultiplesOf: 100,
-    });
-
-    if (!allocation.isUnique || allocation.payableAmount <= 0) {
-      throw new AutomatedPaymentError('NO_UNIQUE_AMOUNT_AVAILABLE');
-    }
-
-    const payableAmount = dbIntegerToSafeNumber(allocation.payableAmount, 'forapp_payable_toman');
-    const payableAmountRial = dbIntegerToSafeNumber(
-      BigInt(payableAmount) * 10n,
-      'forapp_payable_rial'
-    );
-
     const locale = params.locale ?? 'fa';
     const cardNumber = normalizeCardNumber(selectedCard.cardNumber);
     const cardHolder =
       selectedCard.cardHolder || this.translationService.getSetting('card_holder', '').trim();
     const bankName = selectedCard.bankName || detectIranianBankName(cardNumber, locale) || null;
 
-    const orderId = `po_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const db = getDb();
-    const [created] = await db
-      .insert(paymentOrders)
-      .values({
-        id: orderId,
-        telegramId: params.telegramId,
-        provider: 'forapp_card',
-        status: 'pending',
-        requestedAmount: amount,
-        payableAmount,
-        payableAmountRial,
-        cashbackAmount: 0,
-        cardId: selectedCard.id,
-        cardNumber,
-        cardHolder: cardHolder || null,
-        bankName,
-        metadata: JSON.stringify({ offset: allocation.offset }),
-        expiresAt,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      // Expire overdue orders & cancel user's previous pending ForApp order inside
+      // the same transaction so each user occupies at most one pending slot and
+      // expired/cancelled rows immediately enter the 45-minute cool-down set.
+      await this.expireStaleOrders(now, tx);
+      await this.cancelPendingForAppOrdersForUser(params.telegramId, tx, now);
 
-    if (!created) {
-      throw new AutomatedPaymentError('ORDER_CREATE_FAILED');
-    }
+      const collidedAmounts = new Set<number>();
+      const hasSavepoint = typeof tx.execute === 'function';
+
+      for (let attempt = 0; attempt < MAX_FORAPP_ALLOCATION_ATTEMPTS; attempt += 1) {
+        const allocation = await this.paymentService.allocateUniquePayableAmount(amount, {
+          mode: 'add',
+          minOffset: 1,
+          maxOffset: 999,
+          avoidRoundMultiplesOf: 100,
+          tx,
+          now,
+          cooldownMinutes: FORAPP_AMOUNT_COOLDOWN_MINUTES,
+          extraExcludedAmounts: collidedAmounts,
+        });
+
+        if (!allocation.isUnique || allocation.payableAmount <= 0) {
+          throw new AutomatedPaymentError('NO_UNIQUE_AMOUNT_AVAILABLE');
+        }
+
+        const payableAmount = dbIntegerToSafeNumber(
+          allocation.payableAmount,
+          'forapp_payable_toman'
+        );
+        const payableAmountRial = dbIntegerToSafeNumber(
+          BigInt(payableAmount) * 10n,
+          'forapp_payable_rial'
+        );
+        const orderId = `po_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const savepoint = `sp_forapp_order_insert_${attempt}`;
+
+        if (hasSavepoint) {
+          await tx.execute(sql.raw(`SAVEPOINT ${savepoint}`));
+        }
+        try {
+          const [inserted] = await tx
+            .insert(paymentOrders)
+            .values({
+              id: orderId,
+              telegramId: params.telegramId,
+              provider: 'forapp_card',
+              status: 'pending',
+              requestedAmount: amount,
+              payableAmount,
+              payableAmountRial,
+              cashbackAmount: 0,
+              cardId: selectedCard.id,
+              cardNumber,
+              cardHolder: cardHolder || null,
+              bankName,
+              metadata: JSON.stringify({ offset: allocation.offset }),
+              expiresAt,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .returning();
+
+          if (hasSavepoint) {
+            await tx.execute(sql.raw(`RELEASE SAVEPOINT ${savepoint}`));
+          }
+          if (!inserted) {
+            throw new AutomatedPaymentError('ORDER_CREATE_FAILED');
+          }
+          return inserted;
+        } catch (err: unknown) {
+          if (hasSavepoint) {
+            await tx.execute(sql.raw(`ROLLBACK TO SAVEPOINT ${savepoint}`));
+          }
+          if (isPgUniqueViolation(err)) {
+            collidedAmounts.add(payableAmount);
+            logger.warn(
+              { attempt: attempt + 1, payableAmount, telegramId: params.telegramId },
+              'ForApp unique payable_amount collided concurrently; retrying allocation'
+            );
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      throw new AutomatedPaymentError('NO_UNIQUE_AMOUNT_AVAILABLE');
+    });
+
     return created;
   }
 
@@ -1064,6 +1165,43 @@ export class AutomatedPaymentService {
           outcome: 'unmatched',
           idempotencyKey,
           relatedOrder: correlation.order,
+          deposit: unmatchedDeposit ?? {
+            ...insertedDeposit,
+            status: 'unmatched',
+            note,
+          },
+        };
+      }
+
+      const bankMatches = areIranianBanksCompatible(
+        bank,
+        matchedOrder.bankName,
+        matchedOrder.cardNumber
+      );
+      const cardMatches = isForAppCardCompatible(payload, matchedOrder.cardNumber);
+      if (!bankMatches || !cardMatches) {
+        const mismatchReason = !cardMatches ? 'card_mismatch' : 'bank_mismatch';
+        const note = `${mismatchReason}:${matchedOrder.id}`;
+        const [unmatchedDeposit] = await tx
+          .update(forappDeposits)
+          .set({ status: 'unmatched', note, updatedAt: now })
+          .where(eq(forappDeposits.id, insertedDeposit.id))
+          .returning();
+        logger.warn(
+          {
+            depositId: insertedDeposit.id,
+            orderId: matchedOrder.id,
+            smsBank: bank,
+            orderBank: matchedOrder.bankName,
+            mismatchReason,
+          },
+          'ForApp deposit matched amount but failed bank/card verification; held as unmatched'
+        );
+        return {
+          statusCode: 200,
+          outcome: 'unmatched',
+          idempotencyKey,
+          relatedOrder: matchedOrder,
           deposit: unmatchedDeposit ?? {
             ...insertedDeposit,
             status: 'unmatched',
@@ -1811,10 +1949,14 @@ export class AutomatedPaymentService {
     return cancelled ?? null;
   }
 
-  async cancelPendingForAppOrdersForUser(telegramId: number): Promise<number> {
-    const now = new Date();
+  async cancelPendingForAppOrdersForUser(
+    telegramId: number,
+    dbClient?: Pick<DbClient | DbTransaction, 'update'>,
+    now: Date = new Date()
+  ): Promise<number> {
     try {
-      const cancelled = await getDb()
+      const db = dbClient ?? getDb();
+      const cancelled = await db
         .update(paymentOrders)
         .set({ status: 'cancelled', updatedAt: now })
         .where(
@@ -1831,9 +1973,13 @@ export class AutomatedPaymentService {
     }
   }
 
-  async expireStaleOrders(now: Date = new Date()): Promise<number> {
+  async expireStaleOrders(
+    now: Date = new Date(),
+    dbClient?: Pick<DbClient | DbTransaction, 'update'>
+  ): Promise<number> {
     try {
-      const expired = await getDb()
+      const db = dbClient ?? getDb();
+      const expired = await db
         .update(paymentOrders)
         .set({ status: 'expired', updatedAt: now })
         .where(and(eq(paymentOrders.status, 'pending'), lt(paymentOrders.expiresAt, now)))

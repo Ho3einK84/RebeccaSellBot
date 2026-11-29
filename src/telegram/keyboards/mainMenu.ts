@@ -33,6 +33,7 @@ import {
   type EffectiveUserGroupPolicy,
 } from '../../domain/services/UserGroupService.js';
 import { ContactVerificationService } from '../../domain/services/ContactVerificationService.js';
+import { startPhoneVerificationPrompt } from '../features/phoneVerification.js';
 import { enforceForcedJoin } from '../middleware/forcedJoin.js';
 import { backKeyboard, buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
 import { showUserSubscriptions } from '../features/subscriptions/routes.js';
@@ -893,26 +894,7 @@ async function enforcePurchasePhoneGate(
     return false;
   }
 
-  ctx.session.phoneVerifyReturnAction = returnAction;
-  if (typeof ctx.conversation?.enter === 'function') {
-    await ctx.conversation.enter('verifyPhoneConversation');
-  } else {
-    await renderScreen(
-      ctx,
-      buildUserEmptyState(
-        '📱',
-        t(ctx, 'onboarding_phone_verify_title'),
-        t(ctx, 'purchase_phone_required')
-      ),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(t(ctx, 'button_share_phone'), 'phone:verify:start')
-          .row()
-          .text(t(ctx, 'menu_back_shop'), 'nav:shop'),
-      }
-    );
-  }
+  await startPhoneVerificationPrompt(ctx, returnAction);
   return true;
 }
 

@@ -2,17 +2,9 @@
 
 import type { Bot } from 'grammy';
 import type { BotServices, MenuContext } from '../types.js';
-import {
-  backKeyboard,
-  buildUserEmptyState,
-  buildUserScreen,
-  deleteConsumedInputMessage,
-  rememberUiMessage,
-  renderScreen,
-  stripLeadingEmoji,
-} from '../ui.js';
-import { t, tForLocale } from '../locale.js';
-import { mainMenu, renderHomeDashboard } from '../keyboards/mainMenu.js';
+import { backKeyboard, buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
+import { t } from '../locale.js';
+import { mainMenu } from '../keyboards/mainMenu.js';
 import { registerPromoAdminRoutes } from './admin/promoRoutes.js';
 import { registerAdminUserRoutes } from './admin/userRoutes.js';
 import { registerAdminGroupRoutes } from './admin/groupRoutes.js';
@@ -35,7 +27,11 @@ import { registerPurchaseRoutes } from './purchaseRoutes.js';
 import { registerPaymentOrderRoutes } from './paymentOrderRoutes.js';
 import { registerConfigRoutes } from './configRoutes.js';
 import { registerLuckyWheelRoutes } from './luckyWheelRoutes.js';
-import { ContactVerificationService } from '../../domain/services/ContactVerificationService.js';
+import {
+  handlePhoneVerificationCancel,
+  handleStatelessPhoneContact,
+  isPhoneCancelText,
+} from './phoneVerification.js';
 
 export function registerCoreRoutes(bot: Bot<MenuContext>, services: BotServices): void {
   registerAdminHomeRoutes();
@@ -63,99 +59,19 @@ export function registerCoreRoutes(bot: Bot<MenuContext>, services: BotServices)
   registerConfigRoutes(bot, services);
   registerLuckyWheelRoutes(bot, services);
 
-  // Handles contacts shared natively via Telegram Mini App `WebApp.requestContact()`
-  // outside `verifyPhoneConversation`. Verifies strict ownership (`contact.user_id === from.id`)
-  // and persists only the keyed HMAC-SHA256 hash via ContactVerificationService.
+  // Stateless one-step phone contact handler (both bot ReplyKeyboard and Mini App
+  // `WebApp.requestContact()`). Never routes through `@grammyjs/conversations`, so
+  // raw phone numbers are never persisted in `grammy_sessions` replay logs.
   bot.on('message:contact', async (ctx) => {
-    const telegramId = ctx.from?.id;
-    const contact = ctx.message?.contact;
-    if (!telegramId || !contact?.phone_number) return;
-
-    if (contact.user_id !== telegramId) {
-      await ctx.reply(
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'onboarding_phone_verify_title'),
-          t(ctx, 'onboarding_phone_not_owner')
-        ),
-        { parse_mode: 'Markdown' }
-      );
-      return;
-    }
-
-    try {
-      await services.walletService.getOrCreateUser(
-        telegramId,
-        ctx.from.username ?? null,
-        ctx.from.first_name ?? null,
-        ctx.from.last_name ?? null,
-        undefined,
-        ctx.userLocale
-      );
-      const phoneService =
-        services.contactVerificationService ??
-        new ContactVerificationService({
-          translationService: services.translationService,
-        });
-      const result = await phoneService.verifyAndBindPhone({
-        telegramId,
-        rawPhoneNumber: contact.phone_number,
-        settings: services.translationService,
-      });
-
-      if (result.ok) {
-        services.walletService.invalidateUserCache?.(telegramId);
-        await ctx.reply(
-          buildUserScreen({
-            emoji: '✅',
-            title: t(ctx, 'onboarding_phone_verify_title'),
-            footer: stripLeadingEmoji(t(ctx, 'onboarding_phone_verified_success')),
-          }),
-          { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
-        );
-        return;
-      }
-
-      const reasonKey =
-        result.reason === 'iran_only'
-          ? 'onboarding_phone_iran_only'
-          : result.reason === 'already_bound'
-            ? 'onboarding_phone_already_bound'
-            : 'onboarding_phone_invalid';
-      await ctx.reply(
-        buildUserEmptyState('⚠️', t(ctx, 'onboarding_phone_verify_title'), t(ctx, reasonKey)),
-        { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
-      );
-    } catch {
-      await ctx.reply(
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'onboarding_phone_verify_title'),
-          t(ctx, 'operation_failed')
-        ),
-        { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
-      );
-    }
+    await handleStatelessPhoneContact(ctx, services);
   });
 
   // Plain text that was not consumed by a conversation, secret-input route, or
   // subscription-link handler remains visible and gets an explicit home state.
   bot.on('message:text', async (ctx) => {
     const trimmed = ctx.message.text.trim();
-    const faCancel = tForLocale(services.translationService, 'fa', 'button_cancel_phone').trim();
-    const enCancel = tForLocale(services.translationService, 'en', 'button_cancel_phone').trim();
-    if (trimmed === faCancel || trimmed === enCancel) {
-      await deleteConsumedInputMessage(ctx);
-      const removedMsg = await ctx.reply(t(ctx, 'operation_cancelled'), {
-        reply_markup: { remove_keyboard: true },
-      });
-      if (ctx.session) {
-        rememberUiMessage(ctx.session, removedMsg.message_id, 'prompt');
-      }
-      await renderScreen(ctx, await renderHomeDashboard(ctx), {
-        parse_mode: 'Markdown',
-        reply_markup: mainMenu,
-      });
+    if (isPhoneCancelText(trimmed, services)) {
+      await handlePhoneVerificationCancel(ctx);
       return;
     }
 

@@ -615,7 +615,6 @@ export function registerUserShopRoutes(
         body.kind === 'renew_config' ? 'renew_config' : 'new_config';
 
       const isAdmin =
-        request.userSession?.role === 'admin' ||
         Boolean(options.adminService?.isAdmin?.(telegramId)) ||
         Boolean(options.adminIds?.includes(telegramId));
 
@@ -1003,7 +1002,6 @@ export function registerUserShopRoutes(
 
       // Forced join applies ONLY to `new_config` purchases (never renewals).
       const isAdminAtConfirm =
-        request.userSession?.role === 'admin' ||
         Boolean(options.adminService?.isAdmin?.(telegramId)) ||
         Boolean(options.adminIds?.includes(telegramId));
       if (checkout.kind === 'new_config' && !isAdminAtConfirm && options.forcedJoinService) {

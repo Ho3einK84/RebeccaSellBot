@@ -118,15 +118,14 @@ describe('Service personal labels (user_label)', () => {
   });
 
   it('clears user_label when service ownership is transferred', async () => {
-    const client = {
-      query: vi.fn(async (sqlText: string) => {
-        if (sqlText.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
-        if (sqlText.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
-        return { rows: [] };
+    getPoolMock.mockReturnValue({
+      query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
       }),
-      release: vi.fn(),
-    };
-    getPoolMock.mockReturnValue({ connect: vi.fn().mockResolvedValue(client) } as never);
+    } as never);
 
     const configRow = {
       id: 'uc_cfg_1',
@@ -203,9 +202,13 @@ describe('Service personal labels (user_label)', () => {
         get: vi.fn((key: string) => key),
       } as unknown as TranslationService,
       telegramApi: { sendMessage },
+      secret: 'label-webhook-secret',
     });
 
-    const res = await webhookService.handleWebhook({ username: 'u1001_1', action: 'user_limited' });
+    const res = await webhookService.handleWebhook(
+      { username: 'u1001_1', action: 'user_limited' },
+      'label-webhook-secret'
+    );
     expect(res.statusCode).toBe(200);
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage.mock.calls[0]?.[1]).toContain('`u1001_1` (My Tag)');

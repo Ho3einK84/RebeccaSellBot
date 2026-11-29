@@ -67,7 +67,7 @@ describe('RebeccaWebhookService & TelegramFormatting', () => {
     ).toBe('⚠️ *Title*\n_Sub_\n\n📱 *Service*\n`vip\\_1`');
   });
 
-  it('verifies timing-safe webhook secrets', () => {
+  it('verifies timing-safe webhook secrets and fails closed when secret is unset', () => {
     const guarded = createService('my_webhook_secret_123');
     expect(guarded.verifySecret('my_webhook_secret_123')).toBe(true);
     expect(guarded.verifySecret(['  my_webhook_secret_123  '])).toBe(true);
@@ -75,31 +75,48 @@ describe('RebeccaWebhookService & TelegramFormatting', () => {
     expect(guarded.verifySecret('wrong_secret')).toBe(false);
     expect(guarded.verifySecret('')).toBe(false);
 
-    const open = createService(undefined);
-    expect(open.verifySecret(undefined)).toBe(true);
-    expect(open.verifySecret('any_secret')).toBe(true);
+    // Fail-closed: unset secret must NEVER accept requests
+    const unconfigured = createService(undefined);
+    expect(unconfigured.verifySecret(undefined)).toBe(false);
+    expect(unconfigured.verifySecret('any_secret')).toBe(false);
   });
 
-  it('rejects unauthorized (401) and malformed (400) webhook payloads', async () => {
+  it('rejects unconfigured secret (503), unauthorized (401), oversized batches (413), and malformed (400) payloads', async () => {
+    const unconfigured = createService(undefined);
+    await expect(
+      unconfigured.handleWebhook({ username: 'test_user', action: 'user_limited' })
+    ).resolves.toMatchObject({ handled: false, statusCode: 503 });
+
     const service = createService('required_secret');
     await expect(
       service.handleWebhook({ username: 'test_user', action: 'user_limited' }, 'wrong_secret')
     ).resolves.toMatchObject({ handled: false, statusCode: 401 });
 
-    const open = createService();
     await expect(
-      open.handleWebhook(null as unknown as RebeccaWebhookPayload)
+      service.handleWebhook(null as unknown as RebeccaWebhookPayload, 'required_secret')
     ).resolves.toMatchObject({ handled: false, statusCode: 400 });
     await expect(
-      open.handleWebhook([
-        { username: 'valid_user', action: 'user_limited' },
-        { action: 'user_expired' } as RebeccaWebhookPayload,
-      ])
+      service.handleWebhook(
+        [
+          { username: 'valid_user', action: 'user_limited' },
+          { action: 'user_expired' } as RebeccaWebhookPayload,
+        ],
+        'required_secret'
+      )
     ).resolves.toMatchObject({ handled: false, statusCode: 400 });
-    await expect(open.handleWebhook([])).resolves.toMatchObject({
+    await expect(service.handleWebhook([], 'required_secret')).resolves.toMatchObject({
       handled: true,
       statusCode: 200,
       matchedConfigs: 0,
+    });
+
+    const oversized = Array.from({ length: 51 }, (_, i) => ({
+      username: `user_${i}`,
+      action: 'user_limited',
+    }));
+    await expect(service.handleWebhook(oversized, 'required_secret')).resolves.toMatchObject({
+      handled: false,
+      statusCode: 413,
     });
     expect(telegramSender.sendMessage).not.toHaveBeenCalled();
   });
@@ -184,7 +201,7 @@ describe('RebeccaWebhookService & TelegramFormatting', () => {
   });
 
   it('evicts expired and oldest dedupe entries beyond 2000 entries and coalesces user_deleted scans', async () => {
-    const service = createService(undefined, 1_000, true);
+    const service = createService('dedupe-secret', 1_000, true);
     const mock = createMockDb({
       selectHandler: () => [
         {
@@ -221,13 +238,16 @@ describe('RebeccaWebhookService & TelegramFormatting', () => {
         })
     );
 
-    const deleted = await service.handleWebhook({ username: 'u_deleted', action: 'user_deleted' });
+    const deleted = await service.handleWebhook(
+      { username: 'u_deleted', action: 'user_deleted' },
+      'dedupe-secret'
+    );
     expect(deleted.actionsPerformed).toEqual([
       'recorded_remote_deletion:cfg-del',
       'recorded_remote_deletion:cfg-del-2',
     ]);
     // Coalesced across multiple configs AND across a second overlapping event while scan is in flight
-    await service.handleWebhook({ username: 'u_deleted', action: 'user_deleted' });
+    await service.handleWebhook({ username: 'u_deleted', action: 'user_deleted' }, 'dedupe-secret');
     expect(scanMock).toHaveBeenCalledTimes(1);
     resolveScan({ localMissingRemote: 1, remoteUnbound: 0, remoteIgnored: 0 });
     await Promise.resolve();
@@ -259,7 +279,7 @@ describe('RebeccaWebhookService & TelegramFormatting', () => {
     for (let i = 0; i <= 2002; i += 1) {
       await service.handleWebhook(
         { username: `u_${i}`, action: 'user_limited' },
-        undefined,
+        'dedupe-secret',
         i < 50 ? 100 : 5_000
       );
     }

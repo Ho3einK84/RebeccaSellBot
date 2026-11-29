@@ -228,6 +228,31 @@ describe('PricingService & PackageCategoryService', () => {
         displayOrder: 2,
         enabled: true,
       });
+      // C5 regression: generated category IDs are always short pure-ASCII `cat_<12hex>`
+      expect((createDb.state.insertCalls[0]?.values as { id: string }).id).toMatch(
+        /^cat_[0-9a-f]{12}$/u
+      );
+
+      // Persian long category name must still produce a 16-byte pure-ASCII ID
+      const persianCreateDb = createMockDb({
+        selectResults: [[{ maxOrder: 2 }]],
+        returningResults: [
+          [
+            {
+              ...createdRow,
+              id: 'cat_0123456789ab',
+              name: 'سرویس‌های ویژه پرمصرف گیمینگ و ترید بدون محدودیت',
+            },
+          ],
+        ],
+      });
+      getDbMock.mockReturnValue(persianCreateDb.db as never);
+      await catService.createCategory({
+        name: 'سرویس‌های ویژه پرمصرف گیمینگ و ترید بدون محدودیت',
+      });
+      const persianId = (persianCreateDb.state.insertCalls[0]?.values as { id: string }).id;
+      expect(persianId).toMatch(/^cat_[0-9a-f]{12}$/u);
+      expect(Buffer.byteLength(`adm:cat:ed:name:${persianId}`, 'utf8')).toBeLessThanOrEqual(64);
 
       // List enabled vs all categories
       const listDb = createMockDb({

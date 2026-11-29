@@ -179,6 +179,7 @@ export const users = pgTable(
     localeManual: boolean('locale_manual').notNull().default(false),
     referrerId: bigint('referrer_id', { mode: 'number' }),
     referralCode: text('referral_code').notNull().unique(),
+    referralBonusPaidAt: timestamp('referral_bonus_paid_at'),
     /** Durable activity/CRM fields; monetary amounts remain integer minor units. */
     registrationSource: text('registration_source').notNull().default('telegram'),
     lastSeenAt: timestamp('last_seen_at').notNull().defaultNow(),
@@ -297,6 +298,8 @@ export const purchaseIntents = pgTable(
     previousDataLimit: bigint('previous_data_limit', { mode: 'number' }),
     previousExpire: bigint('previous_expire', { mode: 'number' }),
     previousStatus: text('previous_status'),
+    previousUsedTraffic: bigint('previous_used_traffic', { mode: 'number' }),
+    resetDispatchedAt: timestamp('reset_dispatched_at'),
     expectedDataLimit: bigint('expected_data_limit', { mode: 'number' }),
     expectedExpire: bigint('expected_expire', { mode: 'number' }),
     expectedStatus: text('expected_status'),
@@ -352,6 +355,10 @@ export const purchaseIntents = pgTable(
     check(
       'purchase_intents_previous_data_limit_safe',
       sql`${table.previousDataLimit} IS NULL OR ${table.previousDataLimit} BETWEEN 0 AND 9007199254740991`
+    ),
+    check(
+      'purchase_intents_previous_used_traffic_safe',
+      sql`${table.previousUsedTraffic} IS NULL OR ${table.previousUsedTraffic} BETWEEN 0 AND 9007199254740991`
     ),
     check(
       'purchase_intents_expected_data_limit_safe',
@@ -1199,6 +1206,14 @@ export const paymentOrders = pgTable(
     index('payment_orders_forapp_pending_match_idx')
       .on(table.payableAmount, table.expiresAt)
       .where(sql`${table.provider} = 'forapp_card' AND ${table.status} = 'pending'`),
+    uniqueIndex('payment_orders_forapp_pending_payable_unique')
+      .on(table.payableAmount)
+      .where(sql`${table.provider} = 'forapp_card' AND ${table.status} = 'pending'`),
+    index('payment_orders_forapp_cooldown_idx')
+      .on(table.updatedAt, table.payableAmount)
+      .where(
+        sql`${table.provider} = 'forapp_card' AND ${table.status} IN ('expired', 'cancelled')`
+      ),
     index('payment_orders_external_id_idx')
       .on(table.provider, table.externalId)
       .where(sql`${table.externalId} IS NOT NULL`),
@@ -1551,3 +1566,19 @@ export const inventoryReservations = pgTable(
 
 export type InventoryReservationRow = typeof inventoryReservations.$inferSelect;
 export type NewInventoryReservationRow = typeof inventoryReservations.$inferInsert;
+
+// Lightweight row-based lease table for per-config remote Rebecca mutations so
+// holding a config lock across HTTP requests never pins a main pg.Pool socket.
+export const configMutationLeases = pgTable(
+  'config_mutation_leases',
+  {
+    lockKey: text('lock_key').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    acquiredAt: timestamp('acquired_at').notNull().defaultNow(),
+    leaseExpiresAt: timestamp('lease_expires_at').notNull(),
+  },
+  (table) => [index('config_mutation_leases_expires_idx').on(table.leaseExpiresAt)]
+);
+
+export type ConfigMutationLeaseRow = typeof configMutationLeases.$inferSelect;
+export type NewConfigMutationLeaseRow = typeof configMutationLeases.$inferInsert;

@@ -294,10 +294,10 @@ describe('Admin Package, Category & Custom Tariff Routes', () => {
     ];
 
     for (const ep of endpoints) {
-      it(`rejects unauthenticated & non-admin user on ${ep.method} ${ep.url}`, async () => {
+      it(`rejects unauthenticated (401) & non-admin user (403) on ${ep.method} ${ep.url}`, async () => {
         const unauth = await app.inject({ method: ep.method, url: ep.url, payload: ep.payload });
-        expect(unauth.statusCode).toBe(403);
-        expect(unauth.json()).toEqual({ error: 'Forbidden' });
+        expect(unauth.statusCode).toBe(401);
+        expect(unauth.json()).toEqual({ error: 'Unauthorized' });
 
         const nonAdmin = await app.inject({
           method: ep.method,

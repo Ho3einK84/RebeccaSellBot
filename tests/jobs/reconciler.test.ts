@@ -13,6 +13,7 @@ vi.mock('../../src/infra/db.js', () => ({
 }));
 
 import {
+  determineRenewalOutcome,
   PENDING_INTENT_MIN_AGE_MS,
   reconcilePendingIntents,
   runReconciliationCycle,
@@ -58,6 +59,8 @@ function makeIntent(overrides: Record<string, unknown> = {}) {
     previousDataLimit: 30 * 1024 ** 3,
     previousExpire: 1_750_000_000,
     previousStatus: 'active',
+    previousUsedTraffic: null,
+    resetDispatchedAt: null,
     expectedDataLimit: 50 * 1024 ** 3,
     expectedExpire: 1_750_000_000 + 30 * 86_400,
     expectedStatus: 'active',
@@ -305,6 +308,41 @@ describe('reconcilePendingIntents — renewal settlement, binding, and manual re
     expect(db2.refundExecuted).toBe(false);
     expect(db2.intentUpdates).toContainEqual(
       expect.objectContaining({
+        errorMessage: PARTIAL_RENEWAL_REVIEW_MESSAGE,
+      })
+    );
+  });
+
+  it('detects partial_renewal when remote.used_traffic dropped below previousUsedTraffic after resetUserTraffic timeout and NEVER refunds (C3 regression)', async () => {
+    const intent = makeIntent({
+      status: 'pending',
+      previousUsedTraffic: 20 * 1024 ** 3,
+      resetDispatchedAt: OLD,
+      errorMessage: 'Remote outcome unknown; awaiting reconciliation',
+      expectedExpire: 1_900_000_000,
+    });
+    const remoteAfterResetTimeout = makeUserDetail('user_cfg', {
+      status: intent.previousStatus,
+      expire: intent.previousExpire,
+      data_limit: intent.previousDataLimit,
+      used_traffic: 0, // traffic was reset to 0 before resetUserTraffic timed out!
+    });
+
+    expect(determineRenewalOutcome(intent as never, remoteAfterResetTimeout as never)).toBe(
+      'partial_renewal'
+    );
+
+    const db = makeReconcileDb([intent]);
+    const rebecca = {
+      getUser: vi.fn(async () => remoteAfterResetTimeout),
+      getUsers: vi.fn(),
+    } as unknown as RebeccaService;
+
+    expect(await reconcilePendingIntents(rebecca)).toBe(0);
+    expect(db.refundExecuted).toBe(false);
+    expect(db.intentUpdates).toContainEqual(
+      expect.objectContaining({
+        status: 'reconciliation_required',
         errorMessage: PARTIAL_RENEWAL_REVIEW_MESSAGE,
       })
     );

@@ -21,8 +21,15 @@ https:// {
         on_demand
     }
 
+    # Block internal On-Demand TLS verification endpoint from public internet traffic
+    handle /api/caddy-check* {
+        respond 403
+    }
+
     # Forward all traffic to the primary Fastify Mini App mesh dispatcher
-    reverse_proxy main_bot:3002
+    reverse_proxy main_bot:3002 {
+        header_up -X-Rsbot-Proxy-Hops
+    }
 
     encode zstd gzip
 }

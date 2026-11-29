@@ -57,13 +57,11 @@ describe('RefundService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getPoolMock.mockReturnValue({
-      connect: vi.fn().mockResolvedValue({
-        query: vi.fn(async (sqlText: string) => {
-          if (sqlText.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
-          if (sqlText.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
-          return { rows: [] };
-        }),
-        release: vi.fn(),
+      query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
       }),
     } as never);
 

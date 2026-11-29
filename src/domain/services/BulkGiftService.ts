@@ -53,6 +53,8 @@ export interface CreateBulkGiftJobParams extends BulkGiftFilter {
   giftGb: number;
   giftDays: number;
   notifyMessage?: string | null;
+  /** Optional deterministic idempotency token preventing duplicate jobs on double-click. */
+  referenceId?: string;
 }
 
 export interface BulkGiftPreviewResult {
@@ -250,6 +252,18 @@ export function computeBulkGiftMutation(
   };
 }
 
+function deterministicUuidFromReference(referenceId: string): string {
+  const bytes = crypto
+    .createHash('sha256')
+    .update(`RebeccaSellBot:bulk_gift:${referenceId}`)
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 export class BulkGiftService {
   private readonly panels: NormalizedRebeccaPanelAccess;
 
@@ -312,21 +326,50 @@ export class BulkGiftService {
     }
 
     const db = getDb();
-    const jobId = crypto.randomUUID();
+    const trimmedRef = params.referenceId?.trim();
+    const jobId = trimmedRef ? deterministicUuidFromReference(trimmedRef) : crypto.randomUUID();
     const statusesJson = JSON.stringify(filter.targetStatuses);
 
     return db.transaction(async (tx) => {
-      await tx.insert(bulkGiftJobs).values({
-        id: jobId,
-        actorTelegramId: params.actorTelegramId,
-        giftGb,
-        giftDays,
-        targetStatuses: statusesJson,
-        panelId: filter.panelId,
-        serviceId: filter.serviceId,
-        notifyMessage: trimmedMsg,
-        status: 'queued',
-      });
+      if (trimmedRef) {
+        const [inserted] = await tx
+          .insert(bulkGiftJobs)
+          .values({
+            id: jobId,
+            actorTelegramId: params.actorTelegramId,
+            giftGb,
+            giftDays,
+            targetStatuses: statusesJson,
+            panelId: filter.panelId,
+            serviceId: filter.serviceId,
+            notifyMessage: trimmedMsg,
+            status: 'queued',
+          })
+          .onConflictDoNothing({ target: bulkGiftJobs.id })
+          .returning();
+
+        if (!inserted) {
+          const [existing] = await tx
+            .select()
+            .from(bulkGiftJobs)
+            .where(eq(bulkGiftJobs.id, jobId))
+            .limit(1);
+          if (existing) return existing;
+          throw new BulkGiftError('BULK_GIFT_JOB_CREATE_FAILED');
+        }
+      } else {
+        await tx.insert(bulkGiftJobs).values({
+          id: jobId,
+          actorTelegramId: params.actorTelegramId,
+          giftGb,
+          giftDays,
+          targetStatuses: statusesJson,
+          panelId: filter.panelId,
+          serviceId: filter.serviceId,
+          notifyMessage: trimmedMsg,
+          status: 'queued',
+        });
+      }
 
       const statusList = sql.join(
         filter.targetStatuses.map((s) => sql`${s}`),

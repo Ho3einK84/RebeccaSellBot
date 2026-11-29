@@ -137,12 +137,26 @@ export interface SessionData {
     amount: number;
     status: 'pending' | 'submitted';
   };
+  /** One-time, idempotent balance adjustment confirmation issued from an admin profile. */
+  adminBalanceConfirm?: {
+    token: string;
+    targetTelegramId: number;
+    operation: 'add' | 'deduct' | 'set';
+    amount: number;
+    status: 'pending' | 'submitted';
+    createdAt: number;
+  };
   subscriptionListPage?: number;
   activeShopCategory?: string;
   /** Package waiting for optional custom service name selection before checkout confirmation. */
   pendingCustomNamePurchase?: { packageId: string };
   /** Post-verification destination so users can smoothly continue after phone verification. */
   phoneVerifyReturnAction?: 'trial' | 'shop' | 'custom_amount' | 'main';
+  /** Stateless one-step phone verification state (never stores raw phone numbers). */
+  pendingPhoneVerification?: {
+    returnAction?: 'trial' | 'shop' | 'custom_amount' | 'main';
+    createdAt: number;
+  };
   /** Preserved `/start <payload>` while a user completes mandatory channel join. */
   pendingStartPayload?: string;
   /** Preserved first-touch referral code (`ref_...`) across forced-join gate. */
@@ -160,6 +174,7 @@ export interface SessionData {
     panelId: string | null;
     serviceId: number | null;
     notifyMessage: string | null;
+    confirmToken?: string;
   };
   /** Return screen when exiting standalone bank cards manager conversation. */
   bankCardsReturnTo?: 'sales' | 'receipts' | 'settings';

@@ -14,12 +14,25 @@ export interface DomainRegistryRecord {
   updatedAt: string;
 }
 
+const DEFAULT_REGISTRY_CACHE_TTL_MS = 3_000;
+
 export class DomainRegistryService {
   private readonly registryDir: string;
+  private readonly cacheTtlMs: number;
+  private cachedRecords: DomainRegistryRecord[] | null = null;
+  private cachedDirMtimeMs: number | null = null;
+  private cacheExpiresAt = 0;
 
-  constructor(registryDir = '/app/data/registry') {
+  constructor(registryDir = '/app/data/registry', cacheTtlMs = DEFAULT_REGISTRY_CACHE_TTL_MS) {
     this.registryDir = registryDir;
+    this.cacheTtlMs = Math.max(0, cacheTtlMs);
     this.ensureDirectory();
+  }
+
+  public invalidateCache(): void {
+    this.cachedRecords = null;
+    this.cachedDirMtimeMs = null;
+    this.cacheExpiresAt = 0;
   }
 
   public getRegistryDir(): string {
@@ -50,6 +63,7 @@ export class DomainRegistryService {
     try {
       fs.writeFileSync(tempPath, JSON.stringify(fullRecord, null, 2), 'utf8');
       fs.renameSync(tempPath, filePath);
+      this.invalidateCache();
       logger.info(
         { instance: fullRecord.instance, domain: fullRecord.domain, target: fullRecord.target },
         'Registered domain in multi-instance registry'
@@ -71,6 +85,7 @@ export class DomainRegistryService {
     try {
       if (fs.existsSync(filePath)) {
         fs.unlinkSync(filePath);
+        this.invalidateCache();
         logger.info({ instance }, 'Unregistered domain from multi-instance registry');
       }
     } catch (err) {
@@ -94,8 +109,26 @@ export class DomainRegistryService {
     this.ensureDirectory();
     try {
       if (!fs.existsSync(this.registryDir)) {
+        this.invalidateCache();
         return [];
       }
+      const now = Date.now();
+      let dirMtimeMs: number | null = null;
+      try {
+        dirMtimeMs = fs.statSync(this.registryDir).mtimeMs;
+      } catch {
+        dirMtimeMs = null;
+      }
+      if (
+        this.cacheTtlMs > 0 &&
+        this.cachedRecords !== null &&
+        now < this.cacheExpiresAt &&
+        dirMtimeMs !== null &&
+        this.cachedDirMtimeMs === dirMtimeMs
+      ) {
+        return this.cachedRecords;
+      }
+
       const files = fs.readdirSync(this.registryDir);
       const records: DomainRegistryRecord[] = [];
       for (const file of files) {
@@ -117,6 +150,9 @@ export class DomainRegistryService {
           // Ignore corrupt or incomplete JSON files
         }
       }
+      this.cachedRecords = records;
+      this.cachedDirMtimeMs = dirMtimeMs;
+      this.cacheExpiresAt = now + this.cacheTtlMs;
       return records;
     } catch (err) {
       logger.warn({ err, dir: this.registryDir }, 'Could not read domain registry directory');

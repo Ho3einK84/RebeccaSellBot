@@ -25,11 +25,14 @@ export function registerAdminInputHandler(kind: string, handler: AdminInputHandl
   inputHandlers.set(kind, handler);
 }
 
-/** Clear active non-blocking admin text input state. */
+/** Clear active non-blocking admin text input and any pending panel secret state. */
 export function clearAdminInput(session: SessionData | undefined): void {
-  if (session) {
-    delete session.adminInput;
-  }
+  if (!session) return;
+  delete session.adminInput;
+  delete session.adminPanelAction;
+  delete session.adminPanelActionAt;
+  delete session.adminPanelId;
+  delete session.adminPanelDraft;
 }
 
 /** Check whether an admin text input prompt is active and within its 5-minute TTL. */
@@ -72,6 +75,11 @@ export async function startAdminInput(
 ): Promise<void> {
   if (ctx.session) {
     markAdminContext(ctx);
+    // Starting a new non-blocking admin prompt must clear any stale panel API-key trap.
+    delete ctx.session.adminPanelAction;
+    delete ctx.session.adminPanelActionAt;
+    delete ctx.session.adminPanelId;
+    delete ctx.session.adminPanelDraft;
     ctx.session.adminInput = {
       kind: options.kind,
       payload: options.payload,
@@ -153,6 +161,11 @@ export function registerAdminInputMiddleware(
     }
 
     await deleteConsumedInputMessage(ctx);
+    // Clear active input BEFORE invoking the handler so `{ status: 'handled' }`
+    // handlers that transition to button pickers can never leak stale text capture.
+    // Input state is preserved ONLY on `{ status: 'retry' }` or when the handler
+    // explicitly starts a follow-up step via `startAdminInput(...)`.
+    delete session.adminInput;
     const result = await handler(ctx, rawText, state);
 
     if (result.status === 'done') {
@@ -171,6 +184,6 @@ export function registerAdminInputMiddleware(
       return;
     }
 
-    // 'handled': handler performed its own rendering & state management
+    // 'handled': handler performed its own rendering (and optionally called `startAdminInput`)
   });
 }

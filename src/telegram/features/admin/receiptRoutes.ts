@@ -10,8 +10,10 @@ import {
   guardAdminCallbacks,
   isMessageEditUnavailableError,
   isMessageNotModifiedError,
+  registerDurablePushMessage,
   rememberArtifactMessage,
   renderScreen,
+  withUiMessageRole,
   type AdminScreenNotice,
 } from '../../ui.js';
 import { callbackData } from '../../callbackData.js';
@@ -530,18 +532,25 @@ async function showReceiptReview(ctx: MenuContext, receiptId: string, page: numb
 
   if (receipt.photoFileId) {
     try {
-      if (receipt.mediaType === 'document') {
-        await ctx.replyWithDocument(receipt.photoFileId, {
-          caption: text,
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
-      } else {
-        await ctx.replyWithPhoto(receipt.photoFileId, {
-          caption: text,
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
+      const sent =
+        receipt.mediaType === 'document'
+          ? await withUiMessageRole('artifact', () =>
+              ctx.replyWithDocument(receipt.photoFileId!, {
+                caption: text,
+                parse_mode: 'Markdown',
+                reply_markup: keyboard,
+              })
+            )
+          : await withUiMessageRole('artifact', () =>
+              ctx.replyWithPhoto(receipt.photoFileId!, {
+                caption: text,
+                parse_mode: 'Markdown',
+                reply_markup: keyboard,
+              })
+            );
+      if (sent && typeof sent.message_id === 'number') {
+        if (ctx.session) rememberArtifactMessage(ctx.session, sent.message_id);
+        registerDurablePushMessage(ctx.chat?.id, sent.message_id);
       }
       return;
     } catch {
@@ -1400,17 +1409,15 @@ async function notifyReceiptResult(
 }
 
 /**
- * Background push receipt notifications are not tracked as replaceable screens.
- * Promote them to durable artifacts on review so navigating back to the queue
- * never deletes the original receipt image from the admin's chat history.
+ * Receipt photos and push receipt notifications are durable artifacts, never
+ * replaceable UI screens. Always mark them as artifacts so navigating back to
+ * the queue or exiting admin views never deletes the user's receipt image.
  */
 function protectPushNotificationMedia(ctx: MenuContext): void {
   const messageId = ctx.callbackQuery?.message?.message_id;
   if (!messageId || !isMediaCallback(ctx) || !ctx.session) return;
-  const trackedUi = ctx.session.uiMessageIds ?? [];
-  if (!trackedUi.includes(messageId)) {
-    rememberArtifactMessage(ctx.session, messageId);
-  }
+  rememberArtifactMessage(ctx.session, messageId);
+  registerDurablePushMessage(ctx.chat?.id, messageId);
 }
 
 function trimTelegramCaption(text: string): string {

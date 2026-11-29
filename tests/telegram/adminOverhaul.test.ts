@@ -901,6 +901,131 @@ describe('Admin Telegram UI/UX Overhaul (adm:* routes, non-blocking input, P0 fi
       .find((c) => c.method === 'editMessageText' || c.method === 'sendMessage')?.payload.text;
     expect(String(lastScreen ?? '')).toContain('0.05 GB');
   });
+
+  it('clears adminInput before invoking handler (closing handled leaks) and clears panel secret state on adm:* transitions', async () => {
+    const services = createMockServices({
+      adminIds: [1],
+      isAdmin: vi.fn((id) => id === 1),
+      panelRegistry: {
+        updatePanel: vi.fn(),
+        listPanels: vi.fn(() => []),
+      },
+    });
+    const harness = createBotHarness({
+      services,
+      initialSession: {
+        '1:1': {
+          adminPanelAction: 'await_api_key',
+          adminPanelId: 'panel_1',
+          adminPanelActionAt: Date.now(),
+          adminPanelDraft: { name: 'P', baseUrl: 'https://p.test', serviceId: 1, serviceName: 'S' },
+        },
+      },
+    });
+    registerAdminInputMiddleware(harness.bot, dispatchAdminRoute);
+    registerAdminRoute('adm:test:nav', async (ctx) => {
+      await ctx.reply('NAV_OK');
+    });
+    attachAdminRouter(harness.bot);
+
+    // 1. Any `adm:*` navigation clears pending panel secret state completely
+    await harness.sendCallback('adm:test:nav', { userId: 1 });
+    expect(harness.getSession(1)?.adminPanelAction).toBeUndefined();
+    expect(harness.getSession(1)?.adminPanelId).toBeUndefined();
+    expect(harness.getSession(1)?.adminPanelDraft).toBeUndefined();
+
+    // 2. Handler returning `{ status: 'handled' }` without starting a new input must NOT leak `adminInput`
+    const handledSpy = vi.fn(async (ctx: MenuContext) => {
+      await ctx.reply('PICKER_SHOWN');
+      return { status: 'handled' as const };
+    });
+    registerAdminInputHandler('test:handled_picker', handledSpy);
+    registerAdminRoute('adm:test:start_picker', async (ctx) => {
+      await startAdminInput(ctx, {
+        kind: 'test:handled_picker',
+        returnRoute: 'adm:home',
+        promptText: 'Enter title',
+      });
+    });
+
+    await harness.sendCallback('adm:test:start_picker', { userId: 1 });
+    expect(harness.getSession(1)?.adminInput?.kind).toBe('test:handled_picker');
+
+    await harness.sendText('My Title', { userId: 1 });
+    expect(handledSpy).toHaveBeenCalledTimes(1);
+    expect(harness.getSession(1)?.adminInput).toBeUndefined();
+
+    // Subsequent text must NOT re-trigger the finished input handler!
+    await harness.sendText('Unrelated Text', { userId: 1 });
+    expect(handledSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps adm:cat:* and adm:dsc:add:tg:* callbacks <= 64 bytes even for legacy Persian category IDs (C5 regression)', async () => {
+    const legacyPersianCat = {
+      id: 'cat_سرویس_ویژه_پرمصرف_گیمینگ_یکماهه_a1b2c3',
+      name: 'سرویس ویژه پرمصرف گیمینگ',
+      description: 'توضیحات',
+      icon: '🚀',
+      displayOrder: 0,
+      enabled: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const updateCategory = vi.fn().mockResolvedValue({ ...legacyPersianCat, enabled: false });
+    const services = createMockServices({
+      adminIds: [1],
+      isAdmin: vi.fn((id) => id === 1),
+      packageCategoryService: {
+        listCategories: vi.fn().mockResolvedValue([legacyPersianCat]),
+        getCategoryById: vi.fn().mockResolvedValue(legacyPersianCat),
+        updateCategory,
+      },
+    });
+    const harness = createBotHarness({ services, defaultLocale: 'fa' });
+    registerAdminSalesRoutes();
+    attachAdminRouter(harness.bot);
+
+    await harness.sendCallback('adm:cat:p:1', { userId: 1 });
+    const listCallbacks = extractCallbackDataList(
+      (harness.callsFor('editMessageText').at(-1) ?? harness.callsFor('sendMessage').at(-1))
+        ?.payload.reply_markup
+    );
+    expect(listCallbacks.length).toBeGreaterThan(0);
+    for (const cb of listCallbacks) {
+      expect(Buffer.byteLength(cb, 'utf8')).toBeLessThanOrEqual(64);
+    }
+    const viewCb = listCallbacks.find((c) => c.startsWith('adm:cat:v:'))!;
+    expect(viewCb).toBe('adm:cat:v:i0');
+
+    // View detail & toggle work on legacy Persian ID via index fallback
+    await harness.sendCallback(viewCb, { userId: 1 });
+    const detailCallbacks = extractCallbackDataList(
+      (harness.callsFor('editMessageText').at(-1) ?? harness.callsFor('sendMessage').at(-1))
+        ?.payload.reply_markup
+    );
+    for (const cb of detailCallbacks) {
+      expect(Buffer.byteLength(cb, 'utf8')).toBeLessThanOrEqual(64);
+    }
+    const toggleCb = detailCallbacks.find((c) => c.startsWith('adm:cat:tg:'))!;
+    await harness.sendCallback(toggleCb, { userId: 1 });
+    expect(updateCategory).toHaveBeenCalledWith(legacyPersianCat.id, { enabled: false });
+
+    // Flash discount category target picker also keeps callbacks <= 64 bytes and resolves real ID
+    await harness.sendCallback('adm:dsc:add:sc:category', { userId: 1 });
+    const discTargetCallbacks = extractCallbackDataList(
+      (harness.callsFor('editMessageText').at(-1) ?? harness.callsFor('sendMessage').at(-1))
+        ?.payload.reply_markup
+    );
+    for (const cb of discTargetCallbacks) {
+      expect(Buffer.byteLength(cb, 'utf8')).toBeLessThanOrEqual(64);
+    }
+    const tgCb = discTargetCallbacks.find((c) => c.startsWith('adm:dsc:add:tg:'))!;
+    expect(tgCb).toBe('adm:dsc:add:tg:ci0');
+    await harness.sendCallback(tgCb, { userId: 1 });
+    expect((harness.getSession(1)?.adminDraft as { targetId?: string })?.targetId).toBe(
+      legacyPersianCat.id
+    );
+  });
 });
 
 // Keep reference used in type validation

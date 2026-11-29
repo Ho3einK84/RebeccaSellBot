@@ -60,18 +60,18 @@ function remoteUser(
 }
 
 function mockUnlockedPool() {
-  const client = {
-    query: vi.fn(async (sqlText: string) => {
-      if (sqlText.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
-      if (sqlText.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
-      return { rows: [] };
-    }),
-    release: vi.fn(),
-  };
-  vi.mocked(getPool).mockReturnValue({
-    connect: vi.fn().mockResolvedValue(client),
-  } as never);
-  return client;
+  const query = vi.fn(async (sqlText: string, params?: unknown[]) => {
+    if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+      return { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 };
+    }
+    if (sqlText.includes('DELETE FROM "config_mutation_leases"')) {
+      return { rows: [], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 1 };
+  });
+  const connect = vi.fn();
+  vi.mocked(getPool).mockReturnValue({ query, connect } as never);
+  return { query, connect };
 }
 
 describe('ConfigService, ConfigLock & ConfigTransferService', () => {
@@ -109,7 +109,7 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
     );
   });
 
-  describe('ConfigLock advisory locking', () => {
+  describe('ConfigLock row-based lease locking (zero held pool connections)', () => {
     it('computes case-insensitive BigInt keys differentiated by panel and username', () => {
       expect(typeof configLockKey('panel_1', 'user_alpha')).toBe('bigint');
       expect(configLockKey('panel_1', 'alice_vpn')).toBe(configLockKey('panel_1', 'ALICE_VPN'));
@@ -117,51 +117,46 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       expect(configLockKey('panel_a', 'user_1')).not.toBe(configLockKey('panel_a', 'user_2'));
     });
 
-    it('acquires/releases advisory locks, rejects contention with CONFIG_MUTATION_BUSY, and discards connection on unlock failure', async () => {
-      const okClient = mockUnlockedPool();
+    it('acquires/releases leases via pool.query without holding pool.connect(), rejects contention with CONFIG_MUTATION_BUSY, and survives release errors (C4 regression)', async () => {
+      const okPool = mockUnlockedPool();
       await expect(withConfigLock('panel_1', 'alice', async () => 42)).resolves.toBe(42);
-      expect(okClient.query).toHaveBeenCalledWith(
-        'SELECT pg_try_advisory_lock($1::bigint) AS locked',
+      // Zero dedicated connections checked out from main pg.Pool (prevents self-deadlock!)
+      expect(okPool.connect).not.toHaveBeenCalled();
+      expect(okPool.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO "config_mutation_leases"'),
         expect.any(Array)
       );
-      expect(okClient.query).toHaveBeenCalledWith(
-        'SELECT pg_advisory_unlock($1::bigint) AS unlocked',
+      expect(okPool.query).toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM "config_mutation_leases"'),
         expect.any(Array)
       );
-      expect(okClient.release).toHaveBeenCalledWith(undefined);
 
       await expect(
         withConfigLock('panel_1', 'alice', async () => {
           throw new Error('OPERATION_FAILED');
         })
       ).rejects.toThrow('OPERATION_FAILED');
-      expect(okClient.query).toHaveBeenLastCalledWith(
-        'SELECT pg_advisory_unlock($1::bigint) AS unlocked',
+      expect(okPool.query).toHaveBeenLastCalledWith(
+        expect.stringContaining('DELETE FROM "config_mutation_leases"'),
         expect.any(Array)
       );
 
-      const busyClient = {
-        query: vi.fn().mockResolvedValue({ rows: [{ locked: false }] }),
-        release: vi.fn(),
-      };
-      getPoolMock.mockReturnValue({ connect: vi.fn().mockResolvedValue(busyClient) } as never);
+      // Active lease held by another worker -> 0 rows returned -> CONFIG_MUTATION_BUSY
+      const busyQuery = vi.fn().mockResolvedValue({ rows: [], rowCount: 0 });
+      getPoolMock.mockReturnValue({ query: busyQuery, connect: vi.fn() } as never);
       await expect(withConfigLock('panel_1', 'alice', async () => 'nope')).rejects.toThrow(
         'CONFIG_MUTATION_BUSY'
       );
-      expect(busyClient.release).toHaveBeenCalled();
 
-      const brokenUnlockClient = {
-        query: vi.fn(async (q: string) => {
-          if (q.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
-          throw new Error('DB_DISCONNECTED');
-        }),
-        release: vi.fn(),
-      };
-      getPoolMock.mockReturnValue({
-        connect: vi.fn().mockResolvedValue(brokenUnlockClient),
-      } as never);
+      // Release DB error does not mask successful fn() result (lease expires automatically)
+      const brokenUnlockQuery = vi.fn(async (q: string, params?: unknown[]) => {
+        if (q.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] }], rowCount: 1 };
+        }
+        throw new Error('DB_DISCONNECTED');
+      });
+      getPoolMock.mockReturnValue({ query: brokenUnlockQuery, connect: vi.fn() } as never);
       await expect(withConfigLock('panel_1', 'alice', async () => 'ok')).resolves.toBe('ok');
-      expect(brokenUnlockClient.release).toHaveBeenCalledWith(expect.any(Error));
     });
   });
 
@@ -375,23 +370,20 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       await expect(panelSvc.resetUsage('alice', 'panel_a')).resolves.toBeUndefined();
       expect(legacyMatch.remoteCreatedAt).toBe('created:2026-01-01T00:00:00Z');
 
-      // Concurrent advisory lock across two revokeSubscription calls
-      let held = false;
+      // Concurrent row lease across two revokeSubscription calls
+      let heldOwner: string | null = null;
       getPoolMock.mockReturnValue({
-        connect: vi.fn().mockResolvedValue({
-          query: vi.fn(async (sqlText: string) => {
-            if (sqlText.includes('pg_try_advisory_lock')) {
-              if (held) return { rows: [{ locked: false }] };
-              held = true;
-              return { rows: [{ locked: true }] };
-            }
-            if (sqlText.includes('pg_advisory_unlock')) {
-              held = false;
-              return { rows: [{ unlocked: true }] };
-            }
-            return { rows: [] };
-          }),
-          release: vi.fn(),
+        query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+          if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+            if (heldOwner) return { rows: [], rowCount: 0 };
+            heldOwner = String(params?.[1] ?? 'owner');
+            return { rows: [{ owner_id: heldOwner }], rowCount: 1 };
+          }
+          if (sqlText.includes('DELETE FROM "config_mutation_leases"')) {
+            if (heldOwner === params?.[1]) heldOwner = null;
+            return { rows: [], rowCount: 1 };
+          }
+          return { rows: [], rowCount: 1 };
         }),
       } as never);
       const concDb = createMockDb({
@@ -627,12 +619,10 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
         })
       ).rejects.toThrow('TRANSFER_TO_SELF');
 
-      // Advisory lock contention & incarnation mismatch reject cleanly
-      const busyClient = {
-        query: vi.fn().mockResolvedValue({ rows: [{ locked: false }] }),
-        release: vi.fn(),
-      };
-      getPoolMock.mockReturnValue({ connect: vi.fn().mockResolvedValue(busyClient) } as never);
+      // Lease lock contention & incarnation mismatch reject cleanly
+      getPoolMock.mockReturnValue({
+        query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }),
+      } as never);
       const otherCfg = { ...selfCfg, telegramId: 1001 };
       getDbMock.mockReturnValue(
         createMockDb({

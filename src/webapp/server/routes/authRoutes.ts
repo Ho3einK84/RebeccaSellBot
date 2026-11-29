@@ -229,8 +229,7 @@ export function registerAuthRoutes(
         return reply.code(401).send({ error: 'Unauthorized' });
       }
 
-      const isAdmin =
-        request.userSession?.role === 'admin' || options.adminService.isAdmin(telegramId);
+      const isAdmin = Boolean(options.adminService?.isAdmin?.(telegramId));
       const mode =
         typeof options.translationService.getSetting === 'function'
           ? registrationMode(options.translationService)

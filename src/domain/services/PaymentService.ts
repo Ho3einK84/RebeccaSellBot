@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { and, eq, gt, gte, inArray, isNotNull, or } from 'drizzle-orm';
-import { getDb } from '../../infra/db.js';
+import { and, eq, gte, inArray, isNotNull, or } from 'drizzle-orm';
+import { getDb, type DbTransaction } from '../../infra/db.js';
 import { paymentOrders, topupReceipts } from '../../infra/schema.js';
 import type { TranslationService } from './TranslationService.js';
 import type { WalletService } from './WalletService.js';
@@ -55,8 +55,16 @@ export interface UniquePayableAmountOptions {
   step?: number;
   /** Existing pending receipt amounts to avoid colliding with (skips DB lookup when supplied). */
   existingPendingAmounts?: Iterable<number>;
+  /** Additional amounts to exclude on top of DB/existing pending amounts (e.g. collided retries). */
+  extraExcludedAmounts?: Iterable<number>;
   /** Lookback window in hours for DB pending receipt lookup (default: 24). */
   lookbackHours?: number;
+  /** Cool-down window in minutes for expired/cancelled ForApp amounts (default: 45). */
+  cooldownMinutes?: number;
+  /** Optional transaction handle for consistent in-tx pending/cool-down lookup. */
+  tx?: Pick<DbTransaction, 'select'>;
+  /** Optional reference clock for cool-down/lookback calculations (defaults to now). */
+  now?: Date;
   /** Optional deterministic RNG returning [0, 1). */
   random?: () => number;
   /** Skip DB lookup when existingPendingAmounts is omitted. */
@@ -106,6 +114,8 @@ const DEFAULT_UNIQUE_MIN_OFFSET = 1;
 const DEFAULT_UNIQUE_MAX_OFFSET = 999;
 const DEFAULT_UNIQUE_STEP = 1;
 const DEFAULT_PENDING_LOOKBACK_HOURS = 24;
+/** Cool-down period before an expired/cancelled ForApp unique amount may be recycled. */
+export const FORAPP_AMOUNT_COOLDOWN_MINUTES = 45;
 const IRAN_TZ_OFFSET_MS = 3.5 * 60 * 60 * 1000;
 
 interface IranianBankBinEntry {
@@ -220,6 +230,95 @@ export function detectIranianBankName(
     }
   }
   return undefined;
+}
+
+const IRANIAN_BANK_CANONICAL_ALIASES: ReadonlyArray<{ id: string; tokens: readonly string[] }> = [
+  // Blu Bank is a sub-brand of Saman Bank (BIN 62198619 -> 621986); treat both as `saman`.
+  { id: 'saman', tokens: ['بلوبانک', 'بلو بانک', 'بلو', 'blubank', 'blu bank', 'سامان', 'saman'] },
+  { id: 'melli', tokens: ['ملی', 'melli', 'bmi'] },
+  { id: 'saderat', tokens: ['صادرات', 'saderat', 'bsi'] },
+  { id: 'mellat', tokens: ['ملت', 'mellat'] },
+  { id: 'pasargad', tokens: ['پاسارگاد', 'pasargad', 'bpi'] },
+  { id: 'sepah', tokens: ['سپه', 'sepah'] },
+  { id: 'keshavarzi', tokens: ['کشاورزی', 'keshavarzi', 'bki'] },
+  { id: 'maskan', tokens: ['مسکن', 'maskan'] },
+  { id: 'refah', tokens: ['رفاه', 'refah'] },
+  { id: 'tejarat', tokens: ['تجارت', 'tejarat'] },
+  { id: 'en', tokens: ['اقتصاد نوین', 'اقتصادنوین', 'eghtesad', 'en bank'] },
+  { id: 'parsian', tokens: ['پارسیان', 'parsian'] },
+  { id: 'karafarin', tokens: ['کارآفرین', 'کارافرین', 'karafarin'] },
+  { id: 'sina', tokens: ['سینا', 'sina'] },
+  { id: 'sarmayeh', tokens: ['سرمایه', 'sarmayeh'] },
+  { id: 'ayandeh', tokens: ['آینده', 'اینده', 'ayandeh'] },
+  { id: 'shahr', tokens: ['شهر', 'shahr'] },
+  { id: 'day', tokens: ['بانک دی', 'day bank'] },
+  { id: 'taavon', tokens: ['توسعه تعاون', 'taavon'] },
+  { id: 'edbi', tokens: ['توسعه صادرات', 'export development', 'edbi'] },
+  { id: 'bim', tokens: ['صنعت و معدن', 'industry', 'bim'] },
+  { id: 'post', tokens: ['پست بانک', 'پست', 'post bank'] },
+  { id: 'mehr_iran', tokens: ['مهر ایران', 'مهرایران', 'mehr iran', 'qmb'] },
+  { id: 'resalat', tokens: ['رسالت', 'resalat'] },
+  { id: 'tourism', tokens: ['گردشگری', 'tourism', 'gardeshgari'] },
+  { id: 'iranzamin', tokens: ['ایران زمین', 'ایرانزمین', 'iran zamin', 'iranzamin'] },
+  { id: 'middle_east', tokens: ['خاورمیانه', 'middle east', 'khavarmianeh'] },
+  { id: 'melal', tokens: ['ملل', 'melal'] },
+  { id: 'tosee_credit', tokens: ['اعتباری توسعه', 'tosee credit'] },
+  { id: 'ghavamin', tokens: ['قوامین', 'ghavamin'] },
+  { id: 'ansar', tokens: ['انصار', 'ansar'] },
+  { id: 'hekmat', tokens: ['حکمت', 'hekmat'] },
+  { id: 'kosar', tokens: ['کوثر', 'kosar'] },
+  { id: 'central', tokens: ['مرکزی', 'central bank'] },
+];
+
+function normalizeBankText(raw: string): string {
+  return raw
+    .replace(/ي/gu, 'ی')
+    .replace(/ك/gu, 'ک')
+    .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/gu, ' ')
+    .replace(/[()[\].,_\-/]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** Resolve an Iranian bank name (Persian or English SMS label) to a canonical bank ID. */
+export function canonicalizeIranianBankId(rawBankName: string | null | undefined): string | null {
+  if (!rawBankName || typeof rawBankName !== 'string') return null;
+  const normalized = normalizeBankText(rawBankName);
+  if (!normalized) return null;
+  if (normalized === 'دی' || normalized === 'day') return 'day';
+
+  for (const entry of IRANIAN_BANK_CANONICAL_ALIASES) {
+    for (const token of entry.tokens) {
+      const normalizedToken = normalizeBankText(token);
+      if (normalizedToken && normalized.includes(normalizedToken)) {
+        return entry.id;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Verify that an incoming ForApp SMS bank label is compatible with the pending
+ * order's configured bank or card BIN. Returns `true` when either side lacks
+ * recognizable bank info (to avoid false negatives on custom SMS templates),
+ * and `false` whenever both resolve to distinct known Iranian banks.
+ */
+export function areIranianBanksCompatible(
+  smsBank: string | null | undefined,
+  orderBankName: string | null | undefined,
+  orderCardNumber?: string | null
+): boolean {
+  const smsId = canonicalizeIranianBankId(smsBank);
+  if (!smsId) return true;
+  const orderId =
+    canonicalizeIranianBankId(orderBankName) ??
+    (orderCardNumber
+      ? canonicalizeIranianBankId(detectIranianBankName(orderCardNumber, 'fa'))
+      : null);
+  if (!orderId) return true;
+  return smsId === orderId;
 }
 
 /** Return a compact masked label such as `•••• 6846` for buttons and audit rows. */
@@ -971,38 +1070,62 @@ export class PaymentService {
   }
 
   /**
-   * Allocate a unique payable amount for a manual transfer by avoiding collisions
-   * with recent `pending` top-up receipt amounts.
+   * Allocate a unique payable amount for a manual or automated transfer by
+   * avoiding collisions with pending receipts, active pending ForApp orders,
+   * and recently expired/cancelled ForApp orders inside the cool-down window.
    */
   async allocateUniquePayableAmount(
     requestedAmount: number,
     options: UniquePayableAmountOptions = {}
   ): Promise<UniquePayableAmountAllocation> {
-    let existingPendingAmounts: Iterable<number>;
+    let basePendingAmounts: Iterable<number>;
 
     if (options.existingPendingAmounts !== undefined) {
-      existingPendingAmounts = options.existingPendingAmounts;
+      basePendingAmounts = options.existingPendingAmounts;
     } else if (options.skipDbLookup) {
-      existingPendingAmounts = [];
+      basePendingAmounts = [];
     } else {
-      existingPendingAmounts = await this.loadRecentPendingReceiptAmounts(
-        options.lookbackHours ?? DEFAULT_PENDING_LOOKBACK_HOURS
+      basePendingAmounts = await this.loadRecentPendingReceiptAmounts(
+        options.lookbackHours ?? DEFAULT_PENDING_LOOKBACK_HOURS,
+        {
+          tx: options.tx,
+          now: options.now,
+          cooldownMinutes: options.cooldownMinutes,
+        }
       );
     }
 
-    return computeUniquePayableAmount(requestedAmount, existingPendingAmounts, options);
+    const combinedAmounts: Iterable<number> = options.extraExcludedAmounts
+      ? [...basePendingAmounts, ...options.extraExcludedAmounts]
+      : basePendingAmounts;
+
+    return computeUniquePayableAmount(requestedAmount, combinedAmounts, options);
   }
 
-  private async loadRecentPendingReceiptAmounts(lookbackHours: number): Promise<number[]> {
+  private async loadRecentPendingReceiptAmounts(
+    lookbackHours: number,
+    options: {
+      tx?: Pick<DbTransaction, 'select'>;
+      now?: Date;
+      cooldownMinutes?: number;
+    } = {}
+  ): Promise<number[]> {
     const safeHours =
       Number.isFinite(lookbackHours) && lookbackHours > 0
         ? lookbackHours
         : DEFAULT_PENDING_LOOKBACK_HOURS;
-    const now = new Date();
+    const safeCooldownMinutes =
+      options.cooldownMinutes !== undefined &&
+      Number.isFinite(options.cooldownMinutes) &&
+      options.cooldownMinutes >= 0
+        ? options.cooldownMinutes
+        : FORAPP_AMOUNT_COOLDOWN_MINUTES;
+    const now = options.now ?? new Date();
     const cutoff = new Date(now.getTime() - safeHours * 60 * 60 * 1000);
+    const cooldownCutoff = new Date(now.getTime() - safeCooldownMinutes * 60 * 1000);
     const amounts: number[] = [];
     try {
-      const db = getDb();
+      const db = options.tx ?? getDb();
       const rows = await db
         .select({ amount: topupReceipts.amount })
         .from(topupReceipts)
@@ -1013,16 +1136,20 @@ export class PaymentService {
         }
       }
       try {
+        const orderCondition =
+          safeCooldownMinutes > 0
+            ? or(
+                eq(paymentOrders.status, 'pending'),
+                and(
+                  inArray(paymentOrders.status, ['expired', 'cancelled']),
+                  gte(paymentOrders.updatedAt, cooldownCutoff)
+                )
+              )
+            : eq(paymentOrders.status, 'pending');
         const orderRows = await db
           .select({ amount: paymentOrders.payableAmount })
           .from(paymentOrders)
-          .where(
-            and(
-              eq(paymentOrders.provider, 'forapp_card'),
-              eq(paymentOrders.status, 'pending'),
-              gt(paymentOrders.expiresAt, now)
-            )
-          );
+          .where(and(eq(paymentOrders.provider, 'forapp_card'), orderCondition));
         for (const row of orderRows) {
           if (Number.isSafeInteger(row.amount) && row.amount > 0) {
             amounts.push(row.amount);

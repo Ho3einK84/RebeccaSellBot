@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { InlineKeyboard } from 'grammy';
+import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 import {
   BULK_GIFT_TARGET_STATUSES,
   MAX_BULK_GIFT_DAYS,
@@ -766,19 +768,30 @@ export function registerAdminBulkGiftRoutes(): void {
       footer: t(ctx, 'admin_gift_confirm_footer'),
     });
 
+    const confirmToken = crypto.randomBytes(8).toString('hex');
+    draft.confirmToken = confirmToken;
+
     await renderScreen(ctx, text, {
       parse_mode: 'Markdown',
       reply_markup: buildAdminConfirmKeyboard(ctx, {
-        confirmCallback: 'adm:gift:run',
+        confirmCallback: callbackData('adm', 'gift', 'run', confirmToken),
         cancelCallback: 'adm:gift:new',
         confirmLabel: t(ctx, 'admin_gift_launch_button'),
       }),
     });
   });
 
-  registerAdminRoute('adm:gift:run', async (ctx) => {
+  registerAdminRoute(/^adm:gift:run(?::([0-9a-f]{16}))?$/u, async (ctx, match) => {
     if (!ctx.services?.bulkGiftService || !ctx.from) return;
-    const draft = ensureGiftDraft(ctx);
+    const token = match?.[1];
+    const draft = ctx.session.bulkGiftDraft;
+    if (!token || !draft || !draft.confirmToken || draft.confirmToken !== token) {
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'button_action_failed'), show_alert: true })
+        .catch(() => {});
+      return;
+    }
+
     if (draft.giftGb <= 0 && draft.giftDays <= 0) {
       await renderBulkGiftBuilderScreen(ctx, {
         tone: 'error',
@@ -787,16 +800,34 @@ export function registerAdminBulkGiftRoutes(): void {
       return;
     }
 
-    const job = await ctx.services.bulkGiftService.createJob({
-      actorTelegramId: ctx.from.id,
+    if (!acquireUserActionCooldown(ctx.from.id, `admin-bulk-gift-run:${token}`, 5_000)) {
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'button_action_failed'), show_alert: true })
+        .catch(() => {});
+      return;
+    }
+
+    // Snapshot and delete draft BEFORE awaiting createJob so rapid double-clicks cannot duplicate jobs.
+    const snapshot = {
       giftGb: draft.giftGb,
       giftDays: draft.giftDays,
-      targetStatuses: draft.statuses,
+      statuses: [...draft.statuses],
       panelId: draft.panelId,
       serviceId: draft.serviceId,
       notifyMessage: draft.notifyMessage,
-    });
+    };
     delete ctx.session.bulkGiftDraft;
+
+    const job = await ctx.services.bulkGiftService.createJob({
+      actorTelegramId: ctx.from.id,
+      giftGb: snapshot.giftGb,
+      giftDays: snapshot.giftDays,
+      targetStatuses: snapshot.statuses,
+      panelId: snapshot.panelId,
+      serviceId: snapshot.serviceId,
+      notifyMessage: snapshot.notifyMessage,
+      referenceId: `admin_gift_${token}`,
+    });
 
     await renderBulkGiftJobStatus(ctx, job.id, {
       tone: 'success',

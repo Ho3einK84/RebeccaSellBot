@@ -5,14 +5,20 @@ import {
   type NowPaymentsClient,
 } from '../../src/infra/NowPaymentsClient.js';
 import type { ExchangeRateClient } from '../../src/infra/ExchangeRateClient.js';
-import { PaymentService } from '../../src/domain/services/PaymentService.js';
+import {
+  areIranianBanksCompatible,
+  canonicalizeIranianBankId,
+  FORAPP_AMOUNT_COOLDOWN_MINUTES,
+  PaymentService,
+} from '../../src/domain/services/PaymentService.js';
 import type { TranslationService } from '../../src/domain/services/TranslationService.js';
 import {
   AutomatedPaymentError,
   AutomatedPaymentService,
+  isForAppCardCompatible,
   timingSafeSecretEqual,
 } from '../../src/domain/services/AutomatedPaymentService.js';
-import { createMockDb } from './_helpers/mockDb.js';
+import { createMockDb, pgUniqueViolationError } from './_helpers/mockDb.js';
 
 vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn() }));
 vi.mock('../../src/infra/logger.js', () => ({
@@ -715,5 +721,156 @@ describe('AutomatedPaymentService', () => {
     });
     expect(partialRes.outcome).toBe('partially_paid');
     expect(partialRes.creditedAmount).toBeUndefined();
+  });
+
+  it('retries ForApp unique amount allocation inside transaction with savepoints on 23505 collision and enforces bank/card checks (C2 regression)', async () => {
+    const { apiKey } = await service.rotateForAppApiKey();
+    settings.forapp_enabled = 'true';
+
+    // 1. Canonical bank matching & Blu Bank <-> Saman compatibility
+    expect(FORAPP_AMOUNT_COOLDOWN_MINUTES).toBe(45);
+    expect(canonicalizeIranianBankId('بانک ملی ایران')).toBe('melli');
+    expect(canonicalizeIranianBankId('بلوبانک (سامان)')).toBe('saman');
+    expect(areIranianBanksCompatible('بلوبانک', 'بانک سامان', '6219861912345678')).toBe(true);
+    expect(areIranianBanksCompatible('بانک ملت', 'بانک ملی', '6037997900000001')).toBe(false);
+    expect(areIranianBanksCompatible(null, 'بانک ملی', '6037997900000001')).toBe(true);
+    expect(isForAppCardCompatible({ card_last4: '0001' }, '6037997900000001')).toBe(true);
+    expect(isForAppCardCompatible({ card_last4: '9999' }, '6037997900000001')).toBe(false);
+    expect(isForAppCardCompatible({ card_number: '6037997900009999' }, '6037997900000001')).toBe(
+      false
+    );
+
+    // 2. Transactional savepoint retry on PostgreSQL 23505 unique collision
+    let insertAttempt = 0;
+    const retryMock = createMockDb({
+      selectResults: [
+        [], // getTodayCardUsageMap receipts
+        [], // getTodayCardUsageMap orders
+        [], // attempt 1 receipts
+        [], // attempt 1 orders
+        [], // attempt 2 receipts
+        [], // attempt 2 orders
+      ],
+      returningResults: [
+        [], // expireStaleOrders
+        [], // cancelPendingForAppOrdersForUser
+        [
+          {
+            id: 'po_retry_ok',
+            telegramId: 55555,
+            provider: 'forapp_card',
+            status: 'pending',
+            requestedAmount: 100_000,
+            payableAmount: 100_321,
+            payableAmountRial: 1_003_210,
+            cashbackAmount: 0,
+            cardId: 'legacy_default',
+            cardNumber: '6037997900000001',
+            cardHolder: 'Ali Test',
+            bankName: 'بانک ملی',
+            expiresAt: new Date(Date.now() + 20 * 60_000),
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ],
+      ],
+      insertError: () => {
+        insertAttempt += 1;
+        if (insertAttempt === 1) {
+          return pgUniqueViolationError('payment_orders_forapp_pending_payable_unique');
+        }
+        return undefined;
+      },
+    });
+    getDbMock.mockReturnValue(retryMock.db as never);
+
+    const created = await service.createForAppOrder({
+      telegramId: 55555,
+      requestedAmount: 100_000,
+      locale: 'fa',
+    });
+    expect(created.id).toBe('po_retry_ok');
+    expect(retryMock.state.executeCalls).toContain('SAVEPOINT sp_forapp_order_insert_0');
+    expect(retryMock.state.executeCalls).toContain(
+      'ROLLBACK TO SAVEPOINT sp_forapp_order_insert_0'
+    );
+    expect(retryMock.state.executeCalls).toContain('SAVEPOINT sp_forapp_order_insert_1');
+    expect(retryMock.state.executeCalls).toContain('RELEASE SAVEPOINT sp_forapp_order_insert_1');
+    expect(retryMock.state.insertCalls).toHaveLength(2);
+    expect(
+      (retryMock.state.insertCalls[0]?.values as Record<string, unknown>).payableAmount
+    ).not.toBe((retryMock.state.insertCalls[1]?.values as Record<string, unknown>).payableAmount);
+
+    // 3. Bank mismatch in ForApp webhook holds deposit as unmatched without crediting wallet
+    const melliOrder = {
+      id: 'po_melli_1',
+      telegramId: 55555,
+      provider: 'forapp_card',
+      status: 'pending',
+      requestedAmount: 100_000,
+      payableAmount: 100_123,
+      payableAmountRial: 1_001_230,
+      cardNumber: '6037997900000001',
+      bankName: 'بانک ملی',
+      expiresAt: new Date(Date.now() + 600_000),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const bankMismatchMock = createMockDb({
+      selectResults: [[melliOrder]],
+      returningResults: [
+        [
+          {
+            id: 'fad_mismatch_1',
+            status: 'unmatched',
+            amountRial: 1_001_230,
+            amountToman: 100_123,
+          },
+        ],
+        [{ id: 'fad_mismatch_1', status: 'unmatched', note: 'bank_mismatch:po_melli_1' }],
+      ],
+    });
+    getDbMock.mockReturnValue(bankMismatchMock.db as never);
+
+    const mismatchRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'msg-bank-mismatch-1',
+      body: {
+        id: 'msg-bank-mismatch-1',
+        amount: 1_001_230,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملت',
+      },
+    });
+    expect(mismatchRes.statusCode).toBe(200);
+    expect(mismatchRes.outcome).toBe('unmatched');
+    expect(mismatchRes.relatedOrder?.id).toBe('po_melli_1');
+    expect(mismatchRes.deposit?.note).toBe('bank_mismatch:po_melli_1');
+    expect(walletService.invalidateUserCache).not.toHaveBeenCalled();
+
+    // 4. Card last-4 mismatch also holds deposit as unmatched
+    const cardMismatchMock = createMockDb({
+      selectResults: [[melliOrder]],
+      returningResults: [
+        [{ id: 'fad_card_1', status: 'unmatched', amountRial: 1_001_230, amountToman: 100_123 }],
+        [{ id: 'fad_card_1', status: 'unmatched', note: 'card_mismatch:po_melli_1' }],
+      ],
+    });
+    getDbMock.mockReturnValue(cardMismatchMock.db as never);
+    const cardMismatchRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'msg-card-mismatch-1',
+      body: {
+        id: 'msg-card-mismatch-1',
+        amount: 1_001_230,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+        card_last4: '9999',
+      },
+    });
+    expect(cardMismatchRes.outcome).toBe('unmatched');
+    expect(cardMismatchRes.deposit?.note).toBe('card_mismatch:po_melli_1');
   });
 });

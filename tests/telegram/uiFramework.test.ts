@@ -26,15 +26,18 @@ import {
   isPersianScreen,
   normalizeInputDigits,
   promptInConversation,
+  registerDurablePushMessage,
   rememberArtifactMessage,
   rememberUiMessage,
   renderProgressBar,
   renderSleekProgressBar,
   renderUiScreen,
   safelyDeleteMessage,
+  uiMessageTrackingTransformer,
   waitForCallbackInput,
   waitForPhotoInput,
   waitForTextInput,
+  withUiMessageRole,
 } from '../../src/telegram/ui.js';
 
 describe('Design System, Typography & Input Normalization', () => {
@@ -369,6 +372,92 @@ describe('Private-chat UI cleanup, message roles & screen rendering', () => {
     } as unknown as MenuContext;
     await expect(renderUiScreen(fallbackCtx, 'replacement')).resolves.toBe('replied');
     expect(fallbackCtx.session.uiMessageIds).toEqual([17]);
+  });
+
+  it('never tracks push messages or receipt photos in uiMessageIds and preserves active conversation prompts on disallowed clicks', async () => {
+    const middleware = cleanChatUiMiddleware() as (
+      ctx: MenuContext,
+      next: () => Promise<unknown>
+    ) => Promise<unknown>;
+
+    // 1. Push notification sent inside active ALS context via withUiMessageRole('notification') goes to artifactMessageIds, NOT uiMessageIds
+    const pushSession: Record<string, unknown> = { uiMessageIds: [10] };
+    const transformer = uiMessageTrackingTransformer();
+    const pushCtx = {
+      chat: { id: 500, type: 'private' },
+      session: pushSession,
+      api: { deleteMessage: vi.fn().mockResolvedValue(true) },
+    } as unknown as MenuContext;
+    await middleware(pushCtx, async () => {
+      await withUiMessageRole('notification', async () => {
+        await transformer(
+          (async () => ({ ok: true, result: { message_id: 700 } })) as never,
+          'sendMessage',
+          { chat_id: 500, text: 'Receipt approved!' } as never
+        );
+      });
+    });
+    expect(pushSession.artifactMessageIds).toContain(700);
+    expect(pushSession.uiMessageIds ?? []).not.toContain(700);
+
+    // 2. Clicking a button on a registered push message OR receipt photo never edits or deletes it
+    registerDurablePushMessage(500, 801);
+    const deletePushMsg = vi.fn().mockResolvedValue(true);
+    const pushClickCtx = {
+      chat: { id: 500, type: 'private' },
+      callbackQuery: {
+        data: 'nav:shop',
+        message: { message_id: 801, text: 'Subscription Link' },
+      },
+      session: { uiMessageIds: [10] },
+      api: { deleteMessage: deletePushMsg },
+    } as unknown as MenuContext;
+    await middleware(pushClickCtx, async () => {
+      rememberUiMessage(pushClickCtx.session, 802, 'screen');
+    });
+    expect(deletePushMsg).not.toHaveBeenCalledWith(500, 801);
+    expect(pushClickCtx.session.artifactMessageIds).toContain(801);
+    expect(pushClickCtx.session.uiMessageIds).toEqual([802]);
+
+    // Untracked receipt photo clicked by admin is also preserved when navigating away
+    const deletePhotoMsg = vi.fn().mockResolvedValue(true);
+    const receiptPhotoCtx = {
+      chat: { id: 500, type: 'private' },
+      callbackQuery: {
+        data: 'adm:rcpt:q:1',
+        message: { message_id: 901, photo: [{ file_id: 'p1' }] },
+      },
+      session: {},
+      api: { deleteMessage: deletePhotoMsg },
+    } as unknown as MenuContext;
+    await middleware(receiptPhotoCtx, async () => {
+      rememberUiMessage(receiptPhotoCtx.session, 902, 'screen');
+    });
+    expect(deletePhotoMsg).not.toHaveBeenCalledWith(500, 901);
+    expect(receiptPhotoCtx.session.artifactMessageIds).toContain(901);
+
+    // 3. Active conversation: clicking a disallowed button must NOT delete the active prompt (and its [Cancel] button)
+    const deleteConvPrompt = vi.fn().mockResolvedValue(true);
+    const convCtx = {
+      chat: { id: 500, type: 'private' },
+      callbackQuery: {
+        data: 'old:button',
+        message: { message_id: 50 },
+      },
+      session: {
+        uiMessageIds: [50],
+        promptMessageIds: [60], // active conversation prompt containing [Cancel]
+      },
+      conversation: {
+        active: () => ({ topupConversation: 1 }),
+      },
+      api: { deleteMessage: deleteConvPrompt },
+    } as unknown as MenuContext;
+    await middleware(convCtx, async () => {
+      // Disallowed click rejected inside conversation without sending a new prompt
+    });
+    expect(deleteConvPrompt).not.toHaveBeenCalledWith(500, 60);
+    expect(convCtx.session.promptMessageIds).toContain(60);
   });
 });
 

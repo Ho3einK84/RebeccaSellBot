@@ -5,7 +5,7 @@
  * customAmountConversation — free-form GB + days entry
  * promoConversation      — promo/gift code redemption
  */
-import { InlineKeyboard, Keyboard } from 'grammy';
+import { InlineKeyboard } from 'grammy';
 import type { ConversationContext, MyConversation } from '../types.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../promoSelection.js';
 import { purchaseFailureMessage } from '../purchaseFeedback.js';
@@ -21,17 +21,12 @@ import {
 } from '../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../rendering.js';
 import {
-  acceptConversationOwner,
   backKeyboard,
   buildUserEmptyState,
   buildUserPromptScreen,
   buildUserScreen,
-  conversationOwnerId,
-  deleteConsumedInputMessage,
-  forwardConversationNavigation,
   promptInConversation,
   rememberArtifactMessage,
-  rememberUiMessage,
   replyInConversation,
   sendArtifactInConversation,
   waitForCallbackInput,
@@ -2436,193 +2431,5 @@ export async function transferBalanceConversation(
       buildUserEmptyState('⚠️', t(ctx, 'wallet_transfer_title'), t(ctx, errorKey)),
       { parse_mode: 'Markdown' }
     );
-  }
-}
-
-/**
- * Privacy-first Telegram phone verification conversation.
- * Verifies ownership (`contact.user_id === from.id`) and stores ONLY an HMAC-SHA256 hash.
- */
-export async function verifyPhoneConversation(
-  conversation: MyConversation,
-  ctx: ConversationContext
-): Promise<void> {
-  const userId = ctx.from?.id;
-  if (!userId || !ctx.services) return;
-
-  const returnAction = await conversation.external((outsideCtx) => {
-    const action = outsideCtx?.session?.phoneVerifyReturnAction;
-    if (outsideCtx?.session) {
-      delete outsideCtx.session.phoneVerifyReturnAction;
-    }
-    return action;
-  });
-
-  const phoneKeyboard = new Keyboard()
-    .requestContact(t(ctx, 'button_share_phone'))
-    .row()
-    .text(t(ctx, 'button_cancel_phone'))
-    .resized()
-    .oneTime();
-
-  const reasonText =
-    returnAction === 'trial'
-      ? t(ctx, 'trial_phone_required')
-      : returnAction === 'shop' || returnAction === 'custom_amount'
-        ? t(ctx, 'purchase_phone_required')
-        : undefined;
-
-  const promptScreen = buildUserScreen({
-    emoji: '📱',
-    title: t(ctx, 'onboarding_phone_verify_title'),
-    ...(reasonText ? { subtitle: reasonText } : {}),
-    footer: t(ctx, 'onboarding_phone_verify_prompt'),
-  });
-
-  const trackPromptMessage = async (msg: { message_id?: number } | undefined) => {
-    if (!msg || typeof msg.message_id !== 'number') return;
-    const messageId = msg.message_id;
-    await conversation.external((outsideCtx) => {
-      if (outsideCtx?.session) {
-        rememberUiMessage(outsideCtx.session, messageId, 'prompt');
-      }
-    });
-  };
-
-  const promptMsg = await ctx.reply(promptScreen, {
-    parse_mode: 'Markdown',
-    reply_markup: phoneKeyboard,
-  });
-  await trackPromptMessage(promptMsg);
-
-  const ownerId = await conversationOwnerId(conversation);
-  const cancelLabel = t(ctx, 'button_cancel_phone').trim();
-
-  for (;;) {
-    const input = await conversation.wait();
-    if (!(await acceptConversationOwner(input, ownerId))) continue;
-
-    const text = input.message?.text?.trim();
-    const isCancelText =
-      text === '/cancel' || text === cancelLabel || text === t(input, 'button_cancel_phone').trim();
-    const isCancelCallback = input.callbackQuery?.data === 'conversation:cancel';
-
-    if (isCancelText || isCancelCallback) {
-      if (isCancelCallback) {
-        await input.answerCallbackQuery({ text: t(input, 'operation_cancelled') });
-      } else if (input.api && typeof input.api.deleteMessage === 'function') {
-        await deleteConsumedInputMessage(input);
-      }
-      const cancelMsg = await input.reply(t(input, 'operation_cancelled'), {
-        reply_markup: { remove_keyboard: true },
-      });
-      await trackPromptMessage(cancelMsg);
-
-      const cancelNavKeyboard = new InlineKeyboard();
-      if (returnAction === 'shop' || returnAction === 'custom_amount') {
-        cancelNavKeyboard.text(t(input, 'menu_back_shop'), 'nav:shop').row();
-      }
-      cancelNavKeyboard.text(t(input, 'menu_back_main'), 'nav:main');
-
-      await replyInConversation(conversation, input, t(input, 'navigation_continue_hint'), {
-        preferEdit: false,
-        reply_markup: cancelNavKeyboard,
-      });
-      return;
-    }
-
-    const navData = input.callbackQuery?.data ?? '';
-    if (
-      (text && /^\/[a-z][a-z0-9_]*(?:@[a-z0-9_]+)?(?:\s|$)/iu.test(text)) ||
-      /^(?:nav:|adm:)/u.test(navData)
-    ) {
-      const cleanupKbMsg = await input.reply(t(input, 'operation_cancelled'), {
-        reply_markup: { remove_keyboard: true },
-      });
-      await trackPromptMessage(cleanupKbMsg);
-    }
-
-    await forwardConversationNavigation(conversation, input);
-
-    if (input.callbackQuery) {
-      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
-      continue;
-    }
-
-    const contact = input.message?.contact;
-    if (!contact || !contact.phone_number) {
-      if (input.api && typeof input.api.deleteMessage === 'function') {
-        await deleteConsumedInputMessage(input);
-      }
-      const invalidMsg = await input.reply(t(input, 'onboarding_phone_invalid'), {
-        parse_mode: 'Markdown',
-        reply_markup: phoneKeyboard,
-      });
-      await trackPromptMessage(invalidMsg);
-      continue;
-    }
-
-    const senderId = input.from?.id ?? ownerId ?? userId;
-    if (input.api && typeof input.api.deleteMessage === 'function') {
-      await deleteConsumedInputMessage(input);
-    }
-
-    // CRITICAL SECURITY CHECK: reject forwarded or third-party contacts.
-    if (!senderId || contact.user_id !== senderId) {
-      const notOwnerMsg = await input.reply(t(input, 'onboarding_phone_not_owner'), {
-        parse_mode: 'Markdown',
-        reply_markup: phoneKeyboard,
-      });
-      await trackPromptMessage(notOwnerMsg);
-      continue;
-    }
-
-    const result = await conversation.external(async (outsideCtx) => {
-      const services = outsideCtx?.services ?? ctx.services!;
-      const verificationService =
-        services.contactVerificationService ??
-        new ContactVerificationService({
-          translationService: services.translationService,
-        });
-      return verificationService.verifyAndBindPhone({
-        telegramId: senderId,
-        rawPhoneNumber: contact.phone_number,
-      });
-    });
-
-    if (!result.ok) {
-      const errorKey =
-        result.reason === 'iran_only'
-          ? 'onboarding_phone_iran_only'
-          : result.reason === 'already_bound'
-            ? 'onboarding_phone_already_bound'
-            : 'onboarding_phone_invalid';
-      const errMsg = await input.reply(t(input, errorKey), {
-        parse_mode: 'Markdown',
-        reply_markup: phoneKeyboard,
-      });
-      await trackPromptMessage(errMsg);
-      continue;
-    }
-
-    const verifiedMsg = await input.reply(t(input, 'onboarding_phone_verified_success'), {
-      parse_mode: 'Markdown',
-      reply_markup: { remove_keyboard: true },
-    });
-    await trackPromptMessage(verifiedMsg);
-
-    const continueKeyboard = new InlineKeyboard();
-    if (returnAction === 'trial') {
-      continueKeyboard.text(t(input, 'trial_start_button'), 'trial:claim').row();
-    } else if (returnAction === 'shop' || returnAction === 'custom_amount') {
-      continueKeyboard.text(t(input, 'menu_back_shop'), 'nav:shop').row();
-    }
-    continueKeyboard.text(t(input, 'menu_back_main'), 'nav:main');
-
-    await replyInConversation(conversation, input, t(input, 'navigation_continue_hint'), {
-      preferEdit: false,
-      reply_markup: continueKeyboard,
-    });
-    return;
   }
 }

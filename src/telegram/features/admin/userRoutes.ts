@@ -39,6 +39,7 @@ import {
   startAdminInput,
 } from '../../admin/adminInput.js';
 import { formatReceiptShortId } from './receiptRoutes.js';
+import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 import {
   formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
@@ -526,12 +527,24 @@ async function renderBalanceConfirmation(
     ],
   });
 
+  const token = crypto.randomBytes(8).toString('hex');
+  if (ctx.session) {
+    ctx.session.adminBalanceConfirm = {
+      token,
+      targetTelegramId: targetId,
+      operation: op,
+      amount,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+  }
+
   await renderUserScreen(
     ctx,
     text,
     buildAdminConfirmKeyboard(ctx, {
-      confirmCallback: `adm:usr:balc:${targetId}:${op}:${amount}`,
-      cancelCallback: `adm:usr:balo:${targetId}:${op}`,
+      confirmCallback: callbackData('adm', 'usr', 'balc', token),
+      cancelCallback: callbackData('adm', 'usr', 'balo', targetId, op),
     }),
     'Markdown'
   );
@@ -604,6 +617,7 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
 
   registerAdminRoute(/^adm:usr:v:(\d+)$/u, async (ctx, match, notice) => {
     delete ctx.session.adminQuickTopup;
+    delete ctx.session.adminBalanceConfirm;
     await renderUserProfile(ctx, Number(match![1]), notice);
   });
 
@@ -644,11 +658,36 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
     await renderBalanceConfirmation(ctx, targetId, displayName, user.balance, op, amount);
   });
 
-  registerAdminRoute(/^adm:usr:balc:(\d+):(add|deduct|set):(\d+)$/u, async (ctx, match) => {
+  const BALANCE_CONFIRM_TTL_MS = 15 * 60 * 1000;
+
+  registerAdminRoute(/^adm:usr:balc:([0-9a-f]{16})$/u, async (ctx, match) => {
     if (!ctx.services || !ctx.from) return;
-    const targetId = Number(match![1]);
-    const op = match![2] as 'add' | 'deduct' | 'set';
-    const amount = Number(match![3]);
+    const token = match![1]!;
+    const pending = ctx.session?.adminBalanceConfirm;
+    if (
+      !pending ||
+      pending.token !== token ||
+      pending.status !== 'pending' ||
+      Date.now() - pending.createdAt > BALANCE_CONFIRM_TTL_MS
+    ) {
+      if (ctx.session) delete ctx.session.adminBalanceConfirm;
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'button_action_failed'), show_alert: true })
+        .catch(() => {});
+      return;
+    }
+
+    if (!acquireUserActionCooldown(ctx.from.id, `admin-bal-confirm:${token}`, 3_000)) {
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'button_action_failed'), show_alert: true })
+        .catch(() => {});
+      return;
+    }
+
+    const { targetTelegramId: targetId, operation: op, amount } = pending;
+    // Consume draft BEFORE awaiting DB/network I/O so double-clicks cannot replay it.
+    delete ctx.session.adminBalanceConfirm;
+
     try {
       const newBalance = await ctx.services.walletService.adjustBalanceAdmin({
         telegramId: targetId,
@@ -656,6 +695,7 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
         amount,
         adminId: ctx.from.id,
         description: `Admin balance ${op}`,
+        referenceId: `admin_bal_${token}`,
       });
       await sendBalanceAdjustmentNotification(ctx.api, ctx.services, {
         telegramId: targetId,
@@ -671,6 +711,28 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
         text: t(ctx, 'operation_failed'),
       });
     }
+  });
+
+  // Legacy non-tokenized balance confirmation buttons refresh into a one-time confirmation without charging.
+  registerAdminRoute(/^adm:usr:balc:(\d+):(add|deduct|set):(\d+)$/u, async (ctx, match) => {
+    if (!ctx.services) return;
+    const targetId = Number(match![1]);
+    const op = match![2] as 'add' | 'deduct' | 'set';
+    const amount = Number(match![3]);
+    const user = await ctx.services.userService.findProfile(String(targetId));
+    if (!user) {
+      await renderUserProfile(ctx, targetId);
+      return;
+    }
+    await ctx.answerCallbackQuery({ text: t(ctx, 'button_refreshed') }).catch(() => {});
+    await renderBalanceConfirmation(
+      ctx,
+      targetId,
+      formatUserDisplayName(user),
+      user.balance,
+      op,
+      amount
+    );
   });
 
   registerAdminRoute(/^adm:usr:msg:(\d+)$/u, async (ctx, match) => {

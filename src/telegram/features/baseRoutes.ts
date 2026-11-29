@@ -19,6 +19,7 @@ import { showPromoCenter } from '../promoAdminUi.js';
 import { languageKeyboard } from '../keyboards/language.js';
 import { logger } from '../../infra/logger.js';
 import { ContactVerificationService } from '../../domain/services/ContactVerificationService.js';
+import { startPhoneVerificationPrompt } from './phoneVerification.js';
 import { evaluateRegistrationAccess } from '../../domain/services/RegistrationPolicy.js';
 import { renderRegistrationBlockedReply } from '../registrationGuard.js';
 import { acquireUserActionCooldown } from '../middleware/actionCooldown.js';
@@ -167,8 +168,7 @@ export async function handleStartCommand(
   }
 
   if (payload === 'verify_phone') {
-    ctx.session.phoneVerifyReturnAction = 'shop';
-    await ctx.conversation.enter('verifyPhoneConversation');
+    await startPhoneVerificationPrompt(ctx, 'shop');
     return;
   }
 
@@ -182,26 +182,7 @@ export async function handleStartCommand(
         translationService: services.translationService,
       });
     if (await phoneService.shouldRequirePhoneForPurchase(telegramId)) {
-      ctx.session.phoneVerifyReturnAction = 'custom_amount';
-      if (typeof ctx.conversation?.enter === 'function') {
-        await ctx.conversation.enter('verifyPhoneConversation');
-      } else {
-        await renderScreen(
-          ctx,
-          buildUserEmptyState(
-            '📱',
-            t(ctx, 'onboarding_phone_verify_title'),
-            t(ctx, 'purchase_phone_required')
-          ),
-          {
-            parse_mode: 'Markdown',
-            reply_markup: new InlineKeyboard()
-              .text(t(ctx, 'button_share_phone'), 'phone:verify:start')
-              .row()
-              .text(t(ctx, 'menu_back_main'), 'nav:main'),
-          }
-        );
-      }
+      await startPhoneVerificationPrompt(ctx, 'custom_amount');
       return;
     }
     await ctx.conversation.enter('customAmountConversation');
@@ -557,10 +538,10 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
     }
   });
 
-  // Explicit phone verification entry CTA
+  // Explicit phone verification entry CTA (stateless one-step ReplyKeyboard flow)
   bot.callbackQuery('phone:verify:start', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await ctx.conversation.enter('verifyPhoneConversation');
+    await startPhoneVerificationPrompt(ctx);
   });
 
   // Free Trial Claim Handler
@@ -578,27 +559,8 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
         translationService: services.translationService,
       });
     if (await phoneService.shouldRequirePhoneForTrial(telegramId)) {
-      ctx.session.phoneVerifyReturnAction = 'trial';
       await ctx.answerCallbackQuery();
-      if (typeof ctx.conversation?.enter === 'function') {
-        await ctx.conversation.enter('verifyPhoneConversation');
-      } else {
-        await renderScreen(
-          ctx,
-          buildUserEmptyState(
-            '📱',
-            t(ctx, 'onboarding_phone_verify_title'),
-            t(ctx, 'trial_phone_required')
-          ),
-          {
-            parse_mode: 'Markdown',
-            reply_markup: new InlineKeyboard()
-              .text(t(ctx, 'button_share_phone'), 'phone:verify:start')
-              .row()
-              .text(t(ctx, 'menu_back_main'), 'nav:main'),
-          }
-        );
-      }
+      await startPhoneVerificationPrompt(ctx, 'trial');
       return;
     }
 

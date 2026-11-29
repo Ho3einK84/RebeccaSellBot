@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-29
+
+Emergency security, financial integrity, Telegram UX, and multi-instance operational hardening hotfix release (Migration `0020`).
+
+### Fixed
+
+- **C1 — Referral Bonus Exploit Prevention (`ReferralService` + Migration `0020`):** Required `purchaseAmount > 0` in `calculateBonusSnapshot` and `processCompletedPurchase`, and added `users.referral_bonus_paid_at` with atomic conditional claiming and historical backfill so each invited user can trigger at most one referral bonus payout.
+- **C2 — ForApp Payable Amount Uniqueness, Cool-Down & Bank/Card Verification (`PaymentService`, `AutomatedPaymentService`, Migration `0020`):** Added partial unique index `payment_orders_forapp_pending_payable_unique` on active pending `forapp_card` orders, transactional savepoint retry on `23505` collisions, a 45-minute cool-down window before recycling expired/cancelled amounts, and canonical Iranian bank/card verification in `processForAppWebhook` (holding mismatches as `unmatched`).
+- **C3 — Partial Renewal Traffic-Reset Detection (`WalletPurchaseSaga`, `reconciler.ts`, Migration `0020`):** Persisted `previous_used_traffic` and `reset_dispatched_at` on `purchase_intents` prior to `resetUserTraffic`; `determineRenewalOutcome` now classifies dropped `used_traffic` after a `resetUserTraffic` timeout as `partial_renewal` and withholds automatic refund under `reconciliation_required`.
+- **C4 — Zero-Deadlock Config Mutation Leases (`ConfigLock`, `db.ts`, Migration `0020`):** Replaced main-pool session advisory locks with lightweight row-based leases (`config_mutation_leases`) with periodic heartbeat renewal so waiting on Rebecca HTTP requests never pins a main `pg.Pool` socket, and configured `statement_timeout` (30s) and `idle_in_transaction_session_timeout` (60s) on `pg.Pool`.
+- **C5 — Telegram 64-Byte Callback Safety for Persian Categories (`PackageCategoryService`, `adminSalesRoutes.ts`, Migration `0020`):** Switched category ID generation to compact pure-ASCII `cat_<12hex>`, migrated existing non-ASCII/oversized category IDs across `package_categories`, `catalog_discounts`, and `packages_json`, and enforced `callbackData()` + index-safe fallback across `adm:cat:*` and `adm:dsc:add:tg:*`.
+- **Telegram Durable Push Artifacts & Active Conversation UX (`ui.ts`, `webappNotifications.ts`, `adminNotifications.ts`, `receiptRoutes.ts`):** Prevented push messages (subscription links, receipt approve/reject/void alerts, admin receipt photos) from being tracked as editable/deletable `uiMessageIds` or deleted on admin exit, and deferred cleanup in `cleanChatUiMiddleware` so clicking disallowed buttons during an active conversation preserves the prompt and `[Cancel]` button.
+
+### Security
+
+- **Fail-Closed Rebecca Webhook (`RebeccaWebhookService`):** Rejected webhook deliveries (`503`) when `REBECCA_WEBHOOK_SECRET` is unset and capped batch payloads at 50 events per request (`413`).
+- **Zero Raw Phone Numbers in `grammy_sessions` (`phoneVerification.ts`):** Migrated `verifyPhoneConversation` to a stateless one-step ReplyKeyboard handler so raw phone numbers never enter `@grammyjs/conversations` replay logs, always invalidating `walletService` user cache on bind and removing `ReplyKeyboard` on every exit path.
+- **WebApp Admin Auth & Live Role Verification (`adminGuard.ts`, `userGuard.ts`, `authRoutes.ts`, `profileRoutes.ts`, `shopRoutes.ts`):** Returned `401 Unauthorized` for missing/expired/invalid admin tokens (enabling frontend auto-refresh), removed `?token=` query-string auth across all endpoints including receipt photos, and enforced live `adminService.isAdmin(telegramId)` checks everywhere instead of trusting stale JWT `role === 'admin'`.
+- **Panel API Key & `adminInput` Leak Closure (`adminInput.ts`, `adminRouter.ts`, `panelRoutes.ts`):** Cleared pending panel secret state on every `adm:*` and panel callback transition and cleared `ctx.session.adminInput` prior to handler invocation (preserving it only on `{ status: 'retry' }` or explicit `startAdminInput`).
+- **Admin Double-Click Idempotency (`userRoutes.ts`, `bulkGiftRoutes.ts`, `BulkGiftService.ts`):** Added one-time confirmation tokens, per-action cooldowns, pre-`await` draft consumption, and deterministic `referenceId` idempotency to `adm:usr:balc:*` and `adm:gift:run`.
+- **Caddy & Multi-Instance Mesh Hardening (`Caddyfile`, `server.ts`, `DomainRegistryService.ts`):** Blocked public/proxied access to `/api/caddy-check`, cached domain registry reads with mtime/TTL invalidation, ignored external `x-rsbot-proxy-hops` headers (and stripped them in Caddyfile), and sanitized 502/504 mesh proxy error responses.
+- **Multi-Instance Compose & `rsbot` CLI Hardening (`docker-compose.yml`, `Dockerfile`, `scripts/rsbot`, `install.sh`):** Marked `rsbot_registry` and `rsbot_mesh` `external: true`, targeted `uninstall` cleanup exclusively to `/app/data/registry/${INSTANCE}.json`, hardened backup `tar` validation against hard-links/spaces/non-allowlist files with allowlist extraction, validated and parameterized `DB_NAME`/`DB_USER` in `terminate_db_backends`, added per-instance `flock` locking, and scoped `docker image prune` to project-labeled images (`com.rebeccasellbot.managed=true`).
+
 ## [0.4.0] - 2026-11-27
 
 Adds atomic fleet, service, and package inventory controls across the Telegram Bot and Mini App, minimal SemVer release-channel telemetry (`main` / `dev`), and a redesigned responsive Mini App header architecture.

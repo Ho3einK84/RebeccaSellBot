@@ -9,6 +9,7 @@ import type {
 import { logger } from '../../../infra/logger.js';
 import { buildAdminScreen, buildUserScreen } from '../../designSystem.js';
 import { escapeTelegramMarkdown } from '../../rendering.js';
+import { registerDurablePushMessage, withUiMessageRole } from '../../ui.js';
 import {
   localizedDateTimeForLocale,
   localizedNumberForLocale,
@@ -130,10 +131,13 @@ export async function sendAdminNewReceiptNotification(
           )
           .row()
           .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss');
-        await api.sendMessage(adminId, screen, {
-          parse_mode: 'Markdown',
-          reply_markup: simpleKb,
-        });
+        const sentSimple = await withUiMessageRole('notification', () =>
+          api.sendMessage(adminId, screen, {
+            parse_mode: 'Markdown',
+            reply_markup: simpleKb,
+          })
+        );
+        registerDurablePushMessage(adminId, sentSimple?.message_id);
         continue;
       }
 
@@ -209,27 +213,36 @@ export async function sendAdminNewReceiptNotification(
 
       try {
         if (mediaType === 'document') {
-          await api.sendDocument(adminId, params.photoFileId, {
-            caption,
-            parse_mode: 'Markdown',
-            reply_markup: receiptMenu,
-          });
+          const sentDoc = await withUiMessageRole('artifact', () =>
+            api.sendDocument(adminId, params.photoFileId, {
+              caption,
+              parse_mode: 'Markdown',
+              reply_markup: receiptMenu,
+            })
+          );
+          registerDurablePushMessage(adminId, sentDoc?.message_id);
         } else {
-          await api.sendPhoto(adminId, params.photoFileId, {
-            caption,
-            parse_mode: 'Markdown',
-            reply_markup: receiptMenu,
-          });
+          const sentPhoto = await withUiMessageRole('artifact', () =>
+            api.sendPhoto(adminId, params.photoFileId, {
+              caption,
+              parse_mode: 'Markdown',
+              reply_markup: receiptMenu,
+            })
+          );
+          registerDurablePushMessage(adminId, sentPhoto?.message_id);
         }
       } catch (mediaErr) {
         logger.warn(
           { err: mediaErr, adminId, receiptId: params.receiptId },
           'Media receipt notification failed; falling back to text alert'
         );
-        await api.sendMessage(adminId, caption, {
-          parse_mode: 'Markdown',
-          reply_markup: receiptMenu,
-        });
+        const sentFallback = await withUiMessageRole('notification', () =>
+          api.sendMessage(adminId, caption, {
+            parse_mode: 'Markdown',
+            reply_markup: receiptMenu,
+          })
+        );
+        registerDurablePushMessage(adminId, sentFallback?.message_id);
       }
     } catch (err) {
       logger.warn(
@@ -254,38 +267,41 @@ export async function sendReceiptApprovalNotification(
       (await services.userService.getLocale(params.telegramId)) ??
       resolveServiceLocale(services.translationService);
 
-    await api.sendMessage(
-      params.telegramId,
-      buildUserScreen({
-        emoji: '✅',
-        title: tForLocale(services.translationService, locale, 'receipt_result_approved_title'),
-        subtitle: tForLocale(
-          services.translationService,
-          locale,
-          'receipt_result_approved_subtitle'
-        ),
-        primary: {
-          label: tForLocale(services.translationService, locale, 'receipt_result_amount_label'),
-          value: `${localizedNumberForLocale(params.amount, locale)} ${tForLocale(services.translationService, locale, 'currency_toman')}`,
-          emphasizeValue: true,
-        },
-        footer: tForLocale(services.translationService, locale, 'receipt_result_next_hint'),
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(
-            tForLocale(services.translationService, locale, 'receipt_approved_shop_button'),
-            'nav:shop'
-          )
-          .text(
-            tForLocale(services.translationService, locale, 'receipt_approved_services_button'),
-            'subs:page:1'
-          )
-          .row()
-          .text(tForLocale(services.translationService, locale, 'menu_wallet'), 'nav:wallet'),
-      }
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(
+        params.telegramId,
+        buildUserScreen({
+          emoji: '✅',
+          title: tForLocale(services.translationService, locale, 'receipt_result_approved_title'),
+          subtitle: tForLocale(
+            services.translationService,
+            locale,
+            'receipt_result_approved_subtitle'
+          ),
+          primary: {
+            label: tForLocale(services.translationService, locale, 'receipt_result_amount_label'),
+            value: `${localizedNumberForLocale(params.amount, locale)} ${tForLocale(services.translationService, locale, 'currency_toman')}`,
+            emphasizeValue: true,
+          },
+          footer: tForLocale(services.translationService, locale, 'receipt_result_next_hint'),
+        }),
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard()
+            .text(
+              tForLocale(services.translationService, locale, 'receipt_approved_shop_button'),
+              'nav:shop'
+            )
+            .text(
+              tForLocale(services.translationService, locale, 'receipt_approved_services_button'),
+              'subs:page:1'
+            )
+            .row()
+            .text(tForLocale(services.translationService, locale, 'menu_wallet'), 'nav:wallet'),
+        }
+      )
     );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
   } catch (err) {
     logger.warn(
       { err, telegramId: params.telegramId, receiptId: params.receiptId },
@@ -316,41 +332,44 @@ export async function sendReceiptRejectionNotification(
       ? tForLocale(services.translationService, locale, reasonDetailKey)
       : params.reason;
 
-    await api.sendMessage(
-      params.telegramId,
-      buildUserScreen({
-        emoji: '⚠️',
-        title: tForLocale(services.translationService, locale, 'receipt_result_rejected_title'),
-        subtitle: tForLocale(
-          services.translationService,
-          locale,
-          'receipt_result_rejected_subtitle'
-        ),
-        ...(reasonDetail
-          ? {
-              primary: {
-                label: tForLocale(
-                  services.translationService,
-                  locale,
-                  'receipt_result_rejected_reason_label'
-                ),
-                value: reason ? reasonDetail : escapeTelegramMarkdown(reasonDetail),
-              },
-            }
-          : {}),
-        footer: tForLocale(services.translationService, locale, 'receipt_result_next_hint'),
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(
-            tForLocale(services.translationService, locale, 'admin_receipt_resubmit_button'),
-            'topup:direct'
-          )
-          .row()
-          .text(tForLocale(services.translationService, locale, 'menu_wallet'), 'nav:wallet'),
-      }
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(
+        params.telegramId,
+        buildUserScreen({
+          emoji: '⚠️',
+          title: tForLocale(services.translationService, locale, 'receipt_result_rejected_title'),
+          subtitle: tForLocale(
+            services.translationService,
+            locale,
+            'receipt_result_rejected_subtitle'
+          ),
+          ...(reasonDetail
+            ? {
+                primary: {
+                  label: tForLocale(
+                    services.translationService,
+                    locale,
+                    'receipt_result_rejected_reason_label'
+                  ),
+                  value: reason ? reasonDetail : escapeTelegramMarkdown(reasonDetail),
+                },
+              }
+            : {}),
+          footer: tForLocale(services.translationService, locale, 'receipt_result_next_hint'),
+        }),
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard()
+            .text(
+              tForLocale(services.translationService, locale, 'admin_receipt_resubmit_button'),
+              'topup:direct'
+            )
+            .row()
+            .text(tForLocale(services.translationService, locale, 'menu_wallet'), 'nav:wallet'),
+        }
+      )
     );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
   } catch (err) {
     logger.warn(
       { err, telegramId: params.telegramId, receiptId: params.receiptId },
@@ -381,36 +400,39 @@ export async function sendReceiptVoidedNotification(
     const currency = tForLocale(ts, locale, 'currency_toman');
     const disabledCount = params.disabledConfigsCount ?? 0;
 
-    await api.sendMessage(
-      params.telegramId,
-      buildUserScreen({
-        emoji: '🚫',
-        title: tForLocale(ts, locale, 'receipt_result_voided_title'),
-        subtitle: tForLocale(ts, locale, 'receipt_result_voided_subtitle', {
-          short_id: shortId,
-          amount: localizedNumberForLocale(effectiveAmount, locale),
-          currency,
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(
+        params.telegramId,
+        buildUserScreen({
+          emoji: '🚫',
+          title: tForLocale(ts, locale, 'receipt_result_voided_title'),
+          subtitle: tForLocale(ts, locale, 'receipt_result_voided_subtitle', {
+            short_id: shortId,
+            amount: localizedNumberForLocale(effectiveAmount, locale),
+            currency,
+          }),
+          primary: {
+            label: tForLocale(ts, locale, 'receipt_result_amount_label'),
+            value: `${localizedNumberForLocale(effectiveAmount, locale)} ${currency}`,
+            emphasizeValue: true,
+          },
+          footer:
+            disabledCount > 0
+              ? tForLocale(ts, locale, 'receipt_result_voided_disabled_configs', {
+                  count: localizedNumberForLocale(disabledCount, locale),
+                })
+              : tForLocale(ts, locale, 'receipt_result_next_hint'),
         }),
-        primary: {
-          label: tForLocale(ts, locale, 'receipt_result_amount_label'),
-          value: `${localizedNumberForLocale(effectiveAmount, locale)} ${currency}`,
-          emphasizeValue: true,
-        },
-        footer:
-          disabledCount > 0
-            ? tForLocale(ts, locale, 'receipt_result_voided_disabled_configs', {
-                count: localizedNumberForLocale(disabledCount, locale),
-              })
-            : tForLocale(ts, locale, 'receipt_result_next_hint'),
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard().text(
-          tForLocale(ts, locale, 'menu_wallet'),
-          'nav:wallet'
-        ),
-      }
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard().text(
+            tForLocale(ts, locale, 'menu_wallet'),
+            'nav:wallet'
+          ),
+        }
+      )
     );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
   } catch (err) {
     logger.warn(
       { err, telegramId: params.telegramId, receiptId: params.receiptId },
@@ -432,30 +454,33 @@ export async function sendBalanceAdjustmentNotification(
       (await services.userService.getLocale(params.telegramId)) ??
       resolveServiceLocale(services.translationService);
 
-    await api.sendMessage(
-      params.telegramId,
-      buildUserScreen({
-        emoji: '💳',
-        title: tForLocale(services.translationService, locale, 'wallet_dashboard_title'),
-        subtitle: tForLocale(services.translationService, locale, 'tx_type_admin_adjustment'),
-        primary: {
-          label: tForLocale(services.translationService, locale, 'wallet_available_balance'),
-          value: `${localizedNumberForLocale(params.newBalance, locale)} ${tForLocale(
-            services.translationService,
-            locale,
-            'currency_toman'
-          )}`,
-          emphasizeValue: true,
-        },
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard().text(
-          tForLocale(services.translationService, locale, 'menu_wallet'),
-          'nav:wallet'
-        ),
-      }
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(
+        params.telegramId,
+        buildUserScreen({
+          emoji: '💳',
+          title: tForLocale(services.translationService, locale, 'wallet_dashboard_title'),
+          subtitle: tForLocale(services.translationService, locale, 'tx_type_admin_adjustment'),
+          primary: {
+            label: tForLocale(services.translationService, locale, 'wallet_available_balance'),
+            value: `${localizedNumberForLocale(params.newBalance, locale)} ${tForLocale(
+              services.translationService,
+              locale,
+              'currency_toman'
+            )}`,
+            emphasizeValue: true,
+          },
+        }),
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard().text(
+            tForLocale(services.translationService, locale, 'menu_wallet'),
+            'nav:wallet'
+          ),
+        }
+      )
     );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
   } catch (err) {
     logger.warn(
       { err, telegramId: params.telegramId },
@@ -566,29 +591,32 @@ export async function sendAutomatedTopupSuccessNotification(
       });
     }
 
-    await api.sendMessage(
-      params.telegramId,
-      buildUserScreen({
-        emoji: '✅',
-        title: tForLocale(ts, locale, 'auto_pay_credited_title'),
-        subtitle: tForLocale(ts, locale, 'auto_pay_credited_subtitle'),
-        primary: {
-          label: tForLocale(ts, locale, 'receipt_result_amount_label'),
-          value: `+${localizedNumberForLocale(params.amount, locale)} ${currency}`,
-          emphasizeValue: true,
-        },
-        sections: [{ fields }],
-        footer: tForLocale(ts, locale, 'receipt_result_next_hint'),
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(tForLocale(ts, locale, 'receipt_approved_shop_button'), 'nav:shop')
-          .text(tForLocale(ts, locale, 'receipt_approved_services_button'), 'subs:page:1')
-          .row()
-          .text(tForLocale(ts, locale, 'menu_wallet'), 'nav:wallet'),
-      }
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(
+        params.telegramId,
+        buildUserScreen({
+          emoji: '✅',
+          title: tForLocale(ts, locale, 'auto_pay_credited_title'),
+          subtitle: tForLocale(ts, locale, 'auto_pay_credited_subtitle'),
+          primary: {
+            label: tForLocale(ts, locale, 'receipt_result_amount_label'),
+            value: `+${localizedNumberForLocale(params.amount, locale)} ${currency}`,
+            emphasizeValue: true,
+          },
+          sections: [{ fields }],
+          footer: tForLocale(ts, locale, 'receipt_result_next_hint'),
+        }),
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard()
+            .text(tForLocale(ts, locale, 'receipt_approved_shop_button'), 'nav:shop')
+            .text(tForLocale(ts, locale, 'receipt_approved_services_button'), 'subs:page:1')
+            .row()
+            .text(tForLocale(ts, locale, 'menu_wallet'), 'nav:wallet'),
+        }
+      )
     );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
   } catch (err) {
     logger.warn(
       { err, telegramId: params.telegramId, orderId: params.orderId },
@@ -670,15 +698,18 @@ export async function sendAdminAutomatedTopupReport(
         sections: [{ fields }],
       });
 
-      await api.sendMessage(adminId, screen, {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(
-            tForLocale(ts, adminLocale, 'admin_receipt_view_user_button'),
-            `adm:usr:v:${params.telegramId}`
-          )
-          .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
-      });
+      const sent = await withUiMessageRole('notification', () =>
+        api.sendMessage(adminId, screen, {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard()
+            .text(
+              tForLocale(ts, adminLocale, 'admin_receipt_view_user_button'),
+              `adm:usr:v:${params.telegramId}`
+            )
+            .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
+        })
+      );
+      registerDurablePushMessage(adminId, sent?.message_id);
     } catch (err) {
       logger.warn(
         { err, adminId, orderId: params.orderId },
@@ -761,16 +792,19 @@ export async function sendAdminForAppUnmatchedDepositAlert(
         sections: [{ fields }],
       });
 
-      await api.sendMessage(adminId, screen, {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(
-            tForLocale(ts, adminLocale, 'admin_forapp_open_unmatched_button'),
-            `adm:pg:fad:v:${params.depositId}`
-          )
-          .row()
-          .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
-      });
+      const sent = await withUiMessageRole('notification', () =>
+        api.sendMessage(adminId, screen, {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard()
+            .text(
+              tForLocale(ts, adminLocale, 'admin_forapp_open_unmatched_button'),
+              `adm:pg:fad:v:${params.depositId}`
+            )
+            .row()
+            .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
+        })
+      );
+      registerDurablePushMessage(adminId, sent?.message_id);
     } catch (err) {
       logger.warn(
         { err, adminId, depositId: params.depositId },
@@ -799,44 +833,47 @@ export async function sendNowPaymentsPartialPaymentNotification(
     const userLocale =
       (await services.userService.getLocale(params.telegramId)) ?? resolveServiceLocale(ts);
     const currency = tForLocale(ts, userLocale, 'currency_toman');
-    await api.sendMessage(
-      params.telegramId,
-      buildUserScreen({
-        emoji: '⚠️',
-        title: tForLocale(ts, userLocale, 'nowpayments_partially_paid_title'),
-        subtitle: tForLocale(ts, userLocale, 'nowpayments_partially_paid_subtitle'),
-        primary: {
-          label: tForLocale(ts, userLocale, 'auto_pay_order_id_label'),
-          value: `\`#${shortId}\``,
-          inline: true,
-        },
-        sections: [
-          {
-            fields: [
-              {
-                label: tForLocale(ts, userLocale, 'receipt_result_amount_label'),
-                value: `${localizedNumberForLocale(params.expectedAmountToman, userLocale)} ${currency}`,
-              },
-              ...(params.actuallyPaid
-                ? [
-                    {
-                      label: tForLocale(ts, userLocale, 'nowpayments_actually_paid_label'),
-                      value: `\`${params.actuallyPaid}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}\``,
-                    },
-                  ]
-                : []),
-            ],
+    const sentUser = await withUiMessageRole('notification', () =>
+      api.sendMessage(
+        params.telegramId,
+        buildUserScreen({
+          emoji: '⚠️',
+          title: tForLocale(ts, userLocale, 'nowpayments_partially_paid_title'),
+          subtitle: tForLocale(ts, userLocale, 'nowpayments_partially_paid_subtitle'),
+          primary: {
+            label: tForLocale(ts, userLocale, 'auto_pay_order_id_label'),
+            value: `\`#${shortId}\``,
+            inline: true,
           },
-        ],
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard().text(
-          tForLocale(ts, userLocale, 'menu_wallet'),
-          'nav:wallet'
-        ),
-      }
+          sections: [
+            {
+              fields: [
+                {
+                  label: tForLocale(ts, userLocale, 'receipt_result_amount_label'),
+                  value: `${localizedNumberForLocale(params.expectedAmountToman, userLocale)} ${currency}`,
+                },
+                ...(params.actuallyPaid
+                  ? [
+                      {
+                        label: tForLocale(ts, userLocale, 'nowpayments_actually_paid_label'),
+                        value: `\`${params.actuallyPaid}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}\``,
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ],
+        }),
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard().text(
+            tForLocale(ts, userLocale, 'menu_wallet'),
+            'nav:wallet'
+          ),
+        }
+      )
     );
+    registerDurablePushMessage(params.telegramId, sentUser?.message_id);
   } catch (err) {
     logger.warn(
       { err, telegramId: params.telegramId, orderId: params.orderId },
@@ -849,40 +886,43 @@ export async function sendNowPaymentsPartialPaymentNotification(
     try {
       const adminLocale =
         (await services.userService.getLocale(adminId)) ?? resolveServiceLocale(ts);
-      await api.sendMessage(
-        adminId,
-        buildAdminScreen({
-          emoji: '⚠️',
-          title: tForLocale(ts, adminLocale, 'nowpayments_partially_paid_title'),
-          sections: [
-            {
-              fields: [
-                {
-                  label: tForLocale(ts, adminLocale, 'admin_receipt_user_label'),
-                  value: `\`${params.telegramId}\``,
-                },
-                {
-                  label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
-                  value: `\`#${shortId}\``,
-                },
-                {
-                  label: tForLocale(ts, adminLocale, 'nowpayments_actually_paid_label'),
-                  value: `\`${params.actuallyPaid ?? '—'} / ${params.payAmount ?? '—'}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}\``,
-                },
-              ],
-            },
-          ],
-        }),
-        {
-          parse_mode: 'Markdown',
-          reply_markup: new InlineKeyboard()
-            .text(
-              tForLocale(ts, adminLocale, 'admin_receipt_view_user_button'),
-              `adm:usr:v:${params.telegramId}`
-            )
-            .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
-        }
+      const sentAdmin = await withUiMessageRole('notification', () =>
+        api.sendMessage(
+          adminId,
+          buildAdminScreen({
+            emoji: '⚠️',
+            title: tForLocale(ts, adminLocale, 'nowpayments_partially_paid_title'),
+            sections: [
+              {
+                fields: [
+                  {
+                    label: tForLocale(ts, adminLocale, 'admin_receipt_user_label'),
+                    value: `\`${params.telegramId}\``,
+                  },
+                  {
+                    label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
+                    value: `\`#${shortId}\``,
+                  },
+                  {
+                    label: tForLocale(ts, adminLocale, 'nowpayments_actually_paid_label'),
+                    value: `\`${params.actuallyPaid ?? '—'} / ${params.payAmount ?? '—'}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}\``,
+                  },
+                ],
+              },
+            ],
+          }),
+          {
+            parse_mode: 'Markdown',
+            reply_markup: new InlineKeyboard()
+              .text(
+                tForLocale(ts, adminLocale, 'admin_receipt_view_user_button'),
+                `adm:usr:v:${params.telegramId}`
+              )
+              .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
+          }
+        )
       );
+      registerDurablePushMessage(adminId, sentAdmin?.message_id);
     } catch (err) {
       logger.warn(
         { err, adminId, orderId: params.orderId },

@@ -15,8 +15,13 @@ import {
   transferConfigConversation,
   transferBalanceConversation,
   renewConfigConversation,
-  verifyPhoneConversation,
 } from './conversations/userConversations.js';
+import {
+  dismissPendingPhoneKeyboardIfActive,
+  handlePhoneVerificationCancel,
+  isPendingPhoneVerificationActive,
+  isPhoneCancelText,
+} from './features/phoneVerification.js';
 import { adminCatalogDiscountsConversation } from './conversations/adminConversations/catalogDiscounts.js';
 import {
   topupConversation,
@@ -328,6 +333,40 @@ export function configureBotRuntime(
   // Postgres session while unjoined non-admin users are diverted to the join screen.
   bot.use(forcedJoinGlobalMiddleware(services));
 
+  // Stateless phone-verification escape & ReplyKeyboard cleanup middleware.
+  // Clears any open phone-share ReplyKeyboard if the user cancels or navigates away
+  // without ever putting raw phone numbers into `@grammyjs/conversations` replay logs.
+  bot.use(async (ctx, next) => {
+    if (!isPendingPhoneVerificationActive(ctx.session)) return next();
+
+    const cbData = ctx.callbackQuery?.data;
+    if (cbData) {
+      if (cbData === 'ui:dismiss' || cbData === 'ui:noop' || cbData === 'phone:verify:start') {
+        return next();
+      }
+      if (cbData === 'conversation:cancel') {
+        await handlePhoneVerificationCancel(ctx);
+        return;
+      }
+      await dismissPendingPhoneKeyboardIfActive(ctx);
+      return next();
+    }
+
+    const rawText = ctx.message?.text;
+    if (typeof rawText === 'string') {
+      if (isPhoneCancelText(rawText, services)) {
+        await handlePhoneVerificationCancel(ctx);
+        return;
+      }
+      if (rawText.trim().startsWith('/')) {
+        await dismissPendingPhoneKeyboardIfActive(ctx);
+        return next();
+      }
+    }
+
+    return next();
+  });
+
   // Non-blocking, Postgres-session-backed admin input engine. Runs before
   // conversations so active text prompts work seamlessly without locking alerts.
   registerAdminInputMiddleware(bot, dispatchAdminRoute);
@@ -382,7 +421,6 @@ export function configureBotRuntime(
   bot.use(
     createConversation(adminCatalogDiscountsConversation, 'adminCatalogDiscountsConversation')
   );
-  bot.use(createConversation(verifyPhoneConversation, 'verifyPhoneConversation'));
 
   // Conversations must see replies before the light plain-text limiter; a
   // global limiter before this point left admin conversations waiting forever.

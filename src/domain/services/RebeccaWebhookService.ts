@@ -73,6 +73,9 @@ const DEFAULT_DEDUPE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 
 const MAX_DEDUPE_CACHE_SIZE = 2000;
 
+/** Hard cap on webhook events accepted in a single HTTP request to prevent amplification DoS. */
+export const MAX_REBECCA_WEBHOOK_EVENTS_PER_REQUEST = 50;
+
 export class RebeccaWebhookService {
   private readonly panels: RebeccaPanelRegistry;
   private readonly translationService: TranslationService;
@@ -97,9 +100,9 @@ export class RebeccaWebhookService {
   }
 
   verifySecret(secretHeader?: string | string[]): boolean {
+    // Fail-closed: never accept webhook deliveries when REBECCA_WEBHOOK_SECRET is unset.
     if (!this.secret) {
-      // If no secret configured, secret verification is skipped
-      return true;
+      return false;
     }
     const headerValue = Array.isArray(secretHeader) ? secretHeader[0] : secretHeader;
     if (!headerValue) return false;
@@ -155,6 +158,11 @@ export class RebeccaWebhookService {
     secretHeader?: string | string[],
     now = Date.now()
   ): Promise<RebeccaWebhookResult> {
+    if (!this.secret) {
+      logger.warn('Rebecca webhook rejected: REBECCA_WEBHOOK_SECRET is not configured');
+      return { handled: false, statusCode: 503, message: 'Webhook secret not configured' };
+    }
+
     if (!this.verifySecret(secretHeader)) {
       logger.warn('Unauthorized Rebecca webhook request rejected');
       return { handled: false, statusCode: 401, message: 'Unauthorized' };
@@ -168,6 +176,18 @@ export class RebeccaWebhookService {
 
     if (events.length === 0) {
       return { handled: true, statusCode: 200, matchedConfigs: 0, actionsPerformed: [] };
+    }
+
+    if (events.length > MAX_REBECCA_WEBHOOK_EVENTS_PER_REQUEST) {
+      logger.warn(
+        { count: events.length, max: MAX_REBECCA_WEBHOOK_EVENTS_PER_REQUEST },
+        'Rebecca webhook batch exceeded maximum event count'
+      );
+      return {
+        handled: false,
+        statusCode: 413,
+        message: `Too many webhook events (max ${MAX_REBECCA_WEBHOOK_EVENTS_PER_REQUEST})`,
+      };
     }
 
     for (const event of events) {

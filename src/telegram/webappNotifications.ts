@@ -9,6 +9,7 @@ import type { TranslationService } from '../domain/services/TranslationService.j
 import { logger } from '../infra/logger.js';
 import { buildUserScreen, stripLeadingEmoji } from './designSystem.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from './rendering.js';
+import { registerDurablePushMessage, withUiMessageRole } from './ui.js';
 import { formatTelegramConfigRef } from '../domain/services/TelegramFormatting.js';
 import {
   formatSubscriptionLink,
@@ -200,10 +201,13 @@ export async function sendWebAppConfigArtifact(
       'subs:page:1'
     );
 
-    await api.sendMessage(params.telegramId, text, {
-      parse_mode: 'Markdown',
-      reply_markup: kb,
-    });
+    const sent = await withUiMessageRole('artifact', () =>
+      api.sendMessage(params.telegramId, text, {
+        parse_mode: 'Markdown',
+        reply_markup: kb,
+      })
+    );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
   } catch (err) {
     logger.debug(
       { err, telegramId: params.telegramId, kind: params.kind },
@@ -284,10 +288,13 @@ export async function sendWebAppWalletTransferNotification(
       'ui:dismiss'
     );
 
-    await api.sendMessage(params.toTelegramId, text, {
-      parse_mode: 'Markdown',
-      reply_markup: kb,
-    });
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(params.toTelegramId, text, {
+        parse_mode: 'Markdown',
+        reply_markup: kb,
+      })
+    );
+    registerDurablePushMessage(params.toTelegramId, sent?.message_id);
   } catch (err) {
     logger.debug(
       { err, toTelegramId: params.toTelegramId },
@@ -360,10 +367,13 @@ export async function sendWebAppConfigTransferNotification(
       'subs:page:1'
     );
 
-    await api.sendMessage(params.toTelegramId, text, {
-      parse_mode: 'Markdown',
-      reply_markup: kb,
-    });
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(params.toTelegramId, text, {
+        parse_mode: 'Markdown',
+        reply_markup: kb,
+      })
+    );
+    registerDurablePushMessage(params.toTelegramId, sent?.message_id);
   } catch (err) {
     logger.debug(
       { err, toTelegramId: params.toTelegramId },
@@ -407,18 +417,24 @@ export async function uploadReceiptMediaToTelegram(
   const sendToChat = async (chatId: number, textCaption: string) => {
     const inputFile = new InputFile(params.buffer, params.fileName);
     if (params.mediaType === 'document') {
-      const msg = await api.sendDocument(chatId, inputFile, {
-        caption: textCaption,
-        parse_mode: 'Markdown',
-      });
+      const msg = await withUiMessageRole('artifact', () =>
+        api.sendDocument(chatId, inputFile, {
+          caption: textCaption,
+          parse_mode: 'Markdown',
+        })
+      );
+      registerDurablePushMessage(chatId, msg?.message_id);
       const doc = msg.document;
       if (!doc?.file_id) throw new Error('TELEGRAM_UPLOAD_NO_FILE_ID');
       return { fileId: doc.file_id, fileUniqueId: doc.file_unique_id };
     }
-    const msg = await api.sendPhoto(chatId, inputFile, {
-      caption: textCaption,
-      parse_mode: 'Markdown',
-    });
+    const msg = await withUiMessageRole('artifact', () =>
+      api.sendPhoto(chatId, inputFile, {
+        caption: textCaption,
+        parse_mode: 'Markdown',
+      })
+    );
+    registerDurablePushMessage(chatId, msg?.message_id);
     const largest = msg.photo?.[msg.photo.length - 1];
     if (!largest?.file_id) throw new Error('TELEGRAM_UPLOAD_NO_FILE_ID');
     return { fileId: largest.file_id, fileUniqueId: largest.file_unique_id };

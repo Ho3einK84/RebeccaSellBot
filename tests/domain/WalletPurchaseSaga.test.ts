@@ -76,9 +76,11 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getPoolMock.mockReturnValue({
-      connect: vi.fn().mockResolvedValue({
-        query: vi.fn().mockResolvedValue({ rows: [{ locked: true, unlocked: true }] }),
-        release: vi.fn(),
+      query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
       }),
     } as never);
 
@@ -463,12 +465,10 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
       partialDb.state.updateCalls.some((c) => c.set.errorMessage === PARTIAL_RENEWAL_REVIEW_MESSAGE)
     ).toBe(true);
 
-    // Concurrent advisory lock contention on WalletPurchaseSaga.execute -> CONFIG_MUTATION_BUSY
-    const busyClient = {
-      query: vi.fn().mockResolvedValue({ rows: [{ locked: false }] }),
-      release: vi.fn(),
-    };
-    getPoolMock.mockReturnValue({ connect: vi.fn().mockResolvedValue(busyClient) } as never);
+    // Concurrent lease lock contention on WalletPurchaseSaga.execute -> CONFIG_MUTATION_BUSY
+    getPoolMock.mockReturnValue({
+      query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }),
+    } as never);
     const saga = new WalletPurchaseSaga(
       {
         resolveTarget: vi

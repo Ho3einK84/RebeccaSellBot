@@ -270,7 +270,6 @@ export function registerUserProfileRoutes(
       const botEnabled =
         typeof ts?.getSettingBool === 'function' ? ts.getSettingBool('bot_enabled', true) : true;
       const isAdmin =
-        request.userSession?.role === 'admin' ||
         Boolean(options.adminService?.isAdmin?.(telegramId)) ||
         Boolean(options.adminIds?.includes(telegramId));
 
@@ -607,7 +606,6 @@ export function registerUserProfileRoutes(
       }
 
       const isAdmin =
-        request.userSession?.role === 'admin' ||
         Boolean(options.adminService?.isAdmin?.(telegramId)) ||
         Boolean(options.adminIds?.includes(telegramId));
       if (!isAdmin && options.forcedJoinService) {
@@ -754,7 +752,6 @@ export function registerUserProfileRoutes(
       }
 
       const isAdmin =
-        request.userSession?.role === 'admin' ||
         Boolean(options.adminService?.isAdmin?.(telegramId)) ||
         Boolean(options.adminIds?.includes(telegramId));
       if (isAdmin) {

@@ -340,6 +340,26 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
         expect(response.statusCode).toBe(403);
         expect(response.json().error).toContain('disabled');
       });
+
+      it('enforces live adminService.isAdmin check instead of trusting stale JWT role=admin on /api/user/locale', async () => {
+        // User 55555 is NOT a live admin, even if holding a signed JWT with role: 'admin'
+        const staleAdminToken = app.jwt.sign({ telegramId: 55555, role: 'admin' });
+        mockTranslationService.getSetting.mockImplementation((key: string, fallback = '') => {
+          if (key === 'registration_mode') return 'closed';
+          return fallback;
+        });
+        mockUserService.exists.mockResolvedValueOnce(false);
+        mockUserService.findProfile.mockResolvedValueOnce(null);
+
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/user/locale',
+          headers: { authorization: `Bearer ${staleAdminToken}` },
+          payload: { locale: 'en' },
+        });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().code).toBe('REGISTRATION_CLOSED');
+      });
     });
   });
 
@@ -781,6 +801,30 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
         expect(res.statusCode).toBe(403);
         expect(res.json()).toEqual({ allowed: false, domain: 'malicious.com' });
       });
+
+      it('blocks proxied or non-internal requests to /api/caddy-check and hardens deploy/caddy/Caddyfile', async () => {
+        const proxiedRes = await mainApp.inject({
+          method: 'GET',
+          url: '/api/caddy-check?domain=main.example.com',
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        });
+        expect(proxiedRes.statusCode).toBe(403);
+
+        const externalIpRes = await mainApp.inject({
+          method: 'GET',
+          url: '/api/caddy-check?domain=main.example.com',
+          remoteAddress: '198.51.100.42',
+        });
+        expect(externalIpRes.statusCode).toBe(403);
+
+        const caddyfile = fs.readFileSync(
+          path.join(process.cwd(), 'deploy/caddy/Caddyfile'),
+          'utf8'
+        );
+        expect(caddyfile).toContain('handle /api/caddy-check*');
+        expect(caddyfile).toContain('respond 403');
+        expect(caddyfile).toContain('header_up -X-Rsbot-Proxy-Hops');
+      });
     });
 
     describe('Mesh Reverse Proxy Dispatching', () => {
@@ -874,7 +918,22 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
         expect(res.json().error).toContain('Loop detected');
       });
 
-      it('rejects unsupported upstream protocols and handles unreachable HTTP/HTTPS peers cleanly', async () => {
+      it('ignores spoofed x-rsbot-proxy-hops headers originating outside the internal mesh', async () => {
+        const res = await mainApp.inject({
+          method: 'GET',
+          url: '/api/inspect-headers',
+          remoteAddress: '198.51.100.77',
+          headers: {
+            host: 'shop2.example.com',
+            'x-rsbot-proxy-hops': '99',
+          },
+        });
+        expect(res.statusCode).toBe(200);
+        const forwardedHeaders = res.json().headers as Record<string, string>;
+        expect(forwardedHeaders['x-rsbot-proxy-hops']).toBe('1');
+      });
+
+      it('rejects unsupported upstream protocols and unreachable peers with sanitized 502 without leaking internal targets', async () => {
         registryService.register({
           instance: 'bad_proto',
           domain: 'badproto.example.com',
@@ -888,7 +947,9 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
           headers: { host: 'badproto.example.com' },
         });
         expect(badProtoRes.statusCode).toBe(502);
-        expect(badProtoRes.json().error).toContain('Unsupported peer target protocol');
+        expect(badProtoRes.json()).toEqual({ error: 'Bad Gateway' });
+        expect(badProtoRes.body).not.toContain('ftp://');
+        expect(badProtoRes.body).not.toContain('bad_proto');
 
         registryService.register({
           instance: 'dead_http',
@@ -903,9 +964,9 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
           headers: { host: 'dead.example.com' },
         });
         expect(deadHttpRes.statusCode).toBe(502);
-        expect(deadHttpRes.json().error).toContain(
-          "Target instance 'dead_http' is temporarily unreachable"
-        );
+        expect(deadHttpRes.json()).toEqual({ error: 'Bad Gateway' });
+        expect(deadHttpRes.body).not.toContain('dead_http');
+        expect(deadHttpRes.body).not.toContain('59999');
 
         registryService.register({
           instance: 'dead_https',
@@ -920,9 +981,8 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
           headers: { host: 'deadhttps.example.com' },
         });
         expect(deadHttpsRes.statusCode).toBe(502);
-        expect(deadHttpsRes.json().error).toContain(
-          "Target instance 'dead_https' is temporarily unreachable"
-        );
+        expect(deadHttpsRes.json()).toEqual({ error: 'Bad Gateway' });
+        expect(deadHttpsRes.body).not.toContain('dead_https');
       });
     });
   });

@@ -57,7 +57,7 @@ export class PackageCategoryService {
       throw new Error('INVALID_CATEGORY_NAME');
     }
 
-    const id = (input.id?.trim() || generateCategoryId(trimmedName)).slice(0, 64);
+    const id = (input.id?.trim() || generateCategoryId()).slice(0, 64);
     const displayOrder = input.displayOrder ?? (await this.getNextDisplayOrder());
 
     const [created] = await db
@@ -185,13 +185,11 @@ export class PackageCategoryService {
   }
 }
 
-function generateCategoryId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^\w\u0600-\u06FF]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 32);
-
-  const suffix = crypto.randomBytes(3).toString('hex');
-  return slug ? `cat_${slug}_${suffix}` : `cat_${Date.now()}_${suffix}`;
+/**
+ * Generate a compact pure-ASCII category ID (`cat_<12hex>`, 16 bytes) so
+ * Telegram inline callback_data payloads always stay well under 64 UTF-8 bytes
+ * even for Persian/Unicode category names.
+ */
+export function generateCategoryId(): string {
+  return `cat_${crypto.randomBytes(6).toString('hex')}`;
 }

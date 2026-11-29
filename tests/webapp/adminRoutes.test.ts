@@ -86,15 +86,15 @@ describe('WebApp Server & Admin Routes', () => {
     ];
 
     for (const ep of adminEndpoints) {
-      it(`returns 403 for unauthenticated ${ep.method} ${ep.url}`, async () => {
+      it(`returns 401 for unauthenticated ${ep.method} ${ep.url}`, async () => {
         const response = await app.inject({
           method: ep.method,
           url: ep.url,
           payload: ep.payload,
         });
 
-        expect(response.statusCode).toBe(403);
-        expect(response.json()).toEqual({ error: 'Forbidden' });
+        expect(response.statusCode).toBe(401);
+        expect(response.json()).toEqual({ error: 'Unauthorized' });
       });
 
       it(`returns 403 for non-admin user session on ${ep.method} ${ep.url}`, async () => {
@@ -431,32 +431,51 @@ describe('WebApp Server & Admin Routes', () => {
       expect(response.statusCode).toBe(404);
     });
 
-    it('rejects query token on non-photo admin endpoints while accepting on photo endpoint', async () => {
+    it('returns 401 on missing, expired, or query-string ?token= admin auth (including photo endpoint) and 403 for non-admins', async () => {
       const adminToken = getAdminToken();
 
-      // 1. Non-photo admin endpoints reject query token (403)
+      // 1. Missing token returns 401 so frontend auto-refresh can re-authenticate
+      const missingRes = await app.inject({
+        method: 'GET',
+        url: '/api/admin/stats',
+      });
+      expect(missingRes.statusCode).toBe(401);
+      expect(missingRes.json()).toEqual({ error: 'Unauthorized' });
+
+      // 2. Expired/malformed Bearer token returns 401
+      const expiredToken = app.jwt.sign({ telegramId: 12345, role: 'admin' }, { expiresIn: -10 });
+      const expiredRes = await app.inject({
+        method: 'GET',
+        url: '/api/admin/stats',
+        headers: { authorization: `Bearer ${expiredToken}` },
+      });
+      expect(expiredRes.statusCode).toBe(401);
+      expect(expiredRes.json()).toEqual({ error: 'Unauthorized' });
+
+      // 3. Query-string `?token=` is rejected with 401 on ALL admin endpoints including photo
       const statsRes = await app.inject({
         method: 'GET',
         url: `/api/admin/stats?token=${adminToken}`,
       });
-      expect(statsRes.statusCode).toBe(403);
-      expect(statsRes.json()).toEqual({ error: 'Forbidden' });
+      expect(statsRes.statusCode).toBe(401);
+      expect(statsRes.json()).toEqual({ error: 'Unauthorized' });
 
-      const receiptsRes = await app.inject({
-        method: 'GET',
-        url: `/api/admin/receipts?token=${adminToken}`,
-      });
-      expect(receiptsRes.statusCode).toBe(403);
-      expect(receiptsRes.json()).toEqual({ error: 'Forbidden' });
-
-      // 2. Photo endpoint accepts query token (even without cookies or headers)
       const photoRes = await app.inject({
         method: 'GET',
         url: `/api/admin/receipts/rec_missing/photo?token=${adminToken}`,
       });
-      // Auth passed, handler executed and returned 404 for missing receipt (not 403 Forbidden)
-      expect(photoRes.statusCode).toBe(404);
-      expect(photoRes.json()).toEqual({ error: 'Receipt not found' });
+      expect(photoRes.statusCode).toBe(401);
+      expect(photoRes.json()).toEqual({ error: 'Unauthorized' });
+
+      // 4. Valid JWT with user role returns 403 Forbidden
+      const userToken = app.jwt.sign({ telegramId: 55555, role: 'user' });
+      const nonAdminRes = await app.inject({
+        method: 'GET',
+        url: '/api/admin/stats',
+        headers: { authorization: `Bearer ${userToken}` },
+      });
+      expect(nonAdminRes.statusCode).toBe(403);
+      expect(nonAdminRes.json()).toEqual({ error: 'Forbidden' });
     });
 
     it('rejects a signed JWT when the admin was removed from the registry', async () => {

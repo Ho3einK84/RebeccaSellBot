@@ -938,7 +938,18 @@ function registerPanelInputHandlers(): void {
 }
 
 export function registerAdminPanelRoutes(bot: Bot<MenuContext>): void {
-  const adminCallback = guardAdminCallbacks(bot);
+  const rawAdminCallback = guardAdminCallbacks(bot);
+  // Clear any pending panel API-key/secret input state on every panel callback
+  // transition before the target handler runs (beginPanelEdit re-arms it when needed).
+  const adminCallback: typeof rawAdminCallback = (trigger, ...middleware) =>
+    rawAdminCallback(
+      trigger,
+      async (ctx, next) => {
+        clearPendingPanelSecret(ctx);
+        return next();
+      },
+      ...middleware
+    );
   registerPanelInputHandlers();
 
   // Unified `adm:pnl:*` routes

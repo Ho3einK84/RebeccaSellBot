@@ -509,6 +509,13 @@ export class WalletPurchaseSaga {
             ? rawExpectedDataLimit
             : Number.MAX_SAFE_INTEGER;
           const expectedExpire = nowSec + durationSeconds + remainingSeconds;
+          const previousUsedTraffic =
+            typeof existing.used_traffic === 'number' &&
+            Number.isFinite(existing.used_traffic) &&
+            existing.used_traffic >= 0
+              ? Math.min(Math.trunc(existing.used_traffic), Number.MAX_SAFE_INTEGER)
+              : null;
+          const resetDispatchedAt = new Date();
 
           const prepared = await db
             .update(purchaseIntents)
@@ -516,10 +523,12 @@ export class WalletPurchaseSaga {
               previousDataLimit: renewalBefore.dataLimit,
               previousExpire: renewalBefore.expire,
               previousStatus: renewalBefore.status,
+              previousUsedTraffic,
+              resetDispatchedAt,
               expectedDataLimit,
               expectedExpire,
               expectedStatus: 'active',
-              updatedAt: new Date(),
+              updatedAt: resetDispatchedAt,
             })
             .where(
               sql`${purchaseIntents.id} = ${intentId} AND ${purchaseIntents.status} = 'pending'`

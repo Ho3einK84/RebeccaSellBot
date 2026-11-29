@@ -23,6 +23,7 @@ const RUNTIME_TABLES_TRUNCATE_SQL = `TRUNCATE TABLE
   bulk_gift_jobs,
   code_redemptions,
   config_counters,
+  config_mutation_leases,
   config_reconciliation_issues,
   forapp_deposits,
   grammy_sessions,

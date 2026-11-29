@@ -319,6 +319,59 @@ exit 0
     expect(recorded).toContain(`-f ${path.join(inst, 'docker-compose.yml')}`);
     expect(recorded).toContain(`-f ${path.join(inst, 'docker-compose.override.yml')}`);
   });
+
+  it('hardens multi-instance compose external resources, Dockerfile label, scoped prune, flock, SQL validation, and targeted registry uninstall', async () => {
+    // 1. docker-compose.yml declares shared rsbot_registry and rsbot_mesh as external: true
+    const composeContent = await fs.readFile(path.join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
+    expect(composeContent).toMatch(/name:\s*rsbot_registry\s*\n\s*external:\s*true/u);
+    expect(composeContent).toMatch(/name:\s*rsbot_mesh\s*\n\s*external:\s*true/u);
+
+    // 2. Dockerfile carries project label and rsbot scopes docker image prune to that label
+    const dockerfileContent = await fs.readFile(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
+    expect(dockerfileContent).toContain('LABEL com.rebeccasellbot.managed="true"');
+    const rsbotContent = await fs.readFile(RSBOT_PATH, 'utf8');
+    expect(rsbotContent).toContain(
+      'image prune -f --filter "label=com.rebeccasellbot.managed=true"'
+    );
+    expect(rsbotContent).not.toMatch(/image prune -f\s*>/u);
+    expect(rsbotContent).toContain('rm -f -- "/app/data/registry/${INSTANCE}.json"');
+    expect(rsbotContent).toContain('-v "target_db=$db_name"');
+    expect(rsbotContent).toContain("WHERE datname = :'target_db'");
+
+    // 3. Per-instance flock blocks overlapping mutating commands on the same instance
+    const baseDir = await makeTempDir('rsbot-flock-');
+    const inst = path.join(baseDir, 'main');
+    await fs.mkdir(inst, { recursive: true });
+    await fs.writeFile(path.join(inst, '.env'), 'DB_USER=rsbot\nDB_NAME=rsbot\n');
+    await fs.writeFile(path.join(inst, 'docker-compose.yml'), 'services: {}\n');
+    const lockDir = path.join(baseDir, '.locks');
+    await fs.mkdir(lockDir, { recursive: true });
+    const lockFile = path.join(lockDir, 'rsbot-main.lock');
+    const binDir = await createDockerStubBin();
+
+    // Hold lock via subshell while running `rsbot main down`
+    let flockStderr = '';
+    let flockExit = 0;
+    try {
+      await execFileAsync(
+        'bash',
+        ['-c', `exec 8>"${lockFile}"; flock -x 8; bash "${RSBOT_PATH}" main down`],
+        {
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+            RSBOT_BASE_PATH: baseDir,
+          },
+        }
+      );
+    } catch (err) {
+      const e = err as { code?: number; stderr?: string };
+      flockExit = e.code ?? 0;
+      flockStderr = e.stderr ?? '';
+    }
+    expect(flockExit).toBe(1);
+    expect(flockStderr).toContain("Another rsbot operation is already running for instance 'main'");
+  });
 });
 
 describe('install.sh — backup validation, config loading, and port discovery under set -Eeuo pipefail', () => {
@@ -379,6 +432,62 @@ describe('install.sh — backup validation, config loading, and port discovery u
     `);
     expect(stdout).toContain('valid:yes');
     expect(stdout).toContain('sym:no');
+
+    // Hard-links (h), whitespace filenames, and unexpected non-allowlisted files must be rejected
+    const hardlinkBundle = path.join(tmp, 'hardlink.tar.gz');
+    const srcHard = path.join(tmp, 'src-hard');
+    await fs.mkdir(srcHard);
+    await fs.writeFile(path.join(srcHard, 'manifest.txt'), 'format_version=1\n');
+    await fs.link(path.join(srcHard, 'manifest.txt'), path.join(srcHard, 'database.dump'));
+    await execFileAsync('tar', [
+      '-czf',
+      hardlinkBundle,
+      '-C',
+      srcHard,
+      'manifest.txt',
+      'database.dump',
+    ]);
+
+    const spaceBundle = path.join(tmp, 'space.tar.gz');
+    const srcSpace = path.join(tmp, 'src-space');
+    await fs.mkdir(srcSpace);
+    await fs.writeFile(path.join(srcSpace, 'manifest.txt'), 'format_version=1\n');
+    await fs.writeFile(path.join(srcSpace, 'database.dump'), 'PGDMP');
+    await fs.writeFile(path.join(srcSpace, 'evil file.txt'), 'boom');
+    await execFileAsync('tar', [
+      '-czf',
+      spaceBundle,
+      '-C',
+      srcSpace,
+      'manifest.txt',
+      'database.dump',
+      'evil file.txt',
+    ]);
+
+    const extraBundle = path.join(tmp, 'extra.tar.gz');
+    const srcExtra = path.join(tmp, 'src-extra');
+    await fs.mkdir(srcExtra);
+    await fs.writeFile(path.join(srcExtra, 'manifest.txt'), 'format_version=1\n');
+    await fs.writeFile(path.join(srcExtra, 'database.dump'), 'PGDMP');
+    await fs.writeFile(path.join(srcExtra, 'backdoor.sh'), 'echo pwned');
+    await execFileAsync('tar', [
+      '-czf',
+      extraBundle,
+      '-C',
+      srcExtra,
+      'manifest.txt',
+      'database.dump',
+      'backdoor.sh',
+    ]);
+
+    const { stdout: hardenedOut } = await runInstallFunctions(`
+      is_complete_backup_bundle "${hardlinkBundle}" && printf 'hard:yes\\n' || printf 'hard:no\\n'
+      is_complete_backup_bundle "${spaceBundle}" && printf 'space:yes\\n' || printf 'space:no\\n'
+      is_complete_backup_bundle "${extraBundle}" && printf 'extra:yes\\n' || printf 'extra:no\\n'
+    `);
+    expect(hardenedOut).toContain('hard:no');
+    expect(hardenedOut).toContain('space:no');
+    expect(hardenedOut).toContain('extra:no');
   });
 
   it('loads and sanitizes install config files, preserves backup identity, and resolves free ports', async () => {

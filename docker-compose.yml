@@ -89,6 +89,7 @@ volumes:
     name: ${INSTANCE_NAME:-rsbot}_pgdata
   registry:
     name: rsbot_registry
+    external: true
 
 networks:
   # PostgreSQL is attached only to this private network. The bot joins it for
@@ -103,3 +104,4 @@ networks:
   # reverse proxy routing between the primary ingress container and peer bots.
   mesh:
     name: rsbot_mesh
+    external: true

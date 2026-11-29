@@ -8,6 +8,10 @@ import {
   type ReceiptRejectReason,
 } from '../../src/telegram/features/admin/receiptRoutes.js';
 import { registerAdminUserRoutes } from '../../src/telegram/features/admin/userRoutes.js';
+import {
+  attachAdminRouter,
+  clearRegisteredAdminRoutes,
+} from '../../src/telegram/admin/adminRouter.js';
 import { registerSubscriptionRoutes } from '../../src/telegram/features/subscriptions/routes.js';
 import type { ConversationContext, MyConversation } from '../../src/telegram/types.js';
 import {
@@ -510,5 +514,52 @@ describe('Admin Customer 360 reports & user subscription management', () => {
         { titleKey: 'admin_user_search_button', subtitleKey: 'admin_search_subtitle' }
       )
     ).resolves.toEqual(p2);
+  });
+
+  it('enforces one-time token idempotency and unique referenceId on adm:usr:balc:* double-clicks', async () => {
+    clearRegisteredAdminRoutes();
+    const adjustBalanceAdmin = vi.fn().mockResolvedValue(150_000);
+    const findProfile = vi.fn().mockResolvedValue(createDummyProfile(42, 'customer'));
+    const services = createMockServices({
+      adminIds: [1],
+      isAdmin: vi.fn((id) => id === 1),
+      walletService: { adjustBalanceAdmin },
+      userService: { findProfile, getLocale: vi.fn().mockResolvedValue('en') },
+    });
+    const harness = createBotHarness({ services });
+    registerAdminUserRoutes(harness.bot);
+    attachAdminRouter(harness.bot);
+
+    // 1. Open balance preset confirmation -> generates one-time 16-hex token
+    await harness.sendCallback('adm:usr:balp:42:add:50000', { userId: 1 });
+    expect(adjustBalanceAdmin).not.toHaveBeenCalled();
+    const token = harness.getSession(1)?.adminBalanceConfirm?.token;
+    expect(token).toMatch(/^[0-9a-f]{16}$/u);
+    const confirmCbs = extractCallbackDataList(
+      (harness.callsFor('editMessageText').at(-1) ?? harness.callsFor('sendMessage').at(-1))
+        ?.payload.reply_markup
+    );
+    expect(confirmCbs).toContain(`adm:usr:balc:${token}`);
+
+    // 2. Double-clicking confirm callback credits strictly ONCE with deterministic referenceId
+    harness.clearCalls();
+    await harness.sendCallback(`adm:usr:balc:${token}`, { userId: 1 });
+    await harness.sendCallback(`adm:usr:balc:${token}`, { userId: 1 });
+    expect(adjustBalanceAdmin).toHaveBeenCalledTimes(1);
+    expect(adjustBalanceAdmin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        telegramId: 42,
+        operation: 'add',
+        amount: 50_000,
+        adminId: 1,
+        referenceId: `admin_bal_${token}`,
+      })
+    );
+    expect(harness.getSession(1)?.adminBalanceConfirm).toBeUndefined();
+
+    // 3. Legacy non-tokenized callback refreshes into tokenized confirmation without charging
+    await harness.sendCallback('adm:usr:balc:42:add:50000', { userId: 1 });
+    expect(adjustBalanceAdmin).toHaveBeenCalledTimes(1);
+    expect(harness.getSession(1)?.adminBalanceConfirm?.token).toMatch(/^[0-9a-f]{16}$/u);
   });
 });

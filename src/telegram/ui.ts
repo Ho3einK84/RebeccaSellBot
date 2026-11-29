@@ -53,9 +53,52 @@ const TRACKED_SEND_METHODS = new Set([
 type UiTrackingStore = {
   chatId: number | string;
   session: SessionData;
+  role?: UiMessageRole;
 };
 
 const uiTracking = new AsyncLocalStorage<UiTrackingStore>();
+
+const MAX_DURABLE_PUSH_REGISTRY_SIZE = 5_000;
+const durablePushMessageKeys = new Set<string>();
+
+/**
+ * Record a push notification or durable media message (`chatId:messageId`) so
+ * clicking any inline button on it later can NEVER adopt it as an editable
+ * screen or delete it from the user's or admin's chat history.
+ */
+export function registerDurablePushMessage(
+  chatId: number | string | undefined,
+  messageId: number | undefined
+): void {
+  if (chatId === undefined || typeof messageId !== 'number' || messageId <= 0) return;
+  const key = `${chatId}:${messageId}`;
+  durablePushMessageKeys.delete(key);
+  durablePushMessageKeys.add(key);
+  while (durablePushMessageKeys.size > MAX_DURABLE_PUSH_REGISTRY_SIZE) {
+    const oldest = durablePushMessageKeys.values().next().value;
+    if (oldest === undefined) break;
+    durablePushMessageKeys.delete(oldest);
+  }
+}
+
+export function isRegisteredDurablePushMessage(
+  chatId: number | string | undefined,
+  messageId: number | undefined
+): boolean {
+  if (chatId === undefined || typeof messageId !== 'number') return false;
+  return durablePushMessageKeys.has(`${chatId}:${messageId}`);
+}
+
+/**
+ * Run an async block whose Telegram send calls are tracked under an explicit
+ * role (such as `'artifact'` or `'notification'`) instead of `'screen'`.
+ * Push notifications MUST use this so same-chat sends never enter `uiMessageIds`.
+ */
+export function withUiMessageRole<T>(role: UiMessageRole, fn: () => Promise<T>): Promise<T> {
+  const current = uiTracking.getStore();
+  if (!current) return fn();
+  return uiTracking.run({ ...current, role }, fn);
+}
 
 /** Install exactly once on the bot API. The active update is isolated by ALS. */
 export function uiMessageTrackingTransformer(): Transformer {
@@ -68,7 +111,9 @@ export function uiMessageTrackingTransformer(): Transformer {
     if (String(targetChatId) !== String(store.chatId)) return response;
 
     const result = (response as { result?: unknown }).result;
-    if (isMessageResult(result)) rememberUiMessage(store.session, result.message_id, 'screen');
+    if (isMessageResult(result)) {
+      rememberUiMessage(store.session, result.message_id, store.role ?? 'screen');
+    }
     return response;
   };
 }
@@ -119,9 +164,70 @@ export function isArtifactMessage(
   return messageId !== undefined && (session?.artifactMessageIds ?? []).includes(messageId);
 }
 
+function isUntrackedDurablePushCallbackMessage(
+  ctx: MenuContext,
+  callbackMessageId: number | undefined,
+  previousUiIds: readonly number[],
+  promptIds: readonly number[]
+): boolean {
+  if (callbackMessageId === undefined || !ctx.chat) return false;
+  if (isRegisteredDurablePushMessage(ctx.chat.id, callbackMessageId)) return true;
+
+  const msg = ctx.callbackQuery?.message as
+    | {
+        photo?: unknown;
+        document?: unknown;
+        reply_markup?: {
+          inline_keyboard?: Array<Array<{ callback_data?: string; web_app?: { url?: string } }>>;
+        };
+      }
+    | undefined;
+  const trackedBefore =
+    previousUiIds.includes(callbackMessageId) || promptIds.includes(callbackMessageId);
+  if (trackedBefore) return false;
+
+  // Media messages (e.g. receipt photos pushed to admins) must never be adopted into uiMessageIds.
+  if (msg && ('photo' in msg || 'document' in msg)) {
+    return true;
+  }
+
+  // Out-of-band push alerts carry `ui:dismiss` or deep-linked WebApp tabs (`?tab=`); protect even after restart.
+  const buttons = msg?.reply_markup?.inline_keyboard?.flat() ?? [];
+  if (
+    buttons.some(
+      (btn) =>
+        btn?.callback_data === 'ui:dismiss' ||
+        (typeof btn?.web_app?.url === 'string' && btn.web_app.url.includes('tab='))
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasActiveConversation(ctx: MenuContext): boolean {
+  if (ctx.session?.adminInput || ctx.session?.pendingPhoneVerification) {
+    return true;
+  }
+  const conv = (ctx as { conversation?: { active?: () => Record<string, number> } }).conversation;
+  if (typeof conv?.active === 'function') {
+    try {
+      const active = conv.active();
+      if (active && typeof active === 'object') {
+        return Object.values(active).some((count) => typeof count === 'number' && count > 0);
+      }
+    } catch {
+      // Ignore if conversation controls are unavailable
+    }
+  }
+  return false;
+}
+
 /**
  * Treat a private bot chat like a small app: remove the previous screen and
- * temporary prompts while keeping durable artifact messages intact.
+ * temporary prompts while keeping durable artifact messages, push alerts, and
+ * active conversation prompts intact.
  */
 export function cleanChatUiMiddleware(): Middleware<MenuContext> {
   return async (ctx, next) => {
@@ -138,6 +244,15 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
     const callbackMessageId = ctx.callbackQuery?.message?.message_id;
     const previousUiIds = [...new Set(ctx.session.uiMessageIds ?? [])];
     const promptIds = [...new Set(ctx.session.promptMessageIds ?? [])];
+
+    // Never adopt push notifications or media receipt cards as editable/deletable screens.
+    if (
+      callbackMessageId !== undefined &&
+      isUntrackedDurablePushCallbackMessage(ctx, callbackMessageId, previousUiIds, promptIds)
+    ) {
+      rememberArtifactMessage(ctx.session, callbackMessageId);
+    }
+
     const artifactIdsBefore = new Set(ctx.session.artifactMessageIds ?? []);
 
     // Filter out artifact messages from cleanup candidates. Artifacts may also
@@ -146,10 +261,6 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
       (messageId) => !artifactIdsBefore.has(messageId)
     );
 
-    // Preserve the message the user just clicked — whether it was tracked as a
-    // screen or as a conversation prompt. Previously only uiMessageIds were
-    // preserved, so admin text-editor (and other conversation) buttons deleted
-    // their own message before the next prompt could be sent, leaving a blank chat.
     const callbackIsArtifact =
       callbackMessageId !== undefined && artifactIdsBefore.has(callbackMessageId);
     const callbackIsPrompt =
@@ -159,21 +270,64 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
       !callbackIsArtifact &&
       (previousUiIds.includes(callbackMessageId) || !callbackIsPrompt);
     const preservedIds = callbackMessageId && !callbackIsArtifact ? [callbackMessageId] : [];
-    const failedScreenDeletes: number[] = [];
-    const failedPromptDeletes: number[] = [];
 
-    // Optimistically update session lists immediately so next() works with clean state,
-    // and run network deletions in background concurrent with route execution.
-    // Keep the clicked message in the same role list it came from.
+    // Prepare clean working lists for the route handler, while deferring actual
+    // deletions until AFTER `next()` so clicking a disallowed button during an
+    // active conversation NEVER destroys the active prompt and its [Cancel] button.
     ctx.session.uiMessageIds = callbackIsScreen ? [...preservedIds] : [];
     ctx.session.promptMessageIds = callbackIsPrompt ? [...preservedIds] : [];
 
-    const cleanupPromise = Promise.all(
+    const initialIds = new Set([
+      ...(ctx.session.uiMessageIds ?? []),
+      ...(ctx.session.promptMessageIds ?? []),
+    ]);
+
+    await uiTracking.run({ chatId: ctx.chat.id, session: ctx.session }, async () => await next());
+
+    const artifactIdsAfter = new Set(ctx.session.artifactMessageIds ?? []);
+    const sentNewScreen = [
+      ...(ctx.session.uiMessageIds ?? []),
+      ...(ctx.session.promptMessageIds ?? []),
+    ].some((messageId) => messageId !== callbackMessageId && !initialIds.has(messageId));
+
+    // If a conversation / input flow is still active and this update did NOT render
+    // a new screen or prompt (e.g. user tapped a disallowed button while waiting for
+    // input), preserve the existing prompt(s) and screen(s) so the user keeps [Cancel].
+    if (!sentNewScreen && hasActiveConversation(ctx)) {
+      ctx.session.uiMessageIds = [
+        ...new Set([
+          ...previousUiIds.filter((id) => !artifactIdsAfter.has(id)),
+          ...(ctx.session.uiMessageIds ?? []),
+        ]),
+      ].slice(-20);
+      ctx.session.promptMessageIds = [
+        ...new Set([
+          ...promptIds.filter((id) => !artifactIdsAfter.has(id)),
+          ...(ctx.session.promptMessageIds ?? []),
+        ]),
+      ].slice(-20);
+      return;
+    }
+
+    const activeTrackedAfter = new Set([
+      ...(ctx.session.uiMessageIds ?? []),
+      ...(ctx.session.promptMessageIds ?? []),
+    ]);
+    const failedScreenDeletes: number[] = [];
+    const failedPromptDeletes: number[] = [];
+
+    await Promise.allSettled(
       cleanupCandidates
-        .filter(
-          (messageId) =>
-            messageId !== callbackMessageId || !preservedIds.includes(callbackMessageId)
-        )
+        .filter((messageId) => {
+          if (artifactIdsAfter.has(messageId)) return false;
+          if (messageId === callbackMessageId && preservedIds.includes(callbackMessageId)) {
+            return false;
+          }
+          if (activeTrackedAfter.has(messageId) && !initialIds.has(messageId)) {
+            return false;
+          }
+          return true;
+        })
         .map(async (messageId) => {
           const removed = await safelyDeleteMessage(ctx, messageId);
           if (removed) return;
@@ -181,16 +335,6 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
           if (promptIds.includes(messageId)) failedPromptDeletes.push(messageId);
         })
     );
-
-    // User-authored messages are intentionally NOT deleted here. Only input that
-    // is actually consumed by a conversation or a sensitive one-shot handler is
-    // removed by that handler. Ordinary text therefore never appears to vanish.
-    const initialIds = new Set([
-      ...(ctx.session.uiMessageIds ?? []),
-      ...(ctx.session.promptMessageIds ?? []),
-    ]);
-    await uiTracking.run({ chatId: ctx.chat.id, session: ctx.session }, async () => await next());
-    await Promise.allSettled([cleanupPromise]);
 
     if (failedScreenDeletes.length > 0 || failedPromptDeletes.length > 0) {
       ctx.session.uiMessageIds = [
@@ -201,13 +345,8 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
       ].slice(-20);
     }
 
-    const sentNewScreen = [
-      ...(ctx.session.uiMessageIds ?? []),
-      ...(ctx.session.promptMessageIds ?? []),
-    ].some((messageId) => messageId !== callbackMessageId && !initialIds.has(messageId));
     // Re-read artifacts after the handler: a purchase/revoke handler may have
     // promoted the callback message to an artifact during this update.
-    const artifactIdsAfter = new Set(ctx.session.artifactMessageIds ?? []);
     if (callbackMessageId && sentNewScreen && !artifactIdsAfter.has(callbackMessageId)) {
       if (await safelyDeleteMessage(ctx, callbackMessageId)) {
         forgetUiMessage(ctx.session, callbackMessageId);

@@ -203,4 +203,88 @@ describe('Telegram Forced Join & Bulk Gift flows', () => {
       expect(Buffer.byteLength(cb, 'utf8')).toBeLessThanOrEqual(64);
     }
   });
+
+  it('enforces one-time token, referenceId, and draft deletion before await on adm:gift:run double-clicks', async () => {
+    const createJob = vi.fn(async () => ({
+      id: '11111111-1111-4111-8111-111111111111',
+      status: 'queued',
+      giftGb: 5,
+      giftDays: 0,
+      targetStatuses: '["active"]',
+      panelId: null,
+      serviceId: null,
+      totalCount: 10,
+      appliedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      notifiedCount: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }));
+    const mockBulkGiftService = {
+      previewTargets: vi.fn(async () => ({ configCount: 10, userCount: 8 })),
+      createJob,
+      getJob: vi.fn(async () => ({
+        id: '11111111-1111-4111-8111-111111111111',
+        status: 'queued',
+        giftGb: 5,
+        giftDays: 0,
+        targetStatuses: '["active"]',
+        panelId: null,
+        serviceId: null,
+        totalCount: 10,
+        appliedCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        notifiedCount: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })),
+    } as unknown as BulkGiftService;
+
+    const services = createMockServices({
+      adminIds: [1],
+      isAdmin: vi.fn((id) => id === 1),
+      bulkGiftService: mockBulkGiftService,
+    });
+    const harness = createBotHarness({
+      services,
+      initialSession: {
+        '1:1': {
+          bulkGiftDraft: {
+            giftGb: 5,
+            giftDays: 0,
+            statuses: ['active'],
+            panelId: null,
+            serviceId: null,
+            notifyMessage: null,
+          },
+        },
+      },
+    });
+    registerAdminBulkGiftRoutes();
+    attachAdminRouter(harness.bot);
+
+    await harness.sendCallback('adm:gift:confirm', { userId: 1 });
+    const confirmToken = harness.getSession(1)?.bulkGiftDraft?.confirmToken;
+    expect(confirmToken).toMatch(/^[0-9a-f]{16}$/u);
+    const confirmCbs = extractCallbackDataList(
+      (harness.callsFor('editMessageText').at(-1) ?? harness.callsFor('sendMessage').at(-1))
+        ?.payload.reply_markup
+    );
+    expect(confirmCbs).toContain(`adm:gift:run:${confirmToken}`);
+
+    // Rapid double-click executes createJob strictly once with deterministic referenceId
+    await harness.sendCallback(`adm:gift:run:${confirmToken}`, { userId: 1 });
+    await harness.sendCallback(`adm:gift:run:${confirmToken}`, { userId: 1 });
+    expect(createJob).toHaveBeenCalledTimes(1);
+    expect(createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorTelegramId: 1,
+        giftGb: 5,
+        referenceId: `admin_gift_${confirmToken}`,
+      })
+    );
+    expect(harness.getSession(1)?.bulkGiftDraft).toBeUndefined();
+  });
 });

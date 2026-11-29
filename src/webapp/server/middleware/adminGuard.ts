@@ -25,52 +25,42 @@ export async function adminGuardWithCheck(
   reply: FastifyReply,
   isAdmin?: (telegramId: number) => boolean
 ): Promise<void> {
-  try {
-    let token: string | undefined = request.cookies?.session;
+  let token: string | undefined = request.cookies?.session;
 
-    if (!token && request.headers.authorization) {
-      const parts = request.headers.authorization.split(' ');
-      if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer') {
-        token = parts[1];
-      }
+  if (!token && request.headers.authorization) {
+    const parts = request.headers.authorization.split(' ');
+    if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer') {
+      token = parts[1];
     }
-
-    const rawUrl = request.raw?.url ?? request.url ?? '';
-    const isReceiptPhotoUrl = /^\/api\/admin\/receipts\/[^/?#]+\/photo(?:\?|#|$)/.test(rawUrl);
-
-    if (
-      !token &&
-      isReceiptPhotoUrl &&
-      typeof request.query === 'object' &&
-      request.query &&
-      'token' in request.query
-    ) {
-      const queryToken = (request.query as { token?: unknown }).token;
-      if (typeof queryToken === 'string' && queryToken) {
-        token = queryToken;
-      }
-    }
-
-    if (!token) {
-      await reply.code(403).send({ error: 'Forbidden' });
-      return;
-    }
-
-    const decoded = (await request.server.jwt.verify(token)) as WebAppSession;
-    if (!decoded || !Number.isSafeInteger(decoded.telegramId) || decoded.role !== 'admin') {
-      await reply.code(403).send({ error: 'Forbidden' });
-      return;
-    }
-
-    if (isAdmin && !isAdmin(decoded.telegramId)) {
-      await reply.code(403).send({ error: 'Forbidden' });
-      return;
-    }
-
-    request.userSession = decoded;
-  } catch {
-    await reply.code(403).send({ error: 'Forbidden' });
   }
+
+  // Missing or expired/invalid JWTs return 401 Unauthorized so frontend auto-refresh
+  // in `api.ts` can seamlessly re-authenticate via Telegram initData. Query-string
+  // `?token=` is intentionally unsupported to prevent token leaks in logs/Referrer.
+  if (!token) {
+    await reply.code(401).send({ error: 'Unauthorized' });
+    return;
+  }
+
+  let decoded: WebAppSession;
+  try {
+    decoded = (await request.server.jwt.verify(token)) as WebAppSession;
+  } catch {
+    await reply.code(401).send({ error: 'Unauthorized' });
+    return;
+  }
+
+  if (!decoded || !Number.isSafeInteger(decoded.telegramId)) {
+    await reply.code(401).send({ error: 'Unauthorized' });
+    return;
+  }
+
+  if (decoded.role !== 'admin' || (isAdmin && !isAdmin(decoded.telegramId))) {
+    await reply.code(403).send({ error: 'Forbidden' });
+    return;
+  }
+
+  request.userSession = decoded;
 }
 
 export async function authGuard(request: FastifyRequest, reply: FastifyReply): Promise<void> {

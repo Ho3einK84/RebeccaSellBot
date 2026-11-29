@@ -41,6 +41,8 @@ RUN npm run build
 # 4. Final runtime container
 FROM base AS runner
 
+LABEL com.rebeccasellbot.managed="true"
+
 WORKDIR /app
 ENV NODE_ENV=production
 

@@ -62,7 +62,6 @@ export function createUserAccessGuard(deps: UserGuardDeps) {
     // 2. Maintenance mode check (`bot_enabled = false`) — mirrors Telegram botRuntime.ts
     // Admins bypass maintenance mode so they can still inspect/test the User Portal.
     const isAdmin =
-      request.userSession?.role === 'admin' ||
       Boolean(deps.adminService?.isAdmin?.(telegramId)) ||
       Boolean(deps.adminIds?.includes(telegramId));
 

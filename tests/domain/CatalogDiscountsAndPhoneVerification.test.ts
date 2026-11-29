@@ -19,10 +19,12 @@ import {
   type PackageOption,
 } from '../../src/domain/services/PricingService.js';
 import { TranslationService } from '../../src/domain/services/TranslationService.js';
+import { buildCustomCheckoutScreen } from '../../src/telegram/conversations/userConversations.js';
 import {
-  buildCustomCheckoutScreen,
-  verifyPhoneConversation,
-} from '../../src/telegram/conversations/userConversations.js';
+  handlePhoneVerificationCancel,
+  handleStatelessPhoneContact,
+  startPhoneVerificationPrompt,
+} from '../../src/telegram/features/phoneVerification.js';
 import { adminCatalogDiscountsConversation } from '../../src/telegram/conversations/adminConversations/catalogDiscounts.js';
 import { registerBaseRoutes } from '../../src/telegram/features/baseRoutes.js';
 import {
@@ -532,14 +534,17 @@ describe('ContactVerificationService (HMAC-SHA256 & zero raw phone storage)', ()
 });
 
 describe('Telegram conversations, storefront checkout, and phone gates', () => {
-  it('verifyPhoneConversation rejects spoofed contact.user_id !== from.id and accepts owner contact', async () => {
+  it('stateless phone verification rejects spoofed contact.user_id !== from.id, accepts owner contact, invalidates cache, never stores phone in session, and clears ReplyKeyboard', async () => {
     const verifyAndBindPhone = vi.fn().mockResolvedValue({
       ok: true,
       phoneHash: 'a'.repeat(64),
       alreadyVerified: false,
     });
+    const invalidateUserCache = vi.fn();
+    const getOrCreateUser = vi.fn().mockResolvedValue(undefined);
     const translationService = new TranslationService();
     const services = createMockServices({
+      walletService: { getOrCreateUser, invalidateUserCache },
       contactVerificationService: { verifyAndBindPhone } as unknown as Record<string, unknown>,
     });
     services.translationService = translationService;
@@ -549,72 +554,73 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
       replies.push({ text, extra });
       return { message_id: replies.length + 100 };
     });
+    const deleteMessage = vi.fn().mockResolvedValue(true);
 
-    const outsideCtx = {
+    const session: Record<string, unknown> = {};
+    const promptCtx = {
       from: { id: 777, language_code: 'en' },
+      chat: { id: 777, type: 'private' },
       userLocale: 'en' as const,
-      session: { phoneVerifyReturnAction: 'trial' as const },
+      session,
       services,
-    };
-
-    const inputs = [
-      // Spoofed/forwarded contact belonging to user 999 instead of sender 777
-      {
-        from: { id: 777, language_code: 'en' },
-        userLocale: 'en',
-        services,
-        message: {
-          message_id: 201,
-          contact: { phone_number: '+989123456789', first_name: 'Other', user_id: 999 },
-        },
-        reply,
-      },
-      // Genuine owner contact matching sender 777
-      {
-        from: { id: 777, language_code: 'en' },
-        userLocale: 'en',
-        services,
-        message: {
-          message_id: 202,
-          contact: { phone_number: '+989123456789', first_name: 'Owner', user_id: 777 },
-        },
-        reply,
-      },
-    ];
-
-    const conversation = {
-      external: vi.fn(async (fn: (ctx: typeof outsideCtx) => unknown) => fn(outsideCtx)),
-      wait: vi.fn(async () => inputs.shift()),
-      halt: vi.fn(),
-    } as unknown as MyConversation;
-
-    const ctx = {
-      ...outsideCtx,
       reply,
-    } as unknown as ConversationContext;
+      api: { deleteMessage },
+    } as unknown as MenuContext;
 
-    await verifyPhoneConversation(conversation, ctx);
+    await startPhoneVerificationPrompt(promptCtx, 'trial');
 
-    // 1. Initial prompt has request_contact keyboard
+    // 1. Initial prompt has request_contact keyboard and stores NO raw phone number in session
     const initialMarkup = replies[0]?.extra?.reply_markup as {
       keyboard?: Array<Array<{ request_contact?: boolean }>>;
     };
     expect(initialMarkup?.keyboard?.[0]?.[0]?.request_contact).toBe(true);
+    expect(session.pendingPhoneVerification).toMatchObject({ returnAction: 'trial' });
+    expect(JSON.stringify(session)).not.toContain('+989123456789');
 
-    // 2. Spoofed contact rejected with onboarding_phone_not_owner; service NOT called for it
+    // 2. Spoofed/forwarded contact rejected, message deleted, ReplyKeyboard removed, service NOT called
+    await handleStatelessPhoneContact(
+      {
+        ...promptCtx,
+        message: {
+          message_id: 201,
+          contact: { phone_number: '+989123456789', first_name: 'Other', user_id: 999 },
+        },
+      } as unknown as MenuContext,
+      services
+    );
+    expect(deleteMessage).toHaveBeenCalledWith(777, 201);
     expect(replies[1]?.text).toContain('your own Telegram account');
+    expect(replies[1]?.extra?.reply_markup).toEqual({ remove_keyboard: true });
+    expect(verifyAndBindPhone).not.toHaveBeenCalled();
 
-    // 3. Owner contact verified exactly once & custom keyboard removed
+    // 3. Re-arm prompt and submit genuine owner contact -> verified, cache invalidated, keyboard removed, raw phone never in session
+    await startPhoneVerificationPrompt(promptCtx, 'trial');
+    await handleStatelessPhoneContact(
+      {
+        ...promptCtx,
+        message: {
+          message_id: 202,
+          contact: { phone_number: '+989123456789', first_name: 'Owner', user_id: 777 },
+        },
+      } as unknown as MenuContext,
+      services
+    );
+
+    expect(deleteMessage).toHaveBeenCalledWith(777, 202);
     expect(verifyAndBindPhone).toHaveBeenCalledTimes(1);
     expect(verifyAndBindPhone).toHaveBeenCalledWith({
       telegramId: 777,
       rawPhoneNumber: '+989123456789',
+      settings: translationService,
     });
-    expect(replies[2]?.text).toContain('verified successfully');
-    expect(replies[2]?.extra?.reply_markup).toEqual({ remove_keyboard: true });
+    expect(invalidateUserCache).toHaveBeenCalledWith(777);
+    expect(JSON.stringify(session)).not.toContain('9123456789');
+    expect(session.pendingPhoneVerification).toBeUndefined();
+    const verifiedReply = replies.find((r) => r.text.includes('verified successfully'));
+    expect(verifiedReply?.extra?.reply_markup).toEqual({ remove_keyboard: true });
   });
 
-  it('verifyPhoneConversation removes custom keyboard and renders inline return buttons on cancel', async () => {
+  it('stateless phone verification removes custom keyboard and renders inline return buttons on cancel', async () => {
     const translationService = new TranslationService();
     const services = createMockServices();
     services.translationService = translationService;
@@ -625,45 +631,23 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
       return { message_id: replies.length + 300 };
     });
 
-    const outsideCtx = {
-      from: { id: 777, language_code: 'fa' },
-      userLocale: 'fa' as const,
-      session: { phoneVerifyReturnAction: 'shop' as const },
-      services,
-    };
-
-    const cancelText = '✕ انصراف از تأیید شماره';
-    const inputs = [
-      {
-        from: { id: 777, language_code: 'fa' },
-        userLocale: 'fa',
-        services,
-        message: {
-          message_id: 401,
-          text: cancelText,
-        },
-        reply,
-      },
-    ];
-
-    const conversation = {
-      external: vi.fn(async (fn: (ctx: typeof outsideCtx) => unknown) => fn(outsideCtx)),
-      wait: vi.fn(async () => inputs.shift()),
-      halt: vi.fn(),
-    } as unknown as MyConversation;
-
+    const session: Record<string, unknown> = {};
     const ctx = {
-      ...outsideCtx,
+      from: { id: 777, language_code: 'fa' },
+      chat: { id: 777, type: 'private' },
+      userLocale: 'fa' as const,
+      session,
+      services,
+      message: { message_id: 401, text: '✕ انصراف از تأیید شماره' },
       reply,
-    } as unknown as ConversationContext;
+      api: { deleteMessage: vi.fn().mockResolvedValue(true) },
+    } as unknown as MenuContext;
 
-    await verifyPhoneConversation(conversation, ctx);
+    await startPhoneVerificationPrompt(ctx, 'shop');
+    await handlePhoneVerificationCancel(ctx);
 
-    // 1. Prompt
-    expect(replies).toHaveLength(3);
-    // 2. Remove custom reply keyboard
+    expect(session.pendingPhoneVerification).toBeUndefined();
     expect(replies[1]?.extra?.reply_markup).toEqual({ remove_keyboard: true });
-    // 3. Inline navigation buttons (back to shop + back to main menu)
     const navMarkup = replies[2]?.extra?.reply_markup as {
       inline_keyboard?: Array<Array<{ callback_data?: string }>>;
     };
@@ -672,7 +656,7 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
     expect(callbackIds).toContain('nav:main');
   });
 
-  it('gates trial:claim when require_phone_for_trial is enabled and user is unverified', async () => {
+  it('gates trial:claim statelessly (no conversation replay log) when require_phone_for_trial is enabled and user is unverified', async () => {
     const claimTrial = vi.fn();
     const enterConversation = vi.fn().mockResolvedValue(undefined);
     const shouldRequirePhoneForTrial = vi.fn().mockResolvedValue(true);
@@ -697,8 +681,15 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
     await harness.sendCallback('trial:claim', { userId: 42, messageId: 10 });
 
     expect(shouldRequirePhoneForTrial).toHaveBeenCalledWith(42);
-    expect(enterConversation).toHaveBeenCalledWith('verifyPhoneConversation');
+    expect(enterConversation).not.toHaveBeenCalled();
     expect(claimTrial).not.toHaveBeenCalled();
+    expect(harness.getSession(42)?.pendingPhoneVerification).toMatchObject({
+      returnAction: 'trial',
+    });
+    const sent = harness.callsFor('sendMessage').at(-1)?.payload.reply_markup as {
+      keyboard?: Array<Array<{ request_contact?: boolean }>>;
+    };
+    expect(sent?.keyboard?.[0]?.[0]?.request_contact).toBe(true);
   });
 
   it('renders flash-sale banner in shop menu and discount details in checkout screen', async () => {

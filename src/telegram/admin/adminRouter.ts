@@ -50,6 +50,12 @@ export async function dispatchAdminRoute(
 ): Promise<boolean> {
   if (ctx.session) {
     markAdminContext(ctx);
+    // Clear any stale panel secret-input state on every `adm:*` route transition
+    // so subsequent admin text can never overwrite a panel API key accidentally.
+    delete ctx.session.adminPanelAction;
+    delete ctx.session.adminPanelActionAt;
+    delete ctx.session.adminPanelId;
+    delete ctx.session.adminPanelDraft;
   }
   const target = route === 'adm:back' ? popAdminNav(ctx.session, 'adm:home') : route;
 

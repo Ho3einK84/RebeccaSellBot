@@ -84,9 +84,11 @@ describe('Native Rebecca Panel Features & Purchase/Renewal Lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getPoolMock.mockReturnValue({
-      connect: vi.fn().mockResolvedValue({
-        query: vi.fn().mockResolvedValue({ rows: [{ locked: true, unlocked: true }] }),
-        release: vi.fn(),
+      query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
       }),
     } as never);
   });

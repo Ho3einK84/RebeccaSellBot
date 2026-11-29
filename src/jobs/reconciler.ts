@@ -50,7 +50,7 @@ const ORPHAN_SCAN_INTERVAL_MS = 15 * 60 * 1000;
 const RECONCILIATION_LEASE_MS = 12 * 60 * 1000;
 
 type PurchaseIntent = typeof purchaseIntents.$inferSelect;
-type RenewalOutcome = 'applied' | 'not_applied' | 'ambiguous';
+export type RenewalOutcome = 'applied' | 'not_applied' | 'partial_renewal' | 'ambiguous';
 const NON_TERMINAL_INTENT_STATUSES = ['pending', 'reconciliation_required'] as const;
 
 export interface ReconciliationServices {
@@ -206,6 +206,20 @@ export async function reconcilePendingIntents(
             'Reconciliation released confirmed unapplied renewal'
           );
         }
+      } else if (renewalOutcome === 'partial_renewal') {
+        const pendingMessage = hasPartialRenewalMarker(intent.errorMessage)
+          ? intent.errorMessage!
+          : PARTIAL_RENEWAL_REVIEW_MESSAGE;
+        await keepIntentPending(db, intent.id, pendingMessage, true);
+        logger.warn(
+          {
+            intentId: intent.id,
+            configUsername: intent.configUsername,
+            previousUsedTraffic: intent.previousUsedTraffic,
+            remoteUsedTraffic: remote.user?.used_traffic ?? null,
+          },
+          'Reconciliation detected partial renewal (traffic reset applied); holding reservation for review'
+        );
       } else {
         // Never overwrite a partial traffic-reset marker; losing it would make
         // the next sweep misclassify the unchanged snapshot as `not_applied`.
@@ -348,7 +362,7 @@ async function lookupRemoteUser(
  * include a successful update plus an independent panel/admin change, so it
  * stays pending rather than releasing potentially spent funds.
  */
-function determineRenewalOutcome(
+export function determineRenewalOutcome(
   intent: PurchaseIntent,
   remote: RebeccaUserDetail | null
 ): RenewalOutcome {
@@ -380,7 +394,22 @@ function determineRenewalOutcome(
   // Status can legitimately become limited/expired soon after an otherwise
   // successful update, so changed target limits/expiry are sufficient proof.
   if (matchesTarget) return 'applied';
-  if (matchesPrevious && !hasPartialRenewalMarker(intent.errorMessage)) {
+
+  // If resetUserTraffic was already applied (either recorded explicitly via
+  // PARTIAL_RENEWAL_REVIEW_MESSAGE or proven because remote used_traffic
+  // dropped below pre-reset previousUsedTraffic), never auto-refund!
+  const trafficDroppedAfterReset =
+    typeof intent.previousUsedTraffic === 'number' &&
+    intent.previousUsedTraffic > 0 &&
+    typeof remote.used_traffic === 'number' &&
+    Number.isFinite(remote.used_traffic) &&
+    remote.used_traffic < intent.previousUsedTraffic;
+
+  if (hasPartialRenewalMarker(intent.errorMessage) || trafficDroppedAfterReset) {
+    return 'partial_renewal';
+  }
+
+  if (matchesPrevious) {
     return 'not_applied';
   }
   return 'ambiguous';
@@ -575,11 +604,17 @@ async function failAndReleaseIntent(
 async function keepIntentPending(
   db: ReturnType<typeof getDb>,
   intentId: string,
-  errorMessage: string
+  errorMessage: string,
+  requireManualReview = false
 ): Promise<void> {
   await db
     .update(purchaseIntents)
-    .set({ errorMessage, leaseExpiresAt: new Date(), updatedAt: new Date() })
+    .set({
+      ...(requireManualReview ? { status: 'reconciliation_required' } : {}),
+      errorMessage,
+      leaseExpiresAt: new Date(),
+      updatedAt: new Date(),
+    })
     .where(
       sql`${purchaseIntents.id} = ${intentId}
         AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required')`
