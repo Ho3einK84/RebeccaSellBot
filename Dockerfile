@@ -1,9 +1,9 @@
 # 1. Base runtime image with system tools (cached permanently across application builds)
 FROM node:24.18.0-alpine AS base
 
-RUN apk add --no-cache postgresql16-client postgresql18-client tar gzip && \
+RUN apk add --no-cache postgresql16-client tar gzip && \
     ln -sf /usr/libexec/postgresql16/pg_dump /usr/bin/pg_dump && \
-    ln -sf /usr/libexec/postgresql18/pg_restore /usr/bin/pg_restore
+    ln -sf /usr/libexec/postgresql16/pg_restore /usr/bin/pg_restore
 
 # 2. Production dependencies stage (cached whenever package.json/package-lock.json are unchanged)
 FROM node:24.18.0-alpine AS prod-deps

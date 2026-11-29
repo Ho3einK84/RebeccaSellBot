@@ -1,0 +1,207 @@
+/**
+ * AdminAlertService — centralized, deduplicated operational alert dispatcher
+ * for critical system events:
+ *  - Panel 401 authentication failures
+ *  - Automated/manual backup failures & near-50MB size warnings
+ *  - Repeated background worker / cron failures
+ *  - Purchase / bonus intents escalated to `needs_manual_review`
+ *
+ * Uses a delivery callback adapter so the domain layer stays decoupled from grammY.
+ */
+import { logger } from '../../infra/logger.js';
+import { metrics } from '../../infra/metrics.js';
+
+export type AdminAlertKind =
+  | 'panel_auth_failed'
+  | 'backup_failed'
+  | 'backup_size_warning'
+  | 'worker_repeated_failure'
+  | 'manual_review_required';
+
+export interface AdminAlertPayload {
+  kind: AdminAlertKind;
+  /** Deduplication key (defaults to `kind`). Alerts with the same key respect cooldown. */
+  dedupeKey?: string;
+  /** Markdown-formatted Persian message body */
+  messageFa: string;
+  /** Markdown-formatted English message body */
+  messageEn: string;
+}
+
+export interface AdminAlertDeliveryAdapter {
+  getAdminIds: () => readonly number[];
+  getAdminLocale: (adminId: number) => Promise<'fa' | 'en'>;
+  sendMessage: (adminId: number, text: string) => Promise<void>;
+}
+
+export interface AdminAlertServiceOptions {
+  /** Minimum interval between identical dedupeKey alerts (default: 15 minutes). */
+  cooldownMs?: number;
+  /** Consecutive worker errors required before firing a cron alert (default: 3). */
+  workerFailureThreshold?: number;
+  now?: () => number;
+}
+
+export class AdminAlertService {
+  private readonly cooldownMs: number;
+  private readonly workerFailureThreshold: number;
+  private readonly now: () => number;
+  private readonly lastSentAt = new Map<string, number>();
+  private readonly consecutiveWorkerErrors = new Map<string, number>();
+  private delivery: AdminAlertDeliveryAdapter | null = null;
+
+  constructor(options: AdminAlertServiceOptions = {}) {
+    this.cooldownMs = options.cooldownMs ?? 15 * 60 * 1000;
+    this.workerFailureThreshold = Math.max(1, options.workerFailureThreshold ?? 3);
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  attachDelivery(adapter: AdminAlertDeliveryAdapter): void {
+    this.delivery = adapter;
+  }
+
+  /** Clear cooldown for a key once the underlying subsystem recovers. */
+  clearCooldown(dedupeKey: string): void {
+    this.lastSentAt.delete(dedupeKey);
+  }
+
+  async notify(payload: AdminAlertPayload): Promise<boolean> {
+    if (!this.delivery) return false;
+    const key = payload.dedupeKey ?? payload.kind;
+    const nowMs = this.now();
+    const prev = this.lastSentAt.get(key);
+    if (prev !== undefined && nowMs - prev < this.cooldownMs) {
+      metrics.incAdminAlert(payload.kind, 'suppressed');
+      return false;
+    }
+
+    const adminIds = this.delivery.getAdminIds();
+    if (adminIds.length === 0) return false;
+
+    this.lastSentAt.set(key, nowMs);
+    let deliveredAny = false;
+    for (const adminId of adminIds) {
+      try {
+        const locale = await this.delivery.getAdminLocale(adminId);
+        const text = locale === 'fa' ? payload.messageFa : payload.messageEn;
+        await this.delivery.sendMessage(adminId, text);
+        deliveredAny = true;
+      } catch (err) {
+        metrics.incAdminAlert(payload.kind, 'failed');
+        logger.warn(
+          { err, adminId, kind: payload.kind },
+          'Failed to deliver operational admin alert'
+        );
+      }
+    }
+
+    if (deliveredAny) {
+      metrics.incAdminAlert(payload.kind, 'sent');
+    }
+    return deliveredAny;
+  }
+
+  /** Track background job lifecycle events and alert after consecutive failures. */
+  async observeWorkerEvent(event: {
+    name: string;
+    status: 'ok' | 'error' | 'skipped';
+    durationMs: number;
+    error?: unknown;
+  }): Promise<void> {
+    metrics.recordWorkerRun(event.name, event.status, event.durationMs);
+
+    if (event.status === 'ok') {
+      this.consecutiveWorkerErrors.delete(event.name);
+      this.clearCooldown(`worker:${event.name}`);
+      return;
+    }
+    if (event.status !== 'error') return;
+
+    const failures = (this.consecutiveWorkerErrors.get(event.name) ?? 0) + 1;
+    this.consecutiveWorkerErrors.set(event.name, failures);
+
+    if (failures >= this.workerFailureThreshold) {
+      const errSummary =
+        event.error instanceof Error ? event.error.name : String(event.error ?? 'UnknownError');
+      await this.notify({
+        kind: 'worker_repeated_failure',
+        dedupeKey: `worker:${event.name}`,
+        messageFa:
+          `⚠️ *خطای تکراری در تسک پس‌زمینه*\n\n` +
+          `• تسک: \`${event.name}\`\n` +
+          `• خطاهای متوالی: *${failures}*\n` +
+          `• نوع خطا: \`${errSummary}\`\n\n` +
+          `لطفاً لاگ سرور را بررسی کنید.`,
+        messageEn:
+          `⚠️ *Repeated Background Worker Failure*\n\n` +
+          `• Job: \`${event.name}\`\n` +
+          `• Consecutive failures: *${failures}*\n` +
+          `• Error type: \`${errSummary}\`\n\n` +
+          `Please inspect server logs.`,
+      });
+    }
+  }
+
+  async notifyBackupFailure(errorMessage: string): Promise<boolean> {
+    const safeMsg = errorMessage.replace(/[`*_[\]]/gu, '').slice(0, 180);
+    return this.notify({
+      kind: 'backup_failed',
+      dedupeKey: 'backup_failed',
+      messageFa:
+        `🚨 *خطا در تهیه یا ارسال بکاپ خودکار*\n\n` +
+        `جزئیات: \`${safeMsg}\`\n\n` +
+        `بکاپ خودکار با تاخیر نمایی مجدداً تلاش خواهد شد.`,
+      messageEn:
+        `🚨 *Automated Backup Failed*\n\n` +
+        `Details: \`${safeMsg}\`\n\n` +
+        `Scheduled retries will back off exponentially until resolved.`,
+    });
+  }
+
+  async notifyBackupSizeWarning(sizeBytes: number, limitBytes: number): Promise<boolean> {
+    const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1);
+    const limitMb = Math.round(limitBytes / (1024 * 1024));
+    return this.notify({
+      kind: 'backup_size_warning',
+      dedupeKey: 'backup_size_warning',
+      messageFa:
+        `📦 *هشدار حجم بکاپ تلگرام*\n\n` +
+        `حجم فایل بکاپ فعلی *${sizeMb} MB* شده و به سقف *${limitMb} MB* تلگرام نزدیک است.\n` +
+        `توصیه می‌شود وضعیت پاک‌سازی دوره‌ای دیتابیس یا بکاپ CLI را بررسی کنید.`,
+      messageEn:
+        `📦 *Telegram Backup Size Warning*\n\n` +
+        `The latest backup archive is *${sizeMb} MB*, approaching Telegram's *${limitMb} MB* document limit.\n` +
+        `Review database pruning retention or switch to off-band CLI backups.`,
+    });
+  }
+
+  async notifyManualReviewRequired(alert: {
+    kind: 'purchase_intent' | 'deferred_bonus';
+    intentId: string;
+    telegramId: number;
+    configUsername: string;
+    attempts: number;
+    reason: string;
+  }): Promise<boolean> {
+    const safeReason = alert.reason.replace(/[`*_[\]]/gu, '').slice(0, 160);
+    const isBonus = alert.kind === 'deferred_bonus';
+    return this.notify({
+      kind: 'manual_review_required',
+      dedupeKey: `manual_review:${alert.kind}:${alert.intentId}`,
+      messageFa:
+        `🛑 *نیاز به بررسی دستی (${isBonus ? 'پاداش/کش‌بک' : 'خرید/تمدید'})*\n\n` +
+        `• شناسه Intent: \`${alert.intentId}\`\n` +
+        `• کاربر: \`${alert.telegramId}\`\n` +
+        `• سرویس: \`${alert.configUsername}\`\n` +
+        `• تعداد تلاش: *${alert.attempts}*\n` +
+        `• دلیل: \`${safeReason}\``,
+      messageEn:
+        `🛑 *Manual Review Required (${isBonus ? 'Deferred Bonus' : 'Purchase Intent'})*\n\n` +
+        `• Intent ID: \`${alert.intentId}\`\n` +
+        `• User: \`${alert.telegramId}\`\n` +
+        `• Config: \`${alert.configUsername}\`\n` +
+        `• Attempts: *${alert.attempts}*\n` +
+        `• Reason: \`${safeReason}\``,
+    });
+  }
+}

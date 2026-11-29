@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { getAppVersionInfo } from './appVersion.js';
 import { logger } from './logger.js';
 import { getDb } from './db.js';
+import { metrics } from './metrics.js';
 
 type HealthState = 'starting' | 'ready' | 'stopping' | 'failed';
 
@@ -160,6 +161,16 @@ async function handleHealthRequest(
         'Content-Type': 'application/json',
       });
       res.end(body);
+      return;
+    }
+
+    if (pathname === '/metrics') {
+      const payload = metrics.renderPrometheus();
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(payload);
       return;
     }
 

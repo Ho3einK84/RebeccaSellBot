@@ -1,30 +1,64 @@
-# RebeccaSellBot Multi-Instance Manual Caddy Configuration (Alternative / Static Mode)
+# RebeccaSellBot Multi-Instance Direct-Route Caddy Configuration (Zero-SPOF Recommended)
 #
-# NOTE: In RebeccaSellBot v0.2+, manual Caddyfile editing is NOT required!
-# The standard deploy/caddy/Caddyfile uses an internal mesh dispatcher and On-Demand TLS
-# to automatically route domains for all instances (main, shop2, shop3) with zero manual edits.
-#
-# Use this static configuration file ONLY if you prefer fixed, hardcoded domain blocks
-# with direct host port reverse proxying instead of automated mesh discovery.
+# Direct per-domain routing completely eliminates any single-point-of-failure (SPOF)
+# and removes the extra internal mesh hop: each domain routes straight to its own
+# bot instance (container name on `rsbot_mesh` or published host loopback port).
+# Stopping, restarting, or rebuilding one instance has ZERO impact on any other instance.
 
 # Instance 1: Primary Bot (main)
-# Published host port: 3002 (WEBAPP_HOST_PORT=3002)
 shop1.yourdomain.com {
-    reverse_proxy 127.0.0.1:3002
+    @internal path /api/caddy-check* /metrics*
+    handle @internal {
+        respond 403
+    }
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:3002 {
+        header_up -X-Rsbot-Proxy-Hops
+    }
     encode zstd gzip
 }
 
 # Instance 2: Secondary Bot (shop2)
-# Published host port: 3003 (WEBAPP_HOST_PORT=3003)
 shop2.yourdomain.com {
-    reverse_proxy 127.0.0.1:3003
+    @internal path /api/caddy-check* /metrics*
+    handle @internal {
+        respond 403
+    }
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:3003 {
+        header_up -X-Rsbot-Proxy-Hops
+    }
     encode zstd gzip
 }
 
 # Instance 3: Third Bot (shop3)
-# Published host port: 3004 (WEBAPP_HOST_PORT=3004)
 shop3.yourdomain.com {
-    reverse_proxy 127.0.0.1:3004
+    @internal path /api/caddy-check* /metrics*
+    handle @internal {
+        respond 403
+    }
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:3004 {
+        header_up -X-Rsbot-Proxy-Hops
+    }
     encode zstd gzip
 }
 

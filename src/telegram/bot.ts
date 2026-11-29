@@ -3,6 +3,7 @@ import { Bot, webhookCallback } from 'grammy';
 import { run, type RunnerHandle } from '@grammyjs/runner';
 import type { Config } from '../infra/config.js';
 import { logger } from '../infra/logger.js';
+import { metrics } from '../infra/metrics.js';
 import type { BotServices, MenuContext } from './types.js';
 import { configureBotRuntime } from './botRuntime.js';
 import { registerCoreRoutes } from './features/coreRoutes.js';
@@ -31,6 +32,7 @@ export function setupBot(config: Config, services: BotServices): Bot<MenuContext
 
   // Global error handler — log and notify user without crashing.
   bot.catch(async (err) => {
+    metrics.incBotError('telegram');
     logger.error(extractBotErrorDiagnostics(err), 'Unhandled bot error');
     const isOriginDown =
       err.error instanceof RebeccaOriginDownError ||

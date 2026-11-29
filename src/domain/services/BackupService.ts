@@ -28,6 +28,14 @@ export interface BackupTelegramClient {
 const execFileAsync = promisify(execFile);
 
 export const BACKUP_FORMAT_VERSION = '1';
+export const MAX_TELEGRAM_DOCUMENT_SIZE = 50 * 1024 * 1024;
+export const BACKUP_SIZE_WARNING_BYTES = 40 * 1024 * 1024;
+const BACKUP_ENCRYPTION_MAGIC = Buffer.from('RSBOTENC1', 'ascii');
+const BACKUP_SALT_BYTES = 16;
+const BACKUP_IV_BYTES = 12;
+const BACKUP_TAG_BYTES = 16;
+const BASE_FAILURE_BACKOFF_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_FAILURE_BACKOFF_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export interface BackupManifest {
   format_version: string;
@@ -35,12 +43,14 @@ export interface BackupManifest {
   created_at_utc: string;
   git_commit: string;
   contents: string[];
+  encrypted?: boolean;
 }
 
 export interface BackupBundleResult {
   archivePath: string;
   fileName: string;
   sizeBytes: number;
+  encrypted?: boolean;
   manifest: BackupManifest;
   cleanup: () => Promise<void>;
 }
@@ -50,13 +60,15 @@ export interface BackupSendResult {
   messageId?: number;
   fileName?: string;
   sizeBytes?: number;
+  sizeWarning?: boolean;
+  encrypted?: boolean;
   error?: string;
 }
 
 export interface BackupSweepResult {
   ran: boolean;
   success?: boolean;
-  reason?: 'disabled' | 'missing_target' | 'not_due';
+  reason?: 'disabled' | 'missing_target' | 'not_due' | 'backoff';
   error?: string;
   messageId?: number;
 }
@@ -76,7 +88,96 @@ export interface BackupServiceOptions {
   instanceName?: string;
   baseDir?: string;
   tempBaseDir?: string;
+  encryptionPassphrase?: string;
+  sizeWarningThresholdBytes?: number;
+  onFailure?: (errorMessage: string) => void | Promise<void>;
+  onSizeWarning?: (sizeBytes: number, limitBytes: number) => void | Promise<void>;
   createDocumentInput?: (filePath: string, fileName: string) => unknown;
+}
+
+/**
+ * Encrypt a backup archive on disk using scrypt + AES-256-GCM.
+ * Binary envelope: `RSBOTENC1` (9B) || salt (16B) || iv (12B) || authTag (16B) || ciphertext.
+ */
+export async function encryptBackupArchive(
+  inputPath: string,
+  outputPath: string,
+  passphrase: string
+): Promise<void> {
+  const plaintext = await fs.readFile(inputPath);
+  const salt = crypto.randomBytes(BACKUP_SALT_BYTES);
+  const iv = crypto.randomBytes(BACKUP_IV_BYTES);
+  const key = crypto.scryptSync(passphrase, salt, 32);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  const envelope = Buffer.concat([BACKUP_ENCRYPTION_MAGIC, salt, iv, authTag, ciphertext]);
+  await fs.writeFile(outputPath, envelope, { mode: 0o600 });
+}
+
+/** Decrypt a backup archive encrypted by `encryptBackupArchive`. */
+export async function decryptBackupArchive(
+  inputPath: string,
+  outputPath: string,
+  passphrase: string
+): Promise<void> {
+  const envelope = await fs.readFile(inputPath);
+  const headerLen =
+    BACKUP_ENCRYPTION_MAGIC.length + BACKUP_SALT_BYTES + BACKUP_IV_BYTES + BACKUP_TAG_BYTES;
+  if (
+    envelope.length < headerLen ||
+    !envelope.subarray(0, BACKUP_ENCRYPTION_MAGIC.length).equals(BACKUP_ENCRYPTION_MAGIC)
+  ) {
+    throw new Error('BACKUP_ARCHIVE_INVALID_ENVELOPE');
+  }
+  let offset = BACKUP_ENCRYPTION_MAGIC.length;
+  const salt = envelope.subarray(offset, offset + BACKUP_SALT_BYTES);
+  offset += BACKUP_SALT_BYTES;
+  const iv = envelope.subarray(offset, offset + BACKUP_IV_BYTES);
+  offset += BACKUP_IV_BYTES;
+  const authTag = envelope.subarray(offset, offset + BACKUP_TAG_BYTES);
+  offset += BACKUP_TAG_BYTES;
+  const ciphertext = envelope.subarray(offset);
+
+  const key = crypto.scryptSync(passphrase, salt, 32);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  await fs.writeFile(outputPath, plaintext, { mode: 0o600 });
+}
+
+/**
+ * Parse a PostgreSQL connection URL into safe CLI flags + separate PGPASSWORD
+ * environment variable so database credentials never appear in `pg_dump` argv.
+ */
+export function buildPgDumpCommand(
+  databaseUrl: string,
+  outputFile: string
+): { args: string[]; envPatch: Record<string, string> } {
+  const parsed = new URL(databaseUrl);
+  const host = parsed.hostname || 'localhost';
+  const port = parsed.port || '5432';
+  const user = decodeURIComponent(parsed.username || '');
+  const password = decodeURIComponent(parsed.password || '');
+  const database = decodeURIComponent(parsed.pathname.replace(/^\//u, ''));
+  const sslMode = parsed.searchParams.get('sslmode');
+
+  const args = ['-h', host, '-p', port];
+  if (user) args.push('-U', user);
+  if (database) args.push('-d', database);
+  args.push('-Fc', '--no-owner', '--no-privileges', '-f', outputFile);
+
+  const envPatch: Record<string, string> = {};
+  if (password) envPatch.PGPASSWORD = password;
+  if (sslMode) envPatch.PGSSLMODE = sslMode;
+  return { args, envPatch };
+}
+
+function isTelegramParseEntityError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /can't parse entities|parse entities|can't find end of the entity|markdown/iu.test(
+    message
+  );
 }
 
 export class BackupService {
@@ -84,8 +185,14 @@ export class BackupService {
   private readonly instanceName: string;
   private readonly baseDir: string;
   private readonly tempBaseDir: string;
+  private readonly encryptionPassphrase?: string;
+  private readonly sizeWarningThresholdBytes: number;
+  private onFailureHook?: (errorMessage: string) => void | Promise<void>;
+  private onSizeWarningHook?: (sizeBytes: number, limitBytes: number) => void | Promise<void>;
   private readonly createDocumentInput: (filePath: string, fileName: string) => unknown;
   private isBackingUp = false;
+  private consecutiveFailures = 0;
+  private lastFailedAttemptAtMs: number | null = null;
 
   constructor(
     private readonly translationService: TranslationService,
@@ -95,8 +202,39 @@ export class BackupService {
     this.instanceName = options.instanceName ?? process.env.INSTANCE_NAME ?? 'main';
     this.baseDir = options.baseDir ?? process.cwd();
     this.tempBaseDir = options.tempBaseDir ?? os.tmpdir();
+    this.encryptionPassphrase =
+      options.encryptionPassphrase ?? process.env.BACKUP_ENCRYPTION_PASSPHRASE;
+    this.sizeWarningThresholdBytes = options.sizeWarningThresholdBytes ?? BACKUP_SIZE_WARNING_BYTES;
+    this.onFailureHook = options.onFailure;
+    this.onSizeWarningHook = options.onSizeWarning;
     this.createDocumentInput =
       options.createDocumentInput ?? ((filePath, fileName) => ({ filePath, fileName }));
+  }
+
+  registerAlertHooks(hooks: {
+    onFailure?: (errorMessage: string) => void | Promise<void>;
+    onSizeWarning?: (sizeBytes: number, limitBytes: number) => void | Promise<void>;
+  }): void {
+    if (hooks.onFailure) this.onFailureHook = hooks.onFailure;
+    if (hooks.onSizeWarning) this.onSizeWarningHook = hooks.onSizeWarning;
+  }
+
+  private resolveEncryptionPassphrase(explicit?: string): string | undefined {
+    const candidate = (
+      explicit ??
+      this.encryptionPassphrase ??
+      this.translationService.getSetting('backup_encryption_passphrase', '')
+    ).trim();
+    return candidate.length > 0 ? candidate : undefined;
+  }
+
+  private isInFailureBackoff(now = new Date()): boolean {
+    if (this.consecutiveFailures <= 0 || this.lastFailedAttemptAtMs === null) return false;
+    const delayMs = Math.min(
+      BASE_FAILURE_BACKOFF_MS * 2 ** (this.consecutiveFailures - 1),
+      MAX_FAILURE_BACKOFF_MS
+    );
+    return now.getTime() - this.lastFailedAttemptAtMs < delayMs;
   }
 
   /**
@@ -141,12 +279,13 @@ export class BackupService {
   }
 
   /**
-   * Generate a complete compressed backup bundle (.tar.gz).
+   * Generate a complete compressed backup bundle (`.tar.gz` or encrypted `.tar.gz.enc`).
    */
   async createBackupBundle(
     options: {
       label?: string;
       includeEnv?: boolean;
+      encryptionPassphrase?: string;
     } = {}
   ): Promise<BackupBundleResult> {
     if (this.isBackingUp) {
@@ -156,6 +295,7 @@ export class BackupService {
 
     const label = options.label ?? 'backup';
     const includeEnv = options.includeEnv ?? backupIncludeEnv(this.translationService);
+    const passphrase = this.resolveEncryptionPassphrase(options.encryptionPassphrase);
     const timestamp = new Date()
       .toISOString()
       .replace(/[-:]/gu, '')
@@ -166,10 +306,11 @@ export class BackupService {
       this.tempBaseDir,
       `.${label}_${this.instanceName}.${timestamp}.${randomSuffix}`
     );
-    const archivePath = path.join(
+    const tarArchivePath = path.join(
       this.tempBaseDir,
       `${label}_${this.instanceName}_${timestamp}_${randomSuffix}.tar.gz`
     );
+    const encryptedArchivePath = `${tarArchivePath}.enc`;
 
     let cleanedUp = false;
     const cleanup = async () => {
@@ -177,7 +318,8 @@ export class BackupService {
       cleanedUp = true;
       this.isBackingUp = false;
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      await fs.rm(archivePath, { force: true }).catch(() => {});
+      await fs.rm(tarArchivePath, { force: true }).catch(() => {});
+      await fs.rm(encryptedArchivePath, { force: true }).catch(() => {});
     };
 
     try {
@@ -220,6 +362,7 @@ export class BackupService {
         created_at_utc: new Date().toISOString(),
         git_commit: gitCommit,
         contents,
+        ...(passphrase ? { encrypted: true } : {}),
       };
 
       const manifestContent = [
@@ -228,19 +371,28 @@ export class BackupService {
         `created_at_utc=${manifest.created_at_utc}`,
         `git_commit=${manifest.git_commit}`,
         `contents=${manifest.contents.join(',')}`,
+        ...(passphrase ? ['encrypted=aes-256-gcm'] : []),
       ].join('\n');
 
       const manifestFile = path.join(tempDir, 'manifest.txt');
       await fs.writeFile(manifestFile, manifestContent, { mode: 0o600 });
       contents.push('manifest.txt');
 
-      await this.packArchive(tempDir, archivePath, contents);
+      await this.packArchive(tempDir, tarArchivePath, contents);
 
-      const stats = await fs.stat(archivePath);
+      let finalArchivePath = tarArchivePath;
+      if (passphrase) {
+        await encryptBackupArchive(tarArchivePath, encryptedArchivePath, passphrase);
+        await fs.rm(tarArchivePath, { force: true }).catch(() => {});
+        finalArchivePath = encryptedArchivePath;
+      }
+
+      const stats = await fs.stat(finalArchivePath);
       return {
-        archivePath,
-        fileName: path.basename(archivePath),
+        archivePath: finalArchivePath,
+        fileName: path.basename(finalArchivePath),
         sizeBytes: stats.size,
+        ...(passphrase ? { encrypted: true } : {}),
         manifest,
         cleanup,
       };
@@ -260,19 +412,36 @@ export class BackupService {
       label?: string;
       customCaption?: string;
       locale?: string;
+      now?: Date;
     } = {}
   ): Promise<BackupSendResult> {
+    const attemptNow = options.now ?? new Date();
     let bundle: BackupBundleResult | undefined;
     try {
       bundle = await this.createBackupBundle({ label: options.label });
-      const MAX_TELEGRAM_DOCUMENT_SIZE = 50 * 1024 * 1024;
       if (bundle.sizeBytes > MAX_TELEGRAM_DOCUMENT_SIZE) {
         throw new Error(
           `Backup archive size (${formatBytes(bundle.sizeBytes)}) exceeds Telegram 50 MB document limit. Retrieve directly using rsbot backup CLI.`
         );
       }
 
-      const caption = options.customCaption ?? this.buildDefaultCaption(bundle, options.locale);
+      const sizeWarning = bundle.sizeBytes >= this.sizeWarningThresholdBytes;
+      if (sizeWarning) {
+        logger.warn(
+          { sizeBytes: bundle.sizeBytes, limitBytes: MAX_TELEGRAM_DOCUMENT_SIZE },
+          'Backup archive size is approaching Telegram 50 MB limit'
+        );
+        if (this.onSizeWarningHook) {
+          void Promise.resolve(
+            this.onSizeWarningHook(bundle.sizeBytes, MAX_TELEGRAM_DOCUMENT_SIZE)
+          ).catch(() => {});
+        }
+      }
+
+      const baseCaption = options.customCaption ?? this.buildDefaultCaption(bundle, options.locale);
+      const caption = sizeWarning
+        ? `${baseCaption}\n⚠️ ${formatBytes(bundle.sizeBytes)} / 50 MB`
+        : baseCaption;
       const inputFile = this.createDocumentInput(bundle.archivePath, bundle.fileName);
 
       let sent;
@@ -282,8 +451,13 @@ export class BackupService {
           parse_mode: 'Markdown',
         });
       } catch (sendErr) {
+        // Only retry with plain text when Telegram rejected Markdown entities;
+        // never blindly re-upload multi-MB archives on network/429/403/chat errors.
+        if (!isTelegramParseEntityError(sendErr)) {
+          throw sendErr;
+        }
         logger.warn(
-          { sendErr, targetChatId },
+          { err: sendErr, targetChatId },
           'Failed to send backup document with Markdown caption; retrying with plain text caption'
         );
         const plainCaption = `💾 RebeccaSellBot Backup (${bundle.manifest.instance}) - ${bundle.fileName}`;
@@ -293,8 +467,11 @@ export class BackupService {
         });
       }
 
+      this.consecutiveFailures = 0;
+      this.lastFailedAttemptAtMs = null;
+
       await this.translationService.updateSettings({
-        backup_last_run_at: new Date().toISOString(),
+        backup_last_run_at: attemptNow.toISOString(),
         backup_last_status: 'success',
       });
 
@@ -303,6 +480,8 @@ export class BackupService {
           targetChatId,
           fileName: bundle.fileName,
           sizeBytes: bundle.sizeBytes,
+          encrypted: Boolean(bundle.encrypted),
+          sizeWarning,
           messageId: sent.message_id,
         },
         'Backup archive delivered to Telegram destination'
@@ -313,21 +492,33 @@ export class BackupService {
         messageId: sent.message_id,
         fileName: bundle.fileName,
         sizeBytes: bundle.sizeBytes,
+        ...(sizeWarning ? { sizeWarning: true } : {}),
+        ...(bundle.encrypted ? { encrypted: true } : {}),
       };
     } catch (err) {
+      this.consecutiveFailures += 1;
+      this.lastFailedAttemptAtMs = attemptNow.getTime();
       const errorMessage = err instanceof Error ? err.message : String(err);
       await this.translationService.updateSetting(
         'backup_last_status',
         `error: ${errorMessage.slice(0, 200)}`
       );
       logger.error(
-        { err, targetChatId, fileName: bundle?.fileName },
+        {
+          err,
+          targetChatId,
+          fileName: bundle?.fileName,
+          consecutiveFailures: this.consecutiveFailures,
+        },
         'Failed to deliver backup archive to Telegram destination'
       );
+      if (this.onFailureHook) {
+        void Promise.resolve(this.onFailureHook(errorMessage)).catch(() => {});
+      }
       return {
         success: false,
-        fileName: bundle?.fileName,
-        sizeBytes: bundle?.sizeBytes,
+        ...(bundle?.fileName ? { fileName: bundle.fileName } : {}),
+        ...(bundle?.sizeBytes !== undefined ? { sizeBytes: bundle.sizeBytes } : {}),
         error: errorMessage,
       };
     } finally {
@@ -337,6 +528,8 @@ export class BackupService {
 
   /**
    * Execute scheduled backup sweep if conditions are satisfied.
+   * Applies exponential backoff after failures so broken backups do not spam
+   * every 10-minute cron tick.
    */
   async performScheduledSweep(
     telegramApi: BackupTelegramClient,
@@ -353,10 +546,14 @@ export class BackupService {
     if (!this.isBackupDue(now)) {
       return { ran: false, reason: 'not_due' };
     }
+    if (this.isInFailureBackoff(now)) {
+      return { ran: false, reason: 'backoff' };
+    }
 
     logger.info({ targetChatId: target }, 'Running scheduled automated backup...');
     const result = await this.sendBackupToChat(telegramApi, target, {
       label: 'auto_backup',
+      now,
     });
 
     return {
@@ -373,11 +570,11 @@ export class BackupService {
     }
 
     try {
-      await execFileAsync(
-        'pg_dump',
-        [this.databaseUrl, '-Fc', '--no-owner', '--no-privileges', '-f', outputFile],
-        { timeout: 60_000 }
-      );
+      const { args, envPatch } = buildPgDumpCommand(this.databaseUrl, outputFile);
+      await execFileAsync('pg_dump', args, {
+        timeout: 60_000,
+        env: { ...process.env, ...envPatch },
+      });
       // Verify dump integrity with pg_restore --list
       await execFileAsync('pg_restore', ['--list', outputFile], { timeout: 30_000 });
     } catch (dumpErr) {
@@ -449,6 +646,7 @@ export class BackupService {
       `DB_USER=${dbUser || 'rsbot_user'}`,
       `DB_PASSWORD=${dbPassword || 'rsbot_pass'}`,
       `DB_NAME=${dbName || 'rsbot_db'}`,
+      `DATABASE_POOL_SIZE=${process.env.DATABASE_POOL_SIZE ?? '20'}`,
       `PANEL_CREDENTIALS_KEY=${process.env.PANEL_CREDENTIALS_KEY ?? ''}`,
       `REBECCA_API_URL=${process.env.REBECCA_API_URL ?? ''}`,
       `REBECCA_API_KEY=${process.env.REBECCA_API_KEY ?? ''}`,
@@ -463,6 +661,7 @@ export class BackupService {
       `WEBHOOK_SECRET_TOKEN=${process.env.WEBHOOK_SECRET_TOKEN ?? ''}`,
       `WEBHOOK_PORT=${process.env.WEBHOOK_PORT ?? '3000'}`,
       `WEBHOOK_PATH=${process.env.WEBHOOK_PATH ?? '/webhook'}`,
+      `WEBHOOK_HOST=${process.env.WEBHOOK_HOST ?? '0.0.0.0'}`,
       `WEBHOOK_BIND_HOST=${process.env.WEBHOOK_BIND_HOST ?? '127.0.0.1'}`,
       `WEBHOOK_HOST_PORT=${process.env.WEBHOOK_HOST_PORT ?? process.env.WEBHOOK_PORT ?? '3000'}`,
       `WEBAPP_URL=${process.env.WEBAPP_URL ?? ''}`,
@@ -477,6 +676,9 @@ export class BackupService {
     }
     if (process.env.REBECCA_WEBHOOK_PATH) {
       lines.push(`REBECCA_WEBHOOK_PATH=${process.env.REBECCA_WEBHOOK_PATH}`);
+    }
+    if (process.env.BACKUP_ENCRYPTION_PASSPHRASE) {
+      lines.push(`BACKUP_ENCRYPTION_PASSPHRASE=${process.env.BACKUP_ENCRYPTION_PASSPHRASE}`);
     }
 
     return lines.join('\n') + '\n';
@@ -507,6 +709,14 @@ export class BackupService {
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APP_GIT_BRANCH: \${APP_GIT_BRANCH:-}
+        APP_GIT_SHA: \${APP_GIT_SHA:-}
+        APP_GIT_TAG: \${APP_GIT_TAG:-}
+        APP_GIT_COMMITS_AHEAD: \${APP_GIT_COMMITS_AHEAD:-}
+        APP_GIT_DIRTY: \${APP_GIT_DIRTY:-}
+        APP_BUILD_TIME: \${APP_BUILD_TIME:-}
+        APP_RELEASE_CHANNEL: \${APP_RELEASE_CHANNEL:-}
     container_name: \${INSTANCE_NAME:-rsbot}_bot
     restart: unless-stopped
     stop_grace_period: 45s
@@ -515,6 +725,7 @@ export class BackupService {
       BOT_TOKEN: \${BOT_TOKEN}
       ADMIN_IDS: \${ADMIN_IDS}
       DATABASE_URL: postgres://\${DB_USER:-rsbot_user}:\${DB_PASSWORD:-rsbot_pass}@db:5432/\${DB_NAME:-rsbot_db}
+      DATABASE_POOL_SIZE: \${DATABASE_POOL_SIZE:-20}
       PANEL_CREDENTIALS_KEY: \${PANEL_CREDENTIALS_KEY-}
       REBECCA_API_URL: \${REBECCA_API_URL-}
       REBECCA_API_KEY: \${REBECCA_API_KEY-}
@@ -524,15 +735,22 @@ export class BackupService {
       DEFAULT_LOCALE: \${DEFAULT_LOCALE:-fa}
       SUPPORT_URL: \${SUPPORT_URL-}
       INSTANCE_NAME: \${INSTANCE_NAME:-main}
-      HEALTH_CHECK_PORT: 3001
+      HEALTH_CHECK_PORT: \${HEALTH_CHECK_PORT:-3001}
       BOT_DELIVERY_MODE: \${BOT_DELIVERY_MODE:-polling}
       WEBHOOK_URL: \${WEBHOOK_URL-}
       WEBHOOK_SECRET_TOKEN: \${WEBHOOK_SECRET_TOKEN-}
       WEBHOOK_PORT: \${WEBHOOK_PORT:-3000}
+      WEBHOOK_PATH: \${WEBHOOK_PATH-}
+      WEBHOOK_HOST: \${WEBHOOK_HOST:-0.0.0.0}
       WEBHOOK_HOST_PORT: \${WEBHOOK_HOST_PORT:-3000}
+      REBECCA_WEBHOOK_SECRET: \${REBECCA_WEBHOOK_SECRET-}
+      REBECCA_WEBHOOK_PATH: \${REBECCA_WEBHOOK_PATH:-/api/rebecca-webhook}
       WEBAPP_URL: \${WEBAPP_URL-}
       WEBAPP_PORT: \${WEBAPP_PORT:-3002}
+      WEBAPP_HOST: \${WEBAPP_HOST:-0.0.0.0}
       WEBAPP_HOST_PORT: \${WEBAPP_HOST_PORT:-3002}
+      ADMIN_SESSION_SECRET: \${ADMIN_SESSION_SECRET-}
+      BACKUP_ENCRYPTION_PASSPHRASE: \${BACKUP_ENCRYPTION_PASSPHRASE-}
     ports:
       - '\${WEBHOOK_BIND_HOST:-127.0.0.1}:\${WEBHOOK_HOST_PORT:-3000}:\${WEBHOOK_PORT:-3000}'
       - '\${WEBAPP_BIND_HOST:-127.0.0.1}:\${WEBAPP_HOST_PORT:-3002}:\${WEBAPP_PORT:-3002}'
@@ -554,6 +772,7 @@ volumes:
     name: \${INSTANCE_NAME:-rsbot}_pgdata
   registry:
     name: rsbot_registry
+    external: true
 
 networks:
   database:
@@ -563,6 +782,7 @@ networks:
     name: \${INSTANCE_NAME:-rsbot}_outbound
   mesh:
     name: rsbot_mesh
+    external: true
 `;
   }
 
@@ -592,7 +812,13 @@ networks:
       version: sanitizeTelegramInlineCode(bundle.manifest.format_version),
     });
 
-    return [`*${escapeTelegramMarkdown(header)}*`, instance, date, size, version].join('\n');
+    const lines = [`*${escapeTelegramMarkdown(header)}*`, instance, date, size, version];
+    if (bundle.encrypted) {
+      lines.push(
+        locale === 'fa' ? '🔐 رمزنگاری‌شده (`AES-256-GCM`)' : '🔐 Encrypted (`AES-256-GCM`)'
+      );
+    }
+    return lines.join('\n');
   }
 }
 

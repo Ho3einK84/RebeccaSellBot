@@ -6,6 +6,7 @@ import { conversations, createConversation } from '@grammyjs/conversations';
 import { sequentialize } from '@grammyjs/runner';
 import { apiThrottler } from '@grammyjs/transformer-throttler';
 import { PostgresSessionAdapter, runWithSessionContext } from '../infra/sessionAdapter.js';
+import { metrics } from '../infra/metrics.js';
 import type { BotServices, ConversationContext, MenuContext, SessionData } from './types.js';
 import {
   autoRenewCustomConversation,
@@ -139,7 +140,11 @@ export function configureBotRuntime(
   // Isolate session read-snapshots per async update context (AsyncLocalStorage)
   // and serialize updates per chat so concurrent polling/webhook traffic never
   // races on the same user's session or conversation state.
-  bot.use((_ctx, next) => runWithSessionContext(() => next()));
+  bot.use((ctx, next) => {
+    const kind = ctx.callbackQuery ? 'callback_query' : ctx.message ? 'message' : 'other';
+    metrics.incBotUpdate(kind);
+    return runWithSessionContext(() => next());
+  });
   bot.use(sequentialize((ctx) => ctx.chat?.id.toString() ?? ctx.from?.id.toString()));
 
   // Inject services into context

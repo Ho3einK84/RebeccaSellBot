@@ -1,7 +1,8 @@
 import { loadConfig } from './infra/config.js';
 import { getAppVersionInfo } from './infra/appVersion.js';
 import { initLogger, logger } from './infra/logger.js';
-import { initDatabase, closeDatabase } from './infra/db.js';
+import { initDatabase, closeDatabase, getPool } from './infra/db.js';
+import { metrics } from './infra/metrics.js';
 import { autoMigrate } from './infra/migrate.js';
 import { RebeccaPanelRegistry } from './domain/services/RebeccaPanelRegistry.js';
 import { PurchaseCheckoutService } from './domain/services/PurchaseCheckoutService.js';
@@ -22,6 +23,7 @@ import { PackageCategoryService } from './domain/services/PackageCategoryService
 import { PaymentService } from './domain/services/PaymentService.js';
 import { AutomatedPaymentService } from './domain/services/AutomatedPaymentService.js';
 import { BackupService } from './domain/services/BackupService.js';
+import { AdminAlertService } from './domain/services/AdminAlertService.js';
 import { LuckyWheelService } from './domain/services/LuckyWheelService.js';
 import { CatalogDiscountService } from './domain/services/CatalogDiscountService.js';
 import { ContactVerificationService } from './domain/services/ContactVerificationService.js';
@@ -60,7 +62,11 @@ import {
   registerHealthCheckFallbackHandler,
 } from './infra/healthcheck.js';
 import { startNotifierCron, stopNotifierCron } from './jobs/notifier.js';
-import { startReconciliationCron, stopReconciliationCron } from './jobs/reconciler.js';
+import {
+  registerManualReviewAlertHook,
+  startReconciliationCron,
+  stopReconciliationCron,
+} from './jobs/reconciler.js';
 import { startTrialCleanupCron, stopTrialCleanupCron } from './jobs/trialCleanup.js';
 import { startAutoRenewalCron, stopAutoRenewalCron } from './jobs/autoRenewal.js';
 import { startBroadcastWorker, stopBroadcastWorker } from './jobs/broadcast.js';
@@ -648,6 +654,65 @@ async function main() {
   services.botApi = bot.api;
   botApiRef.current = bot.api;
 
+  // Wire centralized operational admin alerts & Prometheus telemetry collectors
+  const adminAlertService = new AdminAlertService();
+  adminAlertService.attachDelivery({
+    getAdminIds: () => adminService.adminIds,
+    getAdminLocale: async (adminId) => {
+      const loc = await userService.getLocale(adminId).catch(() => undefined);
+      return loc === 'en' ? 'en' : 'fa';
+    },
+    sendMessage: async (adminId, text) => {
+      await bot.api.sendMessage(adminId, text, { parse_mode: 'Markdown' });
+    },
+  });
+
+  metrics.registerCollector({
+    getDbPoolStats: () => {
+      try {
+        const pool = getPool();
+        return {
+          total: pool.totalCount,
+          idle: pool.idleCount,
+          waiting: pool.waitingCount,
+        };
+      } catch {
+        return null;
+      }
+    },
+    getPanelCircuitStates: () => panelRegistry.getCircuitStates(),
+    getActiveJobsCount: () => jobRunner.activeJobNames().length,
+  });
+
+  jobRunner.registerObserver({
+    onComplete: (name, durationMs) => {
+      void adminAlertService.observeWorkerEvent({ name, status: 'ok', durationMs });
+    },
+    onError: (name, durationMs, _consecutiveFailures, error) => {
+      void adminAlertService.observeWorkerEvent({ name, status: 'error', durationMs, error });
+    },
+  });
+
+  registerManualReviewAlertHook(async (alert) => {
+    await adminAlertService.notifyManualReviewRequired({
+      kind: alert.kind,
+      intentId: alert.intentId,
+      telegramId: alert.telegramId,
+      configUsername: alert.configUsername ?? '—',
+      attempts: alert.retryCount,
+      reason: alert.reason,
+    });
+  });
+
+  backupService.registerAlertHooks({
+    onFailure: async (errMsg) => {
+      await adminAlertService.notifyBackupFailure(errMsg);
+    },
+    onSizeWarning: async (sizeBytes, limitBytes) => {
+      await adminAlertService.notifyBackupSizeWarning(sizeBytes, limitBytes);
+    },
+  });
+
   startNotifierCron(panelRegistry, translationService, bot.api);
   startReconciliationCron(panelRegistry, {
     promoService,
@@ -766,6 +831,27 @@ async function main() {
 }
 
 if (!process.env.VITEST) {
+  process.on('unhandledRejection', (reason) => {
+    metrics.incBotError('unhandled_rejection');
+    logger.error(
+      { err: reason instanceof Error ? reason : new Error(String(reason)) },
+      'Unhandled promise rejection'
+    );
+  });
+
+  process.on('uncaughtException', (err) => {
+    metrics.incBotError('uncaught_exception');
+    markHealthFailed(err);
+    logger.fatal({ err }, 'Uncaught exception — initiating emergency shutdown');
+    const forceExit = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceExit.unref();
+    void shutdown('uncaughtException').finally(() => {
+      process.exit(1);
+    });
+  });
+
   main().catch(async (err) => {
     markHealthFailed(err);
     logger.fatal({ err }, 'Fatal error on application startup or delivery lifecycle');

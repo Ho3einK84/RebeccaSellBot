@@ -1,17 +1,22 @@
 # RebeccaSellBot Caddy Reverse Proxy Configuration
-# Enables zero-touch Automated Reverse Proxy and On-Demand TLS (SSL) for Mini App and Webhooks.
+# Enables Automated Reverse Proxy and On-Demand TLS (SSL) for Mini App and Webhooks
+# without a single-point-of-failure (SPOF) on `main_bot`.
 #
-# Multi-Instance Mesh Architecture:
-# When multiple bot instances run on this server (e.g. main, shop2, shop3), each instance
-# registers its public domain in the shared registry. The primary ingress container (main_bot)
-# approves On-Demand TLS certificates via /api/caddy-check and automatically proxies traffic
-# to the corresponding instance over the internal rsbot_mesh network.
-# Zero manual Caddyfile changes or service reloads are required when adding new instances.
+# High-Availability Multi-Upstream Mesh Mode (default):
+#   Set RSBOT_CADDY_UPSTREAMS in Caddy's environment to a space-separated list of
+#   all peer instances on `rsbot_mesh`, e.g.:
+#     RSBOT_CADDY_UPSTREAMS="main_bot:3002 shop2_bot:3003 shop3_bot:3004"
+#   Every instance mounts the shared `rsbot_registry` volume and serves `/api/caddy-check`
+#   and mesh forwarding identically, so stopping or updating `main_bot` automatically
+#   fails over to healthy peers with zero downtime.
+#
+# For direct per-domain routing (zero hop overhead), see Caddyfile.multi-instance.example.
 
 {
-    # Authorize certificate issuance exclusively for domains approved by RebeccaSellBot
+    # Authorize certificate issuance exclusively for domains registered in rsbot_registry.
+    # Point RSBOT_CADDY_ASK_URL at a healthy mesh peer (or local HAProxy/upstream) if needed.
     on_demand_tls {
-        ask http://main_bot:3002/api/caddy-check
+        ask {$RSBOT_CADDY_ASK_URL:http://main_bot:3002/api/caddy-check}
     }
 }
 
@@ -21,16 +26,32 @@ https:// {
         on_demand
     }
 
-    # Block internal On-Demand TLS verification endpoint from public internet traffic
+    # Block internal endpoints from public internet traffic
     handle /api/caddy-check* {
         respond 403
     }
+    handle /metrics* {
+        respond 403
+    }
 
-    # Forward all traffic to the primary Fastify Mini App mesh dispatcher
-    reverse_proxy main_bot:3002 {
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    # Forward traffic across configured mesh upstreams with automatic health failover
+    reverse_proxy {$RSBOT_CADDY_UPSTREAMS:main_bot:3002} {
+        lb_policy first
+        lb_try_duration 5s
+        lb_try_interval 250ms
+        fail_duration 15s
+        max_fails 2
+        health_uri /api/health
+        health_interval 15s
+        health_timeout 3s
         header_up -X-Rsbot-Proxy-Hops
     }
 
     encode zstd gzip
 }
-

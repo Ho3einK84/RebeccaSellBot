@@ -112,20 +112,26 @@ describe('logger & safeError — Pino redaction and structured error sanitizatio
     expect(parsed.safeField).toBe('visible-value');
   });
 
-  it('serializes Error metadata safely without leaking arbitrary message text', () => {
-    const err = Object.assign(new TypeError('postgres://user:password@host/db failed'), {
-      code: 'ECONNREFUSED',
-      status: 503,
-      issueCount: 2,
-    });
+  it('serializes Error metadata with sanitized message and stack summary without leaking credentials', () => {
+    const err = Object.assign(
+      new TypeError('postgres://user:password@host/db failed with Bearer topsecretjwt123'),
+      {
+        code: 'ECONNREFUSED',
+        status: 503,
+        issueCount: 2,
+      }
+    );
     const serialized = safeError(err);
-    expect(serialized).toEqual({
+    expect(serialized).toMatchObject({
       name: 'TypeError',
       code: 'ECONNREFUSED',
       status: 503,
       issueCount: 2,
     });
+    expect(serialized.message).toBe('postgres://[REDACTED]@host/db failed with Bearer [REDACTED]');
+    expect(typeof serialized.stack).toBe('string');
     expect(JSON.stringify(serialized)).not.toContain('password');
+    expect(JSON.stringify(serialized)).not.toContain('topsecretjwt123');
     expect(safeError({ message: 'plain object' })).toEqual({ type: 'object' });
   });
 });
