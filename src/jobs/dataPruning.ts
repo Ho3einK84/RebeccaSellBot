@@ -110,7 +110,7 @@ export async function runDataPruningSweep(
             DELETE FROM "config_mutation_leases"
             WHERE ctid IN (
               SELECT ctid FROM "config_mutation_leases"
-              WHERE "expires_at" < ${expiredLeaseCutoff}
+              WHERE "lease_expires_at" < ${expiredLeaseCutoff}
               LIMIT ${limit}
             )
           `)
@@ -246,8 +246,8 @@ export async function runDataPruningSweep(
             DELETE FROM "notification_deliveries"
             WHERE ctid IN (
               SELECT ctid FROM "notification_deliveries"
-              WHERE "active" = false
-                AND "sent_at" < ${cutoff}
+              WHERE "condition_active" = false
+                AND COALESCE("last_sent_at", "updated_at") < ${cutoff}
               LIMIT ${limit}
             )
           `)

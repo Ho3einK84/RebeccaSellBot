@@ -13,6 +13,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { UserPortalHeader } from './components/UserPortalHeader.js';
 import { UserBottomNav } from './components/UserBottomNav.js';
+import { FreeTrialResultModal } from './components/FreeTrialSection.js';
 import { ForcedJoinFullScreen, extractForcedJoinPayload } from './components/ForcedJoinGate.js';
 import { DashboardTab } from './tabs/DashboardTab.js';
 import { useToast } from '@/shared/components/ui/Toast.js';
@@ -60,9 +61,6 @@ const QrCodeModal = lazy(() =>
 );
 const CheckoutModal = lazy(() =>
   import('./components/CheckoutModal.js').then((m) => ({ default: m.CheckoutModal }))
-);
-const FreeTrialResultModal = lazy(() =>
-  import('./components/FreeTrialSection.js').then((m) => ({ default: m.FreeTrialResultModal }))
 );
 
 interface UserPortalProps {

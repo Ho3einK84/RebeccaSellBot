@@ -191,6 +191,8 @@ describeIntegration('AutomatedPaymentService PostgreSQL Integration', () => {
       invoiceId: 'inv_int_1',
       orderId: order.id,
       paymentStatus: 'finished',
+      priceAmount: '10',
+      priceCurrency: 'usd',
       payCurrency: 'usdttrc20',
       payAmount: '10',
       actuallyPaid: '10',
