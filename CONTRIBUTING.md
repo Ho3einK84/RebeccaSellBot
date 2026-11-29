@@ -1,6 +1,6 @@
 # Contributing to RebeccaSellBot
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
 Thank you for contributing to **RebeccaSellBot**. Keep changes focused, tested, and aligned with the project's layered architecture.
 

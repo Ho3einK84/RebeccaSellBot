@@ -1,6 +1,6 @@
 # RebeccaSellBot — Deployment & Operations Guide
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
 This guide covers production installation, single and multi-instance lifecycle management with `rsbot`, SemVer release-channel telemetry, reverse proxy integration (Caddy On-Demand TLS mesh and static proxies), and transactional disaster recovery.
 
@@ -106,21 +106,21 @@ When `<instance>` is omitted (e.g. `rsbot update`), `rsbot` automatically target
 
 During `rsbot up` and `rsbot update`, Git build metadata (`APP_GIT_BRANCH`, `APP_GIT_SHA`, `APP_GIT_TAG`, `APP_GIT_COMMITS_AHEAD`) is baked into `dist/build-info.json` and Vite (`__APP_VERSION_INFO__`):
 
-- **`main` (`stable` channel):** Displays clean SemVer (`v0.4.0`, `fullVersion: "v0.4.0+<sha>"`).
-- **`dev` (`dev` channel):** Displays commits ahead of the latest release tag (`v0.4.0-dev.N`, `fullVersion: "v0.4.0-dev.N+<sha>"`).
-- **Health Probes:** Internal container probe `GET http://127.0.0.1:3001/readyz` reports `{ state, phase, version, fullVersion, channel, branch, commit }`, while the public WebApp probe `GET /api/health` exposes only `{ status: "ok", component: "webapp", version, channel }`.
+- **`main` (`stable` channel):** Displays clean SemVer (`v0.5.0`, `fullVersion: "v0.5.0+<sha>"`).
+- **`dev` (`dev` channel):** Displays commits ahead of the latest release tag (`v0.5.0-dev.N`, `fullVersion: "v0.5.0-dev.N+<sha>"`).
+- **Health & Prometheus Probes:** Internal container probes serve `GET http://127.0.0.1:3001/readyz` (`{ state, phase, version, fullVersion, channel, branch, commit }`) and Prometheus text exposition at `GET http://127.0.0.1:3001/metrics` (blocked externally in Caddy). The public WebApp readiness probe `GET /api/health` checks PostgreSQL connectivity and returns `200 { status: "ok", database: "ok", ... }` or `503 { status: "degraded", database: "unavailable", ... }`.
 
 ---
 
 ## 4. Reverse Proxy & Multi-Instance Mesh
 
-### Automated Caddy Mesh (On-Demand TLS)
+### Automated Caddy Mesh (HA Failover & On-Demand TLS)
 
-RebeccaSellBot includes a zero-touch domain mesh for single or multi-instance Mini App deployments:
+RebeccaSellBot includes a zero-touch domain mesh for single or multi-instance Mini App deployments with zero single point of failure:
 
 1. Each instance writes its domain registration JSON into the shared Docker volume `rsbot_registry` (`/app/data/registry/`).
-2. Caddy queries `http://main_bot:3002/api/caddy-check?domain=<domain>` before issuing certificates.
-3. Incoming HTTPS traffic is routed to `main_bot:3002`, which serves local requests or proxies peer domains across the `rsbot_mesh` Docker network.
+2. Caddy queries `/api/caddy-check?domain=<domain>` before issuing certificates (`RSBOT_CADDY_CHECK_URL`) and blocks public access to `/api/caddy-check*` and `/metrics*`.
+3. Incoming HTTPS traffic is routed across health-checked upstreams (`RSBOT_CADDY_UPSTREAMS`, or direct per-domain blocks in `deploy/caddy/Caddyfile.multi-instance.example`) so taking down any single instance never interrupts peer instances.
 
 ```bash
 cp /opt/RebeccaSellBot/main/deploy/caddy/Caddyfile /etc/caddy/Caddyfile
@@ -150,9 +150,9 @@ bot.example.com {
 
 ## 5. Backup & Disaster Recovery
 
-### Backup Bundle Layout (`.tar.gz`, mode `0600`)
+### Backup Bundle Layout (`.tar.gz` or encrypted `.tar.gz.enc`, mode `0600`)
 
-Every archive created by `rsbot backup` (or the automated in-bot backup job) contains:
+Every archive created by `rsbot backup` (or the automated in-bot backup job, which passes DB passwords via `PGPASSWORD` env and supports optional `AES-256-GCM` encryption via `BACKUP_ENCRYPTION_PASSPHRASE`) contains:
 
 - `database.dump` — PostgreSQL custom-format dump (`pg_dump -Fc --no-owner --no-privileges`)
 - `.env` — Instance environment configuration (when `backup_include_env = true`)

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Configuration Reference
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
 This reference covers all environment variables (`.env`) validated by [`src/infra/config.ts`](../src/infra/config.ts) and all runtime database settings (`settings` table and relational policy tables) managed in-bot via `/admin` or the Mini App Admin Portal.
 
@@ -65,15 +65,17 @@ This reference covers all environment variables (`.env`) validated by [`src/infr
 
 ### Health Checks & Legacy Single-Panel Bootstrap
 
-| Variable                 | Type      | Default | Description                                                                                                |
-| :----------------------- | :-------- | :------ | :--------------------------------------------------------------------------------------------------------- |
-| `HEALTH_CHECK_PORT`      | Port      | `3001`  | Internal HTTP port serving `/health`, `/healthz`, `/ready`, `/readyz`, and fallback Rebecca webhooks.      |
-| `PORT`                   | Port      | —       | Optional unified port override for single-port PaaS environments (multiplexes health checks and webhooks). |
-| `REBECCA_API_URL`        | HTTPS URL | —       | _Optional legacy bootstrap:_ Initial panel HTTPS origin (use `/admin` → **Rebecca panels** instead).       |
-| `REBECCA_API_KEY`        | Secret    | —       | _Optional legacy bootstrap:_ Initial panel API key.                                                        |
-| `REBECCA_ADMIN_USERNAME` | String    | `admin` | _Optional legacy bootstrap:_ Initial panel admin username.                                                 |
-| `REBECCA_ADMIN_PASSWORD` | Secret    | —       | _Optional legacy bootstrap:_ Initial panel admin password.                                                 |
-| `REBECCA_SERVICE_ID`     | Integer   | `1`     | _Optional legacy bootstrap:_ Initial panel default service ID.                                             |
+| Variable                       | Type      | Default | Description                                                                                                                                                                                                                                                                                                                                      |
+| :----------------------------- | :-------- | :------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HEALTH_CHECK_PORT`            | Port      | `3001`  | Internal HTTP port serving `/health`, `/healthz`, `/ready`, `/readyz`, Prometheus `/metrics`, and fallback Rebecca webhooks.                                                                                                                                                                                                                     |
+| `BACKUP_ENCRYPTION_PASSPHRASE` | Secret    | —       | Optional passphrase enabling `scrypt` + `AES-256-GCM` encryption for automated/manual backup archives (`.tar.gz.enc`).                                                                                                                                                                                                                           |
+| `PRUNE_*_DAYS`                 | Integer   | Varies  | Optional retention overrides for `dataPruning` (`PRUNE_AUDIT_LOGS_DAYS=180`, `PRUNE_SESSIONS_DAYS=30`, `PRUNE_CHECKOUTS_DAYS=7`, `PRUNE_FORAPP_DEPOSITS_DAYS=90`, `PRUNE_BROADCASTS_DAYS=60`, `PRUNE_BULK_GIFTS_DAYS=60`, `PRUNE_SCHEDULED_DELETIONS_DAYS=7`, `PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS=90`, `PRUNE_NOTIFICATION_DELIVERIES_DAYS=90`). |
+| `PORT`                         | Port      | —       | Optional unified port override for single-port PaaS environments (multiplexes health checks and webhooks).                                                                                                                                                                                                                                       |
+| `REBECCA_API_URL`              | HTTPS URL | —       | _Optional legacy bootstrap:_ Initial panel HTTPS origin (use `/admin` → **Rebecca panels** instead).                                                                                                                                                                                                                                             |
+| `REBECCA_API_KEY`              | Secret    | —       | _Optional legacy bootstrap:_ Initial panel API key.                                                                                                                                                                                                                                                                                              |
+| `REBECCA_ADMIN_USERNAME`       | String    | `admin` | _Optional legacy bootstrap:_ Initial panel admin username.                                                                                                                                                                                                                                                                                       |
+| `REBECCA_ADMIN_PASSWORD`       | Secret    | —       | _Optional legacy bootstrap:_ Initial panel admin password.                                                                                                                                                                                                                                                                                       |
+| `REBECCA_SERVICE_ID`           | Integer   | `1`     | _Optional legacy bootstrap:_ Initial panel default service ID.                                                                                                                                                                                                                                                                                   |
 
 ### Build & Version Telemetry Overrides (Optional / Auto-Populated)
 

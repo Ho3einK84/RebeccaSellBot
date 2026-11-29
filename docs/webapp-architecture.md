@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture (User & Admin Portal)
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
 RebeccaSellBot ships a unified **Telegram Mini App** (`Fastify 5` backend + `React 19` / `Tailwind CSS v4` / `DaisyUI v5` / `TanStack Query` frontend) that achieves full feature parity with the Telegram bot across both customer self-service and administration.
 
@@ -30,7 +30,8 @@ Telegram Mini App Launch (initData + optional start_param / query string)
 
 - **Support Destination Resolution (`src/domain/services/SupportDestination.ts`):** Normalizes `support_destination` (`@username`, `https://t.me/...`, numeric Telegram ID `tg://user?id=...`), `SUPPORT_URL`, and primary admin fallback into a single canonical destination shared across Telegram keyboards, WebApp headers, and `403 USER_BANNED` screens.
 - **Locale Sync (`POST /api/user/locale`):** Upserts the user row if absent before updating `fa` / `en` preference so first-visit language switches never fail.
-- **Defensive Financial Responses (`webapp/src/shared/lib/api.ts`):** HTTP `202` responses indicating asynchronous/manual settlement (`manual_review`, `failed`, or `REFUND_OUTCOME_PENDING`) are surfaced as explicit `ApiClientError(202)` states rather than falsely treated as completed operations.
+- **Defensive Financial Responses, Timeouts & Session Recovery (`webapp/src/shared/lib/api.ts`):** All API calls enforce a 20s timeout, emit `onSessionExpired` events for clean Admin/User re-auth recovery after failed single-flight `401` refreshes, and surface HTTP `202` pending-settlement states (`manual_review`, `PURCHASE_OUTCOME_PENDING`, `REFUND_OUTCOME_PENDING`) explicitly as `ApiClientError(202)`.
+- **Code-Split Bundles & Telegram WebView Stability (`webapp/vite.config.ts`):** Lazy-loaded tabs/modals (`React.lazy`), on-demand `en` locale & `qrcode` dynamic imports, and vendor chunking keep the main `index-*.js` entry bundle under `50 kB` (`es2020/chrome90/safari14`), paired with `ChunkLoadError` single-reload recovery and `--tg-viewport-stable-height` layout sizing.
 
 ---
 

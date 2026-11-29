@@ -29,18 +29,18 @@
 
 ## Documentation
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
-| Document                                                    | Scope                                                                                                                      |
-| :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| 🏛️ **[System Architecture](docs/architecture.md)**          | Layered architecture, 3-phase purchase saga with VIP credit & inventory locks, 32-table PostgreSQL schema, and 11 workers. |
-| 💬 **[Telegram & UI Layer](docs/telegram-architecture.md)** | Ephemeral screen engine, stateless `adm:*` admin router, non-blocking input engine, and callback guards.                   |
-| 📱 **[Mini App Architecture](docs/webapp-architecture.md)** | Unified User & Admin Mini App (`Fastify 5` + `React 19`), modular `/api/user/*` & webhook routes, and chat sync.           |
-| ⚙️ **[Configuration Reference](docs/configuration.md)**     | Complete `.env` specification and runtime `/admin` database settings catalog.                                              |
-| 🚀 **[Deployment & Operations](docs/deployment.md)**        | 1-command installation, `rsbot` lifecycle CLI, Caddy On-Demand TLS mesh, and transactional disaster recovery.              |
-| 📋 **[Changelog](CHANGELOG.md)**                            | Official release history and version highlights following Keep a Changelog.                                                |
-| 🤝 **[Contributing](CONTRIBUTING.md)**                      | `main`/`dev` branching workflow, Conventional Commits, and local verification checklist.                                   |
-| 🔐 **[Security Policy](SECURITY.md)**                       | Vulnerability reporting, credential encryption, gateway webhook/upload auth, and database integrity guarantees.            |
+| Document                                                    | Scope                                                                                                                                  |
+| :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
+| 🏛️ **[System Architecture](docs/architecture.md)**          | Layered architecture, 3-phase purchase saga with VIP credit & inventory locks, 32-table PostgreSQL schema, `/metrics`, and 12 workers. |
+| 💬 **[Telegram & UI Layer](docs/telegram-architecture.md)** | Ephemeral screen engine, stateless `adm:*` admin router, non-blocking input engine, and callback guards.                               |
+| 📱 **[Mini App Architecture](docs/webapp-architecture.md)** | Unified User & Admin Mini App (`Fastify 5` + `React 19`), modular `/api/user/*` & webhook routes, and chat sync.                       |
+| ⚙️ **[Configuration Reference](docs/configuration.md)**     | Complete `.env` specification and runtime `/admin` database settings catalog.                                                          |
+| 🚀 **[Deployment & Operations](docs/deployment.md)**        | 1-command installation, `rsbot` lifecycle CLI, Caddy On-Demand TLS mesh, and transactional disaster recovery.                          |
+| 📋 **[Changelog](CHANGELOG.md)**                            | Official release history and version highlights following Keep a Changelog.                                                            |
+| 🤝 **[Contributing](CONTRIBUTING.md)**                      | `main`/`dev` branching workflow, Conventional Commits, and local verification checklist.                                               |
+| 🔐 **[Security Policy](SECURITY.md)**                       | Vulnerability reporting, credential encryption, gateway webhook/upload auth, and database integrity guarantees.                        |
 
 ---
 

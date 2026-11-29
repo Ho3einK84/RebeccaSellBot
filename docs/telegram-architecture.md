@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
 RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interaction layer**. Handlers, conversations, and keyboards under [`src/telegram/`](../src/telegram/) never query PostgreSQL directly or instantiate panel HTTP clients; every operation flows through typed domain services injected on `ctx.services`.
 
@@ -11,10 +11,13 @@ RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interacti
 ```text
 Incoming Telegram Update
   │
-  ├─► 1. Outbound API Transformers
-  │      ├─ apiThrottler()                 (Telegram flood-limit queueing)
-  │      ├─ safeFormattingTransformer()    (Auto-fallback on Markdown parse errors)
-  │      └─ uiMessageTrackingTransformer() (AsyncLocalStorage message role tracking)
+  ├─► 1. Outbound API Transformers & Concurrency
+  │      ├─ @grammyjs/runner + sequentialize (Concurrent polling with per-chat ordering)
+  │      ├─ @grammyjs/auto-retry             (Bounded retry on Telegram 429 flood waits)
+  │      ├─ apiThrottler()                   (Telegram flood-limit queueing)
+  │      ├─ safeFormattingTransformer()      (Auto-fallback on Markdown parse errors)
+  │      ├─ uiMessageTrackingTransformer()   (AsyncLocalStorage message role tracking)
+  │      └─ detachedTasks.ts                 (Off-loop animations, orphan scans, backups, SSL probes)
   │
   ├─► 2. Context & Security Guards
   │      ├─ Service Injection              (Attaches BotServices to ctx.services)

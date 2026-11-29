@@ -1,6 +1,6 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v0.4.1`
+> **Last synced with version:** `v0.5.0`
 
 RebeccaSellBot is a multi-panel Telegram commerce and subscription management platform built for **Rebecca Panel** VPN infrastructures. It combines a clean-chat Telegram bot (`grammY`), an optional Telegram Mini App (`Fastify 5` + `React 19`), a 3-phase financial & inventory saga engine, SemVer release-channel telemetry, and automated lifecycle workers backed by **PostgreSQL 16** (`Drizzle ORM`).
 
@@ -17,10 +17,10 @@ flowchart TD
     end
 
     subgraph Ingress["Ingress & Transport"]
-        Caddy["Caddy Reverse Proxy\n(On-Demand TLS /api/caddy-check)"]
-        BotRuntime["botRuntime.ts\n(Long Polling / Webhook)"]
+        Caddy["Caddy Reverse Proxy\n(HA Failover & On-Demand TLS)"]
+        BotRuntime["botRuntime.ts\n(@grammyjs/runner + sequentialize / Webhook)"]
         Fastify["Fastify 5 Server\n(Mini App API & Mesh Proxy)"]
-        HealthSrv["Health & Rebecca Webhook Server\n(/healthz, /readyz, /api/rebecca-webhook)"]
+        HealthSrv["Health, Metrics & Rebecca Webhook Server\n(/healthz, /readyz, /metrics, /api/rebecca-webhook)"]
     end
 
     subgraph Core["RebeccaSellBot Application Core"]
@@ -42,12 +42,12 @@ flowchart TD
         end
 
         subgraph Jobs["Background Workers (src/jobs)"]
-            Runner["workerRuntime.ts"]
-            W1["reconciler (1m)"]
+            Runner["workerRuntime.ts (AbortSignal + Observers)"]
+            W1["reconciler (1m) & statusSync (10m)"]
             W2["notifier (:00) & autoRenewal (:20)"]
             W3["firstUseNudge (:40) & expiredConfigCleanup (6h)"]
-            W4["trialCleanup (03:30) & backup (10m)"]
-            W5["broadcast (5s) & bulkGift (5s)"]
+            W4["trialCleanup (03:30), dataPruning (03:30) & backup (10m)"]
+            W5["broadcast & bulkGift (adaptive backoff)"]
             W6["forappFallbackNudge (1m) & scheduledMessageDeletion (1m)"]
         end
 
