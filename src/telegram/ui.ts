@@ -879,11 +879,9 @@ export function guardAdminCallbacks(
 export function clearTransientConversationSession(session: SessionData | undefined): void {
   if (!session) return;
   delete session.adminPromoEditId;
-  delete session.adminBalanceTargetTelegramId;
   delete session.adminDirectMessageTargetTelegramId;
   delete session.transferConfigId;
   delete session.transferConfigOwnerTelegramId;
-  delete session.orphanAssignIssueId;
   delete session.renewConfigId;
   delete session.renewConfigUsername;
   delete session.labelConfigId;

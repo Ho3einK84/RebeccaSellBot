@@ -10,11 +10,11 @@ import {
   renewalRolloverEnabled,
   shopLowStockThreshold,
 } from '../../../../domain/services/FeatureSettings.js';
+import { safeListActiveDiscounts } from '../../../../domain/services/CatalogDiscountService.js';
 import {
-  resolveBestCatalogDiscount,
-  safeListActiveDiscounts,
-} from '../../../../domain/services/CatalogDiscountService.js';
-import { applyGroupDiscount } from '../../../../domain/services/PricingService.js';
+  applyGroupDiscount,
+  resolvePackagePolicyPricing,
+} from '../../../../domain/services/PricingService.js';
 import { safeGetEffectiveUserPolicy } from '../../../../domain/services/UserGroupService.js';
 import { RefundOutcomePendingError } from '../../../../domain/services/RefundService.js';
 import { computeRolloverPreview } from '../../../../telegram/checkoutRenderer.js';
@@ -752,33 +752,16 @@ export function registerUserConfigRoutes(
           typeof options.pricingService?.resolvePackagePrice === 'function'
             ? options.pricingService.resolvePackagePrice(p, activeDiscounts, now, userPolicy)
             : (() => {
-                const groupDisc = applyGroupDiscount(p.price, userPolicy.discountPercent);
-                const catDisc = userPolicy.allowCatalogDiscounts
-                  ? resolveBestCatalogDiscount(
-                      activeDiscounts,
-                      {
-                        packageId: p.id,
-                        categoryId: p.categoryId ?? null,
-                        originalPrice: groupDisc.finalAmount,
-                      },
-                      now
-                    )
-                  : {
-                      originalPrice: groupDisc.finalAmount,
-                      effectivePrice: groupDisc.finalAmount,
-                      discountAmount: 0,
-                      activeDiscountTitle: null,
-                      discountExpiresAt: null,
-                    };
+                const resolved = resolvePackagePolicyPricing(p, activeDiscounts, userPolicy, now);
                 return {
-                  originalPrice: p.price,
-                  effectivePrice: catDisc.effectivePrice,
-                  discountAmount: Math.max(0, p.price - catDisc.effectivePrice),
-                  groupDiscountPercent: groupDisc.discountPercent,
-                  groupDiscountAmount: groupDisc.discountAmount,
-                  catalogDiscountAmount: catDisc.discountAmount,
-                  activeDiscountTitle: catDisc.activeDiscountTitle,
-                  discountExpiresAt: catDisc.discountExpiresAt,
+                  originalPrice: resolved.originalPrice,
+                  effectivePrice: resolved.effectivePrice,
+                  discountAmount: Math.max(0, p.price - resolved.effectivePrice),
+                  groupDiscountPercent: resolved.groupDiscountPercent,
+                  groupDiscountAmount: resolved.groupDiscountAmount,
+                  catalogDiscountAmount: resolved.catalogDiscount.discountAmount,
+                  activeDiscountTitle: resolved.catalogDiscount.activeDiscountTitle,
+                  discountExpiresAt: resolved.catalogDiscount.discountExpiresAt,
                 };
               })();
         const avail = availabilityMap?.get(p.id);

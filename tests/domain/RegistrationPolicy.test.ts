@@ -11,7 +11,7 @@ import {
   registrationMode,
 } from '../../src/domain/services/FeatureSettings.js';
 import { TranslationService } from '../../src/domain/services/TranslationService.js';
-import { validateAdminSetting } from '../../src/telegram/conversations/adminConversations/settings/validation.js';
+import { validateAdminSetting } from '../../src/telegram/admin/settings/validation.js';
 
 function settingsReader(modeValue?: string) {
   return {

@@ -9,8 +9,11 @@ import {
   buyPackageCustomNameConversation,
   promptCustomServiceName,
 } from '../../src/telegram/conversations/userConversations.js';
-import { manageNamingSettings } from '../../src/telegram/conversations/adminConversations/settings/naming.js';
-import { managePackagePolicies } from '../../src/telegram/conversations/adminConversations/settings/packageManager.js';
+import {
+  clearRegisteredAdminRoutes,
+  dispatchAdminRoute,
+} from '../../src/telegram/admin/adminRouter.js';
+import { registerAdminSettingsRoutes } from '../../src/telegram/admin/adminSettingsRoutes.js';
 import { resetActionCooldowns } from '../../src/telegram/middleware/actionCooldown.js';
 import type {
   ConversationContext,
@@ -237,7 +240,9 @@ describe('Rebecca Lifecycle Telegram UI & Flows (on_hold, rollover, custom name,
     );
   });
 
-  it('toggles custom_service_name_enabled in naming settings and on_hold/rollover in package policies', async () => {
+  it('toggles custom_service_name_enabled, on_hold_default_enabled, and renewal_rollover_enabled via stateless adm:cfg:tg routes', async () => {
+    clearRegisteredAdminRoutes();
+    registerAdminSettingsRoutes();
     const settings = new Map<string, string>([
       ['naming_prefix', 'shop'],
       ['custom_service_name_enabled', 'false'],
@@ -265,37 +270,20 @@ describe('Rebecca Lifecycle Telegram UI & Flows (on_hold, rollover, custom name,
     });
     const ctx = {
       from: { id: 42 },
+      chat: { id: 42, type: 'private' },
       userLocale: 'en',
       reply,
+      answerCallbackQuery: vi.fn().mockResolvedValue(undefined),
       services,
       session: {},
-    } as unknown as ConversationContext;
+    } as unknown as MenuContext;
 
-    const namingCallbacks = ['naming:toggle_custom_name', 'naming:back'];
-    const namingConv = {
-      external: vi.fn(async (fn: (c: unknown) => unknown) => fn(ctx)),
-      wait: vi.fn(async () => ({
-        ...ctx,
-        callbackQuery: { data: namingCallbacks.shift(), message: { message_id: 20 } },
-        answerCallbackQuery: vi.fn().mockResolvedValue(undefined),
-      })),
-    } as unknown as MyConversation;
-
-    await manageNamingSettings(namingConv, ctx);
+    await dispatchAdminRoute(ctx, 'adm:cfg:tg:custom_service_name_enabled:svc');
     expect(settings.get('custom_service_name_enabled')).toBe('true');
     expect(syncCounters).not.toHaveBeenCalled();
 
-    const policyCallbacks = ['pp:toggle:on_hold', 'pp:toggle:rollover', 'pp:back'];
-    const policyConv = {
-      external: vi.fn(async (fn: (c: unknown) => unknown) => fn(ctx)),
-      wait: vi.fn(async () => ({
-        ...ctx,
-        callbackQuery: { data: policyCallbacks.shift(), message: { message_id: 20 } },
-        answerCallbackQuery: vi.fn().mockResolvedValue(undefined),
-      })),
-    } as unknown as MyConversation;
-
-    await managePackagePolicies(policyConv, ctx);
+    await dispatchAdminRoute(ctx, 'adm:cfg:tg:on_hold_default_enabled:svc');
+    await dispatchAdminRoute(ctx, 'adm:cfg:tg:renewal_rollover_enabled:svc');
     expect(settings.get('on_hold_default_enabled')).toBe('true');
     expect(settings.get('renewal_rollover_enabled')).toBe('false');
   });

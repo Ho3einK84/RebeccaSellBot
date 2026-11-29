@@ -32,7 +32,7 @@ import { registerAdminUserRoutes } from '../../src/telegram/features/admin/userR
 import {
   computeReceiptFileSha256,
   topupConversation,
-} from '../../src/telegram/conversations/adminConversations/wallet.js';
+} from '../../src/telegram/conversations/user/topupConversation.js';
 import { createWebAppServer } from '../../src/webapp/server/server.js';
 import { createMockDb } from './_helpers/mockDb.js';
 import {

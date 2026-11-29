@@ -12,7 +12,7 @@ import {
   startWebhookServer,
 } from '../../src/telegram/bot.js';
 import { isAdminCallbackData } from '../../src/telegram/botRuntime.js';
-import { adminSetBalanceConversation } from '../../src/telegram/conversations/adminConversations.js';
+import { adminCreatePromoConversation } from '../../src/telegram/conversations/adminConversations.js';
 import { clearTransientConversationSession, requireAdminCallback } from '../../src/telegram/ui.js';
 import type {
   BotServices,
@@ -344,7 +344,7 @@ describe('Admin callback authorization and session hygiene', () => {
       },
     } as unknown as MenuContext;
 
-    await adminSetBalanceConversation({ waitFor, external } as unknown as MyConversation, ctx);
+    await adminCreatePromoConversation({ waitFor, external } as unknown as MyConversation, ctx);
 
     expect(ctx.services?.isAdmin).toHaveBeenCalledWith(123);
     expect(reply).toHaveBeenCalledWith('admin_access_denied', expect.any(Object));
@@ -372,11 +372,9 @@ describe('Admin callback authorization and session hygiene', () => {
       uiMessageIds: [10],
       artifactMessageIds: [20],
       adminPromoEditId: 'p1',
-      adminBalanceTargetTelegramId: 123,
       adminDirectMessageTargetTelegramId: 123,
       transferConfigId: 'c1',
       transferConfigOwnerTelegramId: 123,
-      orphanAssignIssueId: 'o1',
       renewConfigId: 'c2',
       renewConfigUsername: 'usr',
       pendingAutoRenew: { configId: 'c1', packageId: 'p1', price: 10 },

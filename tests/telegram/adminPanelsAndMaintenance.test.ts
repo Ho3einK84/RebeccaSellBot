@@ -15,13 +15,6 @@ import {
   buildServiceDetailKeyboard,
   registerAdminPanelRoutes,
 } from '../../src/telegram/features/admin/panelRoutes.js';
-import {
-  adminDailyMenu,
-  adminMenu,
-  adminPanelsMenu,
-  adminSalesMenu,
-  adminSystemMenu,
-} from '../../src/telegram/keyboards/adminMenu.js';
 import { tForLocale } from '../../src/telegram/locale.js';
 import { validateTelegramMarkdown } from '../../src/telegram/rendering.js';
 import type { BotServices, MenuContext } from '../../src/telegram/types.js';
@@ -232,15 +225,7 @@ describe('Admin panel routes, secret expiry, and outage notifications', () => {
   });
 });
 
-describe('Admin menu hierarchy & Markdown-safe admin registry', () => {
-  it('registers all grouped admin submenus with expected IDs', () => {
-    expect((adminMenu as unknown as { id: string }).id).toBe('admin-menu');
-    expect((adminDailyMenu as unknown as { id: string }).id).toBe('admin-daily-menu');
-    expect((adminSalesMenu as unknown as { id: string }).id).toBe('admin-sales-menu');
-    expect((adminPanelsMenu as unknown as { id: string }).id).toBe('admin-panels-menu');
-    expect((adminSystemMenu as unknown as { id: string }).id).toBe('admin-system-menu');
-  });
-
+describe('Markdown-safe admin registry', () => {
   it('renders admin registry with escaped usernames and strictly valid Telegram Markdown', async () => {
     let capturedText = '';
     let capturedKeyboard: unknown = null;

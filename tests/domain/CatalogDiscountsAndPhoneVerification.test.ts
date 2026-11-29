@@ -25,7 +25,12 @@ import {
   handleStatelessPhoneContact,
   startPhoneVerificationPrompt,
 } from '../../src/telegram/features/phoneVerification.js';
-import { adminCatalogDiscountsConversation } from '../../src/telegram/conversations/adminConversations/catalogDiscounts.js';
+import {
+  clearRegisteredAdminRoutes,
+  dispatchAdminRoute,
+} from '../../src/telegram/admin/adminRouter.js';
+import { registerAdminInputMiddleware } from '../../src/telegram/admin/adminInput.js';
+import { registerAdminSalesRoutes } from '../../src/telegram/admin/adminSalesRoutes.js';
 import { registerBaseRoutes } from '../../src/telegram/features/baseRoutes.js';
 import {
   buildPurchaseCheckoutScreen,
@@ -34,7 +39,7 @@ import {
 } from '../../src/telegram/keyboards/mainMenu.js';
 import { isAdminCallbackData } from '../../src/telegram/botRuntime.js';
 import { resetActionCooldowns } from '../../src/telegram/middleware/actionCooldown.js';
-import type { ConversationContext, MenuContext, MyConversation } from '../../src/telegram/types.js';
+import type { MenuContext } from '../../src/telegram/types.js';
 import { createWebAppServer } from '../../src/webapp/server/server.js';
 import { createMockDb, pgUniqueViolationError } from './_helpers/mockDb.js';
 import { createBotHarness, createMockServices } from '../telegram/helpers/botHarness.js';
@@ -799,10 +804,13 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
     expect(replyVoid.mock.calls[0]?.[0]).toContain('Top-up Voided');
   });
 
-  it('adminCatalogDiscountsConversation creates (with Persian digits), toggles, broadcasts, and deletes', async () => {
-    expect(isAdminCallbackData('cdisc:create')).toBe(true);
+  it('stateless adm:dsc:* routes create (with Persian digits), toggle, broadcast, and delete catalog discounts', async () => {
+    expect(isAdminCallbackData('adm:dsc:add')).toBe(true);
     expect(isAdminCallbackData('trial:claim')).toBe(false);
     expect(isAdminCallbackData('trial:toggle')).toBe(true);
+
+    clearRegisteredAdminRoutes();
+    registerAdminSalesRoutes();
 
     const createdRow: CatalogDiscountRow = {
       id: 'disc_admin1',
@@ -838,46 +846,23 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
     });
     services.translationService = new TranslationService();
 
-    const reply = vi.fn().mockResolvedValue({ message_id: 50 });
-    const answerCallbackQuery = vi.fn().mockResolvedValue(undefined);
-    const ctx = {
-      from: { id: 1, language_code: 'en' },
-      userLocale: 'en' as const,
-      session: {},
-      services,
-      reply,
-    } as unknown as ConversationContext;
+    const harness = createBotHarness({ services, defaultLocale: 'en' });
+    registerAdminInputMiddleware(harness.bot, dispatchAdminRoute);
+    harness.bot.callbackQuery(/^adm:/u, async (ctx) => {
+      await ctx.answerCallbackQuery().catch(() => {});
+      await dispatchAdminRoute(ctx, ctx.callbackQuery.data);
+    });
 
-    const script: Array<{ callback?: string; text?: string }> = [
-      { callback: 'cdisc:create' },
-      { text: 'Yalda Flash' },
-      { callback: 'cdisc:scope:all' },
-      { callback: 'cdisc:type:percent' },
-      { text: '۲۰' }, // Persian digits for 20%
-      { text: '۵۰۰۰۰' }, // Persian digits for 50,000 cap
-      { text: 'now' },
-      { text: '2026-12-31' },
-      { callback: 'cdisc:toggle:disc_admin1' },
-      { callback: 'cdisc:bcast:disc_admin1' },
-      { callback: 'cdisc:delete:disc_admin1' },
-      { callback: 'cdisc:back' },
-    ];
-
-    const conversation = {
-      external: vi.fn(async (fn: (outside: unknown) => unknown) => fn(ctx)),
-      wait: vi.fn(async () => {
-        const next = script.shift()!;
-        return {
-          ...ctx,
-          ...(next.callback
-            ? { callbackQuery: { data: next.callback }, answerCallbackQuery }
-            : { message: { text: next.text } }),
-        };
-      }),
-      halt: vi.fn(),
-    } as unknown as MyConversation;
-
-    await adminCatalogDiscountsConversation(conversation, ctx);
+    await harness.sendCallback('adm:dsc:add', { userId: 1 });
+    await harness.sendText('Yalda Flash', { userId: 1 });
+    await harness.sendCallback('adm:dsc:add:sc:all', { userId: 1 });
+    await harness.sendCallback('adm:dsc:add:ty:percent', { userId: 1 });
+    await harness.sendText('۲۰', { userId: 1 });
+    await harness.sendText('۵۰۰۰۰', { userId: 1 });
+    await harness.sendText('2026-12-31', { userId: 1 });
+    await harness.sendCallback('adm:dsc:tg:disc_admin1', { userId: 1 });
+    await harness.sendCallback('adm:dsc:bc_ok:disc_admin1', { userId: 1 });
+    await harness.sendCallback('adm:dsc:del_ok:disc_admin1', { userId: 1 });
 
     expect(createDiscount).toHaveBeenCalledWith(
       expect.objectContaining({

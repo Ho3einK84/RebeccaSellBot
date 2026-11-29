@@ -1451,9 +1451,6 @@ async function beginPanelEdit(
     });
     return;
   }
-
-  ctx.session.adminPanelAction = action;
-  await ctx.conversation.enter('adminPanelConversation');
 }
 
 async function beginServiceLimitEdit(

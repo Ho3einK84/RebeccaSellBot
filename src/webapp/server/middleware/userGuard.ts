@@ -5,7 +5,7 @@ import type { ForcedJoinService } from '../../../domain/services/ForcedJoinServi
 import { resolveRegistrationBlockedCopy } from '../../../domain/services/RegistrationPolicy.js';
 import type { TranslationService } from '../../../domain/services/TranslationService.js';
 import type { UserService } from '../../../domain/services/UserService.js';
-import { resolveSupportDestination } from '../../../domain/services/SupportDestination.js';
+import { resolveConfiguredSupportPayload } from '../../../domain/services/SupportDestination.js';
 
 export interface UserGuardDeps {
   userService: Pick<UserService, 'isBanned'> &
@@ -19,20 +19,14 @@ export interface UserGuardDeps {
 
 export function createUserAccessGuard(deps: UserGuardDeps) {
   const resolveSupportPayload = () => {
-    const rawDestination = deps.translationService?.getSetting('support_destination', '') || '';
-    const fallbackAdminId = deps.adminService?.adminIds?.[0] ?? deps.adminIds?.[0];
-    const support = resolveSupportDestination({
-      rawDestination,
-      supportUrl: deps.supportUrl,
-      fallbackAdminId,
-    });
-    const supportEnabled = deps.translationService?.getSettingBool('support_enabled', true) ?? true;
-    return {
-      supportEnabled,
-      supportUrl: supportEnabled ? support.url : '',
-      supportUsername: supportEnabled ? support.username : '',
-      supportLabel: supportEnabled ? support.label : '',
-    };
+    const { supportEnabled, supportUrl, supportUsername, supportLabel } =
+      resolveConfiguredSupportPayload({
+        translationService: deps.translationService,
+        supportUrl: deps.supportUrl,
+        fallbackAdminId: deps.adminService?.adminIds?.[0] ?? deps.adminIds?.[0],
+        blankWhenDisabled: true,
+      });
+    return { supportEnabled, supportUrl, supportUsername, supportLabel };
   };
 
   return async function userAccessGuard(

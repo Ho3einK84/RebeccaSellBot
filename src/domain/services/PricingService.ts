@@ -4,6 +4,7 @@ import {
   safeListActiveDiscounts,
   type CatalogDiscountRule,
   type CatalogDiscountService,
+  type ResolvedCatalogDiscount,
 } from './CatalogDiscountService.js';
 import type { EffectiveUserGroupPolicy } from './UserGroupService.js';
 
@@ -95,6 +96,109 @@ export function applyGroupDiscount(
     discountAmount,
     discountPercent: pct,
   };
+}
+
+export interface PackagePolicyPricingResult {
+  originalPrice: number;
+  effectivePrice: number;
+  groupDiscountPercent: number;
+  groupDiscountAmount: number;
+  catalogDiscount: ResolvedCatalogDiscount;
+}
+
+/**
+ * Pure single source of truth for resolving package price under a user's group
+ * discount policy and active catalog/flash discounts (respecting `allowCatalogDiscounts`).
+ */
+export function resolvePackagePolicyPricing(
+  pkg: Pick<PackageOption, 'id' | 'price' | 'categoryId'>,
+  activeDiscounts: readonly CatalogDiscountRule[] = [],
+  userPolicy?: Partial<GroupPricingPolicyInput> | null,
+  now = new Date()
+): PackagePolicyPricingResult {
+  const groupDisc = applyGroupDiscount(pkg.price, userPolicy?.discountPercent);
+  const allowCatalog = userPolicy?.allowCatalogDiscounts ?? true;
+  const catalogDiscount: ResolvedCatalogDiscount = allowCatalog
+    ? resolveBestCatalogDiscount(
+        activeDiscounts,
+        {
+          packageId: pkg.id,
+          categoryId: pkg.categoryId ?? null,
+          originalPrice: groupDisc.finalAmount,
+        },
+        now
+      )
+    : {
+        originalPrice: groupDisc.finalAmount,
+        effectivePrice: groupDisc.finalAmount,
+        discountAmount: 0,
+        activeDiscountId: null,
+        activeDiscountTitle: null,
+        discountExpiresAt: null,
+      };
+  return {
+    originalPrice: pkg.price,
+    effectivePrice: catalogDiscount.effectivePrice,
+    groupDiscountPercent: groupDisc.discountPercent,
+    groupDiscountAmount: groupDisc.discountAmount,
+    catalogDiscount,
+  };
+}
+
+/**
+ * Pure single source of truth for resolving the displayed/effective per-GB rate
+ * for custom volume under a user's group policy (`customPricePerGb` +
+ * `applyDiscountToCustomVolume`).
+ */
+export function resolveEffectiveCustomPerGbRate(
+  basePricePerGb: number,
+  userPolicy?: Partial<GroupPricingPolicyInput> | null
+): number {
+  const rawRate = userPolicy?.customPricePerGb ?? basePricePerGb;
+  const effectiveCustomDiscPct = userPolicy?.applyDiscountToCustomVolume
+    ? userPolicy.discountPercent
+    : 0;
+  return applyGroupDiscount(rawRate, effectiveCustomDiscPct).finalAmount;
+}
+
+export interface PendingPromoPriceInput {
+  type: string;
+  value: number;
+  minPurchaseAmount?: number;
+  maxDiscountAmount?: number | null;
+}
+
+/**
+ * Pure single source of truth for previewing a pending promo discount on top of
+ * an already-resolved base price (overflow-safe integer math).
+ */
+export function applyPendingPromoPrice(
+  basePrice: number,
+  pendingPromo?: PendingPromoPriceInput | null
+): number {
+  if (!pendingPromo) return basePrice;
+  if (pendingPromo.minPurchaseAmount && basePrice < pendingPromo.minPurchaseAmount) {
+    return basePrice;
+  }
+  if (pendingPromo.type === 'discount_percent') {
+    const safePrice = Number.isSafeInteger(basePrice) && basePrice > 0 ? basePrice : 0;
+    const pct = Math.max(0, Math.min(100, Math.trunc(pendingPromo.value)));
+    const q = Math.floor(safePrice / 100);
+    const r = safePrice % 100;
+    let discount = q * pct + Math.floor((r * pct) / 100);
+    if (
+      pendingPromo.maxDiscountAmount !== undefined &&
+      pendingPromo.maxDiscountAmount !== null &&
+      pendingPromo.maxDiscountAmount > 0
+    ) {
+      discount = Math.min(discount, pendingPromo.maxDiscountAmount);
+    }
+    return Math.max(0, safePrice - discount);
+  }
+  if (pendingPromo.type === 'discount_fixed') {
+    return Math.max(0, basePrice - pendingPromo.value);
+  }
+  return basePrice;
 }
 
 /**
@@ -408,27 +512,8 @@ export class PricingService {
     now = new Date(),
     userPolicy?: Partial<GroupPricingPolicyInput> | null
   ): DiscountedPackageOption {
-    const groupDisc = applyGroupDiscount(pkg.price, userPolicy?.discountPercent);
-    const allowCatalog = userPolicy?.allowCatalogDiscounts ?? true;
-    const resolved = allowCatalog
-      ? resolveBestCatalogDiscount(
-          activeDiscounts,
-          {
-            packageId: pkg.id,
-            categoryId: pkg.categoryId ?? null,
-            originalPrice: groupDisc.finalAmount,
-          },
-          now
-        )
-      : {
-          originalPrice: groupDisc.finalAmount,
-          effectivePrice: groupDisc.finalAmount,
-          discountAmount: 0,
-          activeDiscountId: null,
-          activeDiscountTitle: null,
-          discountExpiresAt: null,
-        };
-
+    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, now);
+    const resolved = priced.catalogDiscount;
     const totalDiscountAmount = Math.max(0, pkg.price - resolved.effectivePrice);
 
     return {
@@ -436,10 +521,10 @@ export class PricingService {
       originalPrice: pkg.price,
       effectivePrice: resolved.effectivePrice,
       discountAmount: totalDiscountAmount,
-      ...(groupDisc.discountAmount > 0
+      ...(priced.groupDiscountAmount > 0
         ? {
-            groupDiscountPercent: groupDisc.discountPercent,
-            groupDiscountAmount: groupDisc.discountAmount,
+            groupDiscountPercent: priced.groupDiscountPercent,
+            groupDiscountAmount: priced.groupDiscountAmount,
           }
         : {}),
       ...(resolved.discountAmount > 0 ? { catalogDiscountAmount: resolved.discountAmount } : {}),

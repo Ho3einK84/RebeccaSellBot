@@ -44,8 +44,8 @@ import { TranslationService } from '../../src/domain/services/TranslationService
 import {
   GENERAL_SETTING_GROUPS,
   getSettingGroup,
-} from '../../src/telegram/conversations/adminConversations/settings/catalog.js';
-import { settingValidationMessage } from '../../src/telegram/conversations/adminConversations/settings/validation.js';
+} from '../../src/telegram/admin/settings/catalog.js';
+import { settingValidationMessage } from '../../src/telegram/admin/settings/validation.js';
 import {
   createBotHarness,
   createMockServices,

@@ -207,6 +207,10 @@ export function localizedNumber(value: number, ctx: LocaleAwareContext): string 
   return value.toLocaleString(resolveContextLocale(ctx) === 'fa' ? 'fa-IR' : 'en-US');
 }
 
+export function formatToman(value: number, ctx: LocaleAwareContext): string {
+  return `${localizedNumber(value, ctx)} ${t(ctx, 'currency_toman')}`;
+}
+
 export function localizedDate(
   value: Date,
   ctx: LocaleAwareContext,

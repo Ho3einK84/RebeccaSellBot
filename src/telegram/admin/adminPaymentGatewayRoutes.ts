@@ -32,7 +32,7 @@ import {
   registerAdminInputHandler,
   startAdminInput,
 } from './adminInput.js';
-import { truncateButtonLabel } from '../conversations/adminConversations/settings/presentation.js';
+import { truncateButtonLabel } from './settings/presentation.js';
 import { sendAutomatedTopupSuccessNotification } from '../features/admin/adminNotifications.js';
 
 const DEPOSITS_PAGE_SIZE = 5;

@@ -4,12 +4,12 @@ import { InlineKeyboard, type Bot } from 'grammy';
 import type { BotServices, MenuContext } from '../types.js';
 import { PurchaseCheckoutUnavailableError } from '../../domain/services/PurchaseCheckoutService.js';
 import { InventoryUnavailableError } from '../../domain/services/InventoryService.js';
-import {
-  resolveBestCatalogDiscount,
-  safeListActiveDiscounts,
-} from '../../domain/services/CatalogDiscountService.js';
+import { safeListActiveDiscounts } from '../../domain/services/CatalogDiscountService.js';
 import { onHoldDefaultEnabled } from '../../domain/services/FeatureSettings.js';
-import { applyGroupDiscount, type PackageOption } from '../../domain/services/PricingService.js';
+import {
+  resolvePackagePolicyPricing,
+  type PackageOption,
+} from '../../domain/services/PricingService.js';
 import {
   formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
@@ -62,24 +62,14 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
   }
 
   const userPolicy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
-  const groupDisc = applyGroupDiscount(pkg.price, userPolicy.discountPercent);
   const activeDiscounts = userPolicy.allowCatalogDiscounts
     ? await safeListActiveDiscounts(services.catalogDiscountService)
     : [];
-  const liveDiscount = userPolicy.allowCatalogDiscounts
-    ? resolveBestCatalogDiscount(activeDiscounts, {
-        packageId: pkg.id,
-        categoryId: pkg.categoryId ?? null,
-        originalPrice: groupDisc.finalAmount,
-      })
-    : {
-        originalPrice: groupDisc.finalAmount,
-        effectivePrice: groupDisc.finalAmount,
-        discountAmount: 0,
-        activeDiscountId: null,
-        activeDiscountTitle: null,
-        discountExpiresAt: null,
-      };
+  const {
+    catalogDiscount: liveDiscount,
+    groupDiscountPercent,
+    groupDiscountAmount,
+  } = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
   const effectivePkg: PackageOption =
     liveDiscount.effectivePrice !== pkg.price
       ? { ...pkg, price: liveDiscount.effectivePrice }
@@ -191,8 +181,8 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
         requestedUsername: context.requestedUsername,
         creditLimit: userPolicy.creditLimit,
         groupLabel: formatUserGroupDisplayLabel(userPolicy),
-        groupDiscountPercent: groupDisc.discountPercent,
-        groupDiscountAmount: groupDisc.discountAmount,
+        groupDiscountPercent,
+        groupDiscountAmount,
       }
     ),
     { parse_mode: 'Markdown', reply_markup: confirmKeyboard }

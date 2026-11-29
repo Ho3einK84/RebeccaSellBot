@@ -181,31 +181,11 @@ describe('TranslationService & Catalog Standards', () => {
     expect(service.get('balance', 'fa', { balance: 50_000 })).toContain('50000');
     expect(service.get('completely_unknown_key_xyz', 'fa')).toBe('completely_unknown_key_xyz');
 
-    const rendered = service.get('admin_setting_custom_naming_template_prompt', 'fa', {
-      current: 'h_{telegram_id}_{counter}',
-      prefix_value: 'h',
-      code_prefix: '{prefix}',
-      code_telegram_id: '{telegram_id}',
-      code_counter: '{counter}',
-      code_year: '{year}',
-      code_yy: '{yy}',
-      code_month: '{month}',
-      code_day: '{day}',
-      code_jyear: '{jyear}',
-      code_jmonth: '{jmonth}',
-      code_jday: '{jday}',
-      code_date: '{date}',
-      code_random4: '{random4}',
-      code_random6: '{random6}',
-      code_random8: '{random8}',
-      example_primary: '{prefix}_{telegram_id}_{counter}',
-      example_date: '{prefix}_{year}_{month}_{counter}',
-      example_random: '{prefix}_{counter}_{random4}',
+    const rendered = service.get('admin_naming_err_unknown_token', 'fa', {
+      code: '{telegram_id}',
     });
-    expect(rendered).toContain('`h_{telegram_id}_{counter}`');
-    expect(rendered).toContain('`{prefix}`');
-    expect(rendered).toContain('کد قالب دلخواه را بفرستید');
-    expect(rendered).not.toContain('h_—_—');
+    expect(rendered).toContain('`{telegram_id}`');
+    expect(rendered).not.toContain('`—`');
   });
 
   it('normalizes locales, uses strict fallback lookup order, and avoids falling through to raw settings', async () => {
@@ -250,9 +230,7 @@ describe('TranslationService & Catalog Standards', () => {
     expect(
       service.get('subscription_detail_heading', 'en', { username: 'h_6698253699_8' })
     ).toContain('Service · `h_6698253699_8`');
-    expect(
-      service.get('admin_setting_custom_volume_enabled_prompt', 'en', { current: 'Enabled' })
-    ).toContain('*Enabled*');
+    expect(service.get('admin_naming_tb_sep', 'en', { current: '_' })).toContain('_');
     const expiry = service.get('subscription_expiry_remaining', 'en', {
       date: '2026-09-06',
       days: 30,

@@ -7,7 +7,6 @@ import { PostgresSessionAdapter } from '../infra/sessionAdapter.js';
 import type { BotServices, ConversationContext, MenuContext, SessionData } from './types.js';
 import {
   autoRenewCustomConversation,
-  buyConfigConversation,
   buyPackageCustomNameConversation,
   customAmountConversation,
   editConfigLabelConversation,
@@ -16,37 +15,20 @@ import {
   transferBalanceConversation,
   renewConfigConversation,
 } from './conversations/userConversations.js';
+import { topupConversation } from './conversations/user/topupConversation.js';
 import {
   dismissPendingPhoneKeyboardIfActive,
   handlePhoneVerificationCancel,
   isPendingPhoneVerificationActive,
   isPhoneCancelText,
 } from './features/phoneVerification.js';
-import { adminCatalogDiscountsConversation } from './conversations/adminConversations/catalogDiscounts.js';
 import {
-  topupConversation,
-  adminSetBalanceConversation,
   adminCreatePromoConversation,
   adminBulkPromoConversation,
   adminEditPromoConversation,
   adminSearchPromoConversation,
   adminBroadcastConversation,
-  adminSearchUserConversation,
-  adminEditSettingsConversation,
-  adminBackupSettingsConversation,
-  adminWebAppSettingsConversation,
-  adminManagePackagesConversation,
-  adminCustomVolumeConversation,
-  adminReferralSettingsConversation,
-  adminPaymentSettingsConversation,
-  adminBankCardsConversation,
-  adminLuckyWheelSettingsConversation,
-  adminTrialSettingsConversation,
-  adminNamingSettingsConversation,
-  adminEditTextsConversation,
   adminDirectMessageConversation,
-  adminAddAdminConversation,
-  adminAssignOrphanConversation,
   adminPanelConversation,
 } from './conversations/adminConversations.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
@@ -341,7 +323,7 @@ export function configureBotRuntime(
 
     const cbData = ctx.callbackQuery?.data;
     if (cbData) {
-      if (cbData === 'ui:dismiss' || cbData === 'ui:noop' || cbData === 'phone:verify:start') {
+      if (cbData === 'ui:noop' || cbData === 'phone:verify:start') {
         return next();
       }
       if (cbData === 'conversation:cancel') {
@@ -381,7 +363,6 @@ export function configureBotRuntime(
       plugins: [conversationContextMiddleware(services)],
     })
   );
-  bot.use(createConversation(buyConfigConversation, 'buyConfigConversation'));
   bot.use(createConversation(buyPackageCustomNameConversation, 'buyPackageCustomNameConversation'));
   bot.use(createConversation(customAmountConversation, 'customAmountConversation'));
   bot.use(createConversation(renewConfigConversation, 'renewConfigConversation'));
@@ -391,36 +372,13 @@ export function configureBotRuntime(
   bot.use(createConversation(editConfigLabelConversation, 'editConfigLabelConversation'));
   bot.use(createConversation(transferBalanceConversation, 'transferBalanceConversation'));
   bot.use(createConversation(topupConversation, 'topupConversation'));
-  bot.use(createConversation(adminSetBalanceConversation, 'adminSetBalanceConversation'));
   bot.use(createConversation(adminCreatePromoConversation, 'adminCreatePromoConversation'));
   bot.use(createConversation(adminBulkPromoConversation, 'adminBulkPromoConversation'));
   bot.use(createConversation(adminEditPromoConversation, 'adminEditPromoConversation'));
   bot.use(createConversation(adminSearchPromoConversation, 'adminSearchPromoConversation'));
   bot.use(createConversation(adminBroadcastConversation, 'adminBroadcastConversation'));
-  bot.use(createConversation(adminSearchUserConversation, 'adminSearchUserConversation'));
-  bot.use(createConversation(adminEditSettingsConversation, 'adminEditSettingsConversation'));
-  bot.use(createConversation(adminBackupSettingsConversation, 'adminBackupSettingsConversation'));
-  bot.use(createConversation(adminWebAppSettingsConversation, 'adminWebAppSettingsConversation'));
-  bot.use(createConversation(adminManagePackagesConversation, 'adminManagePackagesConversation'));
-  bot.use(createConversation(adminCustomVolumeConversation, 'adminCustomVolumeConversation'));
-  bot.use(
-    createConversation(adminReferralSettingsConversation, 'adminReferralSettingsConversation')
-  );
-  bot.use(createConversation(adminPaymentSettingsConversation, 'adminPaymentSettingsConversation'));
-  bot.use(createConversation(adminBankCardsConversation, 'adminBankCardsConversation'));
-  bot.use(
-    createConversation(adminLuckyWheelSettingsConversation, 'adminLuckyWheelSettingsConversation')
-  );
-  bot.use(createConversation(adminTrialSettingsConversation, 'adminTrialSettingsConversation'));
-  bot.use(createConversation(adminNamingSettingsConversation, 'adminNamingSettingsConversation'));
-  bot.use(createConversation(adminEditTextsConversation, 'adminEditTextsConversation'));
   bot.use(createConversation(adminDirectMessageConversation, 'adminDirectMessageConversation'));
-  bot.use(createConversation(adminAddAdminConversation, 'adminAddAdminConversation'));
-  bot.use(createConversation(adminAssignOrphanConversation, 'adminAssignOrphanConversation'));
   bot.use(createConversation(adminPanelConversation, 'adminPanelConversation'));
-  bot.use(
-    createConversation(adminCatalogDiscountsConversation, 'adminCatalogDiscountsConversation')
-  );
 
   // Conversations must see replies before the light plain-text limiter; a
   // global limiter before this point left admin conversations waiting forever.

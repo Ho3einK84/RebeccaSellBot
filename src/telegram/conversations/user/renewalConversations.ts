@@ -1,0 +1,526 @@
+import { InlineKeyboard } from 'grammy';
+import type { ConversationContext, MyConversation } from '../../types.js';
+import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
+import { purchaseFailureMessage } from '../../purchaseFeedback.js';
+import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
+import { sanitizeTelegramInlineCode } from '../../rendering.js';
+import {
+  buildUserEmptyState,
+  buildUserScreen,
+  promptInConversation,
+  replyInConversation,
+  waitForCallbackInput,
+} from '../../ui.js';
+import { logger } from '../../../infra/logger.js';
+import { recordCheckoutCompleted, recordCheckoutFailed } from '../../checkoutLifecycle.js';
+import { InventoryUnavailableError } from '../../../domain/services/InventoryService.js';
+import {
+  resolveBestCatalogDiscount,
+  safeListActiveDiscounts,
+} from '../../../domain/services/CatalogDiscountService.js';
+import {
+  formatUserGroupDisplayLabel,
+  safeGetEffectiveUserPolicy,
+} from '../../../domain/services/UserGroupService.js';
+import { renewalRolloverEnabled } from '../../../domain/services/FeatureSettings.js';
+import {
+  PurchaseCheckoutUnavailableError,
+  type PurchaseCheckout,
+} from '../../../domain/services/PurchaseCheckoutService.js';
+import {
+  buildInsufficientBalanceKeyboard,
+  buildUnifiedInsufficientBalanceScreen,
+  computeRolloverPreview,
+} from '../../checkoutRenderer.js';
+import {
+  buildCustomCheckoutScreen,
+  customDurationDays,
+  customPackageName,
+  promptCustomVolumeGb,
+  requireCustomVolume,
+} from './shared.js';
+
+export async function renewConfigConversation(
+  conversation: MyConversation,
+  ctx: ConversationContext
+) {
+  const actorTelegramId = ctx.from?.id;
+  if (!actorTelegramId || !ctx.services) return;
+  if (!(await requireCustomVolume(conversation, ctx, true))) return;
+
+  const isAdmin = Boolean(
+    ctx.from && typeof ctx.services?.isAdmin === 'function' && ctx.services.isAdmin(ctx.from.id)
+  );
+
+  const configId = await conversation.external((outsideCtx) => {
+    const selected = outsideCtx.session.renewConfigId as string | undefined;
+    outsideCtx.session.renewConfigId = undefined;
+    outsideCtx.session.renewConfigUsername = undefined;
+    return selected;
+  });
+  const config = configId
+    ? await conversation.external((outsideCtx) =>
+        isAdmin
+          ? outsideCtx.services!.configService.getConfigById(configId)
+          : outsideCtx.services!.configService.getOwnedConfigById(actorTelegramId, configId)
+      )
+    : undefined;
+  if (!config) {
+    await replyInConversation(conversation, ctx, t(ctx, 'user_not_found'));
+    return;
+  }
+
+  const targetTelegramId = config.telegramId;
+
+  // Step 1: prompt for a custom traffic quota with quick presets and configured bounds.
+  const gbAmount = await promptCustomVolumeGb(conversation, ctx);
+  if (gbAmount === undefined) return;
+
+  // Use the admin-configured default duration instead of prompting for custom days
+  const durationDays = await conversation.external((outsideCtx) => customDurationDays(outsideCtx));
+  const customPkgId = `custom_${gbAmount}gb_${durationDays}d`;
+
+  const { userPolicy, customQuote, catalogDiscount } = await conversation.external(
+    async (outsideCtx) => {
+      const services = outsideCtx?.services ?? ctx.services!;
+      const policy = await safeGetEffectiveUserPolicy(services.userGroupService, targetTelegramId);
+      const quote = services.pricingService.getCustomPriceQuote(gbAmount, durationDays, policy);
+      const activeDiscounts = policy.allowCatalogDiscounts
+        ? await safeListActiveDiscounts(services.catalogDiscountService)
+        : [];
+      const discount = policy.allowCatalogDiscounts
+        ? resolveBestCatalogDiscount(activeDiscounts, {
+            packageId: customPkgId,
+            categoryId: null,
+            originalPrice: quote.totalPrice,
+          })
+        : {
+            originalPrice: quote.totalPrice,
+            effectivePrice: quote.totalPrice,
+            discountAmount: 0,
+            activeDiscountId: null,
+            activeDiscountTitle: null,
+            discountExpiresAt: null,
+          };
+      return { userPolicy: policy, customQuote: quote, catalogDiscount: discount };
+    }
+  );
+  const pricePerGb = customQuote.pricePerGb;
+  const totalCost = catalogDiscount.effectivePrice;
+
+  const pendingPromo = userPolicy.allowPromoCodes
+    ? await conversation.external((outsideCtx) =>
+        getPendingPromoPricing(outsideCtx, targetTelegramId, totalCost, gbAmount)
+      )
+    : {};
+  if (pendingPromo.messageKey) {
+    await replyInConversation(conversation, ctx, t(ctx, pendingPromo.messageKey));
+    return;
+  }
+  const displayedCost = pendingPromo.quote?.finalAmount ?? totalCost;
+  const bonusGb = Math.max(0, (pendingPromo.quote?.finalGbAmount ?? gbAmount) - gbAmount);
+  const promoDiscountAmount = Math.max(0, totalCost - displayedCost);
+
+  const balance = await conversation.external((outsideCtx) =>
+    outsideCtx.services!.walletService.getAvailableBalance(targetTelegramId)
+  );
+  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
+  if (purchasingPower < displayedCost) {
+    const createdAt = await conversation.now();
+    await conversation.external((outsideCtx) => {
+      outsideCtx.session.pendingTopupIntent = {
+        kind: 'renew_config',
+        configId: config.id,
+        configUsername: config.configUsername,
+        deficitAmount: Math.max(0, displayedCost - purchasingPower),
+        createdAt,
+      };
+    });
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUnifiedInsufficientBalanceScreen(ctx, {
+        packagePrice: displayedCost,
+        balance,
+        creditLimit: userPolicy.creditLimit,
+      }),
+      {
+        parse_mode: 'Markdown',
+        reply_markup: buildInsufficientBalanceKeyboard(ctx, {
+          backLabelKey: 'menu_back',
+          backCallback: `config:view:${config.id}`,
+        }),
+      }
+    );
+    return;
+  }
+
+  const confirmKeyboard = new InlineKeyboard()
+    .text(t(ctx, 'renew_confirm_button'), 'renew_confirm')
+    .row()
+    .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
+
+  let checkout: PurchaseCheckout;
+  let res: { configUsername: string; subUrl?: string };
+  try {
+    checkout = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.purchaseCheckoutService.create({
+        telegramId: targetTelegramId,
+        kind: 'renew_config',
+        configId: config.id,
+        pkg: {
+          id: customPkgId,
+          name: customPackageName(ctx, gbAmount, durationDays),
+          gbAmount,
+          durationDays,
+          price: totalCost,
+        },
+        panelId: config.panelId,
+        serviceId: config.serviceId,
+        promoCode: pendingPromo.promoCode,
+        quotedAmount: displayedCost,
+      })
+    );
+  } catch (err) {
+    const msg =
+      err instanceof InventoryUnavailableError
+        ? purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+        : t(ctx, 'custom_volume_unavailable');
+    await replyInConversation(conversation, ctx, msg);
+    return;
+  }
+
+  const rolloverActive = await conversation.external((outsideCtx) =>
+    typeof outsideCtx.services?.translationService?.getSetting === 'function'
+      ? renewalRolloverEnabled(outsideCtx.services.translationService)
+      : true
+  );
+  const rolloverPreview = computeRolloverPreview({
+    enabled: rolloverActive,
+    addedGb: gbAmount,
+    addedDays: durationDays,
+    dataLimitBytes: config.panelDataLimit,
+    usedTrafficBytes: config.panelUsedTraffic,
+    expireTimestampSec: config.panelExpire,
+    status: config.panelStatus,
+    onHoldExpireDurationSec: config.panelOnHoldExpireDuration ?? null,
+  });
+
+  await promptInConversation(
+    conversation,
+    ctx,
+    buildCustomCheckoutScreen(ctx, {
+      mode: 'renewal',
+      username: config.configUsername,
+      gbAmount,
+      durationDays,
+      amount: displayedCost,
+      pricePerGb,
+      walletAvailableBalance: balance,
+      creditLimit: userPolicy.creditLimit,
+      groupLabel: formatUserGroupDisplayLabel(userPolicy),
+      groupDiscountPercent: customQuote.groupDiscountPercent,
+      groupDiscountAmount: customQuote.groupDiscountAmount,
+      originalPrice: customQuote.originalPrice ?? catalogDiscount.originalPrice,
+      catalogDiscount,
+      promo: pendingPromo.quote?.code
+        ? {
+            code: pendingPromo.quote.code,
+            type: pendingPromo.quote.type,
+            discountAmount: promoDiscountAmount,
+            bonusGb,
+          }
+        : undefined,
+      rollover: rolloverPreview,
+    }),
+    { parse_mode: 'Markdown', reply_markup: confirmKeyboard }
+  );
+
+  const confirmChoice = await waitForCallbackInput(conversation, ['renew_confirm']);
+  if (confirmChoice === undefined) return;
+  // Close stale conversations if the switch changed while awaiting confirmation.
+  if (!(await requireCustomVolume(conversation, ctx, true))) return;
+
+  try {
+    checkout = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.purchaseCheckoutService.claim(checkout.id, actorTelegramId, isAdmin)
+    );
+  } catch (error) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      t(
+        ctx,
+        error instanceof PurchaseCheckoutUnavailableError
+          ? 'purchase_confirmation_expired'
+          : 'operation_failed'
+      )
+    );
+    return;
+  }
+
+  const progressMessage = await replyInConversation(
+    conversation,
+    ctx,
+    buildUserScreen({
+      emoji: '⏳',
+      title: t(ctx, 'renewal_processing_title'),
+      subtitle: t(ctx, 'renewal_processing_subtitle'),
+      primary: {
+        label: t(ctx, 'renewal_selection_service_label'),
+        value: `\`${sanitizeTelegramInlineCode(config.configUsername)}\``,
+        inline: true,
+      },
+    }),
+    {
+      parse_mode: 'Markdown',
+      reply_markup: new InlineKeyboard().text(t(ctx, 'operation_in_progress'), 'ui:noop'),
+    }
+  );
+
+  const resolvedBack =
+    isAdmin && targetTelegramId !== actorTelegramId
+      ? `admin:user:subscriptions:${targetTelegramId}:1`
+      : 'subs:page:1';
+
+  try {
+    // This is the authoritative last check: no awaited work may occur between
+    // it and entering the purchase saga.
+    if (!(await requireCustomVolume(conversation, ctx, true))) {
+      await conversation.external((outsideCtx) =>
+        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+      );
+      return;
+    }
+    res = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.walletService.executePurchaseSaga({
+        telegramId: targetTelegramId,
+        amount: checkout.amount,
+        maxAmount: checkout.quotedAmount,
+        type: 'renew_config',
+        configUsername: config.configUsername,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        panelId: checkout.panelId,
+        serviceId: checkout.serviceId,
+        packageId: checkout.packageId,
+        checkoutId: checkout.id,
+        ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
+        allowAdminOverride: isAdmin,
+      })
+    );
+  } catch (err: unknown) {
+    await conversation.external((outsideCtx) =>
+      recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+    );
+    const failureText = buildUserEmptyState(
+      '⚠️',
+      t(ctx, 'renewal_failed_title'),
+      purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+    );
+    const failureMarkup = new InlineKeyboard().text(t(ctx, 'menu_back'), resolvedBack);
+    try {
+      await conversation.external(() =>
+        ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, failureText, {
+          parse_mode: 'Markdown',
+          reply_markup: failureMarkup,
+        })
+      );
+    } catch {
+      await replyInConversation(conversation, ctx, failureText, {
+        parse_mode: 'Markdown',
+        reply_markup: failureMarkup,
+      });
+    }
+    return;
+  }
+
+  await conversation.external((outsideCtx) =>
+    recordCheckoutCompleted(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+  );
+  if (checkout.promoCode) {
+    await conversation.external((outsideCtx) => clearPendingPromo(outsideCtx));
+  }
+
+  const currency = t(ctx, 'currency_toman');
+  const balanceAfter = balance - checkout.quotedAmount;
+  const renewalSuccessText = buildUserScreen({
+    emoji: '✅',
+    title: t(ctx, 'renewal_success_title'),
+    subtitle: t(ctx, 'renewal_success_subtitle'),
+    sections: [
+      {
+        bullet: '',
+        fields: [
+          {
+            label: t(ctx, 'renewal_success_service_label'),
+            value: `\`${sanitizeTelegramInlineCode(res.configUsername)}\``,
+          },
+          {
+            label: t(ctx, 'renewal_success_package_label'),
+            value: customPackageName(ctx, gbAmount, durationDays),
+          },
+          ...(typeof rolloverPreview.projectedTotalGb === 'number'
+            ? [
+                {
+                  label: t(ctx, 'renewal_success_new_quota_label'),
+                  value: `${localizedNumber(rolloverPreview.projectedTotalGb + bonusGb, ctx)} ${t(ctx, 'traffic_unit_gb')}`,
+                },
+              ]
+            : []),
+          ...(typeof rolloverPreview.projectedTotalDays === 'number'
+            ? [
+                {
+                  label: t(ctx, 'renewal_success_new_expiry_label'),
+                  value: `${localizedNumber(rolloverPreview.projectedTotalDays, ctx)} ${t(ctx, 'days_unit')}`,
+                },
+              ]
+            : []),
+          {
+            label: t(ctx, 'renewal_success_balance_label'),
+            value: `${localizedNumber(balanceAfter, ctx)} ${currency}`,
+          },
+        ],
+      },
+    ],
+  });
+  const successMarkup = new InlineKeyboard()
+    .text(t(ctx, 'subscription_view_detail'), `config:view:${config.id}`)
+    .row()
+    .text(t(ctx, 'menu_back'), resolvedBack);
+  try {
+    await conversation.external(() =>
+      ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, renewalSuccessText, {
+        parse_mode: 'Markdown',
+        reply_markup: successMarkup,
+      })
+    );
+  } catch (err) {
+    logger.warn(
+      { errorName: err instanceof Error ? err.name : typeof err, checkoutId: checkout.id },
+      'Custom renewal succeeded but its progress message could not be edited'
+    );
+    await replyInConversation(conversation, ctx, renewalSuccessText, {
+      parse_mode: 'Markdown',
+      reply_markup: successMarkup,
+    });
+  }
+}
+
+export async function autoRenewCustomConversation(
+  conversation: MyConversation,
+  ctx: ConversationContext
+) {
+  const actorTelegramId = ctx.from?.id;
+  if (!actorTelegramId || !ctx.services) return;
+  if (!(await requireCustomVolume(conversation, ctx, true))) return;
+
+  const isAdmin = Boolean(
+    ctx.from && typeof ctx.services?.isAdmin === 'function' && ctx.services.isAdmin(ctx.from.id)
+  );
+
+  const configId = await conversation.external((outsideCtx) => {
+    const pendingConfigId = outsideCtx.session.pendingConfigId as string | undefined;
+    delete outsideCtx.session.pendingConfigId;
+    return pendingConfigId;
+  });
+  if (!configId) {
+    await replyInConversation(conversation, ctx, t(ctx, 'user_not_found'));
+    return;
+  }
+
+  const config = await conversation.external((outsideCtx) =>
+    isAdmin
+      ? outsideCtx.services!.configService.getConfigById(configId)
+      : outsideCtx.services!.configService.getOwnedConfigById(actorTelegramId, configId)
+  );
+  if (!config) {
+    await replyInConversation(conversation, ctx, t(ctx, 'user_not_found'));
+    return;
+  }
+
+  // Step 1: prompt for a custom traffic quota with quick presets and configured bounds.
+  const gbAmount = await promptCustomVolumeGb(conversation, ctx);
+  if (gbAmount === undefined) return;
+
+  const durationDays = await conversation.external((outsideCtx) => customDurationDays(outsideCtx));
+  const customPackageId = `custom_${gbAmount}gb_${durationDays}d`;
+  const approvedPrice = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    const policy = await safeGetEffectiveUserPolicy(services.userGroupService, config.telegramId);
+    return services.pricingService.getCustomPriceQuote(gbAmount, durationDays, policy).totalPrice;
+  });
+
+  await promptInConversation(
+    conversation,
+    ctx,
+    buildUserScreen({
+      emoji: '♻️',
+      title: t(ctx, 'auto_renew_review_title'),
+      subtitle: t(ctx, 'auto_renew_review_subtitle'),
+      primary: {
+        label: t(ctx, 'auto_renew_charge_label'),
+        value: `${localizedNumber(approvedPrice, ctx)} ${t(ctx, 'currency_toman')}`,
+        emphasizeValue: true,
+      },
+      sections: [
+        {
+          title: t(ctx, 'renewal_selection_service_label'),
+          fields: [
+            {
+              label: t(ctx, 'checkout_service_label'),
+              value: `\`${sanitizeTelegramInlineCode(config.configUsername)}\``,
+            },
+            {
+              label: t(ctx, 'renewal_success_package_label'),
+              value: customPackageName(ctx, gbAmount, durationDays),
+            },
+          ],
+        },
+      ],
+      footer: t(ctx, 'auto_renew_review_hint'),
+    }),
+    {
+      parse_mode: 'Markdown',
+      reply_markup: new InlineKeyboard()
+        .text(t(ctx, 'user_confirm_button'), 'autorenew:custom_confirm')
+        .row()
+        .text(t(ctx, 'menu_cancel'), 'autorenew:custom_cancel'),
+    }
+  );
+  const confirmation = await waitForCallbackInput(conversation, [
+    'autorenew:custom_confirm',
+    'autorenew:custom_cancel',
+  ]);
+  if (confirmation !== 'autorenew:custom_confirm') {
+    await replyInConversation(conversation, ctx, t(ctx, 'operation_cancelled'));
+    return;
+  }
+
+  await conversation.external((outsideCtx) =>
+    outsideCtx.services!.configService.setAutoRenew(
+      config.telegramId,
+      config.id,
+      true,
+      customPackageId,
+      approvedPrice
+    )
+  );
+
+  const backKeyboard = new InlineKeyboard().text(t(ctx, 'menu_back'), `config:view:${config.id}`);
+  await replyInConversation(
+    conversation,
+    ctx,
+    buildUserScreen({
+      emoji: '✅',
+      title: t(ctx, 'auto_renew_enabled_title'),
+      subtitle: t(ctx, 'auto_renew_enabled_subtitle'),
+      primary: {
+        label: t(ctx, 'renewal_selection_service_label'),
+        value: `\`${sanitizeTelegramInlineCode(config.configUsername)}\``,
+        inline: true,
+      },
+    }),
+    { parse_mode: 'Markdown', reply_markup: backKeyboard }
+  );
+}

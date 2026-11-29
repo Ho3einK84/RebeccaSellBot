@@ -2,7 +2,7 @@
  * Metadata, mutually exclusive categories, placeholder descriptions, and
  * locale-aware sample values for the Admin Bot Texts editor.
  */
-import type { SupportedLocale } from '../../../../domain/services/TranslationService.js';
+import type { SupportedLocale } from '../../../domain/services/TranslationService.js';
 
 export type EssentialTextItem = {
   id: string;
@@ -502,90 +502,6 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: 'OFF30',
     sampleEn: 'OFF30',
   },
-  code_counter: {
-    fa: 'متغیر شمارنده نام‌گذاری',
-    en: 'Counter naming token',
-    sampleFa: '{counter}',
-    sampleEn: '{counter}',
-  },
-  code_date: {
-    fa: 'متغیر سال و ماه میلادی',
-    en: 'Year-month naming token',
-    sampleFa: '{date}',
-    sampleEn: '{date}',
-  },
-  code_day: {
-    fa: 'متغیر روز میلادی',
-    en: 'Gregorian day token',
-    sampleFa: '{day}',
-    sampleEn: '{day}',
-  },
-  code_jday: {
-    fa: 'متغیر روز شمسی',
-    en: 'Solar day token',
-    sampleFa: '{jday}',
-    sampleEn: '{jday}',
-  },
-  code_jmonth: {
-    fa: 'متغیر ماه شمسی',
-    en: 'Solar month token',
-    sampleFa: '{jmonth}',
-    sampleEn: '{jmonth}',
-  },
-  code_jyear: {
-    fa: 'متغیر سال شمسی',
-    en: 'Solar year token',
-    sampleFa: '{jyear}',
-    sampleEn: '{jyear}',
-  },
-  code_month: {
-    fa: 'متغیر ماه میلادی',
-    en: 'Gregorian month token',
-    sampleFa: '{month}',
-    sampleEn: '{month}',
-  },
-  code_prefix: {
-    fa: 'متغیر پیشوند نام‌گذاری',
-    en: 'Prefix naming token',
-    sampleFa: '{prefix}',
-    sampleEn: '{prefix}',
-  },
-  code_random4: {
-    fa: 'متغیر کد تصادفی ۴ کاراکتری',
-    en: '4-char random token',
-    sampleFa: '{random4}',
-    sampleEn: '{random4}',
-  },
-  code_random6: {
-    fa: 'متغیر کد تصادفی ۶ کاراکتری',
-    en: '6-char random token',
-    sampleFa: '{random6}',
-    sampleEn: '{random6}',
-  },
-  code_random8: {
-    fa: 'متغیر کد تصادفی ۸ کاراکتری',
-    en: '8-char random token',
-    sampleFa: '{random8}',
-    sampleEn: '{random8}',
-  },
-  code_telegram_id: {
-    fa: 'متغیر شناسه تلگرام',
-    en: 'Telegram ID naming token',
-    sampleFa: '{telegram_id}',
-    sampleEn: '{telegram_id}',
-  },
-  code_year: {
-    fa: 'متغیر سال میلادی ۴ رقمی',
-    en: '4-digit Gregorian year token',
-    sampleFa: '{year}',
-    sampleEn: '{year}',
-  },
-  code_yy: {
-    fa: 'متغیر سال میلادی ۲ رقمی',
-    en: '2-digit Gregorian year token',
-    sampleFa: '{yy}',
-    sampleEn: '{yy}',
-  },
   configs: {
     fa: 'تعداد سرویس‌های مشمول',
     en: 'Eligible services count',
@@ -609,12 +525,6 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     en: 'Current value or status',
     sampleFa: 'فعال',
     sampleEn: 'Enabled',
-  },
-  current_balance: {
-    fa: 'موجودی فعلی کاربر',
-    en: 'User current balance',
-    sampleFa: '۱۲۰٬۰۰۰',
-    sampleEn: '120,000',
   },
   current_value: {
     fa: 'مقدار فعلی تنظیم',
@@ -657,24 +567,6 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     en: 'Error details',
     sampleFa: 'اتصال برقرار نشد',
     sampleEn: 'Connection timed out',
-  },
-  example_date: {
-    fa: 'نمونه قالب با تاریخ',
-    en: 'Date template example',
-    sampleFa: '{prefix}_{year}_{month}_{counter}',
-    sampleEn: '{prefix}_{year}_{month}_{counter}',
-  },
-  example_primary: {
-    fa: 'نمونه قالب استاندارد',
-    en: 'Primary template example',
-    sampleFa: '{prefix}_{telegram_id}_{counter}',
-    sampleEn: '{prefix}_{telegram_id}_{counter}',
-  },
-  example_random: {
-    fa: 'نمونه قالب با کد تصادفی',
-    en: 'Random template example',
-    sampleFa: '{prefix}_{counter}_{random4}',
-    sampleEn: '{prefix}_{counter}_{random4}',
   },
   failed: {
     fa: 'تعداد موارد ناموفق',
@@ -730,12 +622,6 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: '۲',
     sampleEn: '2',
   },
-  index: {
-    fa: 'شماره ردیف',
-    en: 'Position index',
-    sampleFa: '۱',
-    sampleEn: '1',
-  },
   instance: {
     fa: 'نام اینستنس ربات',
     en: 'Bot instance name',
@@ -790,23 +676,11 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: 'دقیقه',
     sampleEn: 'minutes',
   },
-  mode: {
-    fa: 'حالت نمایش فعلی',
-    en: 'Display mode',
-    sampleFa: 'مشخصات',
-    sampleEn: 'Specs',
-  },
   name: {
     fa: 'نام کاربر، بسته یا دسته',
     en: 'User, package, or category name',
     sampleFa: 'بسته نقره‌ای',
     sampleEn: 'Silver Plan',
-  },
-  operation: {
-    fa: 'نوع عملیات تغییر موجودی',
-    en: 'Balance operation type',
-    sampleFa: 'افزایش موجودی',
-    sampleEn: 'Add funds',
   },
   packages: {
     fa: 'تعداد بسته‌های فعال',
@@ -898,12 +772,6 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: '198.51.100.42',
     sampleEn: '198.51.100.42',
   },
-  settings: {
-    fa: 'فهرست تنظیمات فعلی',
-    en: 'Current settings list',
-    sampleFa: '• وضعیت: فعال',
-    sampleEn: '• Status: Enabled',
-  },
   short_id: {
     fa: 'شناسه کوتاه رسید',
     en: 'Short receipt ID',
@@ -921,12 +789,6 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     en: 'Service status',
     sampleFa: 'فعال',
     sampleEn: 'active',
-  },
-  step: {
-    fa: 'شماره مرحله فعلی',
-    en: 'Current step number',
-    sampleFa: '۲',
-    sampleEn: '2',
   },
   telegram_id: {
     fa: 'شناسه عددی تلگرام',

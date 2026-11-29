@@ -101,13 +101,10 @@ export interface SessionData {
   artifactMessageIds?: number[];
   /** Promo selected by the administrator before entering an edit conversation. */
   adminPromoEditId?: string;
-  /** User selected from the admin profile before entering a balance conversation. */
-  adminBalanceTargetTelegramId?: number;
   /** User selected from the profile before entering direct-message flow. */
   adminDirectMessageTargetTelegramId?: number;
   transferConfigId?: string;
   transferConfigOwnerTelegramId?: number;
-  orphanAssignIssueId?: string;
   adminOrphanView?: {
     filter: 'all' | 'remote' | 'local' | 'ignored';
     page: number;

@@ -26,7 +26,7 @@ import type { ForcedJoinService } from '../../../../domain/services/ForcedJoinSe
 import type { RebeccaPanelRegistry } from '../../../../domain/services/RebeccaPanelRegistry.js';
 import type { InventoryService } from '../../../../domain/services/InventoryService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
-import { resolveSupportDestination } from '../../../../domain/services/SupportDestination.js';
+import { resolveConfiguredSupportPayload } from '../../../../domain/services/SupportDestination.js';
 
 export interface UserRoutesOptions {
   userService: UserService;
@@ -219,20 +219,17 @@ export function localizeBilingualLabel(raw: string, locale: SupportedLocale): st
 }
 
 export function resolveSupportInfoForUser(options: UserRoutesOptions) {
-  const rawDestination = options.translationService?.getSetting('support_destination', '') || '';
-  const fallbackAdminId = options.adminService?.adminIds?.[0] ?? options.adminIds?.[0];
-  const resolved = resolveSupportDestination({
-    rawDestination,
-    supportUrl: options.supportUrl,
-    fallbackAdminId,
-  });
-  const supportEnabled =
-    options.translationService?.getSettingBool('support_enabled', true) ?? true;
+  const { supportEnabled, supportUsername, supportUrl, supportLabel } =
+    resolveConfiguredSupportPayload({
+      translationService: options.translationService,
+      supportUrl: options.supportUrl,
+      fallbackAdminId: options.adminService?.adminIds?.[0] ?? options.adminIds?.[0],
+    });
   return {
     supportEnabled,
-    supportUsername: resolved.username,
-    supportUrl: resolved.url,
-    supportLabel: resolved.label,
+    supportUsername,
+    supportUrl,
+    supportLabel,
   };
 }
 
@@ -260,11 +257,7 @@ export function buildMaskedRecipientPreview(user: {
   };
 }
 
-export function formatReceiptShortId(receiptId: string): string {
-  const match = receiptId.match(/_([a-zA-Z0-9]{4,8})$/u);
-  if (match) return match[1]!;
-  return receiptId.length > 8 ? receiptId.slice(-6) : receiptId;
-}
+export { formatReceiptShortId } from '../../../../domain/services/PaymentService.js';
 
 export interface DecodedReceiptUpload {
   buffer: Buffer;

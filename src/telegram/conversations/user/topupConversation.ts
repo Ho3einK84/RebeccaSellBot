@@ -3,11 +3,10 @@ import { InlineKeyboard } from 'grammy';
 import type { ConversationContext, MyConversation } from '../../types.js';
 import { logger } from '../../../infra/logger.js';
 import { downloadTelegramFile } from '../../../infra/telegramFiles.js';
-import { localizedDate, localizedNumber, resolveContextLocale, t } from '../../locale.js';
+import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
 import {
   DuplicateReceiptError,
   PendingTopupReceiptError,
-  type AdminBalanceOperation,
 } from '../../../domain/services/WalletService.js';
 import {
   detectIranianBankName,
@@ -31,14 +30,10 @@ import {
 import {
   deleteOrderTelegramMessages,
   sendAdminNewReceiptNotification,
-  sendBalanceAdjustmentNotification,
 } from '../../features/admin/adminNotifications.js';
 import { formatReceiptShortId } from '../../features/admin/receiptRoutes.js';
 import {
   acceptConversationOwner,
-  buildEmptyState,
-  buildScreen,
-  buildStatusBadge,
   buildUserEmptyState,
   buildUserScreen,
   conversationOwnerId,
@@ -47,21 +42,13 @@ import {
   handleConversationCancel,
   promptInConversation,
   rememberUiMessage,
-  replyInAdminConversation,
   replyInConversation,
   sendArtifactInConversation,
-  waitForAdminCallbackInput,
   waitForCallbackInput,
   type ReceiptMediaInput,
-  waitForAdminTextInput,
 } from '../../ui.js';
 import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
-import {
-  parseNonnegativeSafeInteger,
-  parsePositiveSafeInteger,
-  promptAndResolveAdminTargetUser,
-  requireAdmin,
-} from './shared.js';
+import { parsePositiveSafeInteger } from '../adminConversations/shared.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 
 export interface TopupReceiptMediaInput extends ReceiptMediaInput {
@@ -208,19 +195,6 @@ function buildPaymentInfoCard(
       },
     ],
     footer: combinedFooter,
-  });
-}
-
-function buildAdminWalletPrompt(
-  ctx: ConversationContext,
-  body: string,
-  options: { emoji?: string; title?: string; subtitle?: string } = {}
-): string {
-  return buildScreen({
-    emoji: options.emoji ?? '💳',
-    title: options.title ?? t(ctx, 'admin_user_wallet_section'),
-    subtitle: options.subtitle,
-    footer: body,
   });
 }
 
@@ -826,24 +800,10 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
               createdForApp.code === 'ALL_CARDS_CAP_REACHED'
                 ? t(ctx, 'topup_amount_exceeds_card_cap')
                 : t(ctx, 'auto_pay_order_create_failed');
-            const retryForAppMsg = await promptInConversation(
-              conversation,
-              ctx,
-              buildStepOneAmountPrompt(retryFooter),
-              {
-                parse_mode: 'Markdown',
-                reply_markup: presetKeyboard,
-              }
-            );
-            if (!forappAutoEnabled) {
-              await schedulePaymentMessageDeletion(
-                conversation,
-                ctx,
-                ctx.chat?.id ?? telegramId,
-                retryForAppMsg?.message_id,
-                'payment_card'
-              );
-            }
+            await promptInConversation(conversation, ctx, buildStepOneAmountPrompt(retryFooter), {
+              parse_mode: 'Markdown',
+              reply_markup: presetKeyboard,
+            });
             continue;
           }
 
@@ -1198,30 +1158,6 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         .text(t(ctx, 'menu_back_main'), 'nav:main'),
     });
   } catch (err) {
-    if (
-      err instanceof DuplicateReceiptError ||
-      (err instanceof Error &&
-        ((err as { code?: string }).code === 'DUPLICATE_RECEIPT' ||
-          err.name === 'DuplicateReceiptError' ||
-          err.message.startsWith('DUPLICATE_RECEIPT')))
-    ) {
-      await replyInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState('🚫', t(ctx, 'topup_receipt_title'), t(ctx, 'topup_duplicate_blocked')),
-        { parse_mode: 'Markdown', preferEdit: false }
-      );
-      return;
-    }
-    if (err instanceof PendingTopupReceiptError) {
-      await replyInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState('⏳', t(ctx, 'topup_pending_title'), t(ctx, 'topup_pending_subtitle')),
-        { parse_mode: 'Markdown', preferEdit: false }
-      );
-      return;
-    }
     logger.error({ err, telegramId }, 'Topup receipt submission failed');
     await replyInConversation(
       conversation,
@@ -1253,353 +1189,4 @@ async function notifyAdminsOfReceipt(
     cardSummary,
     shortIdFormatter: formatReceiptShortId,
   });
-}
-
-// ── Admin: set user wallet balance ────────────────────────────────────────────
-
-export async function adminSetBalanceConversation(
-  conversation: MyConversation,
-  ctx: ConversationContext
-) {
-  const adminId = await requireAdmin(conversation, ctx);
-  if (!adminId || !ctx.services) return;
-  const preselectedTargetId = await conversation.external((outsideCtx) => {
-    const selected = outsideCtx.session.adminBalanceTargetTelegramId;
-    delete outsideCtx.session.adminBalanceTargetTelegramId;
-    return selected;
-  });
-
-  const user = await promptAndResolveAdminTargetUser(conversation, ctx, {
-    titleKey: 'admin_menu_manual_topup',
-    subtitleKey: 'admin_target_telegram_id_prompt',
-    initialTelegramId: preselectedTargetId,
-  });
-
-  if (!user) return;
-
-  const targetId = user.telegramId;
-  const currentBalance = await conversation.external(async (outsideCtx) => {
-    if (!outsideCtx.services) return 0;
-    return outsideCtx.services.walletService.getBalance(targetId);
-  });
-
-  const displayName =
-    `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() ||
-    (user.username ? `@${user.username}` : String(user.telegramId));
-
-  const operationKeyboard = new InlineKeyboard()
-    .text(t(ctx, 'admin_balance_add'), 'balance-op:add')
-    .text(t(ctx, 'admin_balance_deduct'), 'balance-op:deduct')
-    .row()
-    .text(t(ctx, 'admin_balance_set'), 'balance-op:set')
-    .row()
-    .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
-
-  await promptInConversation(
-    conversation,
-    ctx,
-    buildScreen({
-      emoji: '💳',
-      title: t(ctx, 'admin_user_wallet_section'),
-      subtitle: t(ctx, 'admin_balance_operation_prompt'),
-      primary: {
-        emoji: '💰',
-        label: t(ctx, 'admin_user_balance_label'),
-        value: `${localizedNumber(currentBalance, ctx)} ${t(ctx, 'currency_toman')}`,
-      },
-      sections: [
-        {
-          emoji: '👤',
-          title: t(ctx, 'admin_user_identity_section'),
-          fields: [
-            { emoji: '🆔', label: t(ctx, 'admin_user_id_label'), value: `\`${targetId}\`` },
-            {
-              emoji: '🏷️',
-              label: t(ctx, 'admin_user_name_label'),
-              value: escapeTelegramMarkdown(displayName),
-            },
-          ],
-        },
-      ],
-    }),
-    { parse_mode: 'Markdown', reply_markup: operationKeyboard }
-  );
-
-  const operationInput = await waitForAdminCallbackInput(conversation, ['balance-op:']);
-  if (!operationInput) return;
-  const operationValue = operationInput.slice('balance-op:'.length);
-  if (!['add', 'deduct', 'set'].includes(operationValue)) {
-    await replyInAdminConversation(
-      conversation,
-      ctx,
-      buildEmptyState('⚠️', t(ctx, 'admin_user_wallet_section'), t(ctx, 'operation_failed')),
-      { parse_mode: 'Markdown' }
-    );
-    return;
-  }
-  const operation = operationValue as AdminBalanceOperation;
-  await applyAdminBalanceOperation(conversation, ctx, targetId, adminId, operation, 'manual panel');
-}
-
-// ── Admin: Search and view/manage user ────────────────────────────────────────
-
-export async function adminSearchUserConversation(
-  conversation: MyConversation,
-  ctx: ConversationContext
-) {
-  const adminId = await requireAdmin(conversation, ctx);
-  if (!adminId || !ctx.services) return;
-
-  const u = await promptAndResolveAdminTargetUser(conversation, ctx, {
-    titleKey: 'admin_user_search_button',
-    subtitleKey: 'admin_search_subtitle',
-  });
-  if (!u) return;
-
-  const displayName =
-    `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || t(ctx, 'admin_name_unset');
-
-  await replyInAdminConversation(
-    conversation,
-    ctx,
-    buildScreen({
-      emoji: '👤',
-      title: t(ctx, 'admin_user_profile_title'),
-      subtitle: `\`${u.telegramId}\``,
-      primary: {
-        emoji: u.isBanned ? '⚠️' : '💰',
-        label: t(ctx, 'admin_user_status_label'),
-        value: `${u.isBanned ? buildStatusBadge(ctx, 'inactive', t(ctx, 'admin_banned')) : buildStatusBadge(ctx, 'active', t(ctx, 'admin_active'))} · ${localizedNumber(u.balance, ctx)} ${t(ctx, 'currency_toman')}`,
-      },
-      sections: [
-        {
-          emoji: '👤',
-          title: t(ctx, 'admin_user_identity_section'),
-          fields: [
-            { emoji: '🆔', label: t(ctx, 'admin_user_id_label'), value: `\`${u.telegramId}\`` },
-            {
-              emoji: '🔗',
-              label: t(ctx, 'admin_user_username_label'),
-              value: u.username
-                ? `@${escapeTelegramMarkdown(u.username)}`
-                : t(ctx, 'admin_username_unset'),
-            },
-            {
-              emoji: '🏷️',
-              label: t(ctx, 'admin_user_name_label'),
-              value: escapeTelegramMarkdown(displayName),
-            },
-            {
-              emoji: '📅',
-              label: t(ctx, 'admin_user_joined_label'),
-              value: localizedDate(u.createdAt, ctx),
-            },
-          ],
-        },
-        {
-          emoji: '💳',
-          title: t(ctx, 'admin_user_wallet_section'),
-          fields: [
-            {
-              emoji: '💰',
-              label: t(ctx, 'admin_user_balance_label'),
-              value: `${localizedNumber(u.balance, ctx)} ${t(ctx, 'currency_toman')}`,
-            },
-            {
-              emoji: '💳',
-              label: t(ctx, 'admin_user_total_spend_label'),
-              value: `${localizedNumber(u.totalSpend, ctx)} ${t(ctx, 'currency_toman')}`,
-            },
-            {
-              emoji: '📦',
-              label: t(ctx, 'admin_user_active_services_label'),
-              value: localizedNumber(u.activeSubscriptionCount, ctx),
-            },
-            {
-              emoji: '🧾',
-              label: t(ctx, 'admin_user_transactions_label'),
-              value: localizedNumber(u.transactionCount, ctx),
-            },
-          ],
-        },
-      ],
-    }),
-    {
-      parse_mode: 'Markdown',
-      reply_markup: new InlineKeyboard()
-        .text(t(ctx, 'admin_user_open_profile_button'), `admin:user:view:${u.telegramId}`)
-        .text(t(ctx, 'admin_user_balance_button'), `admin:user:balance:${u.telegramId}`)
-        .row()
-        .text(t(ctx, 'admin_user_message_button'), `admin:user:message:${u.telegramId}`)
-        .text(t(ctx, 'admin_user_subscriptions_button'), `admin:user:subscriptions:${u.telegramId}`)
-        .row()
-        .text(t(ctx, 'admin_user_audit_button'), `admin:user:reports:${u.telegramId}`)
-        .text(t(ctx, 'admin_search_again'), 'admin:users:search')
-        .row()
-        .text(t(ctx, 'admin_menu_back_to_admin'), 'nav:admin'),
-    }
-  );
-}
-
-// ── Admin: Dynamic setting editor ─────────────────────────────────────────────
-
-async function applyAdminBalanceOperation(
-  conversation: MyConversation,
-  ctx: ConversationContext,
-  telegramId: number,
-  adminId: number,
-  operation: AdminBalanceOperation,
-  source: string
-): Promise<void> {
-  if (!ctx.services) return;
-  const isSet = operation === 'set';
-  let amount: number | undefined;
-  while (amount === undefined) {
-    await promptInConversation(
-      conversation,
-      ctx,
-      buildAdminWalletPrompt(
-        ctx,
-        isSet
-          ? t(ctx, 'admin_new_balance_prompt')
-          : t(ctx, 'admin_balance_amount_prompt', {
-              operation: t(ctx, `admin_balance_${operation}`),
-            }),
-        { title: t(ctx, 'admin_user_wallet_section') }
-      ),
-      { parse_mode: 'Markdown' }
-    );
-    const amountInput = await waitForAdminTextInput(conversation);
-    if (amountInput === undefined) return;
-    amount = isSet
-      ? parseNonnegativeSafeInteger(amountInput)
-      : parsePositiveSafeInteger(amountInput);
-    if (amount === undefined) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildEmptyState('⚠️', t(ctx, 'admin_user_wallet_section'), t(ctx, 'admin_invalid_balance')),
-        { parse_mode: 'Markdown' }
-      );
-    }
-  }
-
-  const currentBalance = await conversation.external((outsideCtx) =>
-    (outsideCtx?.services ?? ctx.services)!.walletService.getBalance(telegramId)
-  );
-  const projectedBalance =
-    operation === 'add'
-      ? currentBalance + amount
-      : operation === 'deduct'
-        ? Math.max(0, currentBalance - amount)
-        : amount;
-  const confirmationKeyboard = new InlineKeyboard()
-    .text(t(ctx, 'admin_balance_confirm_button'), 'balance-confirm')
-    .row()
-    .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
-  await promptInConversation(
-    conversation,
-    ctx,
-    buildScreen({
-      emoji: '⚠️',
-      title: t(ctx, 'admin_user_wallet_section'),
-      subtitle: t(ctx, 'admin_balance_confirm', {
-        telegram_id: telegramId,
-        operation: t(ctx, `admin_balance_${operation}`),
-        amount: localizedNumber(amount, ctx),
-        current_balance: localizedNumber(currentBalance, ctx),
-      }),
-      primary: {
-        emoji: operation === 'deduct' ? '➖' : operation === 'set' ? '⚖️' : '➕',
-        label: t(ctx, `admin_balance_${operation}`),
-        value: `${localizedNumber(amount, ctx)} ${t(ctx, 'currency_toman')}`,
-      },
-      sections: [
-        {
-          emoji: '👤',
-          title: t(ctx, 'admin_user_identity_section'),
-          fields: [
-            {
-              emoji: '🆔',
-              label: t(ctx, 'admin_user_id_label'),
-              value: `\`${telegramId}\``,
-            },
-            {
-              emoji: '💰',
-              label: t(ctx, 'admin_user_balance_label'),
-              value: `${localizedNumber(currentBalance, ctx)} ${t(ctx, 'currency_toman')}`,
-            },
-            {
-              emoji: '✨',
-              label: t(ctx, 'admin_user_balance_projected_label'),
-              value: `${localizedNumber(projectedBalance, ctx)} ${t(ctx, 'currency_toman')}`,
-            },
-          ],
-        },
-      ],
-    }),
-    { parse_mode: 'Markdown', reply_markup: confirmationKeyboard }
-  );
-  if (!(await waitForAdminCallbackInput(conversation, ['balance-confirm']))) return;
-
-  try {
-    const timestamp = await conversation.now();
-    const referenceId = `admin_bal_${operation}_${telegramId}_${timestamp}`;
-    const updated = await conversation.external((outsideCtx) =>
-      (outsideCtx?.services ?? ctx.services)!.walletService.adjustBalanceAdmin({
-        telegramId,
-        operation,
-        amount,
-        adminId,
-        description: `Admin dashboard ${source}`,
-        referenceId,
-      })
-    );
-    await replyInAdminConversation(
-      conversation,
-      ctx,
-      buildScreen({
-        emoji: '✅',
-        title: t(ctx, 'admin_user_wallet_section'),
-        subtitle: t(ctx, 'admin_balance_updated', {
-          telegram_id: telegramId,
-          balance: localizedNumber(updated, ctx),
-        }),
-        primary: {
-          emoji: '💰',
-          label: t(ctx, 'admin_user_balance_label'),
-          value: `${localizedNumber(updated, ctx)} ${t(ctx, 'currency_toman')}`,
-        },
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard()
-          .text(t(ctx, 'admin_user_open_profile_button'), `adm:usr:v:${telegramId}`)
-          .row()
-          .text(t(ctx, 'admin_menu_back_to_admin'), 'adm:home'),
-      }
-    );
-    await conversation.external(async (outsideCtx) => {
-      const targetCtx = outsideCtx?.services ? outsideCtx : ctx;
-      if (targetCtx.services) {
-        await sendBalanceAdjustmentNotification(targetCtx.api, targetCtx.services, {
-          telegramId,
-          newBalance: updated,
-        });
-      }
-    });
-  } catch (err) {
-    await replyInAdminConversation(
-      conversation,
-      ctx,
-      buildEmptyState(
-        '⚠️',
-        t(ctx, 'admin_user_wallet_section'),
-        err instanceof Error && err.message === 'ADMIN_BALANCE_BELOW_RESERVED'
-          ? t(ctx, 'admin_balance_below_reserved')
-          : t(ctx, 'admin_balance_update_failed')
-      ),
-      { parse_mode: 'Markdown' }
-    );
-  }
 }

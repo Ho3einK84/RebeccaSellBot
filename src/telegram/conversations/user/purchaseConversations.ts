@@ -1,0 +1,698 @@
+import { InlineKeyboard } from 'grammy';
+import type { ConversationContext, MyConversation } from '../../types.js';
+import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
+import { purchaseFailureMessage } from '../../purchaseFeedback.js';
+import {
+  formatSubscriptionLink,
+  localizedPackageName,
+  resolveContextLocale,
+  t,
+} from '../../locale.js';
+import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
+import {
+  backKeyboard,
+  buildUserEmptyState,
+  buildUserScreen,
+  promptInConversation,
+  rememberArtifactMessage,
+  replyInConversation,
+  sendArtifactInConversation,
+  waitForCallbackInput,
+} from '../../ui.js';
+import { logger } from '../../../infra/logger.js';
+import { recordCheckoutCompleted, recordCheckoutFailed } from '../../checkoutLifecycle.js';
+import { InventoryUnavailableError } from '../../../domain/services/InventoryService.js';
+import {
+  resolveBestCatalogDiscount,
+  safeListActiveDiscounts,
+} from '../../../domain/services/CatalogDiscountService.js';
+import { resolvePackagePolicyPricing } from '../../../domain/services/PricingService.js';
+import {
+  formatUserGroupDisplayLabel,
+  safeGetEffectiveUserPolicy,
+} from '../../../domain/services/UserGroupService.js';
+import { ContactVerificationService } from '../../../domain/services/ContactVerificationService.js';
+import { buildForcedJoinGateScreen } from '../../middleware/forcedJoin.js';
+import {
+  isCustomServiceNameAllowed,
+  onHoldDefaultEnabled,
+} from '../../../domain/services/FeatureSettings.js';
+import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
+import {
+  PurchaseCheckoutUnavailableError,
+  type PurchaseCheckout,
+} from '../../../domain/services/PurchaseCheckoutService.js';
+import {
+  buildInsufficientBalanceKeyboard,
+  buildUnifiedCheckoutScreen,
+  buildUnifiedInsufficientBalanceScreen,
+} from '../../checkoutRenderer.js';
+import {
+  buildCustomCheckoutScreen,
+  customDurationDays,
+  customPackageName,
+  promptCustomServiceName,
+  promptCustomVolumeGb,
+  requireCustomVolume,
+} from './shared.js';
+
+async function executePurchaseFlow(
+  conversation: MyConversation,
+  ctx: ConversationContext,
+  gbAmount: number,
+  durationDays: number
+) {
+  const telegramId = ctx.from?.id;
+  if (!telegramId || !ctx.services) return;
+
+  // Pricing rules live in settings and are evaluated server-side. The
+  // confirmation uses the same base amount that the wallet saga receives;
+  // promo settlement remains authoritative inside the saga transaction.
+  const forcedJoinBlocked = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    if (!services.forcedJoinService || services.isAdmin(telegramId)) return null;
+    const check = await services.forcedJoinService.checkMembership(telegramId, 'purchase');
+    if (check.allowed) return null;
+    if (outsideCtx?.session) {
+      outsideCtx.session.pendingForcedJoinAction = { kind: 'custom_amount' };
+    }
+    return check.missingChannels;
+  });
+  if (forcedJoinBlocked) {
+    const { text, keyboard } = buildForcedJoinGateScreen(ctx, forcedJoinBlocked);
+    await replyInConversation(conversation, ctx, text, {
+      parse_mode: 'Markdown',
+      reply_markup: keyboard,
+    });
+    return;
+  }
+
+  const phoneRequired = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    const phoneService =
+      services.contactVerificationService ??
+      new ContactVerificationService({
+        translationService: services.translationService,
+      });
+    return phoneService.shouldRequirePhoneForPurchase(telegramId);
+  });
+  if (phoneRequired) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUserEmptyState(
+        '📱',
+        t(ctx, 'onboarding_phone_verify_title'),
+        t(ctx, 'purchase_phone_required')
+      ),
+      {
+        parse_mode: 'Markdown',
+        reply_markup: new InlineKeyboard()
+          .text(t(ctx, 'button_share_phone'), 'phone:verify:start')
+          .row()
+          .text(t(ctx, 'menu_back_shop'), 'nav:shop'),
+      }
+    );
+    return;
+  }
+
+  const customPkgId = `custom_${gbAmount}gb_${durationDays}d`;
+  const { userPolicy, customQuote, catalogDiscount, startOnFirstUse } = await conversation.external(
+    async (outsideCtx) => {
+      const services = outsideCtx?.services ?? ctx.services!;
+      const policy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
+      const quote = services.pricingService.getCustomPriceQuote(gbAmount, durationDays, policy);
+      const activeDiscounts = policy.allowCatalogDiscounts
+        ? await safeListActiveDiscounts(services.catalogDiscountService)
+        : [];
+      const discount = policy.allowCatalogDiscounts
+        ? resolveBestCatalogDiscount(activeDiscounts, {
+            packageId: customPkgId,
+            categoryId: null,
+            originalPrice: quote.totalPrice,
+          })
+        : {
+            originalPrice: quote.totalPrice,
+            effectivePrice: quote.totalPrice,
+            discountAmount: 0,
+            activeDiscountId: null,
+            activeDiscountTitle: null,
+            discountExpiresAt: null,
+          };
+      const onHold =
+        typeof services.translationService?.getSetting === 'function' &&
+        onHoldDefaultEnabled(services.translationService);
+      return {
+        userPolicy: policy,
+        customQuote: quote,
+        catalogDiscount: discount,
+        startOnFirstUse: onHold,
+      };
+    }
+  );
+  const pricePerGb = customQuote.pricePerGb;
+  const totalCost = catalogDiscount.effectivePrice;
+
+  const pendingPromo = userPolicy.allowPromoCodes
+    ? await conversation.external((outsideCtx) =>
+        getPendingPromoPricing(outsideCtx, telegramId, totalCost, gbAmount)
+      )
+    : {};
+  if (pendingPromo.messageKey) {
+    await replyInConversation(conversation, ctx, t(ctx, pendingPromo.messageKey));
+    return;
+  }
+  const displayedCost = pendingPromo.quote?.finalAmount ?? totalCost;
+  const bonusGb = Math.max(0, (pendingPromo.quote?.finalGbAmount ?? gbAmount) - gbAmount);
+  const promoDiscountAmount = Math.max(0, totalCost - displayedCost);
+
+  const balance = await conversation.external((outsideCtx) =>
+    outsideCtx.services!.walletService.getAvailableBalance(telegramId)
+  );
+  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
+  if (purchasingPower < displayedCost) {
+    const createdAt = await conversation.now();
+    await conversation.external((outsideCtx) => {
+      outsideCtx.session.pendingTopupIntent = {
+        kind: 'new_config',
+        packageId: customPkgId,
+        deficitAmount: Math.max(0, displayedCost - purchasingPower),
+        createdAt,
+      };
+    });
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUnifiedInsufficientBalanceScreen(ctx, {
+        packagePrice: displayedCost,
+        balance,
+        creditLimit: userPolicy.creditLimit,
+      }),
+      {
+        parse_mode: 'Markdown',
+        reply_markup: buildInsufficientBalanceKeyboard(ctx, {
+          backLabelKey: 'menu_back_shop',
+          backCallback: 'nav:shop',
+        }),
+      }
+    );
+    return;
+  }
+
+  const askCustomName = await conversation.external(
+    (outsideCtx) =>
+      typeof outsideCtx.services?.translationService?.getSetting === 'function' &&
+      isCustomServiceNameAllowed(outsideCtx.services.translationService, userPolicy)
+  );
+  let requestedUsername: string | undefined;
+  if (askCustomName) {
+    const nameChoice = await promptCustomServiceName(conversation, ctx);
+    if (nameChoice.kind === 'cancel') return;
+    if (nameChoice.kind === 'custom') requestedUsername = nameChoice.name;
+  }
+
+  const packageNameStr = customPackageName(ctx, gbAmount, durationDays);
+  const target = await conversation.external((outsideCtx) =>
+    outsideCtx.services!.pricingService.getCustomVolumeTarget()
+  );
+  let checkout: PurchaseCheckout;
+  let res: { configUsername: string; subUrl?: string };
+  try {
+    checkout = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.purchaseCheckoutService.create({
+        telegramId,
+        kind: 'new_config',
+        pkg: {
+          id: customPkgId,
+          name: packageNameStr,
+          gbAmount,
+          durationDays,
+          price: totalCost,
+        },
+        ...target,
+        promoCode: pendingPromo.promoCode,
+        ...(requestedUsername ? { requestedUsername } : {}),
+        quotedAmount: displayedCost,
+      })
+    );
+  } catch (err) {
+    const msg =
+      err instanceof InventoryUnavailableError
+        ? purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+        : t(ctx, 'custom_volume_unavailable');
+    await replyInConversation(conversation, ctx, msg);
+    return;
+  }
+
+  const confirmKeyboard = new InlineKeyboard()
+    .text(t(ctx, 'buy_confirm_button'), 'buy_confirm')
+    .row()
+    .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
+
+  await promptInConversation(
+    conversation,
+    ctx,
+    buildCustomCheckoutScreen(ctx, {
+      mode: 'purchase',
+      requestedUsername,
+      gbAmount,
+      durationDays,
+      amount: displayedCost,
+      pricePerGb,
+      walletAvailableBalance: balance,
+      creditLimit: userPolicy.creditLimit,
+      groupLabel: formatUserGroupDisplayLabel(userPolicy),
+      groupDiscountPercent: customQuote.groupDiscountPercent,
+      groupDiscountAmount: customQuote.groupDiscountAmount,
+      originalPrice: customQuote.originalPrice ?? catalogDiscount.originalPrice,
+      startOnFirstUse,
+      promo: pendingPromo.quote?.code
+        ? {
+            code: pendingPromo.quote.code,
+            type: pendingPromo.quote.type,
+            discountAmount: promoDiscountAmount,
+            bonusGb,
+          }
+        : undefined,
+      catalogDiscount,
+    }),
+    {
+      parse_mode: 'Markdown',
+      reply_markup: confirmKeyboard,
+    }
+  );
+
+  const confirmChoice = await waitForCallbackInput(conversation, ['buy_confirm']);
+  if (confirmChoice === undefined) return;
+  // Re-check after confirmation: an admin may disable custom volume while the
+  // conversation is waiting. Never reach the purchase saga in that case.
+  if (!(await requireCustomVolume(conversation, ctx))) return;
+
+  try {
+    checkout = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.purchaseCheckoutService.claim(checkout.id, telegramId)
+    );
+  } catch (error) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      t(
+        ctx,
+        error instanceof PurchaseCheckoutUnavailableError
+          ? 'purchase_confirmation_expired'
+          : 'operation_failed'
+      )
+    );
+    return;
+  }
+  const progressMessage = await replyInConversation(
+    conversation,
+    ctx,
+    buildUserScreen({
+      emoji: '⏳',
+      title: t(ctx, 'purchase_issuing_title'),
+      subtitle: t(ctx, 'purchase_issuing_subtitle'),
+      primary: {
+        label: t(ctx, 'purchase_issuing_package_label'),
+        value: escapeTelegramMarkdown(packageNameStr),
+        inline: true,
+      },
+    }),
+    {
+      parse_mode: 'Markdown',
+      reply_markup: new InlineKeyboard().text(t(ctx, 'operation_in_progress'), 'ui:noop'),
+    }
+  );
+
+  try {
+    const configName = await conversation.external((outsideCtx) =>
+      checkout.requestedUsername
+        ? outsideCtx.services!.configService.resolveCustomConfigName(
+            checkout.requestedUsername,
+            checkout.panelId
+          )
+        : outsideCtx.services!.configService.generateConfigName(telegramId, checkout.panelId)
+    );
+    // This is the authoritative last check: no awaited work may occur between
+    // it and entering the purchase saga.
+    if (!(await requireCustomVolume(conversation, ctx))) {
+      await conversation.external((outsideCtx) =>
+        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+      );
+      return;
+    }
+    res = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.walletService.executePurchaseSaga({
+        telegramId,
+        amount: checkout.amount,
+        maxAmount: checkout.quotedAmount,
+        type: 'new_config',
+        configUsername: configName,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        panelId: checkout.panelId,
+        serviceId: checkout.serviceId,
+        packageId: checkout.packageId,
+        checkoutId: checkout.id,
+        ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
+      })
+    );
+  } catch (err: unknown) {
+    await conversation.external((outsideCtx) =>
+      recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+    );
+    const failureText = buildUserEmptyState(
+      '⚠️',
+      t(ctx, 'purchase_failed_title'),
+      purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+    );
+    const failureMarkup = new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main');
+    try {
+      await conversation.external(() =>
+        ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, failureText, {
+          parse_mode: 'Markdown',
+          reply_markup: failureMarkup,
+        })
+      );
+    } catch {
+      await replyInConversation(conversation, ctx, failureText, {
+        parse_mode: 'Markdown',
+        reply_markup: failureMarkup,
+      });
+    }
+    return;
+  }
+
+  await conversation.external((outsideCtx) =>
+    recordCheckoutCompleted(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+  );
+  if (checkout.promoCode) {
+    await conversation.external((outsideCtx) => clearPendingPromo(outsideCtx));
+  }
+
+  const createdConfig = await conversation.external(async (outsideCtx) => {
+    const cs = outsideCtx.services?.configService;
+    if (typeof cs?.getOwnedConfigByUsername !== 'function') return undefined;
+    try {
+      return await cs.getOwnedConfigByUsername(telegramId, res.configUsername, checkout.panelId);
+    } catch {
+      return undefined;
+    }
+  });
+
+  const successText = buildUserScreen({
+    emoji: '🎉',
+    title: t(ctx, 'purchase_success_title'),
+    subtitle: t(ctx, 'purchase_success_subtitle'),
+    primary: {
+      emoji: '🔗',
+      label: t(ctx, 'purchase_success_link_label'),
+      value: formatSubscriptionLink(res.subUrl, t(ctx, 'subscription_link_unavailable')),
+    },
+    sections: [
+      {
+        bullet: '',
+        fields: [
+          {
+            label: t(ctx, 'purchase_success_service_label'),
+            value: `\`${sanitizeTelegramInlineCode(res.configUsername)}\``,
+          },
+          {
+            label: t(ctx, 'purchase_success_package_label'),
+            value: escapeTelegramMarkdown(packageNameStr),
+          },
+        ],
+      },
+    ],
+    ...(startOnFirstUse ? { footer: t(ctx, 'purchase_success_on_hold_note') } : {}),
+  });
+  try {
+    const createdMsg = await conversation.external(() =>
+      ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, successText, {
+        parse_mode: 'Markdown',
+      })
+    );
+    if (typeof createdMsg === 'object' && createdMsg && 'message_id' in createdMsg) {
+      await conversation.external((outsideCtx) => {
+        rememberArtifactMessage(outsideCtx.session, createdMsg.message_id);
+      });
+    }
+  } catch (err) {
+    logger.warn(
+      { errorName: err instanceof Error ? err.name : typeof err, checkoutId: checkout.id },
+      'Custom purchase succeeded but its progress message could not be edited'
+    );
+    await sendArtifactInConversation(conversation, ctx, successText, { parse_mode: 'Markdown' });
+  }
+
+  const navKeyboard = new InlineKeyboard();
+  if (createdConfig?.id) {
+    navKeyboard
+      .text(t(ctx, 'subscription_qr_button'), `config:qr:${createdConfig.id}`)
+      .text(t(ctx, 'subscription_view_detail'), `config:view:${createdConfig.id}`)
+      .row();
+  }
+  navKeyboard
+    .text(t(ctx, 'menu_my_configs'), 'subs:page:1')
+    .row()
+    .text(t(ctx, 'menu_back_main'), 'nav:main');
+
+  await replyInConversation(conversation, ctx, t(ctx, 'navigation_continue_hint'), {
+    reply_markup: navKeyboard,
+  });
+}
+
+// ── Conversations ─────────────────────────────────────────────────────────────
+
+export async function buyPackageCustomNameConversation(
+  conversation: MyConversation,
+  ctx: ConversationContext
+) {
+  const telegramId = ctx.from?.id;
+  if (!telegramId || !ctx.services) return;
+
+  const forcedJoinBlocked = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    if (!services.forcedJoinService || services.isAdmin(telegramId)) return null;
+    const check = await services.forcedJoinService.checkMembership(telegramId, 'purchase');
+    if (check.allowed) return null;
+    if (outsideCtx?.session) {
+      outsideCtx.session.pendingForcedJoinAction = { kind: 'shop' };
+    }
+    return check.missingChannels;
+  });
+  if (forcedJoinBlocked) {
+    const { text, keyboard } = buildForcedJoinGateScreen(ctx, forcedJoinBlocked);
+    await replyInConversation(conversation, ctx, text, {
+      parse_mode: 'Markdown',
+      reply_markup: keyboard,
+    });
+    return;
+  }
+
+  const packageId = await conversation.external((outsideCtx) => {
+    const selected = outsideCtx.session.pendingCustomNamePurchase?.packageId;
+    delete outsideCtx.session.pendingCustomNamePurchase;
+    return selected;
+  });
+  if (!packageId) return;
+
+  const pkg = await conversation.external((outsideCtx) =>
+    outsideCtx.services!.pricingService.getPackageById(packageId)
+  );
+  if (!pkg || pkg.enabled === false) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUserEmptyState(
+        '⚠️',
+        t(ctx, 'purchase_review_title'),
+        t(ctx, 'purchase_target_unavailable')
+      ),
+      { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'shop') }
+    );
+    return;
+  }
+
+  const { userPolicy, groupDisc, catalogDiscount, effectivePkg, startOnFirstUse } =
+    await conversation.external(async (outsideCtx) => {
+      const services = outsideCtx?.services ?? ctx.services!;
+      const policy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
+      const activeDiscounts = policy.allowCatalogDiscounts
+        ? await safeListActiveDiscounts(services.catalogDiscountService)
+        : [];
+      const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, policy);
+      const discount = priced.catalogDiscount;
+      const defaultOnHold =
+        typeof services.translationService?.getSetting === 'function' &&
+        onHoldDefaultEnabled(services.translationService);
+      return {
+        userPolicy: policy,
+        groupDisc: {
+          discountPercent: priced.groupDiscountPercent,
+          discountAmount: priced.groupDiscountAmount,
+          finalAmount: discount.originalPrice,
+        },
+        catalogDiscount: discount,
+        effectivePkg:
+          discount.effectivePrice !== pkg.price ? { ...pkg, price: discount.effectivePrice } : pkg,
+        startOnFirstUse: pkg.startOnFirstUse ?? defaultOnHold,
+      };
+    });
+
+  const pendingPromo = userPolicy.allowPromoCodes
+    ? await conversation.external((outsideCtx) =>
+        getPendingPromoPricing(outsideCtx, telegramId, effectivePkg.price, pkg.gbAmount)
+      )
+    : {};
+  if (pendingPromo.messageKey) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUserEmptyState('⚠️', t(ctx, 'purchase_review_title'), t(ctx, pendingPromo.messageKey)),
+      { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'main') }
+    );
+    return;
+  }
+  const displayedPrice = pendingPromo.quote?.finalAmount ?? effectivePkg.price;
+  const bonusGb = Math.max(0, (pendingPromo.quote?.finalGbAmount ?? pkg.gbAmount) - pkg.gbAmount);
+  const promoDiscountAmount = Math.max(0, effectivePkg.price - displayedPrice);
+
+  const balance = await conversation.external((outsideCtx) =>
+    outsideCtx.services!.walletService.getAvailableBalance(telegramId)
+  );
+  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
+  if (purchasingPower < displayedPrice) {
+    const createdAt = await conversation.now();
+    await conversation.external((outsideCtx) => {
+      outsideCtx.session.promoCheckoutContext = { kind: 'new_config', packageId: pkg.id };
+      outsideCtx.session.pendingTopupIntent = {
+        kind: 'new_config',
+        packageId: pkg.id,
+        deficitAmount: Math.max(0, displayedPrice - purchasingPower),
+        createdAt,
+      };
+    });
+    const showPromoButton = userPolicy.allowPromoCodes && !pendingPromo.quote?.code;
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUnifiedInsufficientBalanceScreen(ctx, {
+        packagePrice: displayedPrice,
+        balance,
+        creditLimit: userPolicy.creditLimit,
+        includePromoHint: showPromoButton,
+      }),
+      {
+        parse_mode: 'Markdown',
+        reply_markup: buildInsufficientBalanceKeyboard(ctx, {
+          backLabelKey: 'menu_back_shop',
+          backCallback: 'nav:shop',
+          ...(showPromoButton ? { promoCallback: 'shop:apply_promo' } : {}),
+        }),
+      }
+    );
+    return;
+  }
+
+  const nameChoice = await promptCustomServiceName(conversation, ctx);
+  if (nameChoice.kind === 'cancel') return;
+  const requestedUsername = nameChoice.kind === 'custom' ? nameChoice.name : undefined;
+
+  let checkout: PurchaseCheckout;
+  try {
+    checkout = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.purchaseCheckoutService.create({
+        telegramId,
+        kind: 'new_config',
+        pkg: effectivePkg,
+        promoCode: pendingPromo.promoCode,
+        ...(requestedUsername ? { requestedUsername } : {}),
+        quotedAmount: displayedPrice,
+      })
+    );
+    await conversation.external((outsideCtx) => {
+      outsideCtx.session.promoCheckoutContext = {
+        kind: 'new_config',
+        packageId: pkg.id,
+        ...(requestedUsername ? { requestedUsername } : {}),
+      };
+    });
+    trackFunnelEvent('checkout_start');
+  } catch (err) {
+    const reasonText =
+      err instanceof InventoryUnavailableError
+        ? purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+        : t(ctx, 'purchase_target_unavailable');
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUserEmptyState('⚠️', t(ctx, 'purchase_review_title'), reasonText),
+      { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'main') }
+    );
+    return;
+  }
+
+  const confirmKeyboard = new InlineKeyboard()
+    .text(t(ctx, 'buy_confirm_button'), `buy:confirm:${checkout.id}`)
+    .row();
+  if (userPolicy.allowPromoCodes) {
+    if (pendingPromo.quote?.code) {
+      confirmKeyboard
+        .text(t(ctx, 'shop_change_promo_button'), `checkout:promo:${checkout.id}`)
+        .text(t(ctx, 'shop_clear_promo_button'), `checkout:clear_promo:${checkout.id}`)
+        .row();
+    } else {
+      confirmKeyboard
+        .text(t(ctx, 'shop_apply_promo_button'), `checkout:promo:${checkout.id}`)
+        .row();
+    }
+  }
+  confirmKeyboard.text(t(ctx, 'menu_back_shop'), 'nav:shop');
+
+  const reviewScreen = buildUnifiedCheckoutScreen(ctx, {
+    mode: 'purchase',
+    packageName: localizedPackageName(ctx, pkg.id, pkg.name),
+    gbAmount: pkg.gbAmount,
+    durationDays: pkg.durationDays,
+    finalAmount: displayedPrice,
+    originalPrice: pkg.price,
+    effectivePrice: catalogDiscount.effectivePrice,
+    walletAvailableBalance: balance,
+    creditLimit: userPolicy.creditLimit,
+    groupLabel: formatUserGroupDisplayLabel(userPolicy),
+    groupDiscountPercent: groupDisc.discountPercent,
+    groupDiscountAmount: groupDisc.discountAmount,
+    requestedUsername,
+    startOnFirstUse,
+    catalogDiscount,
+    promo: pendingPromo.quote?.code
+      ? {
+          code: pendingPromo.quote.code,
+          type: pendingPromo.quote.type,
+          discountAmount: promoDiscountAmount,
+          bonusGb,
+        }
+      : undefined,
+  });
+
+  await replyInConversation(conversation, ctx, reviewScreen, {
+    parse_mode: 'Markdown',
+    reply_markup: confirmKeyboard,
+  });
+}
+
+export async function customAmountConversation(
+  conversation: MyConversation,
+  ctx: ConversationContext
+) {
+  if (!ctx.from?.id || !ctx.services) return;
+  if (!(await requireCustomVolume(conversation, ctx))) return;
+
+  const gbAmount = await promptCustomVolumeGb(conversation, ctx, { cancelDestination: 'shop' });
+  if (gbAmount === undefined) return;
+
+  // Use the admin-configured default duration instead of asking the user.
+  const durationDays = await conversation.external((outsideCtx) => customDurationDays(outsideCtx));
+  await executePurchaseFlow(conversation, ctx, gbAmount, durationDays);
+}

@@ -1,5 +1,5 @@
 import {
-  applyGroupDiscount,
+  resolvePackagePolicyPricing,
   type GroupPricingPolicyInput,
   type PackageOption,
   type PricingService,
@@ -243,10 +243,10 @@ export function resolvePurchasePackage(
   let discountAmount: number;
   let groupDiscountPercent: number;
   let groupDiscountAmount: number;
-  let catalogDiscountAmount = 0;
-  let activeDiscountId: string | null = null;
-  let activeDiscountTitle: string | null = null;
-  let discountExpiresAt: Date | null = null;
+  let catalogDiscountAmount: number;
+  let activeDiscountId: string | null;
+  let activeDiscountTitle: string | null;
+  let discountExpiresAt: Date | null;
 
   if (typeof pricingService.resolvePackagePrice === 'function') {
     const priced = pricingService.resolvePackagePrice(
@@ -265,28 +265,19 @@ export function resolvePurchasePackage(
     activeDiscountTitle = priced.activeDiscountTitle;
     discountExpiresAt = priced.discountExpiresAt;
   } else {
-    const groupDisc = applyGroupDiscount(resolvedPkg.price, userPolicy?.discountPercent);
-    groupDiscountPercent = groupDisc.discountPercent;
-    groupDiscountAmount = groupDisc.discountAmount;
-    const allowCatalog = userPolicy?.allowCatalogDiscounts ?? true;
-    if (allowCatalog && activeDiscounts && activeDiscounts.length > 0) {
-      const catDisc = resolveBestCatalogDiscount(
-        activeDiscounts,
-        {
-          packageId: resolvedPkg.id,
-          categoryId: resolvedPkg.categoryId ?? null,
-          originalPrice: groupDisc.finalAmount,
-        },
-        now
-      );
-      effectivePrice = catDisc.effectivePrice;
-      catalogDiscountAmount = catDisc.discountAmount;
-      activeDiscountId = catDisc.activeDiscountId;
-      activeDiscountTitle = catDisc.activeDiscountTitle;
-      discountExpiresAt = catDisc.discountExpiresAt;
-    } else {
-      effectivePrice = groupDisc.finalAmount;
-    }
+    const resolved = resolvePackagePolicyPricing(
+      resolvedPkg,
+      activeDiscounts ?? [],
+      userPolicy,
+      now
+    );
+    groupDiscountPercent = resolved.groupDiscountPercent;
+    groupDiscountAmount = resolved.groupDiscountAmount;
+    effectivePrice = resolved.effectivePrice;
+    catalogDiscountAmount = resolved.catalogDiscount.discountAmount;
+    activeDiscountId = resolved.catalogDiscount.activeDiscountId;
+    activeDiscountTitle = resolved.catalogDiscount.activeDiscountTitle;
+    discountExpiresAt = resolved.catalogDiscount.discountExpiresAt;
     discountAmount = Math.max(0, resolvedPkg.price - effectivePrice);
   }
 

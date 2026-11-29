@@ -28,18 +28,18 @@ import {
   localeDisplayLabel,
   TEXT_CATEGORIES,
   getSamplePlaceholderValues,
-} from '../conversations/adminConversations/texts/catalog.js';
+} from './texts/catalog.js';
 import {
   formatKeyListButtonLabels,
   formatPlaceholderLines,
   KEYS_PER_PAGE,
   type KeyListEntry,
-} from '../conversations/adminConversations/texts/presentation.js';
+} from './texts/presentation.js';
 import {
   composeLivePreviewPayload,
   formatValidationError,
   validateTemplateMarkdown,
-} from '../conversations/adminConversations/texts/actions.js';
+} from './texts/actions.js';
 import {
   appendAdminFooterNav,
   appendAdminPagination,

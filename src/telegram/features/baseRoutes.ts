@@ -10,12 +10,10 @@ import {
   renderWalletStatementScreen,
   walletMenu,
 } from '../keyboards/mainMenu.js';
-import { adminMenu } from '../keyboards/adminMenu.js';
 import { renderAdminHomeScreen, renderAdminSalesHub } from '../admin/adminHome.js';
 import { ensureAdminCommandsSyncedForChat } from '../admin/adminCommands.js';
 import { markAdminContext, markUserContext } from '../admin/adminNav.js';
 import { dispatchAdminRoute } from '../admin/adminRouter.js';
-import { showPromoCenter } from '../promoAdminUi.js';
 import { languageKeyboard } from '../keyboards/language.js';
 import { logger } from '../../infra/logger.js';
 import { ContactVerificationService } from '../../domain/services/ContactVerificationService.js';
@@ -31,11 +29,9 @@ import {
   buildUserEmptyState,
   buildUserScreen,
   clearTransientConversationSession,
-  forgetUiMessage,
   guardAdminCallbacks,
   rememberArtifactMessage,
   renderScreen,
-  safelyDeleteMessage,
 } from '../ui.js';
 
 const ADMIN_DEEP_LINK_ROUTES: Readonly<Record<string, string>> = {
@@ -283,12 +279,6 @@ export async function handleStartCommand(
 }
 
 export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices): void {
-  // Menus (register submenus before registering the tree)
-  try {
-    mainMenu.register(adminMenu);
-  } catch {
-    // Already registered in the menu tree
-  }
   bot.use(mainMenu);
 
   // Forced-join verification callback (`fj:check`) — invalidates cache & resumes pending action
@@ -472,71 +462,34 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
 
   const adminCallback = guardAdminCallbacks(bot);
 
-  // Legacy `admin:sales:*` callbacks route through the unified stateless `adm:*` router
-  // when registered, falling back gracefully to legacy conversations.
-  adminCallback('admin:sales:packages', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:pkg:p:1'))) {
-      await ctx.conversation.enter('adminManagePackagesConversation');
-    }
-  });
+  // Legacy `admin:sales:*` callbacks route directly to the unified stateless `adm:*` router.
+  const LEGACY_SALES_ROUTES: ReadonlyArray<
+    readonly [callback: string, route: string, onBefore?: (ctx: MenuContext) => void]
+  > = [
+    ['admin:sales:packages', 'adm:pkg:p:1'],
+    ['admin:sales:custom_volume', 'adm:cv'],
+    ['admin:sales:trial', 'adm:trl'],
+    ['admin:sales:promo', 'adm:prm:p:1'],
+    ['admin:sales:referral', 'adm:grw'],
+    ['admin:sales:payment', 'adm:cfg:pay'],
+    [
+      'admin:sales:bank_cards',
+      'adm:bc:p:1',
+      (ctx) => {
+        ctx.session.bankCardsReturnTo = 'sales';
+      },
+    ],
+    ['admin:sales:lucky_wheel', 'adm:grw:wheel'],
+    ['admin:sales:discounts', 'adm:dsc:p:1'],
+  ];
 
-  adminCallback('admin:sales:custom_volume', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:cv'))) {
-      await ctx.conversation.enter('adminCustomVolumeConversation');
-    }
-  });
-
-  adminCallback('admin:sales:trial', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:trl'))) {
-      await ctx.conversation.enter('adminTrialSettingsConversation');
-    }
-  });
-
-  adminCallback('admin:sales:promo', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:prm:p:1'))) {
-      await showPromoCenter(ctx);
-    }
-  });
-
-  adminCallback('admin:sales:referral', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:grw'))) {
-      await ctx.conversation.enter('adminReferralSettingsConversation');
-    }
-  });
-
-  adminCallback('admin:sales:payment', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:cfg:pay'))) {
-      await ctx.conversation.enter('adminPaymentSettingsConversation');
-    }
-  });
-
-  adminCallback('admin:sales:bank_cards', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    ctx.session.bankCardsReturnTo = 'sales';
-    if (!(await dispatchAdminRoute(ctx, 'adm:bc:p:1'))) {
-      await ctx.conversation.enter('adminBankCardsConversation');
-    }
-  });
-
-  adminCallback('admin:sales:lucky_wheel', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:grw:wheel'))) {
-      await ctx.conversation.enter('adminLuckyWheelSettingsConversation');
-    }
-  });
-
-  adminCallback('admin:sales:discounts', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!(await dispatchAdminRoute(ctx, 'adm:dsc:p:1'))) {
-      await ctx.conversation.enter('adminCatalogDiscountsConversation');
-    }
-  });
+  for (const [callback, targetRoute, onBefore] of LEGACY_SALES_ROUTES) {
+    adminCallback(callback, async (ctx) => {
+      await ctx.answerCallbackQuery();
+      onBefore?.(ctx);
+      await dispatchAdminRoute(ctx, targetRoute);
+    });
+  }
 
   // Explicit phone verification entry CTA (stateless one-step ReplyKeyboard flow)
   bot.callbackQuery('phone:verify:start', async (ctx) => {
@@ -651,16 +604,6 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
       parse_mode: 'Markdown',
       reply_markup: shopMenu,
     });
-  });
-
-  // Dismiss / delete temporary popover message (e.g. QR photo)
-  bot.callbackQuery('ui:dismiss', async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.callbackQuery.message) {
-      const messageId = ctx.callbackQuery.message.message_id;
-      await safelyDeleteMessage(ctx, messageId);
-      forgetUiMessage(ctx.session, messageId);
-    }
   });
 
   bot.callbackQuery('ui:noop', async (ctx) => {

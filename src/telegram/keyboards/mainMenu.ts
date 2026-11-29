@@ -17,8 +17,10 @@ import {
   t,
 } from '../locale.js';
 import {
-  applyGroupDiscount,
+  applyPendingPromoPrice,
   formatRemainingDiscountDuration,
+  resolveEffectiveCustomPerGbRate,
+  resolvePackagePolicyPricing,
   type PackageOption,
 } from '../../domain/services/PricingService.js';
 import {
@@ -33,6 +35,7 @@ import {
   type EffectiveUserGroupPolicy,
 } from '../../domain/services/UserGroupService.js';
 import { ContactVerificationService } from '../../domain/services/ContactVerificationService.js';
+import { resolveSupportDestination } from '../../domain/services/SupportDestination.js';
 import { startPhoneVerificationPrompt } from '../features/phoneVerification.js';
 import { enforceForcedJoin } from '../middleware/forcedJoin.js';
 import { backKeyboard, buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
@@ -274,29 +277,7 @@ function resolvePackageWithUserPolicy(
   groupDiscountAmount: number;
   catalogDiscount: ResolvedCatalogDiscount;
 } {
-  const groupDisc = applyGroupDiscount(pkg.price, userPolicy?.discountPercent);
-  const allowCatalog = userPolicy?.allowCatalogDiscounts ?? true;
-  const catalogDiscount = allowCatalog
-    ? resolveBestCatalogDiscount(activeDiscounts, {
-        packageId: pkg.id,
-        categoryId: pkg.categoryId ?? null,
-        originalPrice: groupDisc.finalAmount,
-      })
-    : {
-        originalPrice: groupDisc.finalAmount,
-        effectivePrice: groupDisc.finalAmount,
-        discountAmount: 0,
-        activeDiscountId: null,
-        activeDiscountTitle: null,
-        discountExpiresAt: null,
-      };
-  return {
-    originalPrice: pkg.price,
-    effectivePrice: catalogDiscount.effectivePrice,
-    groupDiscountPercent: groupDisc.discountPercent,
-    groupDiscountAmount: groupDisc.discountAmount,
-    catalogDiscount,
-  };
+  return resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
 }
 
 function resolveEffectiveCustomPricePerGb(
@@ -305,11 +286,7 @@ function resolveEffectiveCustomPricePerGb(
 ): number | undefined {
   const basePerGb = ctx.services?.translationService?.getSettingNum('price_per_gb', 5000);
   if (basePerGb === undefined) return undefined;
-  const rawRate = userPolicy?.customPricePerGb ?? basePerGb;
-  const effectiveCustomDiscPct = userPolicy?.applyDiscountToCustomVolume
-    ? userPolicy.discountPercent
-    : 0;
-  return applyGroupDiscount(rawRate, effectiveCustomDiscPct).finalAmount;
+  return resolveEffectiveCustomPerGbRate(basePerGb, userPolicy);
 }
 
 /**
@@ -557,25 +534,16 @@ export function resolveSupportInfo(ctx: MenuContext): {
   rawValue: string;
   isConfigured: boolean;
 } {
-  const dest = ctx.services?.translationService.getSetting('support_destination')?.trim() || '';
-  if (dest) {
-    if (dest.startsWith('@') || /^[a-zA-Z0-9_]{5,32}$/.test(dest)) {
-      const username = dest.replace(/^@/, '');
-      return { url: `https://t.me/${username}`, rawValue: `@${username}`, isConfigured: true };
-    }
-    if (/^[1-9]\d{4,16}$/.test(dest)) {
-      return { url: `tg://user?id=${dest}`, rawValue: dest, isConfigured: true };
-    }
-  }
-  if (ctx.services?.supportUrl) {
-    return { url: ctx.services.supportUrl, rawValue: ctx.services.supportUrl, isConfigured: true };
-  }
-  const fallbackAdminId = ctx.services?.adminService?.adminIds[0];
-  if (fallbackAdminId) {
-    const fallbackUrl = `tg://user?id=${fallbackAdminId}`;
-    return { url: fallbackUrl, rawValue: String(fallbackAdminId), isConfigured: true };
-  }
-  return { isConfigured: false, rawValue: '' };
+  const resolved = resolveSupportDestination({
+    rawDestination: ctx.services?.translationService.getSetting('support_destination'),
+    supportUrl: ctx.services?.supportUrl,
+    fallbackAdminId: ctx.services?.adminService?.adminIds[0],
+  });
+  return {
+    ...(resolved.url ? { url: resolved.url } : {}),
+    rawValue: resolved.label,
+    isConfigured: resolved.isConfigured,
+  };
 }
 
 // ── Main Menu ────────────────────────────────────────────────────────────────
@@ -856,25 +824,7 @@ export function getEffectivePackagePrice(
     maxDiscountAmount?: number | null;
   }
 ): number {
-  if (!pendingPromo) return pkg.price;
-  if (pendingPromo.minPurchaseAmount && pkg.price < pendingPromo.minPurchaseAmount) {
-    return pkg.price;
-  }
-  if (pendingPromo.type === 'discount_percent') {
-    let discount = Math.floor((pkg.price * pendingPromo.value) / 100);
-    if (
-      pendingPromo.maxDiscountAmount !== undefined &&
-      pendingPromo.maxDiscountAmount !== null &&
-      pendingPromo.maxDiscountAmount > 0
-    ) {
-      discount = Math.min(discount, pendingPromo.maxDiscountAmount);
-    }
-    return Math.max(0, pkg.price - discount);
-  }
-  if (pendingPromo.type === 'discount_fixed') {
-    return Math.max(0, pkg.price - pendingPromo.value);
-  }
-  return pkg.price;
+  return applyPendingPromoPrice(pkg.price, pendingPromo);
 }
 
 // ── Shop Menu ────────────────────────────────────────────────────────────────

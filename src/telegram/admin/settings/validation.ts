@@ -1,7 +1,8 @@
-import type { ConversationContext } from '../../../types.js';
-import { localizedNumber, normalizeInputDigits, t } from '../../../locale.js';
-import { parsePackageOptionsJson } from '../../../../domain/services/PricingService.js';
-import { normalizeCardNumber } from '../../../../domain/services/PaymentService.js';
+import type { ConversationContext } from '../../types.js';
+import { localizedNumber, normalizeInputDigits, t } from '../../locale.js';
+import { parsePackageOptionsJson } from '../../../domain/services/PricingService.js';
+import { normalizeCardNumber } from '../../../domain/services/PaymentService.js';
+import { normalizeSupportDestinationInput } from '../../../domain/services/SupportDestination.js';
 import { getSettingDefinition, type SettingKey } from './catalog.js';
 
 const NAMING_MODES = new Set([
@@ -229,18 +230,7 @@ export function normalizeBackupTarget(rawValue: string): string | undefined {
 }
 
 export function normalizeSupportDestination(rawValue: string): string | undefined {
-  const value = rawValue.trim();
-  if (value === '') return '';
-  if (value.startsWith('@') || /^[a-zA-Z0-9_]{5,32}$/u.test(value)) {
-    const username = value.replace(/^@/u, '');
-    return /^[a-zA-Z0-9_]{5,32}$/u.test(username) ? `@${username}` : undefined;
-  }
-  const isNegative = value.startsWith('-');
-  const digitsOnly = normalizeInputDigits(isNegative ? value.slice(1) : value);
-  if (/^\d{4,20}$/u.test(digitsOnly)) {
-    return isNegative ? `-${digitsOnly}` : digitsOnly;
-  }
-  return undefined;
+  return normalizeSupportDestinationInput(rawValue);
 }
 
 export function cleanNamingInput(rawValue: string): string {

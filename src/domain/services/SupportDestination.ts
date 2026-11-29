@@ -159,3 +159,88 @@ export function resolveSupportDestination(params: {
     kind: 'none',
   };
 }
+
+export interface SupportSettingsReader {
+  getSetting(key: string, fallback?: string): string;
+  getSettingBool?(key: string, fallback?: boolean): boolean;
+}
+
+export interface ConfiguredSupportPayload {
+  supportEnabled: boolean;
+  supportUrl: string;
+  supportUsername: string;
+  supportLabel: string;
+  isConfigured: boolean;
+  resolved: ResolvedSupportDestination;
+}
+
+/**
+ * Shared support resolver for Telegram menus, WebApp user guards, and user profile routes.
+ * When `blankWhenDisabled` is true (e.g. access-guard payloads), URL/username/label are
+ * blanked out if `support_enabled` is false.
+ */
+export function resolveConfiguredSupportPayload(params: {
+  translationService?: SupportSettingsReader;
+  supportUrl?: string | null;
+  fallbackAdminId?: number | null;
+  blankWhenDisabled?: boolean;
+}): ConfiguredSupportPayload {
+  const rawDestination = params.translationService?.getSetting('support_destination', '') || '';
+  const resolved = resolveSupportDestination({
+    rawDestination,
+    supportUrl: params.supportUrl,
+    fallbackAdminId: params.fallbackAdminId,
+  });
+  const supportEnabled =
+    typeof params.translationService?.getSettingBool === 'function'
+      ? params.translationService.getSettingBool('support_enabled', true)
+      : (params.translationService?.getSetting('support_enabled', 'true') ?? 'true') !== 'false';
+  const hideValues = Boolean(params.blankWhenDisabled && !supportEnabled);
+  return {
+    supportEnabled,
+    supportUrl: hideValues ? '' : resolved.url,
+    supportUsername: hideValues ? '' : resolved.username,
+    supportLabel: hideValues ? '' : resolved.label,
+    isConfigured: resolved.isConfigured,
+    resolved,
+  };
+}
+
+/**
+ * Validate and normalize admin input for the `support_destination` setting.
+ * Supports `@username` / `username` (5–32 chars), `https://t.me/<username>`,
+ * `tg://user?id=<id>`, and numeric Telegram user/chat IDs (including Persian/Arabic digits).
+ */
+export function normalizeSupportDestinationInput(rawValue: string): string | undefined {
+  const value = rawValue.trim();
+  if (value === '') return '';
+
+  const tgLinkMatch =
+    /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z0-9_]{5,32})(?:[/?#].*)?$/iu.exec(
+      value
+    );
+  if (tgLinkMatch) {
+    return `@${tgLinkMatch[1]!}`;
+  }
+
+  const tgUserMatch = /^tg:\/\/user\?id=([1-9]\d{3,19})$/iu.exec(value);
+  if (tgUserMatch) {
+    return tgUserMatch[1]!;
+  }
+
+  if (value.startsWith('@') || /^[a-zA-Z0-9_]{5,32}$/u.test(value)) {
+    const username = value.replace(/^@/u, '');
+    return /^[a-zA-Z0-9_]{5,32}$/u.test(username) ? `@${username}` : undefined;
+  }
+
+  const isNegative = value.startsWith('-');
+  const digitsOnly = (isNegative ? value.slice(1) : value)
+    .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[,_،٬\s]/gu, '');
+  if (/^\d{4,20}$/u.test(digitsOnly)) {
+    return isNegative ? `-${digitsOnly}` : digitsOnly;
+  }
+
+  return undefined;
+}

@@ -16,6 +16,13 @@ export type PaymentMethodType = 'manual' | 'automated';
 export const MAX_BANK_CARDS = 20;
 export const LEGACY_BANK_CARD_ID = 'legacy_default';
 
+/** Short human-readable suffix of a receipt ID shared across Telegram and WebApp. */
+export function formatReceiptShortId(receiptId: string): string {
+  const match = receiptId.match(/_([a-zA-Z0-9]{4,8})$/u);
+  if (match) return match[1]!;
+  return receiptId.length > 8 ? receiptId.slice(-6) : receiptId;
+}
+
 export interface BankCardConfig {
   id: string;
   cardNumber: string;

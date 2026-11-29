@@ -7,7 +7,7 @@ import {
 import { ScheduledMessageDeletionService } from '../../src/domain/services/ScheduledMessageDeletionService.js';
 import { getDb } from '../../src/infra/db.js';
 import { scheduledMessageDeletions } from '../../src/infra/schema.js';
-import { validateAdminSetting } from '../../src/telegram/conversations/adminConversations/settings/validation.js';
+import { validateAdminSetting } from '../../src/telegram/admin/settings/validation.js';
 import { createMockDb } from './_helpers/mockDb.js';
 
 vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn() }));

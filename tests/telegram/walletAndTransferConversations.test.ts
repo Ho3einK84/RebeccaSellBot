@@ -3,7 +3,7 @@ import {
   buildTopupPresets,
   formatCardNumberGrouped,
   topupConversation,
-} from '../../src/telegram/conversations/adminConversations/wallet.js';
+} from '../../src/telegram/conversations/user/topupConversation.js';
 import {
   transferBalanceConversation,
   transferConfigConversation,

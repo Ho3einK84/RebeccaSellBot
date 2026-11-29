@@ -1,4 +1,4 @@
-import { MAX_TRIAL_GB, MIN_TRIAL_GB } from '../../../../domain/services/TrialService.js';
+import { MAX_TRIAL_GB, MIN_TRIAL_GB } from '../../../domain/services/TrialService.js';
 
 export const SETTING_KEYS = [
   'bot_enabled',
@@ -482,6 +482,28 @@ export function isSecretSetting(key: string): boolean {
 
 export function isNamingSetting(key: SettingKey): boolean {
   return key === 'naming_mode' || key === 'naming_prefix' || key === 'custom_naming_template';
+}
+
+/**
+ * Persist an admin setting update, automatically recording `expired_cleanup_enabled_at`
+ * when `expired_cleanup_enabled` transitions from disabled (`false`) to enabled (`true`)
+ * so pre-existing expired configs receive the full grace period + warnings.
+ */
+export async function applyAdminSettingUpdate(
+  translationService: {
+    getSetting(key: string, fallback?: string): string;
+    updateSetting(key: string, value: string): Promise<void>;
+  },
+  key: SettingKey,
+  value: string,
+  now = new Date()
+): Promise<void> {
+  const prevRaw = translationService.getSetting(key, 'false').trim().toLowerCase();
+  const wasEnabled = prevRaw === 'true' || prevRaw === '1';
+  await translationService.updateSetting(key, value);
+  if (key === 'expired_cleanup_enabled' && !wasEnabled && value === 'true') {
+    await translationService.updateSetting('expired_cleanup_enabled_at', now.toISOString());
+  }
 }
 
 function settingGroup(id: SettingGroupId, labelKey: string, descriptionKey: string): SettingGroup {

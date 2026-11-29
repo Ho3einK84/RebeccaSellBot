@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TranslationService } from '../../src/domain/services/TranslationService.js';
 import {
   customAmountConversation,
-  buyConfigConversation,
   promoConversation,
 } from '../../src/telegram/conversations/userConversations.js';
 import { registerCoreRoutes } from '../../src/telegram/features/coreRoutes.js';
@@ -108,7 +107,7 @@ describe('Purchase settlement UI boundary', () => {
     expect(String(edits.at(-1)?.payload.text)).toContain('purchase_failed_title');
   });
 
-  it('keeps buyConfigConversation outside-ctx balance lookup safely inside conversation.external', async () => {
+  it('keeps customAmountConversation outside-ctx lookups safely inside conversation.external', async () => {
     const getAvailableBalance = vi.fn().mockResolvedValue(150_000);
     const services = createMockServices({
       walletService: { getBalance: vi.fn().mockResolvedValue(150_000), getAvailableBalance },
@@ -131,21 +130,13 @@ describe('Purchase settlement UI boundary', () => {
     const outsideCtx = { session: {}, services, from: { id: 55 } };
     const conversation = {
       external: vi.fn(async (task: (ctx: typeof outsideCtx) => unknown) => task(outsideCtx)),
-      wait: vi
-        .fn()
-        .mockResolvedValueOnce({
-          from: { id: 55 },
-          callbackQuery: { data: 'buy:pkg:0:badtoken' },
-          answerCallbackQuery: vi.fn().mockResolvedValue(true),
-          services,
-        })
-        .mockResolvedValueOnce({
-          from: { id: 55 },
-          callbackQuery: { data: 'conversation:cancel' },
-          answerCallbackQuery: vi.fn().mockResolvedValue(true),
-          reply: vi.fn().mockResolvedValue({ message_id: 11 }),
-          services,
-        }),
+      wait: vi.fn().mockResolvedValueOnce({
+        from: { id: 55 },
+        callbackQuery: { data: 'conversation:cancel' },
+        answerCallbackQuery: vi.fn().mockResolvedValue(true),
+        reply: vi.fn().mockResolvedValue({ message_id: 11 }),
+        services,
+      }),
     } as unknown as MyConversation;
     const ctx = {
       from: { id: 55 },
@@ -154,7 +145,7 @@ describe('Purchase settlement UI boundary', () => {
       services,
     } as unknown as MenuContext;
 
-    await buyConfigConversation(conversation, ctx);
+    await customAmountConversation(conversation, ctx);
     expect(conversation.external).toHaveBeenCalled();
   });
 

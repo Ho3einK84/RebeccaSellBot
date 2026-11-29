@@ -52,7 +52,10 @@ import {
 } from '../../../domain/services/CatalogDiscountService.js';
 import {
   applyGroupDiscount,
+  applyPendingPromoPrice,
   formatRemainingDiscountDuration,
+  resolveEffectiveCustomPerGbRate,
+  resolvePackagePolicyPricing,
   type PackageOption,
 } from '../../../domain/services/PricingService.js';
 import {
@@ -103,25 +106,7 @@ function applyPendingPromoToPrice(
   basePrice: number,
   pendingPromo?: MenuContext['session']['pendingPromo']
 ): number {
-  if (!pendingPromo) return basePrice;
-  if (pendingPromo.minPurchaseAmount && basePrice < pendingPromo.minPurchaseAmount) {
-    return basePrice;
-  }
-  if (pendingPromo.type === 'discount_percent') {
-    let discount = Math.floor((basePrice * pendingPromo.value) / 100);
-    if (
-      pendingPromo.maxDiscountAmount !== undefined &&
-      pendingPromo.maxDiscountAmount !== null &&
-      pendingPromo.maxDiscountAmount > 0
-    ) {
-      discount = Math.min(discount, pendingPromo.maxDiscountAmount);
-    }
-    return Math.max(0, basePrice - discount);
-  }
-  if (pendingPromo.type === 'discount_fixed') {
-    return Math.max(0, basePrice - pendingPromo.value);
-  }
-  return basePrice;
+  return applyPendingPromoPrice(basePrice, pendingPromo);
 }
 
 export function buildRenewalSelectionKeyboard(
@@ -137,25 +122,10 @@ export function buildRenewalSelectionKeyboard(
   const packages = ctx.services!.pricingService.getPackages(panelId, serviceId);
   const catalogToken = packageCatalogToken(packages);
   const allowPromo = userPolicy?.allowPromoCodes ?? true;
-  const allowCatalog = userPolicy?.allowCatalogDiscounts ?? true;
   const pendingPromo = allowPromo ? ctx.session?.pendingPromo : undefined;
   for (const [index, pkg] of packages.entries()) {
     const avail = availabilityMap?.get(pkg.id);
-    const groupDisc = applyGroupDiscount(pkg.price, userPolicy?.discountPercent);
-    const catalogDiscount = allowCatalog
-      ? resolveBestCatalogDiscount(activeDiscounts, {
-          packageId: pkg.id,
-          categoryId: pkg.categoryId ?? null,
-          originalPrice: groupDisc.finalAmount,
-        })
-      : {
-          originalPrice: groupDisc.finalAmount,
-          effectivePrice: groupDisc.finalAmount,
-          discountAmount: 0,
-          activeDiscountId: null,
-          activeDiscountTitle: null,
-          discountExpiresAt: null,
-        };
+    const { catalogDiscount } = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
     const effectivePrice = applyPendingPromoToPrice(catalogDiscount.effectivePrice, pendingPromo);
     let label = formatCompactDiscountedPackageLabel(ctx, pkg, {
       effectivePrice,
@@ -174,13 +144,10 @@ export function buildRenewalSelectionKeyboard(
     keyboard.text(label, callbackData('r', 'p', configId, index, catalogToken)).row();
   }
   if (customVolumeEnabled(ctx.services!.translationService)) {
-    const rawRate =
-      userPolicy?.customPricePerGb ??
-      ctx.services!.translationService.getSettingNum('price_per_gb', 5_000);
-    const effectiveCustomDiscPct = userPolicy?.applyDiscountToCustomVolume
-      ? userPolicy.discountPercent
-      : 0;
-    const pricePerGb = applyGroupDiscount(rawRate, effectiveCustomDiscPct).finalAmount;
+    const pricePerGb = resolveEffectiveCustomPerGbRate(
+      ctx.services!.translationService.getSettingNum('price_per_gb', 5_000),
+      userPolicy
+    );
     keyboard
       .text(
         t(ctx, 'renew_custom_button', { price: localizedNumber(pricePerGb, ctx) }),
@@ -494,24 +461,11 @@ async function renderRenewalCheckoutForResolvedPackage(
     ctx.services!.userGroupService,
     targetTelegramId
   );
-  const groupDisc = applyGroupDiscount(pkg.price, userPolicy.discountPercent);
   const activeDiscounts = userPolicy.allowCatalogDiscounts
     ? await safeListActiveDiscounts(ctx.services!.catalogDiscountService)
     : [];
-  const catalogDiscount = userPolicy.allowCatalogDiscounts
-    ? resolveBestCatalogDiscount(activeDiscounts, {
-        packageId: pkg.id,
-        categoryId: pkg.categoryId ?? null,
-        originalPrice: groupDisc.finalAmount,
-      })
-    : {
-        originalPrice: groupDisc.finalAmount,
-        effectivePrice: groupDisc.finalAmount,
-        discountAmount: 0,
-        activeDiscountId: null,
-        activeDiscountTitle: null,
-        discountExpiresAt: null,
-      };
+  const { catalogDiscount, groupDiscountPercent, groupDiscountAmount } =
+    resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
   const effectivePkg: PackageOption =
     catalogDiscount.effectivePrice !== pkg.price
       ? { ...pkg, price: catalogDiscount.effectivePrice }
@@ -671,8 +625,8 @@ async function renderRenewalCheckoutForResolvedPackage(
       walletBalance: balance,
       creditLimit: userPolicy.creditLimit,
       groupLabel: formatUserGroupDisplayLabel(userPolicy),
-      groupDiscountPercent: groupDisc.discountPercent,
-      groupDiscountAmount: groupDisc.discountAmount,
+      groupDiscountPercent,
+      groupDiscountAmount,
       catalogDiscount,
       promoCode: pendingPromo.quote?.code,
       rolloverEnabled,
@@ -702,10 +656,10 @@ async function renderAutoRenewSelection(ctx: MenuContext, config: UserConfigReco
   }
   const isCustom = customVolumeEnabled(ctx.services.translationService);
   if (isCustom) {
-    const rawRate =
-      userPolicy.customPricePerGb ??
-      ctx.services.translationService.getSettingNum('price_per_gb', 5_000);
-    const pricePerGb = applyGroupDiscount(rawRate, userPolicy.discountPercent).finalAmount;
+    const pricePerGb = resolveEffectiveCustomPerGbRate(
+      ctx.services.translationService.getSettingNum('price_per_gb', 5_000),
+      userPolicy
+    );
     keyboard
       .text(
         t(ctx, 'renew_custom_button', { price: localizedNumber(pricePerGb, ctx) }),

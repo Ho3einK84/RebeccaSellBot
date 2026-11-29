@@ -8,7 +8,7 @@ import {
   type RebeccaUserDetail,
 } from '../../src/domain/services/RebeccaService.js';
 import { TranslationService } from '../../src/domain/services/TranslationService.js';
-import type { ConversationContext, MyConversation, SessionData } from '../../src/telegram/types.js';
+import type { ConversationContext, MenuContext, SessionData } from '../../src/telegram/types.js';
 import { validateTelegramMarkdown } from '../../src/telegram/rendering.js';
 
 const hoistedMocks = vi.hoisted(() => ({
@@ -45,19 +45,20 @@ import {
 import {
   GENERAL_SETTING_GROUPS,
   SETTING_GROUPS,
+  applyAdminSettingUpdate,
   getSettingDefinition,
   getSettingGroup,
-} from '../../src/telegram/conversations/adminConversations/settings/catalog.js';
+} from '../../src/telegram/admin/settings/catalog.js';
+import { displayAdminSettingValue } from '../../src/telegram/admin/settings/presentation.js';
+import { validateAdminSetting } from '../../src/telegram/admin/settings/validation.js';
 import {
-  adminEditSettingsConversation,
-  applyAdminSettingUpdate,
-} from '../../src/telegram/conversations/adminConversations/settings/conversation.js';
+  clearRegisteredAdminRoutes,
+  dispatchAdminRoute,
+} from '../../src/telegram/admin/adminRouter.js';
 import {
-  buildSettingsGroupPrompt,
-  buildSettingsInGroupKeyboard,
-  displayAdminSettingValue,
-} from '../../src/telegram/conversations/adminConversations/settings/presentation.js';
-import { validateAdminSetting } from '../../src/telegram/conversations/adminConversations/settings/validation.js';
+  registerAdminSettingsRoutes,
+  renderGeneralSettingsScreen,
+} from '../../src/telegram/admin/adminSettingsRoutes.js';
 import { extractCallbackDataList } from '../telegram/helpers/botHarness.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -869,24 +870,18 @@ describe('Admin Retention, Receipt Policy & Phone Verification Settings Wiring a
       expired_cleanup_warn_days: '3,1',
       receipt_duplicate_policy: 'block',
     });
+    const reply = vi.fn(async () => ({ message_id: 1 }));
     const fakeCtx = {
       from: { id: 1, is_bot: false, first_name: 'Admin', language_code: 'fa' },
+      chat: { id: 1, type: 'private' },
       userLocale: 'fa',
+      session: {},
+      reply,
       services: { translationService },
     } as unknown as ConversationContext;
 
-    const retentionKb = buildSettingsInGroupKeyboard(fakeCtx, retentionGroup!);
-    for (const cb of extractCallbackDataList(retentionKb)) {
-      expect(Buffer.byteLength(cb, 'utf8')).toBeLessThanOrEqual(64);
-    }
-
-    const promptWithPreview = buildSettingsGroupPrompt(fakeCtx, 'retention', {
-      approachingDeletionCount: 7,
-    });
-    expect(promptWithPreview).toContain('در آستانهٔ حذف: *۷*');
-    expect(validateTelegramMarkdown(promptWithPreview).valid).toBe(true);
-
     expect(displayAdminSettingValue(fakeCtx, 'receipt_duplicate_policy')).toContain('مسدودسازی');
+    expect(displayAdminSettingValue(fakeCtx, 'expired_cleanup_grace_days')).toContain('۱۴');
   });
 
   it('validates expired_cleanup_grace_days, expired_cleanup_warn_days, receipt_duplicate_policy, and bank_cards_json with Persian digits', () => {
@@ -946,10 +941,12 @@ describe('Admin Retention, Receipt Policy & Phone Verification Settings Wiring a
     expect(updateSetting).toHaveBeenCalledWith('expired_cleanup_enabled', 'false');
     expect(settings.get('expired_cleanup_enabled_at')).toBe('2026-11-21T08:00:00.000Z');
 
-    // End-to-end conversation toggle in the retention group (DB unavailable -> preview safely ignored).
+    // End-to-end stateless route toggle in general settings (DB unavailable -> preview safely ignored).
     hoistedMocks.getDb.mockImplementation(() => {
       throw new Error('DB_UNAVAILABLE_IN_UNIT_TEST');
     });
+    clearRegisteredAdminRoutes();
+    registerAdminSettingsRoutes();
     const convTs = makeTranslationService({
       expired_cleanup_enabled: 'false',
       expired_cleanup_grace_days: '14',
@@ -959,34 +956,24 @@ describe('Admin Retention, Receipt Policy & Phone Verification Settings Wiring a
     const session: SessionData = {};
     const ctx = {
       from: { id: 42, is_bot: false, first_name: 'Admin', language_code: 'en' },
+      chat: { id: 42, type: 'private' },
       userLocale: 'en',
       session,
       reply,
+      answerCallbackQuery: vi.fn().mockResolvedValue(undefined),
       services: {
         translationService: convTs.service,
         isAdmin: vi.fn(() => true),
       },
-    } as unknown as ConversationContext;
+    } as unknown as MenuContext;
 
-    const script = [
-      { callback: 'set-edit:expired_cleanup_enabled' },
-      { callback: 'conversation:cancel' },
-    ];
-    const conversation = {
-      external: vi.fn(async (op: (outsideCtx: unknown) => unknown) => op(ctx)),
-      wait: vi.fn(async () => {
-        const next = script.shift();
-        if (!next) throw new Error('SCRIPT_EXHAUSTED');
-        return {
-          ...ctx,
-          callbackQuery: { data: next.callback, message: { message_id: 10 } },
-          answerCallbackQuery: vi.fn().mockResolvedValue(undefined),
-        };
-      }),
-      halt: vi.fn(),
-    } as unknown as MyConversation;
-
-    await adminEditSettingsConversation(conversation, ctx, 'retention');
+    await dispatchAdminRoute(ctx, 'adm:cfg:tg:expired_cleanup_enabled:gen');
+    await renderGeneralSettingsScreen(ctx);
+    const lastReply = reply.mock.calls.at(-1) as [string, { reply_markup?: unknown }] | undefined;
+    expect(validateTelegramMarkdown(lastReply?.[0] ?? '').valid).toBe(true);
+    for (const cb of extractCallbackDataList(lastReply?.[1]?.reply_markup)) {
+      expect(Buffer.byteLength(cb, 'utf8')).toBeLessThanOrEqual(64);
+    }
 
     expect(convTs.settings.get('expired_cleanup_enabled')).toBe('true');
     const stampedAt = convTs.settings.get('expired_cleanup_enabled_at');

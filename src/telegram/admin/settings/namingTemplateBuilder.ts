@@ -2,17 +2,17 @@ import { InlineKeyboard } from 'grammy';
 import {
   getDateTokens,
   previewCustomNamingTemplate,
-} from '../../../../domain/services/ConfigService.js';
-import type { ConversationContext } from '../../../types.js';
-import { localizedNumber, t, tm } from '../../../locale.js';
-import { sanitizeTelegramInlineCode } from '../../../rendering.js';
+} from '../../../domain/services/ConfigService.js';
+import type { ConversationContext } from '../../types.js';
+import { localizedNumber, t, tm } from '../../locale.js';
+import { sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   buildAdminScreen,
   buildBreadcrumb,
   type AdminScreenNotice,
   type UserScreenSection,
-} from '../../../ui.js';
-import { appendAdminFooterNav } from '../../../admin/adminNav.js';
+} from '../../ui.js';
+import { appendAdminFooterNav } from '../adminNav.js';
 import {
   MAX_NAMING_TEMPLATE_LENGTH,
   validateNamingTemplateDetailed,

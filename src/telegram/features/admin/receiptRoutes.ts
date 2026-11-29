@@ -25,7 +25,9 @@ import {
   sendReceiptRejectionNotification,
   sendReceiptVoidedNotification,
 } from './adminNotifications.js';
-import { formatCardNumberGrouped } from '../../conversations/adminConversations/wallet.js';
+import { formatCardNumberGrouped } from '../../conversations/user/topupConversation.js';
+import { formatReceiptShortId } from '../../../domain/services/PaymentService.js';
+export { formatReceiptShortId };
 import {
   appendAdminFooterNav,
   appendAdminPagination,
@@ -246,10 +248,6 @@ export function registerReceiptAdminRoutes(bot: Bot<MenuContext>): void {
       ctx.session.bankCardsReturnTo = 'receipts';
     }
     if (await dispatchAdminRoute(ctx, 'adm:bc:p:1')) return;
-    if (typeof ctx.conversation?.enter === 'function') {
-      await ctx.conversation.enter('adminBankCardsConversation');
-      return;
-    }
     await showBankCardsSummary(ctx);
   });
 
@@ -286,10 +284,6 @@ export function registerReceiptAdminRoutes(bot: Bot<MenuContext>): void {
       ctx.session.bankCardsReturnTo = 'receipts';
     }
     if (await dispatchAdminRoute(ctx, 'adm:bc:p:1')) return;
-    if (typeof ctx.conversation?.enter === 'function') {
-      await ctx.conversation.enter('adminBankCardsConversation');
-      return;
-    }
     await showBankCardsSummary(ctx);
   });
 
@@ -1142,12 +1136,6 @@ async function promptReceiptReview(
     cancelCallback: callbackData('adm', 'rcpt', 'v', receipt.id, page),
   });
   await renderReceiptCaptionOrText(ctx, text, keyboard);
-}
-
-export function formatReceiptShortId(receiptId: string): string {
-  const match = receiptId.match(/_([a-zA-Z0-9]{4,8})$/u);
-  if (match) return match[1]!;
-  return receiptId.length > 8 ? receiptId.slice(-6) : receiptId;
 }
 
 function formatReceiptDuplicateWarning(ctx: MenuContext, duplicateOfReceiptId: string): string {
