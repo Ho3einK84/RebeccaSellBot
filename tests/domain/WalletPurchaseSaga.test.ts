@@ -333,8 +333,8 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
     expect(state.updateCalls.some((c) => 'activeSubscriptionCount' in c.set)).toBe(true);
   });
 
-  it('handles active, disabled, limited, expired, incarnation-mismatched, reset-failed, and lock-busy renewals', async () => {
-    for (const remoteStatus of ['active', 'disabled', 'limited', 'expired'] as const) {
+  it('handles active, limited, expired renewals and rejects disabled, incarnation-mismatched, reset-failed, and lock-busy renewals', async () => {
+    for (const remoteStatus of ['active', 'limited', 'expired'] as const) {
       const renewal = {
         ...purchase,
         type: 'renew_config' as const,
@@ -387,6 +387,38 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
         )
       ).toBe(true);
     }
+
+    // Disabled config renewal is rejected before touching remote traffic/status so admin disables cannot be bypassed
+    mockRebeccaService.resetUserTraffic.mockClear();
+    mockRebeccaService.updateUser.mockClear();
+    const disabledRenewal = {
+      ...purchase,
+      type: 'renew_config' as const,
+      configUsername: 'disabled_user',
+      gbAmount: 50,
+      durationDays: 30,
+    };
+    const disabledDb = createMockDb({
+      returningResults: [
+        [{ telegramId: disabledRenewal.telegramId }],
+        [{ id: 'pi_test' }],
+        [{ telegramId: disabledRenewal.telegramId }],
+      ],
+      selectResults: [[], [verifiedRenewalBinding(disabledRenewal.telegramId, 'disabled_user')]],
+    });
+    getDbMock.mockReturnValue(disabledDb.db as never);
+    mockRebeccaService.getUser.mockResolvedValue({
+      username: 'disabled_user',
+      status: 'disabled',
+      data_limit: null,
+      expire: 1_700_000_000,
+      created_at: RENEWAL_CREATED_AT,
+    });
+    await expect(walletService.executePurchaseSaga(disabledRenewal)).rejects.toThrow(
+      'CONFIG_DISABLED_CANNOT_RENEW'
+    );
+    expect(mockRebeccaService.resetUserTraffic).not.toHaveBeenCalled();
+    expect(mockRebeccaService.updateUser).not.toHaveBeenCalled();
 
     // Incarnation mismatch fails closed before resetUserTraffic
     mockRebeccaService.resetUserTraffic.mockClear();

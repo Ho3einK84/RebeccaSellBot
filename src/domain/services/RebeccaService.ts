@@ -54,13 +54,21 @@ export type {
 // when the panel goes down. The domain emits structured, locale-neutral data;
 // Telegram renders it through TranslationService without creating a circular
 // dependency on the delivery layer.
-export type RebeccaOutageAlert = {
-  kind: 'rebecca_origin_down';
-  panelId?: string;
-  panelName?: string;
-  endpoint: string;
-  attempts: number;
-};
+export type RebeccaOutageAlert =
+  | {
+      kind: 'rebecca_origin_down';
+      panelId?: string;
+      panelName?: string;
+      endpoint: string;
+      attempts: number;
+    }
+  | {
+      kind: 'rebecca_auth_failed';
+      panelId?: string;
+      panelName?: string;
+      endpoint: string;
+      status: number;
+    };
 
 type AdminAlertFn = (alert: RebeccaOutageAlert) => Promise<void>;
 let _adminAlert: AdminAlertFn | null = null;
@@ -74,7 +82,7 @@ export function registerAdminAlertHook(fn: AdminAlertFn): void {
 async function fireAdminAlert(alert: RebeccaOutageAlert): Promise<void> {
   if (!_adminAlert) return;
   const now = Date.now();
-  const key = alert.panelId ?? 'legacy';
+  const key = `${alert.panelId ?? 'legacy'}:${alert.kind}`;
   if (now - (lastOutageAlertAt.get(key) ?? 0) < OUTAGE_ALERT_COOLDOWN_MS) return;
   lastOutageAlertAt.set(key, now);
   try {
@@ -85,9 +93,10 @@ async function fireAdminAlert(alert: RebeccaOutageAlert): Promise<void> {
 }
 
 function markPanelHealthy(panelId = 'legacy'): void {
-  // A later outage after any confirmed successful request is a new incident
-  // and should alert immediately instead of waiting for the old cooldown.
-  lastOutageAlertAt.delete(panelId);
+  // A later outage or auth failure after any confirmed successful request is a new
+  // incident and should alert immediately instead of waiting for the old cooldown.
+  lastOutageAlertAt.delete(`${panelId}:rebecca_origin_down`);
+  lastOutageAlertAt.delete(`${panelId}:rebecca_auth_failed`);
 }
 
 function safeRebeccaError(err: unknown): Record<string, unknown> {
@@ -118,7 +127,19 @@ export class RebeccaService {
   constructor(
     private readonly client: RebeccaApiClient,
     private readonly panel: { panelId?: string; panelName?: string } = {}
-  ) {}
+  ) {
+    if (typeof this.client.setAuthFailureHook === 'function') {
+      this.client.setAuthFailureHook(({ endpoint, status }) => {
+        void fireAdminAlert({
+          kind: 'rebecca_auth_failed',
+          ...(this.panel.panelId ? { panelId: this.panel.panelId } : {}),
+          ...(this.panel.panelName ? { panelName: this.panel.panelName } : {}),
+          endpoint,
+          status,
+        });
+      });
+    }
+  }
 
   private outageAlert(endpoint: string, attempts: number): RebeccaOutageAlert {
     return {
@@ -142,6 +163,14 @@ export class RebeccaService {
 
   isCircuitOpen(): boolean {
     return this.client.isCircuitOpen();
+  }
+
+  getCircuitState(): 'CLOSED' | 'OPEN' | 'HALF_OPEN' {
+    return typeof this.client.getCircuitState === 'function'
+      ? this.client.getCircuitState()
+      : this.client.isCircuitOpen()
+        ? 'OPEN'
+        : 'CLOSED';
   }
 
   // ── Read operations ────────────────────────────────────────────────────────

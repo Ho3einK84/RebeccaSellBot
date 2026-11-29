@@ -14,9 +14,25 @@ import { withConfigLock } from './ConfigLock.js';
 
 export class ConfigTransferService {
   private readonly panels: NormalizedRebeccaPanelAccess;
+  private readonly invalidationHooks: Array<(telegramId: number) => void> = [];
 
   constructor(panels: RebeccaPanelRegistry | RebeccaService) {
     this.panels = normalizeRebeccaPanelAccess(panels);
+  }
+
+  /** Register a callback invoked post-commit whenever a transfer alters user state. */
+  registerInvalidationHook(hook: (telegramId: number) => void): void {
+    this.invalidationHooks.push(hook);
+  }
+
+  private notifyInvalidation(telegramId: number): void {
+    for (const hook of this.invalidationHooks) {
+      try {
+        hook(telegramId);
+      } catch {
+        // Non-fatal cache invalidation hook error
+      }
+    }
   }
 
   async transfer(params: {
@@ -56,7 +72,7 @@ export class ConfigTransferService {
       if (remote.status === 'deleted') throw new Error('CONFIG_REMOTE_DELETED');
       await verifyOrEstablishConfigIncarnation(config, remote);
 
-      return db.transaction(async (tx) => {
+      const transferResult = await db.transaction(async (tx) => {
         // Conditional owner match makes a concurrent transfer lose safely.
         const [moved] = await tx
           .update(userConfigs)
@@ -83,7 +99,10 @@ export class ConfigTransferService {
             )
           );
 
-        for (const telegramId of [config.telegramId, params.toTelegramId]) {
+        // Always update user rows in ascending telegramId order to prevent AB-BA deadlocks
+        // with concurrent transfers, wallet P2P transfers, or referral bonus payouts.
+        const orderedUserIds = [config.telegramId, params.toTelegramId].sort((a, b) => a - b);
+        for (const telegramId of orderedUserIds) {
           await tx
             .update(users)
             .set({
@@ -114,6 +133,10 @@ export class ConfigTransferService {
           toTelegramId: params.toTelegramId,
         };
       });
+
+      this.notifyInvalidation(transferResult.fromTelegramId);
+      this.notifyInvalidation(transferResult.toTelegramId);
+      return transferResult;
     });
   }
 }

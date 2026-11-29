@@ -105,6 +105,8 @@ export interface CreateNowPaymentsInvoiceParams {
   ipnCallbackUrl?: string;
   successUrl?: string;
   cancelUrl?: string;
+  /** Lock the crypto quote against exchange-rate slippage during payment (default: true). */
+  isFixedRate?: boolean;
 }
 
 export interface NowPaymentsInvoiceResult {
@@ -200,11 +202,10 @@ export class NowPaymentsClient {
   async getApiStatus(sandbox = false): Promise<{ ok: boolean; message: string }> {
     const endpoint = '/v1/status';
     const url = `${this.resolveBaseUrl(sandbox)}${endpoint}`;
-    const response = await this.fetchWithTimeout(url, {
+    const { response, text } = await this.fetchTextWithTimeout(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
-    const text = await response.text();
     if (!response.ok) {
       throw new NowPaymentsApiError(response.status, endpoint, extractErrorMessage(text));
     }
@@ -225,6 +226,7 @@ export class NowPaymentsClient {
       price_amount: params.priceAmount,
       price_currency: (params.priceCurrency ?? 'usd').toLowerCase(),
       order_id: params.orderId,
+      is_fixed_rate: params.isFixedRate ?? true,
       ...(params.payCurrency ? { pay_currency: params.payCurrency.toLowerCase() } : {}),
       ...(params.orderDescription ? { order_description: params.orderDescription } : {}),
       ...(params.ipnCallbackUrl ? { ipn_callback_url: params.ipnCallbackUrl } : {}),
@@ -232,7 +234,7 @@ export class NowPaymentsClient {
       ...(params.cancelUrl ? { cancel_url: params.cancelUrl } : {}),
     };
 
-    const response = await this.fetchWithTimeout(url, {
+    const { response, text } = await this.fetchTextWithTimeout(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -242,7 +244,6 @@ export class NowPaymentsClient {
       body: JSON.stringify(body),
     });
 
-    const text = await response.text();
     if (!response.ok) {
       logger.warn(
         { status: response.status, endpoint, sandbox: Boolean(params.sandbox) },
@@ -279,7 +280,7 @@ export class NowPaymentsClient {
     const endpoint = `/v1/payment/${encodeURIComponent(cleanId)}`;
     const url = `${this.resolveBaseUrl(sandbox)}${endpoint}`;
 
-    const response = await this.fetchWithTimeout(url, {
+    const { response, text } = await this.fetchTextWithTimeout(url, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
@@ -287,7 +288,6 @@ export class NowPaymentsClient {
       },
     });
 
-    const text = await response.text();
     if (!response.ok) {
       logger.warn(
         { status: response.status, endpoint, sandbox },
@@ -320,14 +320,23 @@ export class NowPaymentsClient {
     };
   }
 
-  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  /**
+   * Bound BOTH connection/headers AND full response body read under the same
+   * AbortController timeout so a stalled response stream cannot hang forever.
+   */
+  private async fetchTextWithTimeout(
+    url: string,
+    init: RequestInit
+  ): Promise<{ response: Response; text: string }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      return await fetch(url, {
+      const response = await fetch(url, {
         ...init,
         signal: controller.signal,
       });
+      const text = await response.text();
+      return { response, text };
     } finally {
       clearTimeout(timer);
     }

@@ -79,6 +79,7 @@ import {
   startScheduledMessageDeletionJob,
   stopScheduledMessageDeletionJob,
 } from './jobs/scheduledMessageDeletion.js';
+import { startDataPruningWorker, stopDataPruningWorker } from './jobs/dataPruning.js';
 import { jobRunner } from './jobs/workerRuntime.js';
 
 const WORKER_SHUTDOWN_TIMEOUT_MS = 30_000;
@@ -278,6 +279,7 @@ function stopScheduledWorkers(): void {
   stopExpiredConfigCleanupJob();
   stopForAppFallbackNudgeJob();
   stopScheduledMessageDeletionJob();
+  stopDataPruningWorker();
 }
 
 async function drainWorkers(): Promise<void> {
@@ -408,6 +410,9 @@ async function main() {
   referralService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
   );
+  promoService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
   const configService = new ConfigService(panelRegistry, translationService);
   configService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
@@ -415,6 +420,9 @@ async function main() {
   const pricingService = new PricingService(translationService);
   const purchaseCheckoutService = new PurchaseCheckoutService(panelRegistry, inventoryService);
   const trialService = new TrialService(panelRegistry, translationService, inventoryService);
+  trialService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
   const userService = new UserService();
   userService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
@@ -426,6 +434,9 @@ async function main() {
     walletService.invalidateUserCache(telegramId)
   );
   const configTransferService = new ConfigTransferService(panelRegistry);
+  configTransferService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
   const configReconciliationService = new ConfigReconciliationService(panelRegistry);
   configReconciliationService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
@@ -433,6 +444,11 @@ async function main() {
   const broadcastService = new BroadcastService();
   const packageCategoryService = new PackageCategoryService(translationService);
   const paymentService = new PaymentService(translationService, walletService);
+  // Hydrate today's card daily-cap usage from PostgreSQL immediately on startup so
+  // daily caps survive container restarts even before the first async top-up query.
+  await paymentService.getTodayCardUsageMap().catch((err) => {
+    logger.warn({ err }, 'Startup card daily-usage hydration failed; will hydrate on demand');
+  });
   let currentWebAppUrl: string | undefined;
   const automatedPaymentService = new AutomatedPaymentService({
     translationService,
@@ -678,6 +694,7 @@ async function main() {
     service: scheduledMessageDeletionService,
     telegramApi: bot.api,
   });
+  startDataPruningWorker();
 
   const rebeccaWebhookService = new RebeccaWebhookService({
     panels: panelRegistry,

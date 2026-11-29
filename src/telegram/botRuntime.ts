@@ -100,7 +100,7 @@ export function configureBotRuntime(
   bot.api.config.use(safeFormattingTransformer());
   bot.api.config.use(uiMessageTrackingTransformer());
 
-  // Register admin alert hook — RebeccaService fires this on origin-down
+  // Register admin alert hook — RebeccaService fires this on origin-down and 401 auth failure
   registerAdminAlertHook(async (alert) => {
     for (const adminId of services.adminIds) {
       try {
@@ -113,20 +113,23 @@ export function configureBotRuntime(
             'admin:panels:open'
           )
           .text(tForLocale(services.translationService, locale, 'menu_close'), 'ui:dismiss');
-        await bot.api.sendMessage(
-          adminId,
-          buildAdminPanelOutageScreen(
-            services,
-            locale,
-            alert.panelName ?? alert.panelId ?? '—',
-            alert.endpoint,
-            alert.attempts
-          ),
-          {
-            parse_mode: 'Markdown',
-            reply_markup: keyboard,
-          }
-        );
+        const panelLabel = alert.panelName ?? alert.panelId ?? '—';
+        const messageText =
+          alert.kind === 'rebecca_auth_failed'
+            ? locale === 'fa'
+              ? `🔐 *خطای احراز هویت پنل ربکا (HTTP ${alert.status})*\n\nپنل: \`${panelLabel}\`\nمسیر: \`${alert.endpoint}\`\n\nکلید API یا رمز عبور ادمین پنل رد شده است. لطفاً اطلاعات اتصال پنل را بررسی و به‌روزرسانی کنید.`
+              : `🔐 *Rebecca Panel Auth Failure (HTTP ${alert.status})*\n\nPanel: \`${panelLabel}\`\nEndpoint: \`${alert.endpoint}\`\n\nPanel API key or admin credentials were rejected. Please inspect and update panel credentials.`
+            : buildAdminPanelOutageScreen(
+                services,
+                locale,
+                panelLabel,
+                alert.endpoint,
+                alert.attempts
+              );
+        await bot.api.sendMessage(adminId, messageText, {
+          parse_mode: 'Markdown',
+          reply_markup: keyboard,
+        });
       } catch (err) {
         logger.warn({ err, adminId }, 'Failed to send admin alert');
       }

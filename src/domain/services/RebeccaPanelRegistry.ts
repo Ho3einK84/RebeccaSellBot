@@ -5,6 +5,9 @@ import { CredentialCipher } from '../../infra/CredentialCipher.js';
 import { RebeccaApiClient } from '../../infra/RebeccaApiClient.js';
 import { validateRebeccaBaseUrl } from '../../infra/rebeccaBaseUrl.js';
 import {
+  bulkGiftItems,
+  bulkGiftJobs,
+  inventoryReservations,
   purchaseIntents,
   purchaseCheckouts,
   notificationDeliveries,
@@ -100,6 +103,7 @@ type LoadedPanel = typeof rebeccaPanels.$inferSelect;
 export class RebeccaPanelRegistry {
   private readonly cipher: CredentialCipher;
   private readonly clients = new Map<string, RebeccaService>();
+  private readonly clientFingerprints = new Map<string, string>();
   private panels: RebeccaPanelSummary[] = [];
 
   constructor(
@@ -264,7 +268,7 @@ export class RebeccaPanelRegistry {
       db.select().from(rebeccaPanels),
       db.select().from(rebeccaPanelServices),
     ]);
-    this.clients.clear();
+    const activePanelIds = new Set<string>();
     this.panels = panelRows.map((panel) => {
       const services = serviceRows
         .filter((service) => service.panelId === panel.id)
@@ -284,26 +288,44 @@ export class RebeccaPanelRegistry {
           ? 'password'
           : 'none';
       if (panel.enabled && panel.baseUrl && credentialMode !== 'none') {
-        try {
-          const service = new RebeccaService(
-            new RebeccaApiClient({
-              baseUrl: validateRebeccaBaseUrl(panel.baseUrl),
-              ...(panel.apiKeyEncrypted
-                ? { apiKey: this.cipher.decrypt(panel.apiKeyEncrypted) }
-                : {
-                    adminUsername: panel.adminUsername || 'admin',
-                    adminPassword: this.cipher.decrypt(panel.adminPasswordEncrypted),
-                  }),
-            }),
-            { panelId: panel.id, panelName: panel.name }
-          );
-          this.clients.set(panel.id, service);
-        } catch (error) {
-          logger.error(
-            { panelId: panel.id, errorName: error instanceof Error ? error.name : typeof error },
-            'Rebecca panel client could not be loaded'
-          );
+        activePanelIds.add(panel.id);
+        const fingerprint = JSON.stringify([
+          panel.baseUrl,
+          panel.apiKeyEncrypted ?? '',
+          panel.adminUsername ?? '',
+          panel.adminPasswordEncrypted ?? '',
+          panel.name,
+        ]);
+        // Preserve existing healthy clients (and their cached JWTs & circuit-breaker state)
+        // when this panel's connection config has not changed.
+        if (this.clientFingerprints.get(panel.id) !== fingerprint || !this.clients.has(panel.id)) {
+          try {
+            const service = new RebeccaService(
+              new RebeccaApiClient({
+                baseUrl: validateRebeccaBaseUrl(panel.baseUrl),
+                ...(panel.apiKeyEncrypted
+                  ? { apiKey: this.cipher.decrypt(panel.apiKeyEncrypted) }
+                  : {
+                      adminUsername: panel.adminUsername || 'admin',
+                      adminPassword: this.cipher.decrypt(panel.adminPasswordEncrypted),
+                    }),
+              }),
+              { panelId: panel.id, panelName: panel.name }
+            );
+            this.clients.set(panel.id, service);
+            this.clientFingerprints.set(panel.id, fingerprint);
+          } catch (error) {
+            this.clients.delete(panel.id);
+            this.clientFingerprints.delete(panel.id);
+            logger.error(
+              { panelId: panel.id, errorName: error instanceof Error ? error.name : typeof error },
+              'Rebecca panel client could not be loaded'
+            );
+          }
         }
+      } else {
+        this.clients.delete(panel.id);
+        this.clientFingerprints.delete(panel.id);
       }
       return {
         id: panel.id,
@@ -319,6 +341,22 @@ export class RebeccaPanelRegistry {
         services,
       };
     });
+
+    // Evict clients for any panels that were deleted.
+    for (const existingId of [...this.clients.keys()]) {
+      if (!activePanelIds.has(existingId)) {
+        this.clients.delete(existingId);
+        this.clientFingerprints.delete(existingId);
+      }
+    }
+  }
+
+  getCircuitStates(): Record<string, 'CLOSED' | 'OPEN' | 'HALF_OPEN'> {
+    const out: Record<string, 'CLOSED' | 'OPEN' | 'HALF_OPEN'> = {};
+    for (const [panelId, service] of this.clients.entries()) {
+      out[panelId] = service.getCircuitState();
+    }
+    return out;
   }
 
   listPanels(): RebeccaPanelSummary[] {
@@ -765,6 +803,18 @@ export class RebeccaPanelRegistry {
         .select({ value: sql<number>`count(*)` })
         .from(configReconciliationIssues)
         .where(eq(configReconciliationIssues.panelId, panelId)),
+      db
+        .select({ value: sql<number>`count(*)` })
+        .from(bulkGiftJobs)
+        .where(eq(bulkGiftJobs.panelId, panelId)),
+      db
+        .select({ value: sql<number>`count(*)` })
+        .from(bulkGiftItems)
+        .where(eq(bulkGiftItems.panelId, panelId)),
+      db
+        .select({ value: sql<number>`count(*)` })
+        .from(inventoryReservations)
+        .where(eq(inventoryReservations.panelId, panelId)),
     ]);
     return (
       rows.reduce((total, [row]) => total + Number(row?.value ?? 0), 0) +
@@ -792,6 +842,23 @@ export class RebeccaPanelRegistry {
         .from(purchaseCheckouts)
         .where(
           and(eq(purchaseCheckouts.panelId, panelId), eq(purchaseCheckouts.serviceId, serviceId))
+        ),
+      db
+        .select({ value: sql<number>`count(*)` })
+        .from(bulkGiftJobs)
+        .where(and(eq(bulkGiftJobs.panelId, panelId), eq(bulkGiftJobs.serviceId, serviceId))),
+      db
+        .select({ value: sql<number>`count(*)` })
+        .from(bulkGiftItems)
+        .where(and(eq(bulkGiftItems.panelId, panelId), eq(bulkGiftItems.serviceId, serviceId))),
+      db
+        .select({ value: sql<number>`count(*)` })
+        .from(inventoryReservations)
+        .where(
+          and(
+            eq(inventoryReservations.panelId, panelId),
+            eq(inventoryReservations.serviceId, serviceId)
+          )
         ),
     ]);
     return (

@@ -251,7 +251,23 @@ export class ReferralService {
         }
       }
 
-      if (effectivePurchaseAmount > 0 && referrerId && (referralBonus ?? 0) > 0) {
+      const willAwardReferral =
+        effectivePurchaseAmount > 0 && Boolean(referrerId) && (referralBonus ?? 0) > 0;
+
+      if (willAwardReferral && referrerId && referrerId !== telegramId) {
+        // Pre-lock both user rows in deterministic ascending telegramId order
+        // before mutating either row so concurrent referral payouts, transfers,
+        // or mutual purchases can never form an AB-BA deadlock cycle.
+        const sortedUserIds = [telegramId, referrerId].sort((a, b) => a - b);
+        await tx
+          .select({ telegramId: users.telegramId })
+          .from(users)
+          .where(inArray(users.telegramId, sortedUserIds))
+          .orderBy(asc(users.telegramId))
+          .for('update');
+      }
+
+      if (willAwardReferral && referrerId) {
         // Atomically enforce at most one referral bonus payout per invited user at the DB level.
         const [claimedReferral] = await tx
           .update(users)

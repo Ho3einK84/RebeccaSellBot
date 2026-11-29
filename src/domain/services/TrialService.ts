@@ -2,7 +2,12 @@ import { and, eq, or } from 'drizzle-orm';
 import crypto from 'crypto';
 import { getDb } from '../../infra/db.js';
 import { trialClaims, userConfigs, users, walletTransactions } from '../../infra/schema.js';
-import { RebeccaApiError, type RebeccaService, type RebeccaUserDetail } from './RebeccaService.js';
+import {
+  RebeccaApiError,
+  RebeccaOriginDownError,
+  type RebeccaService,
+  type RebeccaUserDetail,
+} from './RebeccaService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { TranslationService } from './TranslationService.js';
 import { logger } from '../../infra/logger.js';
@@ -68,6 +73,8 @@ type RemoteTrialState =
  * database transaction.
  */
 export class TrialService {
+  private readonly invalidationHooks: Array<(telegramId: number) => void> = [];
+
   constructor(
     panels: RebeccaPanelRegistry | RebeccaService,
     private readonly translationService: TranslationService,
@@ -80,6 +87,21 @@ export class TrialService {
   }
 
   private readonly panels: NormalizedRebeccaPanelAccess;
+
+  /** Register a callback invoked post-commit whenever a trial claim mutates user state. */
+  registerInvalidationHook(hook: (telegramId: number) => void): void {
+    this.invalidationHooks.push(hook);
+  }
+
+  private notifyInvalidation(telegramId: number): void {
+    for (const hook of this.invalidationHooks) {
+      try {
+        hook(telegramId);
+      } catch {
+        // Non-fatal cache invalidation hook error
+      }
+    }
+  }
 
   async claimTrial(
     telegramId: number,
@@ -332,6 +354,13 @@ export class TrialService {
         { err, telegramId: claim.telegramId, configUsername: claim.configUsername },
         'Rebecca trial create did not return a confirmed result'
       );
+
+      // Pre-dispatch failures (circuit open, auth failure, ECONNREFUSED) never reached
+      // the panel, so mark the claim failed immediately without a 5-minute user lockout.
+      if (err instanceof RebeccaOriginDownError && !err.requestDispatched) {
+        await this.markClaimFailed(claim);
+        return { success: false, messageKey: 'trial_creation_failed' };
+      }
 
       // A timeout / interrupted response may still have created the account.
       // Probe before releasing the reservation; only a confirmed 404 is safe
@@ -602,6 +631,9 @@ export class TrialService {
         return { alreadyCompleted: false, subUrl };
       });
 
+      if (!finalization.alreadyCompleted) {
+        this.notifyInvalidation(claim.telegramId);
+      }
       logger.info(
         { telegramId: claim.telegramId, configUsername: claim.configUsername },
         'Free trial claimed and bound successfully'
@@ -669,6 +701,11 @@ export class TrialService {
       await this.panels.getService(claim.panelId).deleteUser(claim.configUsername);
       await this.completeCompensationAsFailed(claim);
     } catch (err) {
+      if (err instanceof RebeccaApiError && err.status === 404) {
+        // Remote account is already absent; compensation succeeded cleanly.
+        await this.completeCompensationAsFailed(claim);
+        return undefined;
+      }
       // A failed delete restores pending state. Recovery will bind it if the
       // account exists, instead of clearing the gate and allowing an orphan.
       await db

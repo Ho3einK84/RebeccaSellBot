@@ -171,7 +171,7 @@ describe('RebeccaApiClient — auth, retries, timeouts, stream cancellation, and
     );
   });
 
-  it('recovers when retry succeeds after initial 502 and sends required service_id and normalized expire: 0 -> null', async () => {
+  it('does not blindly retry dispatched POST /api/user 502s, while idempotent PUT recovers on retry and normalizes expire: 0 -> null', async () => {
     vi.useFakeTimers();
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -184,6 +184,7 @@ describe('RebeccaApiClient — auth, retries, timeouts, stream cancellation, and
           headers: { 'Content-Type': 'application/json' },
         });
       })
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }))
       .mockImplementationOnce(async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         expect(body.expire).toBeNull();
@@ -202,20 +203,39 @@ describe('RebeccaApiClient — auth, retries, timeouts, stream cancellation, and
       apiKey: 'k',
     });
 
-    const createPromise = client.createUser({
+    // Dispatched 502 on POST /api/user fails fast (1 attempt) instead of risking duplicate creation
+    const failedCreate = await captureOutcome(
+      client.createUser({
+        username: 'dispatched_u',
+        data_limit: 100,
+        expire: null,
+        service_id: 7,
+      })
+    );
+    expect(failedCreate.ok).toBe(false);
+    expect(failedCreate.ok === false && failedCreate.error).toBeInstanceOf(RebeccaOriginDownError);
+    expect(
+      failedCreate.ok === false && (failedCreate.error as RebeccaOriginDownError).attempts
+    ).toBe(1);
+    expect(
+      failedCreate.ok === false && (failedCreate.error as RebeccaOriginDownError).requestDispatched
+    ).toBe(true);
+
+    const created = await client.createUser({
       username: 'created_u',
       data_limit: 100,
       expire: null,
       service_id: 7,
     });
-    await vi.runAllTimersAsync();
-    const created = await createPromise;
     expect(created.username).toBe('created_u');
     expect(created.subscription_url).toBe('https://panel.example.com/sub/token-1');
 
-    const updated = await client.updateUser('created_u', { expire: 0 });
+    // Idempotent PUT /api/user/:username retries after 502 and recovers cleanly
+    const updatePromise = client.updateUser('created_u', { expire: 0 });
+    await vi.runAllTimersAsync();
+    const updated = await updatePromise;
     expect(updated.expire).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('handles JWT auth single-flighting, treats exp=0 as 24h fallback, and separates 401 refresh from 5xx retries', async () => {

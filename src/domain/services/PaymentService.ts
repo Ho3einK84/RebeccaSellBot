@@ -610,7 +610,9 @@ export class CardToCardPaymentProvider implements PaymentProvider {
 
   constructor(
     private readonly translationService: TranslationService,
-    private readonly cardSelector?: (options?: SelectCardOptions) => BankCardConfig | null
+    private readonly cardSelector?: (
+      options?: SelectCardOptions
+    ) => BankCardConfig | null | Promise<BankCardConfig | null>
   ) {}
 
   isEnabled(): boolean {
@@ -636,7 +638,12 @@ export class CardToCardPaymentProvider implements PaymentProvider {
     amount: number;
     telegramId: number;
   }): Promise<PaymentInstructions> {
-    const selected = this.cardSelector?.({ amountToman: params.amount }) ?? null;
+    const configured = parseBankCardsJson(
+      this.translationService.getSetting('bank_cards_json', '[]')
+    );
+    const hasEnabledConfigured = configured.some((card) => card.enabled);
+
+    const selected = (await this.cardSelector?.({ amountToman: params.amount })) ?? null;
     if (selected && selected.id !== LEGACY_CARD_ID) {
       return {
         methodId: this.id,
@@ -645,6 +652,15 @@ export class CardToCardPaymentProvider implements PaymentProvider {
         cardNumber: selected.cardNumber || undefined,
         cardHolder: selected.cardHolder || undefined,
         ...(selected.bankName ? { bankName: selected.bankName } : {}),
+        amount: params.amount,
+      };
+    }
+
+    // Never bypass configured multi-card daily caps by silently falling back to the legacy card.
+    if (hasEnabledConfigured) {
+      return {
+        methodId: this.id,
+        type: this.type,
         amount: params.amount,
       };
     }
@@ -723,7 +739,9 @@ export class PaymentService {
     public readonly walletService?: WalletService
   ) {
     this.registerProvider(
-      new CardToCardPaymentProvider(translationService, (opts) => this.selectCardForTopup(opts))
+      new CardToCardPaymentProvider(translationService, (opts) =>
+        this.selectCardForTopupWithDailyCaps(opts)
+      )
     );
     this.registerProvider(new NowPaymentsPaymentProvider(translationService));
   }

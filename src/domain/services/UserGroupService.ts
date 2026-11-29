@@ -459,35 +459,39 @@ export class UserGroupService {
     const now = new Date();
     const db = getDb();
     const result = await db.transaction(async (tx) => {
-      const [existing] = await tx
+      // Canonical lock order across user-group transactions:
+      //   1. user_groups rows (sorted ascending by id)
+      //   2. users rows (sorted ascending by telegram_id)
+      // This prevents AB-BA deadlocks between deleteGroup and assignUserGroup.
+      const explicitTarget =
+        options?.transferToGroupId !== undefined && options.transferToGroupId !== null
+          ? options.transferToGroupId.trim()
+          : null;
+      if (explicitTarget === cleanId) {
+        throw new Error('INVALID_TRANSFER_TARGET');
+      }
+
+      const groupIdsToLock = explicitTarget ? [cleanId, explicitTarget].sort() : [cleanId];
+      const lockedGroups = await tx
         .select()
         .from(userGroups)
-        .where(eq(userGroups.id, cleanId))
-        .for('update')
-        .limit(1);
+        .where(inArray(userGroups.id, groupIdsToLock))
+        .orderBy(asc(userGroups.id))
+        .for('update');
+
+      const existing = lockedGroups.find((g) => g.id === cleanId);
       if (!existing) {
         return { deleted: false, transferredCount: 0, targetGroupId: null };
       }
 
       let targetGroupId: string | null = null;
       if (options?.transferToGroupId !== undefined) {
-        const rawTarget = options.transferToGroupId;
-        if (rawTarget !== null) {
-          const cleanTarget = rawTarget.trim();
-          if (cleanTarget === cleanId) {
-            throw new Error('INVALID_TRANSFER_TARGET');
+        if (explicitTarget) {
+          const target = lockedGroups.find((g) => g.id === explicitTarget);
+          if (!target) {
+            throw new Error('TRANSFER_TARGET_NOT_FOUND');
           }
-          if (cleanTarget.length > 0) {
-            const [target] = await tx
-              .select({ id: userGroups.id })
-              .from(userGroups)
-              .where(eq(userGroups.id, cleanTarget))
-              .limit(1);
-            if (!target) {
-              throw new Error('TRANSFER_TARGET_NOT_FOUND');
-            }
-            targetGroupId = target.id;
-          }
+          targetGroupId = target.id;
         }
       } else {
         const [defaultRow] = await tx
@@ -497,6 +501,14 @@ export class UserGroupService {
           .limit(1);
         targetGroupId = defaultRow?.id ?? null;
       }
+
+      // Lock affected users in ascending telegram_id order before updating.
+      await tx
+        .select({ telegramId: users.telegramId })
+        .from(users)
+        .where(eq(users.groupId, cleanId))
+        .orderBy(asc(users.telegramId))
+        .for('update');
 
       const transferred = await tx
         .update(users)
@@ -555,6 +567,18 @@ export class UserGroupService {
     const now = new Date();
     const db = getDb();
     await db.transaction(async (tx) => {
+      // Acquire target user_groups lock (FOR KEY SHARE) BEFORE locking the user row
+      // so assignUserGroup follows the exact same user_groups -> users lock order as deleteGroup.
+      if (cleanGroupId !== null) {
+        const [group] = await tx
+          .select({ id: userGroups.id })
+          .from(userGroups)
+          .where(eq(userGroups.id, cleanGroupId))
+          .for('key share')
+          .limit(1);
+        if (!group) throw new Error('GROUP_NOT_FOUND');
+      }
+
       const [user] = await tx
         .select({
           telegramId: users.telegramId,
@@ -566,15 +590,6 @@ export class UserGroupService {
         .for('update')
         .limit(1);
       if (!user) throw new Error('USER_NOT_FOUND');
-
-      if (cleanGroupId !== null) {
-        const [group] = await tx
-          .select({ id: userGroups.id })
-          .from(userGroups)
-          .where(eq(userGroups.id, cleanGroupId))
-          .limit(1);
-        if (!group) throw new Error('GROUP_NOT_FOUND');
-      }
 
       await tx
         .update(users)

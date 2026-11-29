@@ -415,10 +415,30 @@ export class WalletService {
       if (
         !Number.isSafeInteger(targetBalance) ||
         targetBalance > 9007199254740991 ||
-        targetBalance < -9007199254740991 ||
-        (params.operation !== 'add' && (targetBalance < 0 || targetBalance < user.reservedBalance))
+        targetBalance < -9007199254740991
       ) {
         throw new Error('ADMIN_BALANCE_BELOW_RESERVED');
+      }
+
+      // Increasing balance (e.g., settling or reducing negative VIP debt) is always safe.
+      // Reducing balance must respect active reserved funds (factoring in VIP credit limits).
+      if (targetBalance < user.balance) {
+        let effectiveCreditLimit = 0;
+        if (this.userGroupService && (targetBalance < 0 || targetBalance < user.reservedBalance)) {
+          const policy = await this.userGroupService.getEffectiveUserPolicyInTx(
+            tx,
+            params.telegramId,
+            user
+          );
+          effectiveCreditLimit = Math.max(0, policy.creditLimit);
+        }
+        const reservedFloor = user.reservedBalance - effectiveCreditLimit;
+        if (user.reservedBalance > 0 && targetBalance < reservedFloor) {
+          throw new Error('ADMIN_BALANCE_BELOW_RESERVED');
+        }
+        if (params.operation === 'deduct' && targetBalance < -effectiveCreditLimit) {
+          throw new Error('ADMIN_BALANCE_BELOW_RESERVED');
+        }
       }
 
       const diff = targetBalance - user.balance;
@@ -737,7 +757,35 @@ export class WalletService {
       }
 
       const reserved = Math.max(0, user.reservedBalance ?? 0);
-      const availableBalance = Math.max(0, user.balance - reserved);
+      let allowedDebtFloor = 0;
+      if (this.userGroupService && user.balance - reserved < receipt.amount) {
+        const policy = await this.userGroupService.getEffectiveUserPolicyInTx(
+          tx,
+          receipt.telegramId,
+          user
+        );
+        const creditLimit = Math.max(0, policy.creditLimit);
+        // Inspect the original top-up ledger row to restore any VIP debt that this
+        // voided top-up had paid off (even if the user's VIP group later expired).
+        const [originalTx] = await tx
+          .select({
+            amount: walletTransactions.amount,
+            balanceAfter: walletTransactions.balanceAfter,
+          })
+          .from(walletTransactions)
+          .where(
+            and(
+              eq(walletTransactions.telegramId, receipt.telegramId),
+              eq(walletTransactions.type, 'topup'),
+              eq(walletTransactions.referenceId, receiptId)
+            )
+          )
+          .limit(1);
+        const balanceBeforeTopup = originalTx ? originalTx.balanceAfter - originalTx.amount : 0;
+        const priorDebt = balanceBeforeTopup < 0 ? -balanceBeforeTopup : 0;
+        allowedDebtFloor = -Math.max(creditLimit, priorDebt);
+      }
+      const availableBalance = Math.max(0, user.balance - reserved - allowedDebtFloor);
       const deductedAmount = Math.min(availableBalance, receipt.amount);
       const shortfallAmount = receipt.amount - deductedAmount;
       const balanceAfter = user.balance - deductedAmount;
@@ -829,13 +877,30 @@ export class WalletService {
       params.disablePurchasedConfigs &&
       typeof params.disableConfig === 'function'
     ) {
+      const renewedSinceCutoffExists = sql`EXISTS (
+        SELECT 1 FROM ${purchaseIntents}
+        WHERE ${purchaseIntents.telegramId} = ${userConfigs.telegramId}
+          AND ${purchaseIntents.panelId} = ${userConfigs.panelId}
+          AND ${purchaseIntents.configUsername} = ${userConfigs.configUsername}
+          AND ${purchaseIntents.type} = 'renew_config'
+          AND ${purchaseIntents.status} = 'completed'
+          AND COALESCE(${purchaseIntents.completedAt}, ${purchaseIntents.createdAt}) >= ${txResult.cutoffDate}
+      )`;
       const candidateConfigs = await db
-        .select()
+        .select({
+          id: userConfigs.id,
+          telegramId: userConfigs.telegramId,
+          panelId: userConfigs.panelId,
+          configUsername: userConfigs.configUsername,
+          panelStatus: userConfigs.panelStatus,
+          createdAt: userConfigs.createdAt,
+          renewedAfterCutoff: sql<boolean>`${renewedSinceCutoffExists}`,
+        })
         .from(userConfigs)
         .where(
           and(
             eq(userConfigs.telegramId, txResult.telegramId),
-            gte(userConfigs.createdAt, txResult.cutoffDate),
+            or(gte(userConfigs.createdAt, txResult.cutoffDate), renewedSinceCutoffExists),
             or(
               isNull(userConfigs.panelStatus),
               inArray(userConfigs.panelStatus, ['active', 'on_hold'])
@@ -848,6 +913,9 @@ export class WalletService {
         const status = cfg.panelStatus ?? 'active';
         if (status === 'disabled' || status === 'deleted' || status === 'expired') {
           return false;
+        }
+        if (cfg.renewedAfterCutoff) {
+          return true;
         }
         if (cfg.createdAt && Number.isFinite(cutoffMs)) {
           const createdMs = new Date(cfg.createdAt).getTime();
@@ -871,6 +939,9 @@ export class WalletService {
             'Failed to disable config purchased after voided top-up'
           );
         }
+      }
+      if (disabledConfigs.length > 0) {
+        this.invalidateUserCache(txResult.telegramId);
       }
 
       if (disabledConfigs.length > 0) {
@@ -1173,7 +1244,10 @@ export class WalletService {
     const tehranDayStartMs = tehranNowMs - (tehranNowMs % (24 * 60 * 60 * 1000));
     const dayStart = new Date(tehranDayStartMs - IRAN_TZ_OFFSET_MS);
     const weekStart = new Date(dayStart.getTime() - 6 * 24 * 60 * 60 * 1000);
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const tehranNow = new Date(tehranNowMs);
+    const monthStart = new Date(
+      Date.UTC(tehranNow.getUTCFullYear(), tehranNow.getUTCMonth(), 1) - IRAN_TZ_OFFSET_MS
+    );
     const netTopupRevenueSum = (since: Date) =>
       db
         .select({ value: sql<number>`COALESCE(SUM(${walletTransactions.amount}), 0)` })
@@ -1472,7 +1546,7 @@ export class WalletService {
     const typeGroups: Record<string, string[]> = {
       topup: ['topup', 'topup_void', 'admin_credit', 'admin_debit', 'admin_adjustment'],
       purchase: ['purchase', 'refund'],
-      rewards: ['lucky_wheel', 'referral_bonus', 'cashback', 'promo_credit'],
+      rewards: ['lucky_wheel', 'referral_bonus', 'cashback', 'promo'],
       transfer: ['transfer_sent', 'transfer_received'],
     };
     const allowedTypes = filter && filter !== 'all' ? typeGroups[filter] : undefined;

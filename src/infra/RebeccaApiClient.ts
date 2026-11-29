@@ -237,7 +237,7 @@ const CIRCUIT_OPEN_COOLDOWN_MS = 15_000;
 const CIRCUIT_FAILURE_THRESHOLD = 2;
 
 /** HTTP status codes that indicate Cloudflare / origin-level failure */
-const RETRYABLE_5XX = new Set([500, 502, 503, 504, 521, 522, 523, 524]);
+const RETRYABLE_5XX = new Set([500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 
 // ─── JWT expiry decoder (no external dep) ────────────────────────────────────
 
@@ -291,12 +291,31 @@ export class RebeccaApiClient {
   private circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN' = 'CLOSED';
   private consecutiveFailures = 0;
   private circuitOpenedAt = 0;
+  /** Ensures only a single probe is admitted while the circuit is HALF_OPEN. */
+  private halfOpenProbeInFlight = false;
+  private authFailureHook: ((details: { endpoint: string; status: number }) => void) | null = null;
 
   constructor(options: RebeccaConnectionOptions) {
     this.baseUrl = validateRebeccaBaseUrl(options.baseUrl);
     this.adminUsername = options.adminUsername ?? 'admin';
     this.adminPassword = options.adminPassword ?? '';
     this.apiKey = options.apiKey;
+  }
+
+  /** Register a hook invoked immediately when panel authentication fails (HTTP 401). */
+  setAuthFailureHook(hook: ((details: { endpoint: string; status: number }) => void) | null): void {
+    this.authFailureHook = hook;
+  }
+
+  /** Return current circuit breaker state (used for observability & metrics). */
+  getCircuitState(): 'CLOSED' | 'OPEN' | 'HALF_OPEN' {
+    if (
+      this.circuitState === 'OPEN' &&
+      Date.now() - this.circuitOpenedAt >= CIRCUIT_OPEN_COOLDOWN_MS
+    ) {
+      return 'HALF_OPEN';
+    }
+    return this.circuitState;
   }
 
   /**
@@ -315,25 +334,45 @@ export class RebeccaApiClient {
     this.circuitState = 'CLOSED';
     this.consecutiveFailures = 0;
     this.circuitOpenedAt = 0;
+    this.halfOpenProbeInFlight = false;
   }
 
-  private checkCircuit(endpoint: string): void {
+  /**
+   * Check circuit state and acquire the single HALF_OPEN probe slot if transitioning
+   * from OPEN. Returns `true` when this caller owns the active HALF_OPEN probe.
+   */
+  private acquireCircuitPermit(endpoint: string): boolean {
     if (this.circuitState === 'OPEN') {
       if (Date.now() - this.circuitOpenedAt < CIRCUIT_OPEN_COOLDOWN_MS) {
         throw new RebeccaOriginDownError(endpoint, null, 0, false);
       }
       this.circuitState = 'HALF_OPEN';
+      this.halfOpenProbeInFlight = true;
+      return true;
     }
+    if (this.circuitState === 'HALF_OPEN') {
+      if (this.halfOpenProbeInFlight) {
+        throw new RebeccaOriginDownError(endpoint, null, 0, false);
+      }
+      this.halfOpenProbeInFlight = true;
+      return true;
+    }
+    return false;
   }
 
   private recordSuccess(): void {
-    if (this.circuitState !== 'CLOSED' || this.consecutiveFailures > 0) {
+    if (
+      this.circuitState !== 'CLOSED' ||
+      this.consecutiveFailures > 0 ||
+      this.halfOpenProbeInFlight
+    ) {
       this.resetCircuitBreaker();
     }
   }
 
   private recordFailure(): void {
     this.consecutiveFailures += 1;
+    this.halfOpenProbeInFlight = false;
     if (
       this.consecutiveFailures >= CIRCUIT_FAILURE_THRESHOLD ||
       this.circuitState === 'HALF_OPEN'
@@ -358,10 +397,12 @@ export class RebeccaApiClient {
 
   // ── Auth ───────────────────────────────────────────────────────────────────
 
-  private async getAuthToken(): Promise<string> {
+  private async getAuthToken(bypassCircuitCheck = false): Promise<string> {
     if (this.apiKey) return this.apiKey;
 
-    this.checkCircuit('/api/admin/token');
+    if (!bypassCircuitCheck && this.isCircuitOpen()) {
+      throw new RebeccaOriginDownError('/api/admin/token', null, 0, false);
+    }
 
     const nowSec = Math.floor(Date.now() / 1000);
     // Reuse if not expiring within 60 s
@@ -414,6 +455,9 @@ export class RebeccaApiClient {
           this.recordFailure();
           throw new RebeccaOriginDownError('/api/admin/token', res.status, 1, false);
         }
+        if (res.status === 401 || res.status === 403) {
+          this.authFailureHook?.({ endpoint: '/api/admin/token', status: res.status });
+        }
         throw new RebeccaApiError(res.status, '/api/admin/token', errBody);
       }
 
@@ -437,7 +481,7 @@ export class RebeccaApiClient {
     // Live panel settings can change while the token request is in flight. Do
     // not cache or use a token produced from stale credentials against the new
     // connection; transparently join/start auth for the current generation.
-    if (this.authGeneration !== generation) return this.getAuthToken();
+    if (this.authGeneration !== generation) return this.getAuthToken(true);
 
     this.accessToken = accessToken;
     // Parse expiry from JWT; fall back to 24 h (including exp === 0 non-expiring default)
@@ -446,7 +490,16 @@ export class RebeccaApiClient {
     return accessToken;
   }
 
-  private invalidateToken(): void {
+  private invalidateToken(failedToken?: string): void {
+    // Compare tokens before invalidating so concurrent 401 handlers never wipe a
+    // freshly refreshed token obtained by another request.
+    if (
+      failedToken !== undefined &&
+      this.accessToken !== null &&
+      this.accessToken !== failedToken
+    ) {
+      return;
+    }
     this.accessToken = null;
     this.tokenExpiresAt = 0;
     this.authGeneration += 1;
@@ -462,109 +515,119 @@ export class RebeccaApiClient {
     requestDispatched = false,
     authRefreshed = false
   ): Promise<unknown> {
-    if (attempt === 0 && !authRefreshed) {
-      this.checkCircuit(endpoint);
-    }
-
-    // Auth failing — propagate immediately, no retry
-    const token = await this.getAuthToken();
-
-    const url = `${this.baseUrl}${endpoint}`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-      ...(options.headers as Record<string, string>),
-    };
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    type Outcome =
-      | { kind: 'ok'; data: unknown }
-      | { kind: 'auth_retry' }
-      | { kind: 'retryable'; status: number | null; err: unknown; dispatched: boolean };
-    let outcome: Outcome;
+    const holdsHalfOpenProbe =
+      attempt === 0 && !authRefreshed ? this.acquireCircuitPermit(endpoint) : false;
 
     try {
-      let res: Response | null = null;
-      try {
-        res = await fetch(url, { ...options, headers, signal: controller.signal });
-      } catch (networkErr: unknown) {
-        outcome = {
-          kind: 'retryable',
-          status: null,
-          err: networkErr,
-          dispatched: requestDispatched || networkFailureMayHaveDispatched(networkErr),
-        };
-      }
+      // Auth failing — propagate immediately, no retry
+      const token = await this.getAuthToken(true);
 
-      if (res) {
-        if (res.status === 401 && !this.apiKey) {
-          if (!authRefreshed) {
-            await cancelResponseBody(res);
-            outcome = { kind: 'auth_retry' };
-          } else {
-            const body = await res.text().catch(() => '');
-            throw new RebeccaApiError(res.status, endpoint, body);
-          }
-        } else if (RETRYABLE_5XX.has(res.status)) {
-          await cancelResponseBody(res);
+      const url = `${this.baseUrl}${endpoint}`;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...(options.headers as Record<string, string>),
+      };
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      type Outcome =
+        | { kind: 'ok'; data: unknown }
+        | { kind: 'auth_retry' }
+        | { kind: 'retryable'; status: number | null; err: unknown; dispatched: boolean };
+      let outcome: Outcome;
+
+      try {
+        let res: Response | null = null;
+        try {
+          res = await fetch(url, { ...options, headers, signal: controller.signal });
+        } catch (networkErr: unknown) {
           outcome = {
             kind: 'retryable',
-            status: res.status,
-            err: null,
-            dispatched: true,
+            status: null,
+            err: networkErr,
+            dispatched: requestDispatched || networkFailureMayHaveDispatched(networkErr),
           };
-        } else if (!res.ok) {
-          const errBody = await res.text().catch(() => '');
-          logger.error(
-            {
-              status: res.status,
-              endpoint: safeEndpointForLogs(endpoint),
-              errorBodyLength: errBody.length,
-            },
-            'Rebecca API error'
-          );
-          throw new RebeccaApiError(res.status, endpoint, errBody);
-        } else if (res.status === 204) {
-          this.recordSuccess();
-          outcome = { kind: 'ok', data: undefined };
-        } else {
-          try {
-            const data = await this.readJson(res, endpoint);
-            this.recordSuccess();
-            outcome = { kind: 'ok', data };
-          } catch (readErr: unknown) {
-            if (isAbortLikeError(readErr)) {
-              outcome = { kind: 'retryable', status: null, err: readErr, dispatched: true };
+        }
+
+        if (res) {
+          if (res.status === 401 && !this.apiKey) {
+            if (!authRefreshed) {
+              await cancelResponseBody(res);
+              outcome = { kind: 'auth_retry' };
             } else {
-              throw readErr;
+              const body = await res.text().catch(() => '');
+              this.authFailureHook?.({ endpoint, status: 401 });
+              throw new RebeccaApiError(res.status, endpoint, body);
+            }
+          } else if (res.status === 401) {
+            const body = await res.text().catch(() => '');
+            this.authFailureHook?.({ endpoint, status: 401 });
+            throw new RebeccaApiError(res.status, endpoint, body);
+          } else if (RETRYABLE_5XX.has(res.status)) {
+            await cancelResponseBody(res);
+            outcome = {
+              kind: 'retryable',
+              status: res.status,
+              err: null,
+              dispatched: true,
+            };
+          } else if (!res.ok) {
+            const errBody = await res.text().catch(() => '');
+            logger.error(
+              {
+                status: res.status,
+                endpoint: safeEndpointForLogs(endpoint),
+                errorBodyLength: errBody.length,
+              },
+              'Rebecca API error'
+            );
+            throw new RebeccaApiError(res.status, endpoint, errBody);
+          } else if (res.status === 204) {
+            this.recordSuccess();
+            outcome = { kind: 'ok', data: undefined };
+          } else {
+            try {
+              const data = await this.readJson(res, endpoint);
+              this.recordSuccess();
+              outcome = { kind: 'ok', data };
+            } catch (readErr: unknown) {
+              if (isAbortLikeError(readErr)) {
+                outcome = { kind: 'retryable', status: null, err: readErr, dispatched: true };
+              } else {
+                throw readErr;
+              }
             }
           }
         }
+      } finally {
+        clearTimeout(timer);
       }
+
+      if (outcome!.kind === 'auth_retry') {
+        this.invalidateToken(token);
+        return await this.request(endpoint, options, attempt, requestDispatched, true);
+      }
+
+      if (outcome!.kind === 'retryable') {
+        return await this.handleRetryableFailure(
+          endpoint,
+          options,
+          attempt,
+          outcome!.status,
+          outcome!.err,
+          outcome!.dispatched,
+          authRefreshed
+        );
+      }
+
+      return outcome!.data;
     } finally {
-      clearTimeout(timer);
+      if (holdsHalfOpenProbe) {
+        this.halfOpenProbeInFlight = false;
+      }
     }
-
-    if (outcome!.kind === 'auth_retry') {
-      this.invalidateToken();
-      return this.request(endpoint, options, attempt, requestDispatched, true);
-    }
-
-    if (outcome!.kind === 'retryable') {
-      return this.handleRetryableFailure(
-        endpoint,
-        options,
-        attempt,
-        outcome!.status,
-        outcome!.err,
-        outcome!.dispatched,
-        authRefreshed
-      );
-    }
-
-    return outcome!.data;
   }
 
   private async handleRetryableFailure(
@@ -587,7 +650,12 @@ export class RebeccaApiClient {
       `Rebecca API retryable failure (${label}), attempt ${attempt + 1}/${MAX_RETRIES + 1}`
     );
 
-    if (attempt >= MAX_RETRIES || (!requestDispatched && attempt >= 1)) {
+    const method = (options.method ?? 'GET').toUpperCase();
+    // POST /api/user is non-idempotent: never blindly retry once the request
+    // may have been dispatched to the origin (let reconciler inspect ownership).
+    const isDispatchedCreate = method === 'POST' && endpoint === '/api/user' && requestDispatched;
+
+    if (attempt >= MAX_RETRIES || (!requestDispatched && attempt >= 1) || isDispatchedCreate) {
       this.recordFailure();
       throw new RebeccaOriginDownError(endpoint, statusCode, attempt + 1, requestDispatched);
     }
@@ -813,30 +881,49 @@ export class RebeccaApiClient {
   }
 
   /**
-   * Health probe — hits the panel login endpoint with a GET check.
-   * Does NOT throw; returns false on any failure (including 5xx/timeouts).
-   * We do not rely on a dedicated /healthz because Rebecca's health endpoint
-   * varies by deployment; the token endpoint always responds if the panel is up.
+   * Authenticated health probe — verifies BOTH origin reachability and valid
+   * credentials via `GET /api/users?offset=0&limit=1`.
+   * Does NOT throw; returns `false` on any 401/4xx/5xx/network failure and
+   * triggers the 401 auth alert hook immediately when credentials are rejected.
    */
   async checkHealth(): Promise<boolean> {
-    try {
-      const url = `${this.baseUrl}/api/admin/token`;
+    const endpoint = '/api/users?offset=0&limit=1';
+    const probe = async (token: string): Promise<Response> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
-      // Bare GET to the token endpoint is expected to return a non-2xx (likely 404/405 since the endpoint is POST-only).
-      // Panel is up if we get ANY HTTP response outside the retryable-5xx set (treated as "panel reachable").
-      const res = await fetch(url, {
+      return fetch(`${this.baseUrl}${endpoint}`, {
         method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         signal: controller.signal,
       }).finally(() => clearTimeout(timer));
+    };
+
+    try {
+      let token = await this.getAuthToken(true);
+      let res = await probe(token);
+      if (res.status === 401 && !this.apiKey) {
+        await cancelResponseBody(res);
+        this.invalidateToken(token);
+        token = await this.getAuthToken(true);
+        res = await probe(token);
+      }
       await cancelResponseBody(res);
-      const healthy = res.status < 500 || !RETRYABLE_5XX.has(res.status);
-      if (healthy) {
+
+      if (res.status === 401) {
+        this.authFailureHook?.({ endpoint, status: 401 });
+        return false;
+      }
+      if (res.ok) {
         this.resetCircuitBreaker();
-      } else {
+        return true;
+      }
+      if (res.status >= 500) {
         this.recordFailure();
       }
-      return healthy;
+      return false;
     } catch {
       this.recordFailure();
       return false;

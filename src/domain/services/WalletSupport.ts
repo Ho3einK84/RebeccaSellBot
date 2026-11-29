@@ -100,11 +100,7 @@ export function assertAdminBalanceAdjustment(params: AdminBalanceAdjustment): vo
     throw new Error('INVALID_ADMIN_BALANCE_OPERATION');
   }
   const requiresPositiveAmount = params.operation === 'add' || params.operation === 'deduct';
-  if (
-    !Number.isSafeInteger(params.amount) ||
-    params.amount < 0 ||
-    (requiresPositiveAmount && params.amount === 0)
-  ) {
+  if (!Number.isSafeInteger(params.amount) || (requiresPositiveAmount && params.amount <= 0)) {
     throw new Error('INVALID_ADMIN_BALANCE_AMOUNT');
   }
   if (!params.description.trim() || params.description.length > 500) {

@@ -1,0 +1,762 @@
+import crypto from 'node:crypto';
+import { and, eq, or } from 'drizzle-orm';
+import { getDb } from '../../../infra/db.js';
+import {
+  auditLogs,
+  paymentOrders,
+  type PaymentOrderRow,
+  type PaymentOrderStatus,
+} from '../../../infra/schema.js';
+import {
+  verifyNowPaymentsSignature,
+  type NowPaymentsClient,
+  type NowPaymentsPaymentDetail,
+} from '../../../infra/NowPaymentsClient.js';
+import type { ExchangeRateClient } from '../../../infra/ExchangeRateClient.js';
+import { logger } from '../../../infra/logger.js';
+import { dbIntegerToSafeNumber } from '../DbNumber.js';
+import {
+  nowpaymentsCashbackPercent,
+  nowpaymentsEnabled,
+  nowpaymentsManualUsdRateToman,
+  nowpaymentsMaxAmountToman,
+  nowpaymentsMinAmountToman,
+  nowpaymentsOrderExpiryMinutes,
+  nowpaymentsRateMode,
+  nowpaymentsSandbox,
+  type NowPaymentsRateMode,
+} from '../FeatureSettings.js';
+import type { TranslationService } from '../TranslationService.js';
+import type { WalletService } from '../WalletService.js';
+import type { UserGroupService } from '../UserGroupService.js';
+import {
+  formatPaymentOrderShortId,
+  isPgUniqueViolation,
+  parseIntegerInput,
+  parseOrderMetadataObject,
+  resolveForwardNowPaymentsStatus,
+  resolvePinnedOrderSandbox,
+  verifyNowPaymentsSettlementIntegrity,
+} from './helpers.js';
+import {
+  AutomatedPaymentError,
+  MAX_SAFE_INT,
+  MIN_NOWPAYMENTS_USD,
+  type NowPaymentsAdminConfig,
+  type NowPaymentsIpnProcessResult,
+  type ResolvedUsdRate,
+} from './types.js';
+import { creditWalletInTransaction } from './walletCredit.js';
+
+export interface NowPaymentsProcessorDeps {
+  translationService: TranslationService;
+  walletService?: Pick<WalletService, 'invalidateUserCache'>;
+  userGroupService?: Pick<
+    UserGroupService,
+    'getEffectiveUserPolicy' | 'getEffectiveUserPolicyInTx'
+  >;
+  nowPaymentsClient: NowPaymentsClient;
+  exchangeRateClient: ExchangeRateClient;
+  decryptSetting: (key: string) => string | undefined;
+  encryptSecret: (value: string) => string;
+  resolveBaseUrl: () => string | null;
+  getWebhookUrl: () => string | null;
+}
+
+export class NowPaymentsProcessor {
+  constructor(private readonly deps: NowPaymentsProcessorDeps) {}
+
+  isEnabled(): boolean {
+    return (
+      nowpaymentsEnabled(this.deps.translationService) &&
+      Boolean(this.deps.decryptSetting('nowpayments_api_key_encrypted'))
+    );
+  }
+
+  async resolveUsdToTomanRate(options: { forceRefresh?: boolean } = {}): Promise<ResolvedUsdRate> {
+    const mode = nowpaymentsRateMode(this.deps.translationService);
+    const manualRate = nowpaymentsManualUsdRateToman(this.deps.translationService);
+
+    if (mode === 'auto') {
+      const live = await this.deps.exchangeRateClient.fetchUsdTomanRate(options);
+      if (live) {
+        return {
+          rateToman: live.rateToman,
+          source: 'auto',
+          provider: live.provider,
+          fetchedAt: live.fetchedAt,
+        };
+      }
+      return {
+        rateToman: manualRate,
+        source: 'fallback',
+        fetchedAt: new Date(),
+      };
+    }
+
+    return {
+      rateToman: manualRate,
+      source: 'manual',
+      fetchedAt: new Date(),
+    };
+  }
+
+  async getAdminConfig(): Promise<NowPaymentsAdminConfig> {
+    const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
+    const ipnSecret = this.deps.decryptSetting('nowpayments_ipn_secret_encrypted');
+    const rateMode = nowpaymentsRateMode(this.deps.translationService);
+    const manualUsdRateToman = nowpaymentsManualUsdRateToman(this.deps.translationService);
+    const resolved = await this.resolveUsdToTomanRate().catch((): ResolvedUsdRate => ({
+      rateToman: manualUsdRateToman,
+      source: rateMode === 'auto' ? 'fallback' : 'manual',
+      fetchedAt: new Date(),
+    }));
+
+    return {
+      enabled: nowpaymentsEnabled(this.deps.translationService),
+      sandbox: nowpaymentsSandbox(this.deps.translationService),
+      apiKeyConfigured: Boolean(apiKey),
+      ipnSecretConfigured: Boolean(ipnSecret),
+      rateMode,
+      manualUsdRateToman,
+      effectiveUsdRateToman: resolved.rateToman,
+      effectiveRateSource: resolved.source,
+      minAmountToman: nowpaymentsMinAmountToman(this.deps.translationService),
+      maxAmountToman: nowpaymentsMaxAmountToman(this.deps.translationService),
+      cashbackPercent: nowpaymentsCashbackPercent(this.deps.translationService),
+      orderExpiryMinutes: nowpaymentsOrderExpiryMinutes(this.deps.translationService),
+      webhookUrl: this.deps.getWebhookUrl(),
+    };
+  }
+
+  async updateConfig(updates: {
+    enabled?: boolean;
+    sandbox?: boolean;
+    apiKey?: string | null;
+    ipnSecret?: string | null;
+    rateMode?: NowPaymentsRateMode;
+    manualUsdRateToman?: number;
+    minAmountToman?: number;
+    maxAmountToman?: number;
+    cashbackPercent?: number;
+    orderExpiryMinutes?: number;
+  }): Promise<NowPaymentsAdminConfig> {
+    const entries: Record<string, string> = {};
+
+    if (typeof updates.enabled === 'boolean') {
+      entries.nowpayments_enabled = String(updates.enabled);
+    }
+    if (typeof updates.sandbox === 'boolean') {
+      entries.nowpayments_sandbox = String(updates.sandbox);
+    }
+    if (updates.apiKey !== undefined) {
+      if (updates.apiKey === null || updates.apiKey.trim() === '') {
+        entries.nowpayments_api_key_encrypted = '';
+      } else {
+        const trimmed = updates.apiKey.trim();
+        if (trimmed.length < 8 || trimmed.length > 512) {
+          throw new AutomatedPaymentError('INVALID_NOWPAYMENTS_API_KEY');
+        }
+        entries.nowpayments_api_key_encrypted = this.deps.encryptSecret(trimmed);
+      }
+    }
+    if (updates.ipnSecret !== undefined) {
+      if (updates.ipnSecret === null || updates.ipnSecret.trim() === '') {
+        entries.nowpayments_ipn_secret_encrypted = '';
+      } else {
+        const trimmed = updates.ipnSecret.trim();
+        if (trimmed.length < 8 || trimmed.length > 512) {
+          throw new AutomatedPaymentError('INVALID_NOWPAYMENTS_IPN_SECRET');
+        }
+        entries.nowpayments_ipn_secret_encrypted = this.deps.encryptSecret(trimmed);
+      }
+    }
+    if (updates.rateMode !== undefined) {
+      if (updates.rateMode !== 'manual' && updates.rateMode !== 'auto') {
+        throw new AutomatedPaymentError('INVALID_RATE_MODE');
+      }
+      entries.nowpayments_rate_mode = updates.rateMode;
+    }
+    if (updates.manualUsdRateToman !== undefined) {
+      const rate = parseIntegerInput(updates.manualUsdRateToman);
+      if (rate === null || rate < 10_000 || rate > 5_000_000) {
+        throw new AutomatedPaymentError('INVALID_USD_RATE');
+      }
+      entries.nowpayments_usd_rate_toman = String(rate);
+    }
+
+    const currentMin = nowpaymentsMinAmountToman(this.deps.translationService);
+    const currentMax = nowpaymentsMaxAmountToman(this.deps.translationService);
+    let nextMin = currentMin;
+    let nextMax = currentMax;
+
+    if (updates.minAmountToman !== undefined) {
+      const minVal = parseIntegerInput(updates.minAmountToman);
+      if (minVal === null || minVal < 10_000 || minVal > MAX_SAFE_INT) {
+        throw new AutomatedPaymentError('INVALID_MIN_AMOUNT');
+      }
+      nextMin = minVal;
+      entries.nowpayments_min_amount_toman = String(minVal);
+    }
+    if (updates.maxAmountToman !== undefined) {
+      const maxVal = parseIntegerInput(updates.maxAmountToman);
+      if (maxVal === null || maxVal < 10_000 || maxVal > MAX_SAFE_INT) {
+        throw new AutomatedPaymentError('INVALID_MAX_AMOUNT');
+      }
+      nextMax = maxVal;
+      entries.nowpayments_max_amount_toman = String(maxVal);
+    }
+    if (nextMax < nextMin) {
+      throw new AutomatedPaymentError('INVALID_AMOUNT_RANGE');
+    }
+
+    if (updates.cashbackPercent !== undefined) {
+      const cb = parseIntegerInput(updates.cashbackPercent);
+      if (cb === null || cb < 0 || cb > 50) {
+        throw new AutomatedPaymentError('INVALID_CASHBACK_PERCENT');
+      }
+      entries.nowpayments_cashback_percent = String(cb);
+    }
+    if (updates.orderExpiryMinutes !== undefined) {
+      const exp = parseIntegerInput(updates.orderExpiryMinutes);
+      if (exp === null || exp < 10 || exp > 1440) {
+        throw new AutomatedPaymentError('INVALID_EXPIRY_MINUTES');
+      }
+      entries.nowpayments_order_expiry_minutes = String(exp);
+    }
+
+    if (Object.keys(entries).length > 0) {
+      await this.deps.translationService.updateSettings(entries);
+    }
+    return this.getAdminConfig();
+  }
+
+  async testConnection(): Promise<{
+    ok: boolean;
+    message: string;
+    sandbox: boolean;
+    rateToman: number;
+    rateSource: 'auto' | 'manual' | 'fallback';
+  }> {
+    const sandbox = nowpaymentsSandbox(this.deps.translationService);
+    const [statusRes, rateRes] = await Promise.all([
+      this.deps.nowPaymentsClient.getApiStatus(sandbox).catch((err: unknown) => ({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Connection failed',
+      })),
+      this.resolveUsdToTomanRate({ forceRefresh: true }),
+    ]);
+
+    return {
+      ok: statusRes.ok,
+      message: statusRes.message,
+      sandbox,
+      rateToman: rateRes.rateToman,
+      rateSource: rateRes.source,
+    };
+  }
+
+  async createOrder(params: {
+    telegramId: number;
+    amountToman: number;
+    orderDescription?: string;
+  }): Promise<PaymentOrderRow> {
+    if (!this.isEnabled()) {
+      throw new AutomatedPaymentError('NOWPAYMENTS_DISABLED');
+    }
+
+    const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
+    if (!apiKey) {
+      throw new AutomatedPaymentError('NOWPAYMENTS_NOT_CONFIGURED');
+    }
+
+    const amount = parseIntegerInput(params.amountToman);
+    const minAmount = nowpaymentsMinAmountToman(this.deps.translationService);
+    const maxAmount = nowpaymentsMaxAmountToman(this.deps.translationService);
+    if (amount === null || amount < minAmount || amount > maxAmount) {
+      throw new AutomatedPaymentError('INVALID_TOPUP_AMOUNT');
+    }
+
+    const resolvedRate = await this.resolveUsdToTomanRate();
+    const usdRaw = amount / resolvedRate.rateToman;
+    const usdAmount = Math.round(usdRaw * 100) / 100;
+    if (!Number.isFinite(usdAmount) || usdAmount < MIN_NOWPAYMENTS_USD) {
+      throw new AutomatedPaymentError('AMOUNT_TOO_SMALL_USD');
+    }
+
+    const now = new Date();
+    const orderId = `po_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const sandbox = nowpaymentsSandbox(this.deps.translationService);
+    const ipnCallbackUrl = this.deps.getWebhookUrl() ?? undefined;
+    const baseUrl = this.deps.resolveBaseUrl();
+
+    const invoice = await this.deps.nowPaymentsClient.createInvoice({
+      apiKey,
+      sandbox,
+      priceAmount: usdAmount,
+      priceCurrency: 'usd',
+      isFixedRate: true,
+      orderId,
+      orderDescription:
+        params.orderDescription ?? `Wallet top-up #${formatPaymentOrderShortId(orderId)}`,
+      ipnCallbackUrl,
+      ...(baseUrl ? { successUrl: baseUrl, cancelUrl: baseUrl } : {}),
+    });
+
+    let cashbackPercent = nowpaymentsCashbackPercent(this.deps.translationService);
+    if (cashbackPercent > 0 && this.deps.userGroupService) {
+      const policy = await this.deps.userGroupService.getEffectiveUserPolicy(params.telegramId);
+      if (!policy.allowCashback) cashbackPercent = 0;
+    }
+    const expiryMinutes = nowpaymentsOrderExpiryMinutes(this.deps.translationService);
+    const expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
+
+    const [created] = await getDb()
+      .insert(paymentOrders)
+      .values({
+        id: orderId,
+        telegramId: params.telegramId,
+        provider: 'nowpayments',
+        status: 'pending',
+        requestedAmount: amount,
+        payableAmount: amount,
+        cashbackAmount: 0,
+        externalId: invoice.id,
+        paymentUrl: invoice.invoiceUrl,
+        fiatAmountUsd: usdAmount.toFixed(2),
+        exchangeRateTomanPerUsd: resolvedRate.rateToman,
+        providerStatus: 'waiting',
+        metadata: JSON.stringify({
+          cashbackPercent,
+          rateSource: resolvedRate.source,
+          rateProvider: resolvedRate.provider ?? null,
+          sandbox,
+        }),
+        expiresAt,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    if (!created) {
+      throw new AutomatedPaymentError('ORDER_CREATE_FAILED');
+    }
+    return created;
+  }
+
+  /**
+   * Process NOWPayments IPN webhook (POST /api/webhooks/nowpayments):
+   *  1. Verify HMAC-SHA512 `x-nowpayments-sig` over recursively key-sorted JSON payload
+   *  2. Locate order & honor its pinned `metadata.sandbox` environment (blocking sandbox-to-prod spoofing)
+   *  3. Authoritative double-check via `GET /v1/payment/{payment_id}` before crediting
+   *  4. Verify `priceCurrency === 'usd'`, `priceAmount`, and `actuallyPaid >= payAmount`
+   *  5. Enforce forward-only state machine, unique `external_payment_id`, and atomic FOR UPDATE settlement
+   */
+  async processIpn(params: {
+    payload: unknown;
+    signatureHeader: string | string[] | undefined;
+  }): Promise<NowPaymentsIpnProcessResult> {
+    const ipnSecret = this.deps.decryptSetting('nowpayments_ipn_secret_encrypted');
+    if (!verifyNowPaymentsSignature(params.payload, params.signatureHeader, ipnSecret)) {
+      return { statusCode: 401, outcome: 'invalid_signature' };
+    }
+
+    const body = params.payload as Record<string, unknown>;
+    const rawPaymentId = body.payment_id;
+    const paymentId =
+      typeof rawPaymentId === 'string' || typeof rawPaymentId === 'number'
+        ? String(rawPaymentId).trim()
+        : '';
+    if (!paymentId) {
+      return { statusCode: 400, outcome: 'missing_payment_id' };
+    }
+
+    const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
+    if (!apiKey) {
+      return { statusCode: 503, outcome: 'not_configured' };
+    }
+
+    const ipnOrderId = typeof body.order_id === 'string' ? body.order_id.trim() : '';
+    const ipnInvoiceId =
+      typeof body.invoice_id === 'string' || typeof body.invoice_id === 'number'
+        ? String(body.invoice_id).trim()
+        : '';
+
+    const globalSandbox = nowpaymentsSandbox(this.deps.translationService);
+
+    // Look up the order first so we query NOWPayments using the order's pinned sandbox mode.
+    let order = await this.findOrder({
+      orderId: ipnOrderId || null,
+      invoiceId: ipnInvoiceId || null,
+      paymentId,
+    });
+
+    const querySandbox = order
+      ? resolvePinnedOrderSandbox(order.metadata, globalSandbox)
+      : globalSandbox;
+
+    // Never allow a sandbox-pinned order to credit wallets while the shop runs in production mode.
+    if (order && querySandbox && !globalSandbox) {
+      logger.warn(
+        { orderId: order.id, paymentId },
+        'Rejected NOWPayments IPN for sandbox order while gateway is in production mode'
+      );
+      return { statusCode: 409, outcome: 'sandbox_mismatch', order };
+    }
+
+    // Authoritative double-check against NOWPayments REST API before trusting IPN state!
+    const verified = await this.deps.nowPaymentsClient.getPaymentStatus(
+      paymentId,
+      apiKey,
+      querySandbox
+    );
+
+    if (!order) {
+      const candidateOrderId = verified.orderId?.trim() || null;
+      const candidateInvoiceId = verified.invoiceId?.trim() || null;
+      if (candidateOrderId || candidateInvoiceId) {
+        order = await this.findOrder({
+          orderId: candidateOrderId,
+          invoiceId: candidateInvoiceId,
+          paymentId: verified.paymentId,
+        });
+      }
+    }
+
+    if (!order) {
+      logger.warn(
+        {
+          paymentId: verified.paymentId,
+          candidateOrderId: verified.orderId ?? ipnOrderId,
+          candidateInvoiceId: verified.invoiceId ?? ipnInvoiceId,
+        },
+        'NOWPayments IPN received for unknown payment order'
+      );
+      return { statusCode: 404, outcome: 'order_not_found', paymentDetail: verified };
+    }
+
+    const pinnedSandbox = resolvePinnedOrderSandbox(order.metadata, globalSandbox);
+    if (pinnedSandbox !== querySandbox || (pinnedSandbox && !globalSandbox)) {
+      logger.warn(
+        { orderId: order.id, paymentId: verified.paymentId, pinnedSandbox, globalSandbox },
+        'Rejected NOWPayments settlement due to sandbox/production mode mismatch'
+      );
+      return { statusCode: 409, outcome: 'sandbox_mismatch', order, paymentDetail: verified };
+    }
+
+    return this.settleOrder(order.id, verified);
+  }
+
+  async inquireAndSettleOrder(order: PaymentOrderRow): Promise<NowPaymentsIpnProcessResult | null> {
+    if (order.provider !== 'nowpayments' || !order.externalPaymentId) {
+      return null;
+    }
+    const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
+    if (!apiKey) return null;
+
+    const globalSandbox = nowpaymentsSandbox(this.deps.translationService);
+    const orderSandbox = resolvePinnedOrderSandbox(order.metadata, globalSandbox);
+    if (orderSandbox && !globalSandbox) {
+      return { statusCode: 409, outcome: 'sandbox_mismatch', order };
+    }
+
+    const detail = await this.deps.nowPaymentsClient.getPaymentStatus(
+      order.externalPaymentId,
+      apiKey,
+      orderSandbox
+    );
+    return this.settleOrder(order.id, detail);
+  }
+
+  private async findOrder(lookup: {
+    orderId: string | null;
+    invoiceId: string | null;
+    paymentId: string;
+  }): Promise<PaymentOrderRow | null> {
+    const db = getDb();
+    const conditions = [];
+    if (lookup.orderId) {
+      conditions.push(eq(paymentOrders.id, lookup.orderId));
+    }
+    if (lookup.invoiceId) {
+      conditions.push(eq(paymentOrders.externalId, lookup.invoiceId));
+    }
+    conditions.push(eq(paymentOrders.externalPaymentId, lookup.paymentId));
+
+    const [found] = await db
+      .select()
+      .from(paymentOrders)
+      .where(
+        and(
+          eq(paymentOrders.provider, 'nowpayments'),
+          conditions.length === 1 ? conditions[0]! : or(...conditions)!
+        )
+      )
+      .limit(1);
+    return found ?? null;
+  }
+
+  async settleOrder(
+    orderId: string,
+    verified: NowPaymentsPaymentDetail
+  ): Promise<NowPaymentsIpnProcessResult> {
+    const now = new Date();
+    const db = getDb();
+    const normalizedStatus = verified.paymentStatus.trim().toLowerCase();
+
+    let txResult: NowPaymentsIpnProcessResult;
+    try {
+      txResult = await db.transaction(async (tx): Promise<NowPaymentsIpnProcessResult> => {
+        const [order] = await tx
+          .select()
+          .from(paymentOrders)
+          .where(and(eq(paymentOrders.id, orderId), eq(paymentOrders.provider, 'nowpayments')))
+          .for('update')
+          .limit(1);
+
+        if (!order) {
+          return { statusCode: 404, outcome: 'order_not_found', paymentDetail: verified };
+        }
+
+        if (order.status === 'completed') {
+          return {
+            statusCode: 200,
+            outcome: 'already_completed',
+            order,
+            paymentDetail: verified,
+            creditedAmount: order.creditedAmount ?? order.payableAmount,
+            cashbackAmount: order.cashbackAmount,
+            newlyCompleted: false,
+          };
+        }
+
+        // Reject attempts to bind a different external_payment_id if one is already pinned to this order
+        // only when it belongs to another order (enforced by unique index 23505 below as well).
+        const trackingFields = {
+          externalPaymentId: verified.paymentId,
+          payCurrency: verified.payCurrency ?? order.payCurrency,
+          payAmount: verified.payAmount ?? order.payAmount,
+          actuallyPaid: verified.actuallyPaid ?? order.actuallyPaid,
+          providerStatus: normalizedStatus,
+          updatedAt: now,
+        };
+
+        if (normalizedStatus === 'finished') {
+          const integrity = verifyNowPaymentsSettlementIntegrity(order, verified);
+          if (!integrity.valid) {
+            logger.warn(
+              {
+                orderId: order.id,
+                paymentId: verified.paymentId,
+                reason: integrity.reason,
+                expectedUsd: order.fiatAmountUsd,
+                priceAmount: verified.priceAmount,
+                priceCurrency: verified.priceCurrency,
+                payAmount: verified.payAmount,
+                actuallyPaid: verified.actuallyPaid,
+              },
+              'Rejected NOWPayments finished settlement failing financial integrity checks'
+            );
+            await tx.insert(auditLogs).values({
+              id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              actorTelegramId: null,
+              action: 'nowpayments_settlement_rejected',
+              entityType: 'payment_order',
+              entityId: order.id,
+              targetTelegramId: order.telegramId,
+              metadata: JSON.stringify({
+                reason: integrity.reason,
+                paymentId: verified.paymentId,
+                expectedUsd: order.fiatAmountUsd,
+                priceAmount: verified.priceAmount,
+                priceCurrency: verified.priceCurrency,
+                payAmount: verified.payAmount,
+                actuallyPaid: verified.actuallyPaid,
+              }),
+            });
+            return {
+              statusCode: 200,
+              outcome: 'amount_mismatch',
+              order,
+              paymentDetail: verified,
+            };
+          }
+
+          const creditAmount = dbIntegerToSafeNumber(
+            order.payableAmount,
+            'nowpayments_credit_toman'
+          );
+          const meta = parseOrderMetadataObject(order.metadata);
+          const rawCb = parseIntegerInput(meta.cashbackPercent);
+          let cashbackPercent = rawCb !== null && rawCb >= 0 && rawCb <= 50 ? rawCb : 0;
+          if (cashbackPercent > 0 && this.deps.userGroupService) {
+            const policy = await this.deps.userGroupService.getEffectiveUserPolicyInTx(
+              tx,
+              order.telegramId
+            );
+            if (!policy.allowCashback) cashbackPercent = 0;
+          }
+          const cashbackAmount =
+            cashbackPercent > 0
+              ? Number((BigInt(creditAmount) * BigInt(cashbackPercent)) / 100n)
+              : 0;
+
+          const credit = await creditWalletInTransaction(tx, {
+            telegramId: order.telegramId,
+            amountToman: creditAmount,
+            referenceId: `nowpayments_order_${order.id}`,
+            description: `NOWPayments crypto top-up (${order.id})`,
+            cashbackAmount,
+            cashbackReferenceId: cashbackAmount > 0 ? `nowpayments_cb_${order.id}` : undefined,
+            cashbackDescription:
+              cashbackAmount > 0
+                ? `NOWPayments gateway cashback (${cashbackPercent}%) for ${order.id}`
+                : undefined,
+            auditAction: 'nowpayments_topup_completed',
+            auditEntityType: 'payment_order',
+            auditEntityId: order.id,
+            auditMetadata: {
+              orderId: order.id,
+              paymentId: verified.paymentId,
+              invoiceId: verified.invoiceId,
+              creditAmount,
+              cashbackPercent,
+              cashbackAmount,
+              payCurrency: verified.payCurrency,
+              actuallyPaid: verified.actuallyPaid,
+            },
+            now,
+          });
+
+          const [completedOrder] = await tx
+            .update(paymentOrders)
+            .set({
+              ...trackingFields,
+              status: 'completed',
+              creditedAmount: creditAmount,
+              cashbackAmount,
+              walletTransactionId: credit.walletTransactionId,
+              completedAt: now,
+            })
+            .where(eq(paymentOrders.id, order.id))
+            .returning();
+
+          return {
+            statusCode: 200,
+            outcome: 'completed',
+            order: completedOrder ?? {
+              ...order,
+              ...trackingFields,
+              status: 'completed',
+              creditedAmount: creditAmount,
+              cashbackAmount,
+            },
+            paymentDetail: verified,
+            creditedAmount: creditAmount,
+            cashbackAmount,
+            balanceAfter: credit.balanceAfter,
+            newlyCompleted: !credit.alreadyProcessed,
+          };
+        }
+
+        const proposedStatus: PaymentOrderStatus =
+          normalizedStatus === 'partially_paid'
+            ? 'partially_paid'
+            : normalizedStatus === 'expired'
+              ? 'expired'
+              : normalizedStatus === 'failed' || normalizedStatus === 'refunded'
+                ? 'failed'
+                : normalizedStatus === 'waiting'
+                  ? 'pending'
+                  : 'confirming';
+
+        const allowedNextStatus = resolveForwardNowPaymentsStatus(order.status, proposedStatus);
+        if (!allowedNextStatus) {
+          logger.debug(
+            {
+              orderId: order.id,
+              currentStatus: order.status,
+              proposedStatus,
+              providerStatus: normalizedStatus,
+            },
+            'Ignored backward NOWPayments status transition'
+          );
+          const fallbackOutcome: NowPaymentsIpnProcessResult['outcome'] =
+            order.status === 'expired'
+              ? 'expired'
+              : order.status === 'failed'
+                ? 'failed'
+                : order.status === 'partially_paid'
+                  ? 'partially_paid'
+                  : 'in_progress';
+          return {
+            statusCode: 200,
+            outcome: fallbackOutcome,
+            order,
+            paymentDetail: verified,
+          };
+        }
+
+        const [updated] = await tx
+          .update(paymentOrders)
+          .set({
+            ...trackingFields,
+            status: allowedNextStatus,
+          })
+          .where(eq(paymentOrders.id, order.id))
+          .returning();
+
+        if (allowedNextStatus === 'partially_paid') {
+          await tx.insert(auditLogs).values({
+            id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            actorTelegramId: null,
+            action: 'nowpayments_partially_paid',
+            entityType: 'payment_order',
+            entityId: order.id,
+            targetTelegramId: order.telegramId,
+            metadata: JSON.stringify({
+              paymentId: verified.paymentId,
+              payCurrency: verified.payCurrency,
+              payAmount: verified.payAmount,
+              actuallyPaid: verified.actuallyPaid,
+            }),
+          });
+        }
+
+        const outcome: NowPaymentsIpnProcessResult['outcome'] =
+          allowedNextStatus === 'partially_paid'
+            ? 'partially_paid'
+            : allowedNextStatus === 'expired'
+              ? 'expired'
+              : allowedNextStatus === 'failed'
+                ? 'failed'
+                : 'in_progress';
+
+        return {
+          statusCode: 200,
+          outcome,
+          order: updated ?? { ...order, ...trackingFields, status: allowedNextStatus },
+          paymentDetail: verified,
+        };
+      });
+    } catch (err: unknown) {
+      if (isPgUniqueViolation(err)) {
+        logger.warn(
+          { orderId, paymentId: verified.paymentId },
+          'NOWPayments external_payment_id already bound to a different order; transaction rolled back'
+        );
+        return {
+          statusCode: 409,
+          outcome: 'payment_id_conflict',
+          paymentDetail: verified,
+        };
+      }
+      throw err;
+    }
+
+    if (txResult.outcome === 'completed' && txResult.order) {
+      this.deps.walletService?.invalidateUserCache?.(txResult.order.telegramId);
+    }
+    return txResult;
+  }
+}

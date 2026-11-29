@@ -17,6 +17,7 @@ import type { UserGroupService } from './UserGroupService.js';
 const PROMO_TYPES = ['discount_percent', 'discount_fixed', 'gift_credit', 'gift_gb'] as const;
 const PURCHASE_PROMO_TYPES = ['discount_percent', 'discount_fixed', 'gift_gb'] as const;
 const MAX_DATABASE_INTEGER = 2_147_483_647;
+export const MAX_GIFT_GB = 10_000;
 
 export type PromoType = (typeof PROMO_TYPES)[number];
 export type PurchasePromoType = (typeof PURCHASE_PROMO_TYPES)[number];
@@ -69,12 +70,29 @@ export class PromoValidationError extends Error {
 }
 
 export class PromoService {
+  private readonly invalidationHooks: Array<(telegramId: number) => void> = [];
+
   constructor(
     private readonly userGroupService?: Pick<
       UserGroupService,
       'getEffectiveUserPolicy' | 'getEffectiveUserPolicyInTx'
     >
   ) {}
+
+  /** Register a callback invoked post-commit whenever a promo redemption credits a user wallet. */
+  registerInvalidationHook(hook: (telegramId: number) => void): void {
+    this.invalidationHooks.push(hook);
+  }
+
+  private notifyInvalidation(telegramId: number): void {
+    for (const hook of this.invalidationHooks) {
+      try {
+        hook(telegramId);
+      } catch {
+        // Non-fatal cache invalidation hook error
+      }
+    }
+  }
 
   private async assertPromoAllowedForUser(
     dbOrTx: Pick<DbTransaction, 'select'> | ReturnType<typeof getDb>,
@@ -554,6 +572,7 @@ export class PromoService {
 
     try {
       await this.redeemGiftCredit(telegramId, selection.code);
+      this.notifyInvalidation(telegramId);
       return {
         success: true,
         messageKey: 'promo_gift_credit_success',
@@ -907,6 +926,9 @@ function validatePromoValue(type: PromoType, rawValue: number): number {
   if (type === 'discount_percent' && value > 100) {
     throw new Error('PROMO_PERCENT_MUST_BE_BETWEEN_1_AND_100');
   }
+  if (type === 'gift_gb' && value > MAX_GIFT_GB) {
+    throw new Error('PROMO_GIFT_GB_EXCEEDS_MAX');
+  }
   return value;
 }
 
@@ -982,7 +1004,8 @@ function applyPurchasePromo(
 
   switch (type) {
     case 'discount_percent': {
-      let discount = Math.floor((validBaseAmount * validValue) / 100);
+      // Use BigInt arithmetic to avoid IEEE-754 precision loss when validBaseAmount * validValue > 2^53.
+      let discount = Number((BigInt(validBaseAmount) * BigInt(validValue)) / 100n);
       if (maxDiscountAmount !== undefined && maxDiscountAmount !== null && maxDiscountAmount > 0) {
         discount = Math.min(discount, maxDiscountAmount);
       }
@@ -1008,7 +1031,7 @@ function applyPurchasePromo(
     }
     case 'gift_gb': {
       const finalGbAmount = validBaseGbAmount + validValue;
-      if (!Number.isSafeInteger(finalGbAmount) || finalGbAmount > MAX_DATABASE_INTEGER) {
+      if (!Number.isSafeInteger(finalGbAmount) || finalGbAmount > MAX_GIFT_GB) {
         throw new PromoValidationError('promo_invalid');
       }
       return {
@@ -1028,6 +1051,9 @@ function safePromoValue(type: PromoType, value: number): number {
     throw new PromoValidationError('promo_invalid');
   }
   if (type === 'discount_percent' && value > 100) {
+    throw new PromoValidationError('promo_invalid');
+  }
+  if (type === 'gift_gb' && value > MAX_GIFT_GB) {
     throw new PromoValidationError('promo_invalid');
   }
   return value;

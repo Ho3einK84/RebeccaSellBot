@@ -459,9 +459,11 @@ export class WalletPurchaseSaga {
             throw new Error('CONFIG_NOT_OWNED');
           }
           await verifyOrEstablishConfigIncarnation(localConfig, existing);
+          if (existing.status === 'disabled') {
+            throw new Error('CONFIG_DISABLED_CANNOT_RENEW');
+          }
           if (
             existing.status !== 'active' &&
-            existing.status !== 'disabled' &&
             existing.status !== 'on_hold' &&
             existing.status !== 'limited' &&
             existing.status !== 'expired'

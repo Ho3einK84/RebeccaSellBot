@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
@@ -134,8 +134,16 @@ export class RefundService {
           eq(purchaseIntents.status, 'completed')
         )
       )
-      .orderBy(asc(purchaseIntents.createdAt));
-    const initial = intents.find((intent) => intent.type === 'new_config');
+      .orderBy(desc(purchaseIntents.createdAt));
+    const newConfigIntents = intents.filter((intent) => intent.type === 'new_config');
+    // When a username has been deleted and later re-created, match the remote
+    // ownership marker first or fall back to the most recent new_config intent.
+    const initial =
+      (remote.note?.startsWith('rsbot:')
+        ? newConfigIntents.find((intent) =>
+            remoteMatchesOwnershipMarker(remote, purchaseOwnershipMarker(intent.id))
+          )
+        : undefined) ?? newConfigIntents[0];
     if (!initial) return { eligible: false, reason: 'not_purchased_here' };
     try {
       await verifyOrEstablishConfigIncarnation(config, remote);
@@ -154,7 +162,13 @@ export class RefundService {
     ) {
       return { eligible: false, reason: 'ownership_mismatch' };
     }
-    if (intents.some((intent) => intent.type === 'renew_config')) {
+    if (
+      intents.some(
+        (intent) =>
+          intent.type === 'renew_config' &&
+          intent.createdAt.getTime() >= initial.createdAt.getTime()
+      )
+    ) {
       // Refunding a renewed service requires reversing multiple historical
       // purchases and reward settlements; keep that case manual and safe.
       return { eligible: false, reason: 'renewed_service' };
@@ -453,7 +467,19 @@ export class RefundService {
           .returning({ id: refundIntents.id });
         if (!claimed) continue;
         const remoteExists = await this.remoteExists(intent.panelId, intent.configUsername);
-        if (remoteExists === undefined) continue;
+        if (remoteExists === undefined) {
+          // Transient panel error: release lease immediately instead of blocking retries for 12m.
+          await getDb()
+            .update(refundIntents)
+            .set({ leaseExpiresAt: new Date(), updatedAt: new Date() })
+            .where(
+              and(
+                eq(refundIntents.id, intent.id),
+                inArray(refundIntents.status, NON_TERMINAL_REFUND_STATUSES)
+              )
+            );
+          continue;
+        }
         if (remoteExists) {
           await this.failIntent(intent.id, 'Reconciled: remote delete was not applied');
         } else {
@@ -546,6 +572,15 @@ async function completeRefundIntent(
     if (intent.status === 'completed') return true;
     if (intent.status === 'failed') return false;
 
+    // Lock purchase_intents BEFORE mutating refund_intents to match acquireRefundIntent's
+    // lock hierarchy (purchase_intents -> refund_intents) and eliminate AB-BA deadlocks.
+    const [lockedPurchaseIntent] = await tx
+      .select()
+      .from(purchaseIntents)
+      .where(eq(purchaseIntents.id, intent.purchaseIntentId))
+      .for('update')
+      .limit(1);
+
     const [transitioned] = await tx
       .update(refundIntents)
       .set({
@@ -562,14 +597,6 @@ async function completeRefundIntent(
       )
       .returning({ id: refundIntents.id });
     if (!transitioned) return false;
-
-    // Atomically lock and transition the purchase intent to refunded & cancel bonuses
-    const [lockedPurchaseIntent] = await tx
-      .select()
-      .from(purchaseIntents)
-      .where(eq(purchaseIntents.id, intent.purchaseIntentId))
-      .for('update')
-      .limit(1);
 
     if (lockedPurchaseIntent) {
       await tx
