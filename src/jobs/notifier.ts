@@ -8,7 +8,7 @@
  */
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { RebeccaUserDetail } from '../domain/services/RebeccaService.js';
 import { RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
 import { normalizeDataLimit } from '../domain/services/TrafficLimit.js';
@@ -24,6 +24,7 @@ import { tForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown } from '../telegram/rendering.js';
 import { formatTelegramConfigRef } from '../domain/services/TelegramFormatting.js';
 import { jobRunner } from './workerRuntime.js';
+import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
 
 export const NOTIFIER_CONDITION_TYPES = ['low_traffic', 'near_expiry'] as const;
 export const NOTIFICATION_TYPES = [
@@ -31,7 +32,7 @@ export const NOTIFICATION_TYPES = [
   'auto_renew_low_balance',
   'auto_renew_package_missing',
 ] as const;
-const RENEWABLE_STATUSES = new Set(['active', 'disabled', 'on_hold', 'limited', 'expired']);
+const RENEWABLE_STATUSES = new Set(['active', 'on_hold', 'limited', 'expired']);
 const NOTIFICATION_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const BYTES_PER_GB = 1024 ** 3;
 
@@ -96,7 +97,13 @@ export class PostgresNotificationDeliveryStore implements NotificationDeliverySt
       })
       .from(userConfigs)
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
-      .where(eq(userConfigs.autoRenewEnabled, false));
+      .where(
+        and(
+          eq(userConfigs.autoRenewEnabled, false),
+          eq(users.isBanned, false),
+          or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
+        )
+      );
     return rows.map(({ locale, ...recipient }) => ({
       ...recipient,
       locale: locale === 'en' || locale === 'fa' ? locale : undefined,
@@ -193,20 +200,31 @@ export function startNotifierCron(
   const deliveryStore = new PostgresNotificationDeliveryStore();
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('notifier', async () => {
-        await runNotifierSweep(panels, translationService, telegramApi, deliveryStore);
+      await jobRunner.run('notifier', async (signal) => {
+        await runNotifierSweep(
+          panels,
+          translationService,
+          telegramApi,
+          deliveryStore,
+          new Date(),
+          signal
+        );
       });
     } catch (err) {
       logger.error({ err }, 'Notifier cron worker failed');
     }
   };
-  // Run sweep every hour. The durable delivery store, rather than the cron
+  // Run sweep every hour (UTC). The durable delivery store, rather than the cron
   // schedule alone, prevents repeated messages after restarts or overlap.
-  task = cron.schedule('0 * * * *', () => {
-    void run();
-  });
+  task = cron.schedule(
+    '0 * * * *',
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
 
-  logger.info('Notifier cron worker started (hourly, persistent dedupe enabled)');
+  logger.info('Notifier cron worker started (hourly UTC, persistent dedupe enabled)');
 }
 
 export async function runNotifierSweep(
@@ -214,7 +232,8 @@ export async function runNotifierSweep(
   translationService: TranslationService,
   telegramApi: Api,
   deliveryStore: NotificationDeliveryStore = new PostgresNotificationDeliveryStore(),
-  now = new Date()
+  now = new Date(),
+  signal?: AbortSignal
 ): Promise<void> {
   logger.info('Running low-traffic and expiry notification sweep...');
   let configs: ConfigNotificationRecipient[];
@@ -234,6 +253,7 @@ export async function runNotifierSweep(
 
   const downPanels = new Set<string>();
   for (const cfg of configs) {
+    if (signal?.aborted) break;
     if (downPanels.has(cfg.panelId)) continue;
     try {
       const apiUser = await getRebeccaService(panels, cfg.panelId).getUser(cfg.configUsername);
@@ -304,18 +324,23 @@ export async function runNotifierSweep(
           'Subscription renewal notification delivered'
         );
       } catch (err) {
-        // The reservation is deliberately released only for an undelivered
-        // Telegram message. The next sweep can retry without creating hourly
-        // duplicates after a successful send.
-        await deliveryStore.release(cfg, notificationTypes, now);
+        // Release the reservation ONLY for transient Telegram errors; keeping
+        // permanent 403/blocked/deactivated reservations prevents infinite hourly loops.
+        const permanent = isPermanentTelegramDeliveryError(err);
+        if (!permanent) {
+          await deliveryStore.release(cfg, notificationTypes, now);
+        }
         logger.warn(
           {
             errorName: err instanceof Error ? err.name : typeof err,
             telegramId: cfg.telegramId,
             configUsername: cfg.configUsername,
             notificationTypes,
+            permanent,
           },
-          'Notifier: Telegram delivery failed; notification reservation released'
+          permanent
+            ? 'Notifier: permanent Telegram delivery error; keeping notification reservation'
+            : 'Notifier: Telegram delivery failed; notification reservation released'
         );
       }
     } catch (err) {

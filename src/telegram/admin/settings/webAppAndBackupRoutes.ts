@@ -19,20 +19,19 @@ import type { MenuContext } from '../../types.js';
 import { appendAdminFooterNav, buildAdminConfirmKeyboard, markAdminContext } from '../adminNav.js';
 import { registerAdminRoute } from '../adminRouter.js';
 import { registerAdminInputHandler, startAdminInput } from '../adminInput.js';
+import { deliverDetachedScreen, launchDetachedTelegramTask } from '../../detachedTasks.js';
 
-export async function renderWebAppScreen(
+async function buildWebAppScreenPayload(
   ctx: MenuContext,
   notice?: AdminScreenNotice
-): Promise<void> {
-  if (!ctx.services) return;
-  markAdminContext(ctx);
-  const ts = ctx.services.translationService;
-  const enabled = ts.getSettingBool('webapp_enabled', false) && Boolean(ctx.services.webAppUrl);
-  const webAppUrl = ctx.services.webAppUrl || ts.getSetting('webapp_url', '').trim();
-  const port = ctx.services.webAppHostPort ?? ctx.services.webAppPort ?? 3002;
-  const isRunning = ctx.services.isWebAppRunning
-    ? ctx.services.isWebAppRunning()
-    : Boolean(ctx.services.webAppUrl);
+): Promise<{ text: string; kb: InlineKeyboard }> {
+  const ts = ctx.services!.translationService;
+  const enabled = ts.getSettingBool('webapp_enabled', false) && Boolean(ctx.services!.webAppUrl);
+  const webAppUrl = ctx.services!.webAppUrl || ts.getSetting('webapp_url', '').trim();
+  const port = ctx.services!.webAppHostPort ?? ctx.services!.webAppPort ?? 3002;
+  const isRunning = ctx.services!.isWebAppRunning
+    ? ctx.services!.isWebAppRunning()
+    : Boolean(ctx.services!.webAppUrl);
   const serverIp = (await getServerPublicIp().catch(() => '')) || '';
 
   const text = buildAdminScreen({
@@ -107,18 +106,26 @@ export async function renderWebAppScreen(
     showHome: true,
   });
 
-  await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+  return { text, kb };
 }
 
-// ── 5. Auto Backup (`adm:cfg:bak`) ───────────────────────────────────────────
-
-export async function renderBackupScreen(
+export async function renderWebAppScreen(
   ctx: MenuContext,
   notice?: AdminScreenNotice
 ): Promise<void> {
   if (!ctx.services) return;
   markAdminContext(ctx);
-  const ts = ctx.services.translationService;
+  const { text, kb } = await buildWebAppScreenPayload(ctx, notice);
+  await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+}
+
+// ── 5. Auto Backup (`adm:cfg:bak`) ───────────────────────────────────────────
+
+function buildBackupScreenPayload(
+  ctx: MenuContext,
+  notice?: AdminScreenNotice
+): { text: string; kb: InlineKeyboard } {
+  const ts = ctx.services!.translationService;
   const enabled = ts.getSettingBool('backup_enabled', false);
   const intervalHours = ts.getSettingNum('backup_interval_hours', 24);
   const targetChatId = ts.getSetting('backup_target_chat_id', '').trim();
@@ -202,6 +209,16 @@ export async function renderBackupScreen(
     showHome: true,
   });
 
+  return { text, kb };
+}
+
+export async function renderBackupScreen(
+  ctx: MenuContext,
+  notice?: AdminScreenNotice
+): Promise<void> {
+  if (!ctx.services) return;
+  markAdminContext(ctx);
+  const { text, kb } = buildBackupScreenPayload(ctx, notice);
   await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
 }
 
@@ -237,21 +254,32 @@ export function registerWebAppAndBackupRoutes(): void {
       });
       return;
     }
-    const res = await ctx.services.enableWebApp?.(webAppUrl);
-    if (!res?.success) {
-      await renderWebAppScreen(ctx, {
-        tone: 'error',
-        text: escapeTelegramMarkdown(res?.error || t(ctx, 'operation_failed')),
-      });
-      return;
-    }
-    const safeUrl = sanitizeTelegramInlineCode(res.normalizedUrl || webAppUrl);
-    await renderWebAppScreen(ctx, {
-      tone: 'success',
-      text: res.sslActive
-        ? t(ctx, 'admin_webapp_enabled_success', { url: safeUrl })
-        : t(ctx, 'admin_webapp_enabled_pending_ssl', { url: safeUrl }),
+    const services = ctx.services;
+    const api = ctx.api;
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    const started = launchDetachedTelegramTask('adm:cfg:web:enable', async () => {
+      const res = await services.enableWebApp?.(webAppUrl);
+      const notice: AdminScreenNotice = !res?.success
+        ? {
+            tone: 'error',
+            text: escapeTelegramMarkdown(res?.error || t(ctx, 'operation_failed')),
+          }
+        : {
+            tone: 'success',
+            text: res.sslActive
+              ? t(ctx, 'admin_webapp_enabled_success', {
+                  url: sanitizeTelegramInlineCode(res.normalizedUrl || webAppUrl),
+                })
+              : t(ctx, 'admin_webapp_enabled_pending_ssl', {
+                  url: sanitizeTelegramInlineCode(res.normalizedUrl || webAppUrl),
+                }),
+          };
+      const screen = await buildWebAppScreenPayload(ctx, notice);
+      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb);
     });
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => {});
+    if (!started) return;
   });
 
   registerAdminRoute('adm:cfg:web:url', async (ctx) => {
@@ -350,21 +378,31 @@ export function registerWebAppAndBackupRoutes(): void {
       await renderWebAppScreen(ctx);
       return;
     }
-    const res = await ctx.services.enableWebApp?.(url);
-    if (!res?.success) {
-      await renderWebAppScreen(ctx, {
-        tone: 'error',
-        text: escapeTelegramMarkdown(res?.error || t(ctx, 'operation_failed')),
-      });
-      return;
-    }
-    const safeUrl = sanitizeTelegramInlineCode(res.normalizedUrl || url);
-    await renderWebAppScreen(ctx, {
-      tone: 'success',
-      text: res.sslActive
-        ? t(ctx, 'admin_webapp_enabled_success', { url: safeUrl })
-        : t(ctx, 'admin_webapp_enabled_pending_ssl', { url: safeUrl }),
+    const services = ctx.services;
+    const api = ctx.api;
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    launchDetachedTelegramTask('adm:cfg:web:enable', async () => {
+      const res = await services.enableWebApp?.(url);
+      const notice: AdminScreenNotice = !res?.success
+        ? {
+            tone: 'error',
+            text: escapeTelegramMarkdown(res?.error || t(ctx, 'operation_failed')),
+          }
+        : {
+            tone: 'success',
+            text: res.sslActive
+              ? t(ctx, 'admin_webapp_enabled_success', {
+                  url: sanitizeTelegramInlineCode(res.normalizedUrl || url),
+                })
+              : t(ctx, 'admin_webapp_enabled_pending_ssl', {
+                  url: sanitizeTelegramInlineCode(res.normalizedUrl || url),
+                }),
+          };
+      const screen = await buildWebAppScreenPayload(ctx, notice);
+      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb);
     });
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => {});
   });
 
   // Dedicated DNS/SSL Diagnostics screen (NEVER overwritten!)
@@ -378,76 +416,82 @@ export function registerWebAppAndBackupRoutes(): void {
       await renderWebAppScreen(ctx, { tone: 'error', text: t(ctx, 'admin_webapp_invalid_url') });
       return;
     }
-    const serverIp = (await getServerPublicIp().catch(() => '')) || '';
-    const [dnsResult, sslProbe] = await Promise.all([
-      checkDomainDns(normalized.hostname, serverIp),
-      verifyDomainSslAndReachability(normalized.url, 6000),
-    ]);
-    const dnsStatus = !dnsResult.resolved
-      ? t(ctx, 'admin_webapp_dns_unresolved')
-      : dnsResult.matchesServer || !serverIp
-        ? t(ctx, 'admin_webapp_dns_match_ok')
-        : t(ctx, 'admin_webapp_dns_match_mismatch');
+    const api = ctx.api;
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => {});
+    launchDetachedTelegramTask('adm:cfg:web:dns', async () => {
+      const serverIp = (await getServerPublicIp().catch(() => '')) || '';
+      const [dnsResult, sslProbe] = await Promise.all([
+        checkDomainDns(normalized.hostname, serverIp),
+        verifyDomainSslAndReachability(normalized.url, 6000),
+      ]);
+      const dnsStatus = !dnsResult.resolved
+        ? t(ctx, 'admin_webapp_dns_unresolved')
+        : dnsResult.matchesServer || !serverIp
+          ? t(ctx, 'admin_webapp_dns_match_ok')
+          : t(ctx, 'admin_webapp_dns_match_mismatch');
 
-    const text = buildAdminScreen({
-      emoji: sslProbe.ok ? '✅' : '⚠️',
-      title: t(ctx, 'admin_webapp_dns_check_title'),
-      breadcrumb: buildBreadcrumb(
-        t(ctx, 'admin_menu_settings'),
-        t(ctx, 'admin_webapp_title'),
-        t(ctx, 'admin_webapp_dns_check_title')
-      ),
-      sections: [
-        {
-          fields: [
-            {
-              label: t(ctx, 'admin_webapp_url_label'),
-              value: `\`${sanitizeTelegramInlineCode(normalized.url)}\``,
-            },
-            { label: t(ctx, 'admin_webapp_dns_status_label'), value: dnsStatus },
-            ...(dnsResult.ips.length > 0
-              ? [
-                  {
-                    label: t(ctx, 'admin_webapp_dns_ips_label'),
-                    value: `\`${sanitizeTelegramInlineCode(dnsResult.ips.join(', '))}\``,
-                  },
-                ]
-              : []),
-            ...(serverIp
-              ? [
-                  {
-                    label: t(ctx, 'admin_webapp_server_ip_label'),
-                    value: `\`${sanitizeTelegramInlineCode(serverIp)}\``,
-                  },
-                ]
-              : []),
-            {
-              label: t(ctx, 'admin_webapp_ssl_status_label'),
-              value: sslProbe.ok
-                ? t(ctx, 'admin_webapp_ssl_reachable')
-                : t(ctx, 'admin_webapp_ssl_unreachable'),
-            },
-            ...(!sslProbe.ok && sslProbe.error
-              ? [
-                  {
-                    label: t(ctx, 'admin_webapp_ssl_error_note'),
-                    value: escapeTelegramMarkdown(sslProbe.error),
-                  },
-                ]
-              : []),
-          ],
-        },
-      ],
+      const text = buildAdminScreen({
+        emoji: sslProbe.ok ? '✅' : '⚠️',
+        title: t(ctx, 'admin_webapp_dns_check_title'),
+        breadcrumb: buildBreadcrumb(
+          t(ctx, 'admin_menu_settings'),
+          t(ctx, 'admin_webapp_title'),
+          t(ctx, 'admin_webapp_dns_check_title')
+        ),
+        sections: [
+          {
+            fields: [
+              {
+                label: t(ctx, 'admin_webapp_url_label'),
+                value: `\`${sanitizeTelegramInlineCode(normalized.url)}\``,
+              },
+              { label: t(ctx, 'admin_webapp_dns_status_label'), value: dnsStatus },
+              ...(dnsResult.ips.length > 0
+                ? [
+                    {
+                      label: t(ctx, 'admin_webapp_dns_ips_label'),
+                      value: `\`${sanitizeTelegramInlineCode(dnsResult.ips.join(', '))}\``,
+                    },
+                  ]
+                : []),
+              ...(serverIp
+                ? [
+                    {
+                      label: t(ctx, 'admin_webapp_server_ip_label'),
+                      value: `\`${sanitizeTelegramInlineCode(serverIp)}\``,
+                    },
+                  ]
+                : []),
+              {
+                label: t(ctx, 'admin_webapp_ssl_status_label'),
+                value: sslProbe.ok
+                  ? t(ctx, 'admin_webapp_ssl_reachable')
+                  : t(ctx, 'admin_webapp_ssl_unreachable'),
+              },
+              ...(!sslProbe.ok && sslProbe.error
+                ? [
+                    {
+                      label: t(ctx, 'admin_webapp_ssl_error_note'),
+                      value: escapeTelegramMarkdown(sslProbe.error),
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+      });
+      const kb = new InlineKeyboard()
+        .text(t(ctx, 'admin_broadcast_refresh_button'), 'adm:cfg:web:dns')
+        .row();
+      appendAdminFooterNav(kb, ctx, {
+        backCallback: 'adm:cfg:web',
+        backLabel: `‹ ${t(ctx, 'admin_webapp_title')}`,
+        showHome: true,
+      });
+      await deliverDetachedScreen(api, chatId, messageId, text, kb);
     });
-    const kb = new InlineKeyboard()
-      .text(t(ctx, 'admin_broadcast_refresh_button'), 'adm:cfg:web:dns')
-      .row();
-    appendAdminFooterNav(kb, ctx, {
-      backCallback: 'adm:cfg:web',
-      backLabel: `‹ ${t(ctx, 'admin_webapp_title')}`,
-      showHome: true,
-    });
-    await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
   });
 
   // ── Backup send now (`adm:cfg:bak:send`) ──
@@ -463,21 +507,33 @@ export function registerWebAppAndBackupRoutes(): void {
       });
       return;
     }
-    await ctx.answerCallbackQuery({ text: t(ctx, 'admin_backup_sending_notice') }).catch(() => {
-      // ignore already-answered callback
+    const services = ctx.services;
+    const api = ctx.api;
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    const locale = ctx.userLocale ?? 'fa';
+    const started = launchDetachedTelegramTask('adm:cfg:bak:send', async () => {
+      const result = await services.backupService.sendBackupToChat(api, targetChatId, {
+        label: 'manual_backup',
+        locale,
+      });
+      const screen = buildBackupScreenPayload(ctx, {
+        tone: result.success ? 'success' : 'error',
+        text: result.success
+          ? t(ctx, 'admin_backup_send_success')
+          : t(ctx, 'admin_backup_send_failed', {
+              error: escapeTelegramMarkdown(result.error ?? 'Unknown error'),
+            }),
+      });
+      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb);
     });
-    const result = await ctx.services.backupService.sendBackupToChat(ctx.api, targetChatId, {
-      label: 'manual_backup',
-      locale: ctx.userLocale ?? 'fa',
-    });
-    await renderBackupScreen(ctx, {
-      tone: result.success ? 'success' : 'error',
-      text: result.success
-        ? t(ctx, 'admin_backup_send_success')
-        : t(ctx, 'admin_backup_send_failed', {
-            error: escapeTelegramMarkdown(result.error ?? 'Unknown error'),
-          }),
-    });
+    await ctx
+      .answerCallbackQuery({
+        text: started ? t(ctx, 'admin_backup_sending_notice') : t(ctx, 'operation_in_progress'),
+      })
+      .catch(() => {
+        // ignore already-answered callback
+      });
   });
 
   // ── Bank Cards Stateless Routes (`adm:bc:*`) ──

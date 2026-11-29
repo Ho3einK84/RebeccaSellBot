@@ -266,7 +266,9 @@ describe('notifier — thresholds, dedupe, deterministic release time, and local
     expect(telegramApi.sendMessage).toHaveBeenCalledTimes(1);
 
     startNotifierCron(registry, makeTranslationService(), telegramApi);
-    expect(hoistedMocks.schedule).toHaveBeenCalledWith('0 * * * *', expect.any(Function));
+    expect(hoistedMocks.schedule).toHaveBeenCalledWith('0 * * * *', expect.any(Function), {
+      timezone: 'UTC',
+    });
   });
 });
 
@@ -605,6 +607,8 @@ describe('autoRenewal — eligible statuses, price ceiling fail-closed, uncondit
       telegramApi
     );
     expect(hoistedMocks.schedule).toHaveBeenCalledTimes(1);
-    expect(hoistedMocks.schedule).toHaveBeenCalledWith('20 * * * *', expect.any(Function));
+    expect(hoistedMocks.schedule).toHaveBeenCalledWith('20 * * * *', expect.any(Function), {
+      timezone: 'UTC',
+    });
   });
 });

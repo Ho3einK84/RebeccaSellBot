@@ -1,9 +1,11 @@
 /** Middleware, session and conversation composition for the Telegram bot. */
 
 import { InlineKeyboard, session, type Bot, type StorageAdapter } from 'grammy';
+import { autoRetry } from '@grammyjs/auto-retry';
 import { conversations, createConversation } from '@grammyjs/conversations';
+import { sequentialize } from '@grammyjs/runner';
 import { apiThrottler } from '@grammyjs/transformer-throttler';
-import { PostgresSessionAdapter } from '../infra/sessionAdapter.js';
+import { PostgresSessionAdapter, runWithSessionContext } from '../infra/sessionAdapter.js';
 import type { BotServices, ConversationContext, MenuContext, SessionData } from './types.js';
 import {
   autoRenewCustomConversation,
@@ -71,8 +73,28 @@ export function configureBotRuntime(
   // path. Reuse its ban flag later instead of issuing a second PostgreSQL query
   // for every Telegram update.
   const knownBanStatus = new WeakMap<object, boolean>();
+  // Remember confirmed existing users in a bounded LRU Set so returning users
+  // skip the redundant `userService.exists()` query on every update.
+  const knownExistingUsers = new Set<number>();
+  const MAX_KNOWN_EXISTING_USERS = 10_000;
+  const markUserKnown = (telegramId: number): void => {
+    if (knownExistingUsers.has(telegramId)) return;
+    knownExistingUsers.add(telegramId);
+    if (knownExistingUsers.size > MAX_KNOWN_EXISTING_USERS) {
+      const oldest = knownExistingUsers.values().next().value as number | undefined;
+      if (oldest !== undefined) knownExistingUsers.delete(oldest);
+    }
+  };
 
-  // API-level rate throttler (respects Telegram flood limits)
+  // Bounded 429 retry + API-level rate throttler (respects Telegram flood limits)
+  bot.api.config.use(
+    autoRetry({
+      maxRetryAttempts: 3,
+      maxDelaySeconds: 10,
+      rethrowInternalServerErrors: true,
+      rethrowHttpErrors: true,
+    })
+  );
   const throttler = apiThrottler();
   bot.api.config.use(throttler);
   bot.api.config.use(safeFormattingTransformer());
@@ -111,6 +133,12 @@ export function configureBotRuntime(
     }
   });
 
+  // Isolate session read-snapshots per async update context (AsyncLocalStorage)
+  // and serialize updates per chat so concurrent polling/webhook traffic never
+  // races on the same user's session or conversation state.
+  bot.use((_ctx, next) => runWithSessionContext(() => next()));
+  bot.use(sequentialize((ctx) => ctx.chat?.id.toString() ?? ctx.from?.id.toString()));
+
   // Inject services into context
   bot.use(async (ctx, next) => {
     ctx.services = services;
@@ -138,7 +166,9 @@ export function configureBotRuntime(
 
     if (ctx.from?.id && ctx.chat?.type === 'private') {
       try {
-        const exists = await services.userService.exists(ctx.from.id);
+        const exists =
+          knownExistingUsers.has(ctx.from.id) || (await services.userService.exists(ctx.from.id));
+        if (exists) markUserKnown(ctx.from.id);
         const isAdmin = services.isAdmin(ctx.from.id);
 
         if (!exists && !isAdmin) {
@@ -190,6 +220,7 @@ export function configureBotRuntime(
           defaultLocale,
           'telegram_interaction'
         );
+        markUserKnown(ctx.from.id);
         ctx.userLocale = user.locale === 'en' ? 'en' : 'fa';
         knownBanStatus.set(ctx, user.isBanned);
       } catch (err) {

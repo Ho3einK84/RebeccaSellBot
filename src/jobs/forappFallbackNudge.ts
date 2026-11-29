@@ -116,25 +116,30 @@ export class PostgresForAppFallbackNudgeStore implements ForAppFallbackNudgeStor
 
   async claimManualHint(
     orderId: string,
-    existingMetadata: string | null,
+    _existingMetadata: string | null,
     now: Date
   ): Promise<boolean> {
-    const nextMetadata = buildClaimedMetadataJson(existingMetadata, now);
-    const [claimed] = await getDb()
-      .update(paymentOrders)
-      .set({ metadata: nextMetadata, updatedAt: now })
-      .where(
-        and(
-          eq(paymentOrders.id, orderId),
-          eq(paymentOrders.status, 'pending'),
-          or(
-            isNull(paymentOrders.metadata),
-            sql`${paymentOrders.metadata} NOT LIKE '%"manualHintSentAt"%'`
-          )
-        )
-      )
-      .returning({ id: paymentOrders.id });
-    return claimed !== undefined;
+    return getDb().transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          status: paymentOrders.status,
+          metadata: paymentOrders.metadata,
+        })
+        .from(paymentOrders)
+        .where(eq(paymentOrders.id, orderId))
+        .for('update')
+        .limit(1);
+      if (!row || row.status !== 'pending') return false;
+      if (row.metadata && row.metadata.includes('"manualHintSentAt"')) return false;
+
+      const nextMetadata = buildClaimedMetadataJson(row.metadata, now);
+      const [claimed] = await tx
+        .update(paymentOrders)
+        .set({ metadata: nextMetadata, updatedAt: now })
+        .where(and(eq(paymentOrders.id, orderId), eq(paymentOrders.status, 'pending')))
+        .returning({ id: paymentOrders.id });
+      return claimed !== undefined;
+    });
   }
 
   async recordSentMessageId(orderId: string, messageId: number, now: Date): Promise<void> {
@@ -158,7 +163,8 @@ export class PostgresForAppFallbackNudgeStore implements ForAppFallbackNudgeStor
 
 export async function runForAppFallbackNudgeCycle(
   deps: ForAppFallbackNudgeDeps,
-  now = new Date()
+  now = new Date(),
+  signal?: AbortSignal
 ): Promise<ForAppFallbackNudgeSummary> {
   const summary: ForAppFallbackNudgeSummary = {
     enabled: forappEnabled(deps.translationService),
@@ -184,6 +190,7 @@ export async function runForAppFallbackNudgeCycle(
   }
 
   for (const candidate of candidates) {
+    if (signal?.aborted) break;
     if (
       now.getTime() - candidate.createdAt.getTime() < FORAPP_MANUAL_HINT_DELAY_MS ||
       candidate.expiresAt.getTime() <= now.getTime()
@@ -295,18 +302,22 @@ export function startForAppFallbackNudgeJob(
   stopForAppFallbackNudgeJob();
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('forapp-fallback-nudge', async () => {
-        await runForAppFallbackNudgeCycle(deps);
+      await jobRunner.run('forapp-fallback-nudge', async (signal) => {
+        await runForAppFallbackNudgeCycle(deps, new Date(), signal);
       });
     } catch (err) {
       logger.error({ err }, 'ForApp fallback nudge cron worker failed');
     }
   };
 
-  task = cron.schedule(schedule, () => {
-    void run();
-  });
-  logger.info({ schedule }, 'ForApp fallback nudge cron worker started (every minute)');
+  task = cron.schedule(
+    schedule,
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
+  logger.info({ schedule }, 'ForApp fallback nudge cron worker started (every minute UTC)');
 }
 
 export function stopForAppFallbackNudgeJob(): void {

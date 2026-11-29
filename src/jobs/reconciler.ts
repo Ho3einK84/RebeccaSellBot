@@ -2,13 +2,19 @@
  * Reconciler job — settles purchase intents that remain pending after a remote
  * request or local process outcome was indeterminate.
  *
- * Safety rule: never release a reservation merely because time elapsed. The
- * panel must prove that a mutation did not happen. This is especially critical
- * for renewals: a timeout can occur after Rebecca has already applied traffic
- * or expiry changes.
+ * Safety rules:
+ * - Never release a reservation merely because time elapsed. The panel must
+ *   prove that a mutation did not happen (including confirmed 409 collisions
+ *   against a pre-existing remote user).
+ * - Unresolvable intents and deferred bonuses back off exponentially and
+ *   transition to `needs_manual_review` (with an admin alert) after the retry
+ *   ceiling so poison pills can never starve healthy intents.
+ * - Observational subscription status sync runs on its own decoupled schedule
+ *   and advisory lock (`subscription-status-sync`) using bulk `GET /api/users`
+ *   pagination and excluding `deleted` rows.
  */
 
-import { and, asc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import {
   purchaseIntents,
@@ -26,8 +32,8 @@ import {
   normalizeDataLimit,
 } from '../domain/services/ConfigLifecycle.js';
 import { logger } from '../infra/logger.js';
-import { forEachConcurrent, jobRunner } from './workerRuntime.js';
-import crypto from 'crypto';
+import { forEachConcurrent, jobRunner, scheduleColdStartRun } from './workerRuntime.js';
+import crypto from 'node:crypto';
 import type { PromoService } from '../domain/services/PromoService.js';
 import type { ReferralService } from '../domain/services/ReferralService.js';
 import type { TrialService } from '../domain/services/TrialService.js';
@@ -46,12 +52,99 @@ import {
 
 /** Pending intents are not inspected until a full five minutes have elapsed. */
 export const PENDING_INTENT_MIN_AGE_MS = 5 * 60 * 1000;
+export const MAX_INTENT_RECONCILIATION_RETRIES = 12;
+export const MAX_DEFERRED_BONUS_RETRIES = 10;
+export const SUBSCRIPTION_STATUS_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+
 const ORPHAN_SCAN_INTERVAL_MS = 15 * 60 * 1000;
 const RECONCILIATION_LEASE_MS = 12 * 60 * 1000;
+const BASE_RETRY_BACKOFF_MS = 2 * 60 * 1000;
+const MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
+const PREEXISTING_COLLISION_SKEW_MS = 60_000;
 
 type PurchaseIntent = typeof purchaseIntents.$inferSelect;
 export type RenewalOutcome = 'applied' | 'not_applied' | 'partial_renewal' | 'ambiguous';
 const NON_TERMINAL_INTENT_STATUSES = ['pending', 'reconciliation_required'] as const;
+
+export interface ManualReviewAlertPayload {
+  kind: 'purchase_intent' | 'deferred_bonus';
+  intentId: string;
+  telegramId: number;
+  configUsername: string | null;
+  type: string;
+  amount: number;
+  retryCount: number;
+  reason: string;
+}
+
+export type ManualReviewAlertHook = (alert: ManualReviewAlertPayload) => Promise<void> | void;
+
+const manualReviewAlertHooks = new Set<ManualReviewAlertHook>();
+
+export function registerManualReviewAlertHook(hook: ManualReviewAlertHook): () => void {
+  manualReviewAlertHooks.add(hook);
+  return () => {
+    manualReviewAlertHooks.delete(hook);
+  };
+}
+
+async function emitManualReviewAlert(
+  payload: ManualReviewAlertPayload,
+  overrideHook?: ManualReviewAlertHook
+): Promise<void> {
+  const hooks = overrideHook
+    ? [overrideHook, ...manualReviewAlertHooks]
+    : [...manualReviewAlertHooks];
+  for (const hook of hooks) {
+    try {
+      await hook(payload);
+    } catch (err) {
+      logger.warn({ err, intentId: payload.intentId }, 'Manual review alert hook failed');
+    }
+  }
+}
+
+export function computeRetryBackoffMs(retryCount: number): number {
+  const step = Math.max(0, Math.min(Math.trunc(retryCount) - 1, 6));
+  return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * 2 ** step);
+}
+
+/**
+ * Determine whether an existing Rebecca user with a non-matching ownership
+ * marker is provably a pre-existing username collision (409 Conflict) rather
+ * than an ambiguous outcome of this purchase intent.
+ */
+export function isConfirmedUsernameCollision(
+  intent: Pick<PurchaseIntent, 'id' | 'createdAt' | 'operationStartedAt' | 'errorMessage'>,
+  remote: Pick<RebeccaUserDetail, 'created_at' | 'note'>
+): boolean {
+  const intentAnchorMs = (intent.operationStartedAt ?? intent.createdAt)?.getTime?.();
+  const remoteCreatedMs =
+    typeof remote.created_at === 'string' ? Date.parse(remote.created_at) : Number.NaN;
+
+  // Proof 1: The remote account already existed on Rebecca strictly before this
+  // purchase intent was even started (>60s skew guard).
+  if (
+    Number.isFinite(remoteCreatedMs) &&
+    typeof intentAnchorMs === 'number' &&
+    Number.isFinite(intentAnchorMs) &&
+    remoteCreatedMs < intentAnchorMs - PREEXISTING_COLLISION_SKEW_MS
+  ) {
+    return true;
+  }
+
+  // Proof 2: The saga explicitly hit HTTP 409 Conflict AND the remote account
+  // carries a DIFFERENT rsbot ownership marker (belonging to another intent).
+  const expectedMarker = purchaseOwnershipMarker(intent.id);
+  const note = remote.note ?? '';
+  const hasForeignRsbotMarker =
+    /\brsbot:[a-zA-Z0-9_-]+/u.test(note) && !note.includes(expectedMarker);
+  if (intent.errorMessage?.includes('409') && hasForeignRsbotMarker) {
+    return true;
+  }
+
+  return false;
+}
 
 export interface ReconciliationServices {
   promoService?: PromoService;
@@ -61,22 +154,38 @@ export interface ReconciliationServices {
   configReconciliationService?: ConfigReconciliationService;
   purchaseCheckoutService?: PurchaseCheckoutService;
   inventoryService?: Pick<InventoryService, 'commitInTransaction' | 'releaseInTransaction'>;
+  invalidateUserCache?: (telegramId: number) => void;
+  onManualReviewAlert?: ManualReviewAlertHook;
+  signal?: AbortSignal;
 }
 
 export async function reconcilePendingIntents(
   panels: Pick<RebeccaPanelRegistry, 'getService'> | RebeccaService,
   services: Pick<
     ReconciliationServices,
-    'promoService' | 'referralService' | 'inventoryService'
+    | 'promoService'
+    | 'referralService'
+    | 'inventoryService'
+    | 'invalidateUserCache'
+    | 'onManualReviewAlert'
+    | 'signal'
   > = {}
 ): Promise<number> {
   const db = getDb();
   const timeoutCutoff = new Date(Date.now() - PENDING_INTENT_MIN_AGE_MS);
   const now = new Date();
+  const signal = services.signal;
+
+  if (signal?.aborted) return 0;
 
   if (services.referralService) {
-    await reconcileDeferredBonuses(db, services.referralService);
+    await reconcileDeferredBonuses(db, services.referralService, {
+      onManualReviewAlert: services.onManualReviewAlert,
+      signal,
+    });
   }
+
+  if (signal?.aborted) return 0;
 
   const stuckIntents = await db
     .select()
@@ -85,7 +194,8 @@ export async function reconcilePendingIntents(
       and(
         inArray(purchaseIntents.status, NON_TERMINAL_INTENT_STATUSES),
         lt(purchaseIntents.updatedAt, timeoutCutoff),
-        or(isNull(purchaseIntents.leaseExpiresAt), lte(purchaseIntents.leaseExpiresAt, now))
+        or(isNull(purchaseIntents.leaseExpiresAt), lte(purchaseIntents.leaseExpiresAt, now)),
+        or(isNull(purchaseIntents.nextRetryAt), lte(purchaseIntents.nextRetryAt, now))
       )
     );
 
@@ -98,6 +208,7 @@ export async function reconcilePendingIntents(
 
   let resolvedCount = 0;
   for (const intent of stuckIntents) {
+    if (signal?.aborted) break;
     try {
       const [claimed] = await db
         .update(purchaseIntents)
@@ -118,7 +229,11 @@ export async function reconcilePendingIntents(
       const rebeccaService = getRebeccaService(panels, intent.panelId);
       const remote = await lookupRemoteUser(rebeccaService, intent);
       if (remote.kind === 'unknown') {
-        await releaseReconciliationLease(db, intent.id);
+        await deferIntentRetry(db, intent, {
+          errorMessage: intent.errorMessage ?? 'Reconciliation deferred: remote panel unavailable',
+          requireManualReview: false,
+          onManualReviewAlert: services.onManualReviewAlert,
+        });
         continue;
       }
 
@@ -126,11 +241,31 @@ export async function reconcilePendingIntents(
         if (remote.user && remote.user.status !== 'deleted') {
           const expectedMarker = purchaseOwnershipMarker(intent.id);
           if (!remoteMatchesOwnershipMarker(remote.user, expectedMarker)) {
-            await keepIntentPending(
-              db,
-              intent.id,
-              'Manual review required: Rebecca user ownership marker does not match this purchase'
-            );
+            if (isConfirmedUsernameCollision(intent, remote.user)) {
+              const released = await failAndReleaseIntent(
+                db,
+                intent,
+                'Reconciled: username collision (409) with pre-existing Rebecca user; reservation released',
+                services.promoService,
+                services.inventoryService
+              );
+              if (released) {
+                services.invalidateUserCache?.(intent.telegramId);
+                resolvedCount++;
+                logger.warn(
+                  { intentId: intent.id, configUsername: intent.configUsername },
+                  'Reconciliation released reservation after confirmed 409 username collision'
+                );
+              }
+              continue;
+            }
+
+            await deferIntentRetry(db, intent, {
+              errorMessage:
+                'Manual review required: Rebecca user ownership marker does not match this purchase',
+              requireManualReview: true,
+              onManualReviewAlert: services.onManualReviewAlert,
+            });
             logger.error(
               { intentId: intent.id, configUsername: intent.configUsername },
               'Reconciliation refused to bind a Rebecca user with a mismatched ownership marker'
@@ -147,7 +282,10 @@ export async function reconcilePendingIntents(
             services.inventoryService
           );
           if (completed) {
-            await settleRecoveredBonuses(services.referralService, intent);
+            services.invalidateUserCache?.(intent.telegramId);
+            await settleRecoveredBonuses(services.referralService, intent, {
+              onManualReviewAlert: services.onManualReviewAlert,
+            });
             resolvedCount++;
             logger.info(
               { intentId: intent.id, configUsername: intent.configUsername },
@@ -163,6 +301,7 @@ export async function reconcilePendingIntents(
             services.inventoryService
           );
           if (released) {
+            services.invalidateUserCache?.(intent.telegramId);
             resolvedCount++;
             logger.info(
               { intentId: intent.id, configUsername: intent.configUsername },
@@ -184,7 +323,10 @@ export async function reconcilePendingIntents(
           services.inventoryService
         );
         if (completed) {
-          await settleRecoveredBonuses(services.referralService, intent);
+          services.invalidateUserCache?.(intent.telegramId);
+          await settleRecoveredBonuses(services.referralService, intent, {
+            onManualReviewAlert: services.onManualReviewAlert,
+          });
           resolvedCount++;
           logger.info(
             { intentId: intent.id, configUsername: intent.configUsername },
@@ -200,6 +342,7 @@ export async function reconcilePendingIntents(
           services.inventoryService
         );
         if (released) {
+          services.invalidateUserCache?.(intent.telegramId);
           resolvedCount++;
           logger.info(
             { intentId: intent.id, configUsername: intent.configUsername },
@@ -210,7 +353,11 @@ export async function reconcilePendingIntents(
         const pendingMessage = hasPartialRenewalMarker(intent.errorMessage)
           ? intent.errorMessage!
           : PARTIAL_RENEWAL_REVIEW_MESSAGE;
-        await keepIntentPending(db, intent.id, pendingMessage, true);
+        await deferIntentRetry(db, intent, {
+          errorMessage: pendingMessage,
+          requireManualReview: true,
+          onManualReviewAlert: services.onManualReviewAlert,
+        });
         logger.warn(
           {
             intentId: intent.id,
@@ -226,17 +373,27 @@ export async function reconcilePendingIntents(
         const pendingMessage = hasPartialRenewalMarker(intent.errorMessage)
           ? intent.errorMessage!
           : 'Reconciliation deferred: renewal state is ambiguous on Rebecca';
-        await keepIntentPending(db, intent.id, pendingMessage);
+        await deferIntentRetry(db, intent, {
+          errorMessage: pendingMessage,
+          requireManualReview: false,
+          onManualReviewAlert: services.onManualReviewAlert,
+        });
         logger.warn(
           { intentId: intent.id, configUsername: intent.configUsername },
           'Reconciliation retained ambiguous renewal reservation'
         );
       }
     } catch (err) {
-      // A DB issue or a competing reconciler must leave the intent pending.
-      // The conditional state changes inside the helpers make subsequent runs
-      // safe and prevent double debits/releases.
+      // A DB issue or a competing reconciler leaves the intent pending with
+      // exponential backoff so persistent errors cannot spin tightly.
       logger.error({ err, intentId: intent.id }, 'Error reconciling pending purchase intent');
+      await deferIntentRetry(db, intent, {
+        errorMessage:
+          intent.errorMessage ??
+          `Reconciliation error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500),
+        requireManualReview: false,
+        onManualReviewAlert: services.onManualReviewAlert,
+      }).catch(() => undefined);
     }
   }
 
@@ -244,76 +401,170 @@ export async function reconcilePendingIntents(
 }
 
 /**
- * Refresh locally-owned configuration lifecycle state from Rebecca. This cache
- * is deliberately observational: failures leave the last known state intact,
- * and every mutation still goes through Rebecca rather than trusting the
- * cache. The bounded batch keeps the regular reconciliation tick predictable.
+ * Refresh locally-owned non-deleted configuration lifecycle state from Rebecca.
+ *
+ * Uses bulk `GET /api/users` pagination per panel (100×–200× fewer HTTP calls
+ * than per-config `GET /api/user/:username`), falling back to per-config
+ * lookups only when a minimal panel mock does not implement `getUsers`.
  */
 export async function syncSubscriptionStatuses(
   panels: Pick<RebeccaPanelRegistry, 'getService'> | RebeccaService,
-  pageSize = 250
+  pageSize = 250,
+  options: { signal?: AbortSignal; invalidateUserCache?: (telegramId: number) => void } = {}
 ): Promise<number> {
   const db = getDb();
   const safePageSize = Math.max(1, Math.min(Math.floor(pageSize), 1_000));
+  const signal = options.signal;
+  const syncStartedAt = new Date();
   const affectedOwners = new Set<number>();
   const downPanels = new Set<string>();
+  const bulkRemoteCache = new Map<string, Map<string, RebeccaUserDetail> | null>();
   let synced = 0;
   let cursor: string | undefined;
 
+  const loadPanelBulkSnapshot = async (
+    panelId: string
+  ): Promise<Map<string, RebeccaUserDetail> | null> => {
+    if (bulkRemoteCache.has(panelId)) {
+      return bulkRemoteCache.get(panelId)!;
+    }
+    const service = getRebeccaService(panels, panelId);
+    if (typeof service.getUsers !== 'function') {
+      bulkRemoteCache.set(panelId, null);
+      return null;
+    }
+    const remoteMap = new Map<string, RebeccaUserDetail>();
+    let offset = 0;
+    const bulkLimit = 200;
+    try {
+      for (;;) {
+        if (signal?.aborted) return null;
+        const page = await service.getUsers(offset, bulkLimit, undefined, undefined, false);
+        for (const u of page.users) {
+          remoteMap.set(u.username, u as unknown as RebeccaUserDetail);
+        }
+        offset += page.users.length;
+        if (page.users.length === 0 || offset >= page.total) break;
+      }
+      bulkRemoteCache.set(panelId, remoteMap);
+      return remoteMap;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        downPanels.add(panelId);
+        logger.warn(
+          { panelId },
+          'Bulk subscription status sync deferred: Rebecca panel origin down'
+        );
+      } else {
+        downPanels.add(panelId);
+        logger.warn({ err, panelId }, 'Bulk subscription status sync failed for panel');
+      }
+      bulkRemoteCache.set(panelId, null);
+      return null;
+    }
+  };
+
   for (;;) {
+    if (signal?.aborted) break;
+    const nonDeletedCondition = or(
+      isNull(userConfigs.panelStatus),
+      ne(userConfigs.panelStatus, 'deleted')
+    );
+    const whereClause = cursor
+      ? and(gt(userConfigs.id, cursor), nonDeletedCondition)
+      : nonDeletedCondition;
+
     const configs = await db
       .select()
       .from(userConfigs)
-      .where(cursor ? gt(userConfigs.id, cursor) : undefined)
+      .where(whereClause)
       .orderBy(asc(userConfigs.id))
       .limit(safePageSize);
     if (configs.length === 0) break;
 
-    await forEachConcurrent(configs, 8, async (config) => {
-      const panelKey = config.panelId ?? 'legacy';
-      if (downPanels.has(panelKey)) return;
-      try {
-        const remote = await getRebeccaService(panels, config.panelId).getUser(
-          config.configUsername
-        );
-        const observedAt = new Date();
-        await db
-          .update(userConfigs)
-          .set(observedConfigLifecycle(remote, observedAt))
-          .where(eq(userConfigs.id, config.id));
-        affectedOwners.add(config.telegramId);
-        synced += 1;
-      } catch (err) {
-        // A deleted config is still a useful terminal state. Any other panel
-        // error must not overwrite an otherwise valid cached observation.
-        if (err instanceof RebeccaApiError && err.status === 404) {
+    // Pre-fetch bulk panel snapshots for every distinct panel in this page.
+    const distinctPanels = [...new Set(configs.map((c) => c.panelId ?? 'legacy'))];
+    for (const panelKey of distinctPanels) {
+      if (signal?.aborted) break;
+      if (downPanels.has(panelKey)) continue;
+      await loadPanelBulkSnapshot(panelKey);
+    }
+
+    await forEachConcurrent(
+      configs,
+      8,
+      async (config) => {
+        const panelKey = config.panelId ?? 'legacy';
+        if (downPanels.has(panelKey)) return;
+
+        const bulkSnapshot = bulkRemoteCache.get(panelKey);
+        if (bulkSnapshot !== undefined && bulkSnapshot !== null) {
+          const remote = bulkSnapshot.get(config.configUsername);
+          const observedAt = new Date();
+          if (remote) {
+            await db
+              .update(userConfigs)
+              .set(observedConfigLifecycle(remote, observedAt))
+              .where(eq(userConfigs.id, config.id));
+            affectedOwners.add(config.telegramId);
+            synced += 1;
+          } else if (!(
+            config.createdAt instanceof Date && config.createdAt.getTime() > syncStartedAt.getTime()
+          )) {
+            await db
+              .update(userConfigs)
+              .set(deletedConfigLifecycle(observedAt))
+              .where(eq(userConfigs.id, config.id));
+            affectedOwners.add(config.telegramId);
+            synced += 1;
+          }
+          return;
+        }
+
+        // Fallback for mocks without getUsers()
+        try {
+          const remote = await getRebeccaService(panels, config.panelId).getUser(
+            config.configUsername
+          );
           const observedAt = new Date();
           await db
             .update(userConfigs)
-            .set(deletedConfigLifecycle(observedAt))
+            .set(observedConfigLifecycle(remote, observedAt))
             .where(eq(userConfigs.id, config.id));
           affectedOwners.add(config.telegramId);
           synced += 1;
-        } else if (err instanceof RebeccaOriginDownError) {
-          downPanels.add(panelKey);
-          logger.warn(
-            { panelId: panelKey, configUsername: config.configUsername },
-            'Subscription lifecycle sync deferred: Rebecca panel origin down'
-          );
-        } else {
-          logger.warn(
-            { err, configUsername: config.configUsername },
-            'Subscription lifecycle sync deferred for panel error'
-          );
+        } catch (err) {
+          if (err instanceof RebeccaApiError && err.status === 404) {
+            const observedAt = new Date();
+            await db
+              .update(userConfigs)
+              .set(deletedConfigLifecycle(observedAt))
+              .where(eq(userConfigs.id, config.id));
+            affectedOwners.add(config.telegramId);
+            synced += 1;
+          } else if (err instanceof RebeccaOriginDownError) {
+            downPanels.add(panelKey);
+            logger.warn(
+              { panelId: panelKey, configUsername: config.configUsername },
+              'Subscription lifecycle sync deferred: Rebecca panel origin down'
+            );
+          } else {
+            logger.warn(
+              { err, configUsername: config.configUsername },
+              'Subscription lifecycle sync deferred for panel error'
+            );
+          }
         }
-      }
-    });
+      },
+      { signal, continueOnError: true }
+    );
 
     cursor = configs.at(-1)?.id;
     if (!cursor || configs.length < safePageSize) break;
   }
 
   for (const telegramId of affectedOwners) {
+    if (signal?.aborted) break;
     await db
       .update(users)
       .set({
@@ -321,6 +572,7 @@ export async function syncSubscriptionStatuses(
         updatedAt: new Date(),
       })
       .where(eq(users.telegramId, telegramId));
+    options.invalidateUserCache?.(telegramId);
   }
   return synced;
 }
@@ -356,11 +608,6 @@ async function lookupRemoteUser(
 
 /**
  * Resolve a renewal using the state snapshot persisted before the remote PUT.
- *
- * `not_applied` is intentionally narrow: either the config is absent, or all
- * relevant fields exactly match the pre-renewal snapshot. Any third state may
- * include a successful update plus an independent panel/admin change, so it
- * stays pending rather than releasing potentially spent funds.
  */
 export function determineRenewalOutcome(
   intent: PurchaseIntent,
@@ -368,8 +615,6 @@ export function determineRenewalOutcome(
 ): RenewalOutcome {
   if (!remote || remote.status === 'deleted') return 'not_applied';
 
-  // New rows always record this before the remote update. Older rows without
-  // it are inherently ambiguous and must be reviewed rather than auto-freed.
   if (
     intent.expectedStatus === null ||
     intent.previousStatus === null ||
@@ -391,13 +636,8 @@ export function determineRenewalOutcome(
     sameNullableNumber(remote.expire, intent.previousExpire) &&
     remote.status === intent.previousStatus;
 
-  // Status can legitimately become limited/expired soon after an otherwise
-  // successful update, so changed target limits/expiry are sufficient proof.
   if (matchesTarget) return 'applied';
 
-  // If resetUserTraffic was already applied (either recorded explicitly via
-  // PARTIAL_RENEWAL_REVIEW_MESSAGE or proven because remote used_traffic
-  // dropped below pre-reset previousUsedTraffic), never auto-refund!
   const trafficDroppedAfterReset =
     typeof intent.previousUsedTraffic === 'number' &&
     intent.previousUsedTraffic > 0 &&
@@ -436,14 +676,13 @@ async function completePendingIntent(
   return db.transaction(async (tx) => {
     const observedAt = new Date();
     const subUrl = subscriptionUrl(remote);
-    // Claim the intent first. If another worker or the original saga settled
-    // it, its transaction owns the only possible debit and we do nothing.
     const transitioned = await tx
       .update(purchaseIntents)
       .set({
         status: 'completed',
         errorMessage: null,
         leaseExpiresAt: null,
+        nextRetryAt: null,
         completedAt: new Date(),
         updatedAt: new Date(),
       })
@@ -570,7 +809,13 @@ async function failAndReleaseIntent(
   return db.transaction(async (tx) => {
     const transitioned = await tx
       .update(purchaseIntents)
-      .set({ status: 'failed', errorMessage, leaseExpiresAt: null, updatedAt: new Date() })
+      .set({
+        status: 'failed',
+        errorMessage,
+        leaseExpiresAt: null,
+        nextRetryAt: null,
+        updatedAt: new Date(),
+      })
       .where(
         sql`${purchaseIntents.id} = ${intent.id}
           AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required')`
@@ -601,35 +846,73 @@ async function failAndReleaseIntent(
   });
 }
 
-async function keepIntentPending(
+async function deferIntentRetry(
   db: ReturnType<typeof getDb>,
-  intentId: string,
-  errorMessage: string,
-  requireManualReview = false
+  intent: PurchaseIntent,
+  options: {
+    errorMessage: string;
+    requireManualReview: boolean;
+    onManualReviewAlert?: ManualReviewAlertHook;
+  }
 ): Promise<void> {
+  const nextRetryCount = (intent.retryCount ?? 0) + 1;
+  const now = new Date();
+  const exhausted = nextRetryCount >= MAX_INTENT_RECONCILIATION_RETRIES;
+
+  if (exhausted) {
+    await db
+      .update(purchaseIntents)
+      .set({
+        status: 'needs_manual_review',
+        errorMessage: options.errorMessage,
+        retryCount: nextRetryCount,
+        nextRetryAt: null,
+        leaseExpiresAt: null,
+        updatedAt: now,
+      })
+      .where(
+        sql`${purchaseIntents.id} = ${intent.id}
+          AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required')`
+      );
+    logger.error(
+      {
+        intentId: intent.id,
+        telegramId: intent.telegramId,
+        configUsername: intent.configUsername,
+        retryCount: nextRetryCount,
+        reason: options.errorMessage,
+      },
+      'Purchase intent exhausted reconciliation retries; escalated to needs_manual_review'
+    );
+    await emitManualReviewAlert(
+      {
+        kind: 'purchase_intent',
+        intentId: intent.id,
+        telegramId: intent.telegramId,
+        configUsername: intent.configUsername,
+        type: intent.type,
+        amount: intent.amount,
+        retryCount: nextRetryCount,
+        reason: options.errorMessage,
+      },
+      options.onManualReviewAlert
+    );
+    return;
+  }
+
+  const backoffMs = computeRetryBackoffMs(nextRetryCount);
   await db
     .update(purchaseIntents)
     .set({
-      ...(requireManualReview ? { status: 'reconciliation_required' } : {}),
-      errorMessage,
-      leaseExpiresAt: new Date(),
-      updatedAt: new Date(),
+      ...(options.requireManualReview ? { status: 'reconciliation_required' } : {}),
+      errorMessage: options.errorMessage,
+      retryCount: nextRetryCount,
+      nextRetryAt: new Date(now.getTime() + backoffMs),
+      leaseExpiresAt: now,
+      updatedAt: now,
     })
     .where(
-      sql`${purchaseIntents.id} = ${intentId}
-        AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required')`
-    );
-}
-
-async function releaseReconciliationLease(
-  db: ReturnType<typeof getDb>,
-  intentId: string
-): Promise<void> {
-  await db
-    .update(purchaseIntents)
-    .set({ leaseExpiresAt: new Date(), updatedAt: new Date() })
-    .where(
-      sql`${purchaseIntents.id} = ${intentId}
+      sql`${purchaseIntents.id} = ${intent.id}
         AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required')`
     );
 }
@@ -644,25 +927,66 @@ function subscriptionUrl(user: RebeccaUserDetail): string | undefined {
 
 async function settleRecoveredBonuses(
   referralService: ReferralService | undefined,
-  intent: PurchaseIntent
+  intent: PurchaseIntent,
+  options: { onManualReviewAlert?: ManualReviewAlertHook } = {}
 ): Promise<void> {
   if (!referralService) return;
   try {
     await referralService.processCompletedPurchase(intent.telegramId, intent.amount, intent.id);
     await getDb()
       .update(purchaseIntents)
-      .set({ bonusesProcessedAt: new Date(), updatedAt: new Date() })
-      .where(sql`${purchaseIntents.id} = ${intent.id} AND ${purchaseIntents.status} = 'completed'`);
+      .set({ bonusesProcessedAt: new Date(), bonusNextRetryAt: null, updatedAt: new Date() })
+      .where(
+        sql`${purchaseIntents.id} = ${intent.id}
+          AND ${purchaseIntents.status} = 'completed'
+          AND ${purchaseIntents.bonusesProcessedAt} IS NULL`
+      );
   } catch (err) {
-    logger.error({ err, intentId: intent.id }, 'Recovered purchase bonus processing deferred');
+    const nextRetryCount = (intent.bonusRetryCount ?? 0) + 1;
+    const now = new Date();
+    const exhausted = nextRetryCount >= MAX_DEFERRED_BONUS_RETRIES;
+    const backoffMs = computeRetryBackoffMs(nextRetryCount);
+
+    await getDb()
+      .update(purchaseIntents)
+      .set({
+        bonusRetryCount: nextRetryCount,
+        bonusNextRetryAt: exhausted ? null : new Date(now.getTime() + backoffMs),
+        updatedAt: now,
+      })
+      .where(eq(purchaseIntents.id, intent.id))
+      .catch(() => undefined);
+
+    logger.error(
+      { err, intentId: intent.id, bonusRetryCount: nextRetryCount, exhausted },
+      'Recovered purchase bonus processing deferred'
+    );
+
+    if (exhausted) {
+      await emitManualReviewAlert(
+        {
+          kind: 'deferred_bonus',
+          intentId: intent.id,
+          telegramId: intent.telegramId,
+          configUsername: intent.configUsername,
+          type: intent.type,
+          amount: intent.amount,
+          retryCount: nextRetryCount,
+          reason: `Deferred bonus settlement failed after ${nextRetryCount} attempts: ${err instanceof Error ? err.message : String(err)}`,
+        },
+        options.onManualReviewAlert
+      );
+    }
   }
 }
 
 async function reconcileDeferredBonuses(
   db: ReturnType<typeof getDb>,
-  referralService: ReferralService
+  referralService: ReferralService,
+  options: { onManualReviewAlert?: ManualReviewAlertHook; signal?: AbortSignal } = {}
 ): Promise<void> {
   try {
+    const now = new Date();
     const deferred = await db
       .select()
       .from(purchaseIntents)
@@ -670,13 +994,16 @@ async function reconcileDeferredBonuses(
         and(
           eq(purchaseIntents.status, 'completed'),
           isNull(purchaseIntents.bonusesProcessedAt),
-          isNull(purchaseIntents.refundedAt)
+          isNull(purchaseIntents.refundedAt),
+          lt(purchaseIntents.bonusRetryCount, MAX_DEFERRED_BONUS_RETRIES),
+          or(isNull(purchaseIntents.bonusNextRetryAt), lte(purchaseIntents.bonusNextRetryAt, now))
         )
       )
       .orderBy(purchaseIntents.createdAt)
       .limit(100);
     for (const intent of deferred) {
-      await settleRecoveredBonuses(referralService, intent);
+      if (options.signal?.aborted) break;
+      await settleRecoveredBonuses(referralService, intent, options);
     }
   } catch (err) {
     logger.error({ err }, 'Deferred purchase bonus sweep failed');
@@ -684,6 +1011,9 @@ async function reconcileDeferredBonuses(
 }
 
 let reconciliationTimer: NodeJS.Timeout | null = null;
+let reconciliationBootTimer: NodeJS.Timeout | null = null;
+let statusSyncTimer: NodeJS.Timeout | null = null;
+let statusSyncBootTimer: NodeJS.Timeout | null = null;
 let lastOrphanScanAt = 0;
 
 async function runReconciliationStep(step: string, fn: () => Promise<unknown>): Promise<void> {
@@ -694,13 +1024,23 @@ async function runReconciliationStep(step: string, fn: () => Promise<unknown>): 
   }
 }
 
+/**
+ * Fast financial reconciliation cycle (runs every 60s under lock `reconciliation`).
+ * Observational subscription status sync is decoupled into its own schedule and
+ * advisory lock (`subscription-status-sync`).
+ */
 export async function runReconciliationCycle(
   panels: Pick<RebeccaPanelRegistry, 'getService'> | RebeccaService,
   services: ReconciliationServices = {}
 ): Promise<void> {
+  const signal = services.signal;
+  if (signal?.aborted) return;
+
   await runReconciliationStep('reconcile_pending_intents', () =>
     reconcilePendingIntents(panels, services)
   );
+  if (signal?.aborted) return;
+
   if (services.purchaseCheckoutService) {
     await runReconciliationStep('reconcile_stale_checkouts', async () => {
       await services.purchaseCheckoutService!.reconcileStaleProcessing();
@@ -709,21 +1049,26 @@ export async function runReconciliationCycle(
       }
     });
   }
-  await runReconciliationStep('sync_subscription_statuses', () => syncSubscriptionStatuses(panels));
+  if (signal?.aborted) return;
+
   if (services.refundService) {
     await runReconciliationStep('reconcile_pending_refunds', () =>
       services.refundService!.reconcilePendingRefunds()
     );
   }
+  if (signal?.aborted) return;
+
   if (
     services.configReconciliationService &&
     Date.now() - lastOrphanScanAt >= ORPHAN_SCAN_INTERVAL_MS
   ) {
     await runReconciliationStep('orphan_scan', async () => {
-      await services.configReconciliationService!.scan();
+      await services.configReconciliationService!.scan({ signal });
       lastOrphanScanAt = Date.now();
     });
   }
+  if (signal?.aborted) return;
+
   if (services.trialService) {
     await runReconciliationStep('reconcile_trial_claims', () =>
       services.trialService!.reconcilePendingClaims()
@@ -734,7 +1079,8 @@ export async function runReconciliationCycle(
 export function startReconciliationCron(
   panels: RebeccaPanelRegistry,
   servicesOrInterval: ReconciliationServices | number = {},
-  configuredIntervalMs = 60_000
+  configuredIntervalMs = 60_000,
+  statusSyncIntervalMs = SUBSCRIPTION_STATUS_SYNC_INTERVAL_MS
 ): void {
   stopReconciliationCron();
   lastOrphanScanAt = 0;
@@ -743,29 +1089,79 @@ export function startReconciliationCron(
   const intervalMs =
     typeof servicesOrInterval === 'number' ? servicesOrInterval : configuredIntervalMs;
 
-  const run = async (): Promise<void> => {
+  const runFinancial = async (): Promise<void> => {
     try {
-      await jobRunner.run('reconciliation', async () => {
-        await runReconciliationCycle(panels, services);
+      await jobRunner.run('reconciliation', async (signal) => {
+        await runReconciliationCycle(panels, { ...services, signal });
       });
     } catch (err) {
       logger.error({ err }, 'Error in reconciliation cron worker');
     }
   };
 
-  void run();
+  const runStatusSync = async (): Promise<void> => {
+    try {
+      await jobRunner.run('subscription-status-sync', async (signal) => {
+        await syncSubscriptionStatuses(panels, 250, {
+          signal,
+          invalidateUserCache: services.invalidateUserCache,
+        });
+      });
+    } catch (err) {
+      logger.error({ err }, 'Error in subscription status sync worker');
+    }
+  };
+
+  // Staggered cold-start jitter prevents startup thundering herd against DB/panels.
+  reconciliationBootTimer = scheduleColdStartRun(
+    () => {
+      reconciliationBootTimer = null;
+      void runFinancial();
+    },
+    3_000,
+    10_000
+  );
   reconciliationTimer = setInterval(() => {
-    void run();
+    void runFinancial();
   }, intervalMs);
+
+  statusSyncBootTimer = scheduleColdStartRun(
+    () => {
+      statusSyncBootTimer = null;
+      void runStatusSync();
+    },
+    20_000,
+    45_000
+  );
+  statusSyncTimer = setInterval(() => {
+    void runStatusSync();
+  }, statusSyncIntervalMs);
+
   logger.info(
-    { intervalMs, minIntentAgeMs: PENDING_INTENT_MIN_AGE_MS },
-    'Reconciliation cron worker started'
+    {
+      intervalMs,
+      statusSyncIntervalMs,
+      minIntentAgeMs: PENDING_INTENT_MIN_AGE_MS,
+    },
+    'Reconciliation and decoupled subscription-status-sync workers started'
   );
 }
 
 export function stopReconciliationCron(): void {
+  if (reconciliationBootTimer) {
+    clearTimeout(reconciliationBootTimer);
+    reconciliationBootTimer = null;
+  }
   if (reconciliationTimer) {
     clearInterval(reconciliationTimer);
     reconciliationTimer = null;
+  }
+  if (statusSyncBootTimer) {
+    clearTimeout(statusSyncBootTimer);
+    statusSyncBootTimer = null;
+  }
+  if (statusSyncTimer) {
+    clearInterval(statusSyncTimer);
+    statusSyncTimer = null;
   }
 }

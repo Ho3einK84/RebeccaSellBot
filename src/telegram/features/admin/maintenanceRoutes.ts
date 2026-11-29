@@ -31,6 +31,7 @@ import {
 } from '../../admin/adminNav.js';
 import { registerAdminRoute } from '../../admin/adminRouter.js';
 import { registerAdminInputHandler, startAdminInput } from '../../admin/adminInput.js';
+import { deliverDetachedScreen, launchDetachedTelegramTask } from '../../detachedTasks.js';
 
 const ORPHAN_PAGE_SIZE = 6;
 const UUID_CAPTURE = '([0-9a-fA-F-]{36})';
@@ -688,46 +689,80 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
   adminCallback('admin:orphans:scan', async (ctx) => {
     if (!ctx.services) return;
-    await ctx.answerCallbackQuery({ text: t(ctx, 'admin_orphan_scanning') });
-    try {
-      const result = await ctx.services.configReconciliationService.scan();
-      const healthy = result.failedPanels.length === 0;
-      const banner = t(ctx, healthy ? 'admin_orphan_scan_done' : 'admin_orphan_scan_partial', {
-        local: localizedNumber(result.localMissingRemote, ctx),
-        remote: localizedNumber(result.remoteUnbound, ctx),
-        ignored: localizedNumber(result.remoteIgnored, ctx),
-        failed: localizedNumber(result.failedPanels.length, ctx),
-      });
-      // Clear stale search filter so newly discovered issues are immediately visible.
-      await renderOrphanIssues(ctx, 1, {
-        filter:
-          result.remoteUnbound > 0 && result.localMissingRemote === 0
-            ? 'remote'
-            : result.localMissingRemote > 0 && result.remoteUnbound === 0
-              ? 'local'
-              : 'all',
-        search: undefined,
-        notice: { tone: healthy ? 'success' : 'warning', text: banner },
-      });
-    } catch {
-      const kb = new InlineKeyboard()
-        .text(t(ctx, 'admin_orphan_scan_button'), 'admin:orphans:scan')
-        .row();
-      appendAdminFooterNav(kb, ctx, {
-        backCallback: 'admin:orphans:back',
-        backLabel: t(ctx, 'admin_orphan_back_to_list'),
-        showHome: true,
-      });
-      await renderMaintenanceScreen(
-        ctx,
-        buildAdminEmptyState(
-          '⚠️',
-          t(ctx, 'admin_orphan_scan_result_title'),
-          t(ctx, 'admin_orphan_scan_failed')
-        ),
-        kb
-      );
-    }
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    const services = ctx.services;
+    const api = ctx.api;
+    const started = launchDetachedTelegramTask('admin:orphans:scan', async () => {
+      try {
+        const result = await services.configReconciliationService.scan();
+        const healthy = result.failedPanels.length === 0;
+        const banner = t(ctx, healthy ? 'admin_orphan_scan_done' : 'admin_orphan_scan_partial', {
+          local: localizedNumber(result.localMissingRemote, ctx),
+          remote: localizedNumber(result.remoteUnbound, ctx),
+          ignored: localizedNumber(result.remoteIgnored, ctx),
+          failed: localizedNumber(result.failedPanels.length, ctx),
+        });
+        const kb = new InlineKeyboard()
+          .text(t(ctx, 'admin_orphan_back_to_list'), 'admin:orphans:back')
+          .row();
+        appendAdminFooterNav(kb, ctx, {
+          backCallback: 'admin:orphans:back',
+          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          showHome: true,
+        });
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminScreen({
+            emoji: healthy ? '✅' : '⚠️',
+            title: t(ctx, 'admin_orphan_scan_result_title'),
+            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+            notice: { tone: healthy ? 'success' : 'warning', text: banner },
+            sections: [
+              {
+                title: t(ctx, 'admin_orphan_overview_section'),
+                fields: [
+                  {
+                    label: t(ctx, 'admin_orphan_local_missing_label'),
+                    value: localizedNumber(result.localMissingRemote, ctx),
+                  },
+                  {
+                    label: t(ctx, 'admin_orphan_remote_unbound_label'),
+                    value: localizedNumber(result.remoteUnbound, ctx),
+                  },
+                ],
+              },
+            ],
+          }),
+          kb
+        );
+      } catch {
+        const kb = new InlineKeyboard()
+          .text(t(ctx, 'admin_orphan_scan_button'), 'admin:orphans:scan')
+          .row();
+        appendAdminFooterNav(kb, ctx, {
+          backCallback: 'admin:orphans:back',
+          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          showHome: true,
+        });
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminEmptyState(
+            '⚠️',
+            t(ctx, 'admin_orphan_scan_result_title'),
+            t(ctx, 'admin_orphan_scan_failed')
+          ),
+          kb
+        );
+      }
+    });
+    await ctx.answerCallbackQuery({
+      text: started ? t(ctx, 'admin_orphan_scanning') : t(ctx, 'operation_in_progress'),
+    });
   });
   adminCallback('admin:orphans:baseline', async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -753,61 +788,72 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
   adminCallback('admin:orphans:baseline_confirm', async (ctx) => {
     if (!ctx.services) return;
-    await ctx.answerCallbackQuery({ text: t(ctx, 'admin_orphan_baseline_running') });
-    try {
-      const result = await ctx.services.configReconciliationService.establishRemoteBaseline(
-        ctx.from.id
-      );
-      const kb = new InlineKeyboard();
-      appendAdminFooterNav(kb, ctx, {
-        backCallback: 'admin:orphans:back',
-        backLabel: t(ctx, 'admin_orphan_back_to_list'),
-        showHome: true,
-      });
-      await renderMaintenanceScreen(
-        ctx,
-        buildAdminScreen({
-          emoji: '✅',
-          title: t(ctx, 'admin_orphan_baseline_result_title'),
-          breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
-          primary: {
-            label: t(ctx, 'admin_orphan_baseline_status_label'),
-            value: buildStatusBadge(ctx, 'healthy', t(ctx, 'admin_orphan_status_synced')),
-            inline: true,
-          },
-          sections: [
-            {
-              title: t(ctx, 'admin_orphan_overview_section'),
-              fields: [
-                {
-                  label: t(ctx, 'admin_orphan_remote_total_label'),
-                  value: localizedNumber(result.remoteTotal, ctx),
-                },
-                {
-                  label: t(ctx, 'admin_orphan_already_bound_label'),
-                  value: localizedNumber(result.alreadyBound, ctx),
-                },
-                {
-                  label: t(ctx, 'admin_orphan_manual_baseline_label'),
-                  value: localizedNumber(result.ignoredUnbound, ctx),
-                },
-              ],
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    const services = ctx.services;
+    const api = ctx.api;
+    const actorId = ctx.from.id;
+    const started = launchDetachedTelegramTask('admin:orphans:baseline', async () => {
+      try {
+        const result = await services.configReconciliationService.establishRemoteBaseline(actorId);
+        const kb = new InlineKeyboard();
+        appendAdminFooterNav(kb, ctx, {
+          backCallback: 'admin:orphans:back',
+          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          showHome: true,
+        });
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminScreen({
+            emoji: '✅',
+            title: t(ctx, 'admin_orphan_baseline_result_title'),
+            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+            primary: {
+              label: t(ctx, 'admin_orphan_baseline_status_label'),
+              value: buildStatusBadge(ctx, 'healthy', t(ctx, 'admin_orphan_status_synced')),
+              inline: true,
             },
-          ],
-        }),
-        kb
-      );
-    } catch {
-      await renderMaintenanceScreen(
-        ctx,
-        buildAdminEmptyState(
-          '⚠️',
-          t(ctx, 'admin_orphan_baseline_title'),
-          t(ctx, 'admin_orphan_baseline_failed')
-        ),
-        new InlineKeyboard().text(t(ctx, 'admin_orphan_back_to_list'), 'admin:orphans:back')
-      );
-    }
+            sections: [
+              {
+                title: t(ctx, 'admin_orphan_overview_section'),
+                fields: [
+                  {
+                    label: t(ctx, 'admin_orphan_remote_total_label'),
+                    value: localizedNumber(result.remoteTotal, ctx),
+                  },
+                  {
+                    label: t(ctx, 'admin_orphan_already_bound_label'),
+                    value: localizedNumber(result.alreadyBound, ctx),
+                  },
+                  {
+                    label: t(ctx, 'admin_orphan_manual_baseline_label'),
+                    value: localizedNumber(result.ignoredUnbound, ctx),
+                  },
+                ],
+              },
+            ],
+          }),
+          kb
+        );
+      } catch {
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminEmptyState(
+            '⚠️',
+            t(ctx, 'admin_orphan_baseline_title'),
+            t(ctx, 'admin_orphan_baseline_failed')
+          ),
+          new InlineKeyboard().text(t(ctx, 'admin_orphan_back_to_list'), 'admin:orphans:back')
+        );
+      }
+    });
+    await ctx.answerCallbackQuery({
+      text: started ? t(ctx, 'admin_orphan_baseline_running') : t(ctx, 'operation_in_progress'),
+    });
   });
   adminCallback('admin:orphans:clean_local', async (ctx) => {
     const summary = await ctx.services?.configReconciliationService
@@ -850,17 +896,62 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
   adminCallback('admin:orphans:clean_local_ok', async (ctx) => {
     if (!ctx.services) return;
-    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
-    const result = await ctx.services.configReconciliationService.removeAllLocalMissing(
-      ctx.from.id
-    );
-    const banner = t(ctx, 'admin_orphan_clean_local_done', {
-      count: localizedNumber(result.removed, ctx),
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.callbackQuery?.message?.message_id;
+    const services = ctx.services;
+    const api = ctx.api;
+    const actorId = ctx.from.id;
+    const started = launchDetachedTelegramTask('admin:orphans:clean_local', async () => {
+      try {
+        const result = await services.configReconciliationService.removeAllLocalMissing(actorId);
+        const banner = t(ctx, 'admin_orphan_clean_local_done', {
+          count: localizedNumber(result.removed, ctx),
+        });
+        const kb = new InlineKeyboard();
+        appendAdminFooterNav(kb, ctx, {
+          backCallback: 'admin:orphans:back',
+          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          showHome: true,
+        });
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminScreen({
+            emoji: '✅',
+            title: t(ctx, 'admin_orphan_clean_local_title'),
+            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+            notice: { tone: 'success', text: banner },
+            primary: {
+              label: t(ctx, 'admin_orphan_local_missing_label'),
+              value: localizedNumber(result.removed, ctx),
+              inline: true,
+            },
+          }),
+          kb
+        );
+      } catch {
+        const kb = new InlineKeyboard();
+        appendAdminFooterNav(kb, ctx, {
+          backCallback: 'admin:orphans:back',
+          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          showHome: true,
+        });
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminEmptyState(
+            '⚠️',
+            t(ctx, 'admin_orphan_clean_local_title'),
+            t(ctx, 'operation_failed')
+          ),
+          kb
+        );
+      }
     });
-    await renderOrphanIssues(ctx, 1, {
-      filter: 'all',
-      search: undefined,
-      notice: { tone: 'success', text: banner },
+    await ctx.answerCallbackQuery({
+      text: started ? t(ctx, 'operation_in_progress') : t(ctx, 'operation_in_progress'),
     });
   });
   adminCallback(new RegExp(`^admin:orphan:assign:${UUID_CAPTURE}$`, 'u'), async (ctx) => {

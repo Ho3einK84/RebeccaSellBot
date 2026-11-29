@@ -45,6 +45,7 @@ import { buildUserScreen } from '../telegram/designSystem.js';
 import { localizedNumberForLocale, tForLocale, tmForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../telegram/rendering.js';
 import { jobRunner } from './workerRuntime.js';
+import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -322,7 +323,8 @@ export async function countConfigsApproachingCleanup(
 
 export async function runExpiredConfigCleanupCycle(
   deps: ExpiredConfigCleanupDeps,
-  now = new Date()
+  now = new Date(),
+  signal?: AbortSignal
 ): Promise<ExpiredConfigCleanupSummary> {
   const summary: ExpiredConfigCleanupSummary = {
     enabled: expiredCleanupEnabled(deps.translationService),
@@ -357,6 +359,7 @@ export async function runExpiredConfigCleanupCycle(
   const downPanels = new Set<string>();
 
   for (const candidate of candidates) {
+    if (signal?.aborted) break;
     if (downPanels.has(candidate.panelId)) {
       summary.skippedErrors += 1;
       continue;
@@ -594,15 +597,21 @@ export async function runExpiredConfigCleanupCycle(
         });
         summary.lastWarningsSent += 1;
       } catch (err) {
-        await store.releaseWarning(candidate, 'expired_cleanup_warn_last', now);
+        const permanent = isPermanentTelegramDeliveryError(err);
+        if (!permanent) {
+          await store.releaseWarning(candidate, 'expired_cleanup_warn_last', now);
+        }
         summary.skippedErrors += 1;
         logger.warn(
           {
             errorName: err instanceof Error ? err.name : typeof err,
             telegramId: candidate.telegramId,
             configUsername: candidate.configUsername,
+            permanent,
           },
-          'Expired cleanup: last warning delivery failed; reservation released'
+          permanent
+            ? 'Expired cleanup: permanent Telegram delivery error on last warning; keeping reservation'
+            : 'Expired cleanup: last warning delivery failed; reservation released'
         );
       }
       continue;
@@ -653,15 +662,21 @@ export async function runExpiredConfigCleanupCycle(
         });
         summary.firstWarningsSent += 1;
       } catch (err) {
-        await store.releaseWarning(candidate, 'expired_cleanup_warn_first', now);
+        const permanent = isPermanentTelegramDeliveryError(err);
+        if (!permanent) {
+          await store.releaseWarning(candidate, 'expired_cleanup_warn_first', now);
+        }
         summary.skippedErrors += 1;
         logger.warn(
           {
             errorName: err instanceof Error ? err.name : typeof err,
             telegramId: candidate.telegramId,
             configUsername: candidate.configUsername,
+            permanent,
           },
-          'Expired cleanup: first warning delivery failed; reservation released'
+          permanent
+            ? 'Expired cleanup: permanent Telegram delivery error on first warning; keeping reservation'
+            : 'Expired cleanup: first warning delivery failed; reservation released'
         );
       }
     }
@@ -680,18 +695,22 @@ export function startExpiredConfigCleanupJob(
   stopExpiredConfigCleanupJob();
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('expired-config-cleanup', async () => {
-        await runExpiredConfigCleanupCycle(deps);
+      await jobRunner.run('expired-config-cleanup', async (signal) => {
+        await runExpiredConfigCleanupCycle(deps, new Date(), signal);
       });
     } catch (err) {
       logger.error({ err }, 'Expired config cleanup cron worker failed');
     }
   };
 
-  task = cron.schedule(schedule, () => {
-    void run();
-  });
-  logger.info({ schedule }, 'Expired config cleanup cron worker started');
+  task = cron.schedule(
+    schedule,
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
+  logger.info({ schedule }, 'Expired config cleanup cron worker started (UTC)');
 }
 
 export function stopExpiredConfigCleanupJob(): void {

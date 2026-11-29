@@ -22,7 +22,7 @@ import type { RebeccaService } from '../domain/services/RebeccaService.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { ConfigService } from '../domain/services/ConfigService.js';
 import { logger } from '../infra/logger.js';
-import { forEachConcurrent, jobRunner } from './workerRuntime.js';
+import { forEachConcurrent, jobRunner, scheduleColdStartRun } from './workerRuntime.js';
 
 /** Trials receive a 3-day grace after expiry before automatic removal. */
 export const TRIAL_EXPIRY_GRACE_DAYS = 3;
@@ -31,7 +31,8 @@ const SECONDS_PER_DAY = 86_400;
 export async function sweepExpiredTrialConfigs(
   panels: RebeccaPanelRegistry | RebeccaService,
   configService: ConfigService,
-  now = Date.now()
+  now = Date.now(),
+  signal?: AbortSignal
 ): Promise<number> {
   const db = getDb();
   const graceCutoffSeconds = Math.floor(now / 1000) - TRIAL_EXPIRY_GRACE_DAYS * SECONDS_PER_DAY;
@@ -51,42 +52,47 @@ export async function sweepExpiredTrialConfigs(
 
   let removed = 0;
   const downPanels = new Set<string>();
-  await forEachConcurrent(trials, 4, async (trial) => {
-    const panelKey = trial.panelId ?? 'legacy';
-    if (downPanels.has(panelKey)) return;
+  await forEachConcurrent(
+    trials,
+    4,
+    async (trial) => {
+      const panelKey = trial.panelId ?? 'legacy';
+      if (downPanels.has(panelKey)) return;
 
-    const reason = await trialExpiryReason(
-      panels,
-      trial.panelId,
-      trial.configUsername,
-      graceCutoffSeconds,
-      downPanels
-    );
-    if (reason === null) return;
+      const reason = await trialExpiryReason(
+        panels,
+        trial.panelId,
+        trial.configUsername,
+        graceCutoffSeconds,
+        downPanels
+      );
+      if (reason === null) return;
 
-    try {
-      const deleted = trial.panelId
-        ? await configService.deleteConfigCompletely(trial.configUsername, trial.panelId)
-        : await configService.deleteConfigCompletely(trial.configUsername);
-      if (!deleted) {
-        logger.debug(
+      try {
+        const deleted = trial.panelId
+          ? await configService.deleteConfigCompletely(trial.configUsername, trial.panelId)
+          : await configService.deleteConfigCompletely(trial.configUsername);
+        if (!deleted) {
+          logger.debug(
+            { configUsername: trial.configUsername, reason },
+            'Expired trial cleanup skipped: configuration was not deleted'
+          );
+          return;
+        }
+        removed += 1;
+        logger.info(
           { configUsername: trial.configUsername, reason },
-          'Expired trial cleanup skipped: configuration was not deleted'
+          'Expired trial config permanently deleted'
         );
-        return;
+      } catch (err) {
+        logger.error(
+          { err, configUsername: trial.configUsername },
+          'Failed to permanently delete expired trial config'
+        );
       }
-      removed += 1;
-      logger.info(
-        { configUsername: trial.configUsername, reason },
-        'Expired trial config permanently deleted'
-      );
-    } catch (err) {
-      logger.error(
-        { err, configUsername: trial.configUsername },
-        'Failed to permanently delete expired trial config'
-      );
-    }
-  });
+    },
+    { signal, continueOnError: true }
+  );
 
   logger.info({ checked: trials.length, removed }, 'Trial cleanup sweep complete');
   return removed;
@@ -131,6 +137,8 @@ async function trialExpiryReason(
 }
 
 let task: ReturnType<typeof cron.schedule> | null = null;
+let bootTimer: NodeJS.Timeout | null = null;
+
 export function startTrialCleanupCron(
   panels: RebeccaPanelRegistry,
   configService: ConfigService,
@@ -139,22 +147,37 @@ export function startTrialCleanupCron(
   stopTrialCleanupCron();
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('trial-cleanup', async () => {
-        await sweepExpiredTrialConfigs(panels, configService);
+      await jobRunner.run('trial-cleanup', async (signal) => {
+        await sweepExpiredTrialConfigs(panels, configService, Date.now(), signal);
       });
     } catch (err) {
       logger.error({ err }, 'Error in trial cleanup cron worker');
     }
   };
 
-  void run();
-  task = cron.schedule(schedule, () => {
-    void run();
-  });
-  logger.info('Trial cleanup cron worker started (daily at 03:30 UTC)');
+  bootTimer = scheduleColdStartRun(
+    () => {
+      bootTimer = null;
+      void run();
+    },
+    15_000,
+    35_000
+  );
+  task = cron.schedule(
+    schedule,
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
+  logger.info('Trial cleanup cron worker started (daily at 03:30 UTC, staggered boot)');
 }
 
 export function stopTrialCleanupCron(): void {
+  if (bootTimer) {
+    clearTimeout(bootTimer);
+    bootTimer = null;
+  }
   if (task) {
     task.stop();
     task = null;

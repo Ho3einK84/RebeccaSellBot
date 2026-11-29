@@ -4,13 +4,17 @@
  */
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import { userConfigs, users } from '../infra/schema.js';
 import { logger } from '../infra/logger.js';
-import { jobRunner } from './workerRuntime.js';
-import { RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import { jobRunner, scheduleColdStartRun } from './workerRuntime.js';
+import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
+import { RebeccaApiError, RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 import type { RebeccaService } from '../domain/services/RebeccaService.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import {
@@ -67,7 +71,14 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
       })
       .from(userConfigs)
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
-      .where(eq(userConfigs.autoRenewEnabled, true));
+      .where(
+        and(
+          eq(userConfigs.autoRenewEnabled, true),
+          eq(users.isBanned, false),
+          or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
+        )
+      )
+      .orderBy(sql`${userConfigs.panelExpire} ASC NULLS LAST`, asc(userConfigs.id));
 
     return rows.map(({ locale, ...candidate }) => ({
       ...candidate,
@@ -110,6 +121,8 @@ export interface AutoRenewalPolicyDeps {
 }
 
 let task: ReturnType<typeof cron.schedule> | null = null;
+let bootTimer: NodeJS.Timeout | null = null;
+
 export function startAutoRenewalCron(
   panels: RebeccaPanelRegistry,
   walletService: WalletService,
@@ -123,7 +136,7 @@ export function startAutoRenewalCron(
   const deliveryStore = new PostgresNotificationDeliveryStore();
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('auto-renewal', async () => {
+      await jobRunner.run('auto-renewal', async (signal) => {
         await runAutoRenewalSweep(
           panels,
           walletService,
@@ -133,7 +146,8 @@ export function startAutoRenewalCron(
           candidateStore,
           deliveryStore,
           new Date(),
-          policyDeps
+          policyDeps,
+          signal
         );
       });
     } catch (err) {
@@ -141,20 +155,37 @@ export function startAutoRenewalCron(
     }
   };
 
-  task = cron.schedule('20 * * * *', () => {
-    void run();
-  });
-  void run();
-  logger.info('Wallet auto-renewal cron started');
+  task = cron.schedule(
+    '20 * * * *',
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
+  bootTimer = scheduleColdStartRun(
+    () => {
+      bootTimer = null;
+      void run();
+    },
+    8_000,
+    22_000
+  );
+  logger.info('Wallet auto-renewal cron started (UTC, staggered boot)');
 }
 
 export function stopAutoRenewalCron(): void {
+  if (bootTimer) {
+    clearTimeout(bootTimer);
+    bootTimer = null;
+  }
   task?.stop();
   task = null;
 }
 
 export async function runAutoRenewalSweep(
-  panels: Pick<RebeccaPanelRegistry, 'getService'> | RebeccaService,
+  panels:
+    | (Pick<RebeccaPanelRegistry, 'getService'> & Partial<Pick<RebeccaPanelRegistry, 'getPanel'>>)
+    | RebeccaService,
   walletService: WalletService,
   pricingService: PricingService,
   translationService: TranslationService,
@@ -162,7 +193,8 @@ export async function runAutoRenewalSweep(
   candidateStore: AutoRenewalCandidateStore = new PostgresAutoRenewalCandidateStore(),
   deliveryStore: NotificationDeliveryStore = new PostgresNotificationDeliveryStore(),
   now = new Date(),
-  policyDeps?: AutoRenewalPolicyDeps
+  policyDeps?: AutoRenewalPolicyDeps,
+  signal?: AbortSignal
 ): Promise<AutoRenewalSweepSummary> {
   const configs = await candidateStore.listEnabledConfigs();
   const activeCatalogDiscounts = policyDeps?.catalogDiscountService
@@ -178,7 +210,18 @@ export async function runAutoRenewalSweep(
   const downPanels = new Set<string>();
 
   for (const config of configs) {
+    if (signal?.aborted) break;
     if (downPanels.has(config.panelId)) {
+      summary.checked += 1;
+      summary.skipped += 1;
+      continue;
+    }
+    if (
+      'getPanel' in panels &&
+      typeof panels.getPanel === 'function' &&
+      panels.getPanel(config.panelId)?.enabled === false
+    ) {
+      downPanels.add(config.panelId);
       summary.checked += 1;
       summary.skipped += 1;
       continue;
@@ -188,6 +231,13 @@ export async function runAutoRenewalSweep(
       const apiUser = await getRebeccaService(panels, config.panelId).getUser(
         config.configUsername
       );
+      if (apiUser.status === 'deleted') {
+        if (candidateStore.disableAutoRenew) {
+          await candidateStore.disableAutoRenew(config).catch(() => undefined);
+        }
+        summary.skipped += 1;
+        continue;
+      }
       const assessment = assessNotificationConditions(apiUser, {
         thresholdGb,
         expiryWarningDays,
@@ -329,7 +379,9 @@ export async function runAutoRenewalSweep(
               }
             );
           } catch (err) {
-            await deliveryStore.release(config, ['auto_renew_package_missing'], now);
+            if (!isPermanentTelegramDeliveryError(err)) {
+              await deliveryStore.release(config, ['auto_renew_package_missing'], now);
+            }
             logger.warn(
               { err, configUsername: config.configUsername },
               'Auto-renewal missing package notice delivery failed'
@@ -400,7 +452,9 @@ export async function runAutoRenewalSweep(
               }
             );
           } catch (err) {
-            await deliveryStore.release(config, ['auto_renew_low_balance'], now);
+            if (!isPermanentTelegramDeliveryError(err)) {
+              await deliveryStore.release(config, ['auto_renew_low_balance'], now);
+            }
             logger.warn(
               { err, configUsername: config.configUsername },
               'Auto-renewal low-balance notice delivery failed'
@@ -413,8 +467,9 @@ export async function runAutoRenewalSweep(
 
       await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
       await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
+      let sagaResult: Awaited<ReturnType<WalletService['executePurchaseSaga']>>;
       try {
-        await walletService.executePurchaseSaga({
+        sagaResult = await walletService.executePurchaseSaga({
           telegramId: config.telegramId,
           amount: effectivePrice,
           type: 'renew_config',
@@ -453,7 +508,12 @@ export async function runAutoRenewalSweep(
       summary.renewed += 1;
       try {
         const locale = config.locale ?? translationService.resolveLocale();
-        const expireAt = new Date(now.getTime() + selectedPackage.durationDays * 86_400_000);
+        const expireAt =
+          typeof sagaResult?.newExpire === 'number' &&
+          Number.isFinite(sagaResult.newExpire) &&
+          sagaResult.newExpire > 0
+            ? new Date(sagaResult.newExpire * 1000)
+            : new Date(now.getTime() + selectedPackage.durationDays * 86_400_000);
         await telegramApi.sendMessage(
           config.telegramId,
           buildUserScreen({
@@ -507,6 +567,29 @@ export async function runAutoRenewalSweep(
       }
     } catch (err) {
       summary.skipped += 1;
+      if (err instanceof RebeccaApiError && err.status === 404) {
+        if (candidateStore.disableAutoRenew) {
+          await candidateStore.disableAutoRenew(config).catch((disableErr) => {
+            logger.warn(
+              { err: disableErr, configUsername: config.configUsername },
+              'Failed to disable auto-renew after panel 404'
+            );
+          });
+        }
+        logger.info(
+          { panelId: config.panelId, configUsername: config.configUsername },
+          'Auto-renewal disabled automatically: config no longer exists on panel (404)'
+        );
+        continue;
+      }
+      if (err instanceof RebeccaPanelNotConfiguredError) {
+        downPanels.add(config.panelId);
+        logger.debug(
+          { panelId: config.panelId, configUsername: config.configUsername },
+          'Auto-renewal config skipped: panel is disabled or not configured'
+        );
+        continue;
+      }
       if (err instanceof RebeccaOriginDownError) {
         downPanels.add(config.panelId);
         logger.warn(

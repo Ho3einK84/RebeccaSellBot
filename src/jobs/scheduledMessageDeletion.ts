@@ -78,7 +78,8 @@ export function classifyTelegramDeleteError(err: unknown): ClassifiedTelegramDel
  * Execute one background sweep deleting every due pending payment/card message.
  */
 export async function runScheduledMessageDeletionPass(
-  deps: ScheduledMessageDeletionDeps
+  deps: ScheduledMessageDeletionDeps,
+  signal?: AbortSignal
 ): Promise<ScheduledMessageDeletionPassSummary> {
   const nowFn = deps.now ?? (() => new Date());
   const now = nowFn();
@@ -103,6 +104,7 @@ export async function runScheduledMessageDeletionPass(
   summary.scanned = dueRows.length;
 
   for (const row of dueRows) {
+    if (signal?.aborted) break;
     const attemptNow = nowFn();
     try {
       await deps.telegramApi.deleteMessage(row.chatId, row.messageId);
@@ -158,18 +160,22 @@ export function startScheduledMessageDeletionJob(
 
   const run = async (): Promise<void> => {
     try {
-      await runner.run('scheduled-message-deletion', async () => {
-        await runScheduledMessageDeletionPass(deps);
+      await runner.run('scheduled-message-deletion', async (signal) => {
+        await runScheduledMessageDeletionPass(deps, signal);
       });
     } catch (err) {
       logger.error({ err }, 'Scheduled message deletion cron worker failed');
     }
   };
 
-  task = cron.schedule(schedule, () => {
-    void run();
-  });
-  logger.info({ schedule }, 'Scheduled payment message deletion worker started (every minute)');
+  task = cron.schedule(
+    schedule,
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
+  logger.info({ schedule }, 'Scheduled payment message deletion worker started (every minute UTC)');
 }
 
 export function stopScheduledMessageDeletionJob(): void {

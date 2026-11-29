@@ -153,7 +153,8 @@ export function resolveNudgeSupportUrl(
 
 export async function runFirstUseNudgeCycle(
   deps: FirstUseNudgeDeps,
-  now = new Date()
+  now = new Date(),
+  signal?: AbortSignal
 ): Promise<FirstUseNudgeSummary> {
   const summary: FirstUseNudgeSummary = {
     enabled: firstUseNudgeEnabled(deps.translationService),
@@ -184,6 +185,7 @@ export async function runFirstUseNudgeCycle(
   const resolvedSupportUrl = resolveNudgeSupportUrl(deps.translationService, deps.supportUrl);
 
   for (const candidate of candidates) {
+    if (signal?.aborted) break;
     const createdAtMs = candidate.createdAt.getTime();
     if (createdAtMs < windowStart.getTime() || createdAtMs > windowEnd.getTime()) {
       continue;
@@ -343,18 +345,22 @@ export function startFirstUseNudgeJob(deps: FirstUseNudgeDeps, schedule = '40 * 
   stopFirstUseNudgeJob();
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('first-use-nudge', async () => {
-        await runFirstUseNudgeCycle(deps);
+      await jobRunner.run('first-use-nudge', async (signal) => {
+        await runFirstUseNudgeCycle(deps, new Date(), signal);
       });
     } catch (err) {
       logger.error({ err }, 'First-use nudge cron worker failed');
     }
   };
 
-  task = cron.schedule(schedule, () => {
-    void run();
-  });
-  logger.info({ schedule }, 'First-use nudge cron worker started (hourly)');
+  task = cron.schedule(
+    schedule,
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
+  logger.info({ schedule }, 'First-use nudge cron worker started (hourly UTC)');
 }
 
 export function stopFirstUseNudgeJob(): void {

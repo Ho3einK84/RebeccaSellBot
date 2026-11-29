@@ -2,14 +2,19 @@ import type { Api } from 'grammy';
 import type { BroadcastService } from '../domain/services/BroadcastService.js';
 import { logger } from '../infra/logger.js';
 import { forEachConcurrent, jobRunner } from './workerRuntime.js';
+import { extractRetryAfterSeconds, sleepWithSignal } from './telegramErrors.js';
 
-const BROADCAST_POLL_INTERVAL_MS = 5_000;
+const BROADCAST_MIN_IDLE_MS = 5_000;
+const BROADCAST_MAX_IDLE_MS = 60_000;
 const BROADCAST_BATCH_SIZE = 15;
 const BROADCAST_CONCURRENCY = 3;
 const BROADCAST_INTER_BATCH_DELAY_MS = 500;
 const BROADCAST_MAX_RATE_LIMIT_RETRIES = 2;
-let timer: NodeJS.Timeout | null = null;
+
+let pollTimer: NodeJS.Timeout | null = null;
 let stopController: AbortController | null = null;
+let currentIdleDelayMs = BROADCAST_MIN_IDLE_MS;
+let wakeCallback: (() => void) | null = null;
 
 export interface ProcessBroadcastOptions {
   batchSize?: number;
@@ -18,140 +23,199 @@ export interface ProcessBroadcastOptions {
   signal?: AbortSignal;
 }
 
+/** Wake the idle broadcast worker immediately when a new job is queued. */
+export function wakeBroadcastWorker(): void {
+  wakeCallback?.();
+}
+
 export function startBroadcastWorker(broadcastService: BroadcastService, telegramApi: Api): void {
   stopBroadcastWorker();
   stopController = new AbortController();
-  const signal = stopController.signal;
+  const workerSignal = stopController.signal;
+  currentIdleDelayMs = BROADCAST_MIN_IDLE_MS;
+
+  const scheduleNext = (delayMs: number): void => {
+    if (workerSignal.aborted) return;
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void run();
+    }, delayMs);
+    if (typeof pollTimer.unref === 'function') {
+      pollTimer.unref();
+    }
+  };
+
   const run = async (): Promise<void> => {
-    if (signal.aborted) return;
+    if (workerSignal.aborted) return;
+    let processedWork = false;
     try {
-      await jobRunner.run('broadcast-delivery', async () => {
-        await processNextBroadcast(broadcastService, telegramApi, { signal });
+      await jobRunner.run('broadcast-delivery', async (runnerSignal) => {
+        const combinedSignal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([workerSignal, runnerSignal])
+            : workerSignal;
+        processedWork = await processNextBroadcast(broadcastService, telegramApi, {
+          signal: combinedSignal,
+        });
       });
     } catch (err) {
       logger.error({ err }, 'Broadcast worker failed');
     }
+
+    if (workerSignal.aborted) return;
+    if (processedWork) {
+      currentIdleDelayMs = BROADCAST_MIN_IDLE_MS;
+      scheduleNext(500);
+    } else {
+      const delay = currentIdleDelayMs;
+      currentIdleDelayMs = Math.min(BROADCAST_MAX_IDLE_MS, currentIdleDelayMs * 2);
+      scheduleNext(delay);
+    }
   };
-  void run();
-  timer = setInterval(() => void run(), BROADCAST_POLL_INTERVAL_MS);
-  logger.info('Durable broadcast worker started');
+
+  wakeCallback = () => {
+    if (workerSignal.aborted) return;
+    currentIdleDelayMs = BROADCAST_MIN_IDLE_MS;
+    scheduleNext(0);
+  };
+
+  if (typeof broadcastService.registerJobQueuedHook === 'function') {
+    broadcastService.registerJobQueuedHook(() => wakeBroadcastWorker());
+  }
+
+  // Slight cold-start jitter (2-5s) before first idle poll.
+  scheduleNext(2_000 + Math.floor(Math.random() * 3_000));
+  logger.info('Durable broadcast worker started (adaptive backoff + event wake-up)');
 }
 
 export function stopBroadcastWorker(): void {
+  wakeCallback = null;
   if (stopController) {
     stopController.abort();
     stopController = null;
   }
-  if (!timer) return;
-  clearInterval(timer);
-  timer = null;
-}
-
-function extractRetryAfterSeconds(err: unknown): number | undefined {
-  if (typeof err !== 'object' || err === null || !('parameters' in err)) return undefined;
-  const retryAfter = (err as { parameters?: { retry_after?: unknown } }).parameters?.retry_after;
-  return typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0
-    ? retryAfter
-    : undefined;
-}
-
-async function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
-  if (signal?.aborted) return false;
-  if (ms <= 0) return true;
-  return await new Promise<boolean>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timeoutId);
-      resolve(false);
-    };
-    const timeoutId = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve(true);
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+  if (!pollTimer) return;
+  clearTimeout(pollTimer);
+  pollTimer = null;
 }
 
 export async function processNextBroadcast(
   broadcastService: BroadcastService,
   telegramApi: Pick<Api, 'sendMessage'>,
   options: ProcessBroadcastOptions = {}
-): Promise<void> {
+): Promise<boolean> {
   const batchSize = options.batchSize ?? BROADCAST_BATCH_SIZE;
   const concurrency = options.concurrency ?? BROADCAST_CONCURRENCY;
   const interBatchDelayMs = options.interBatchDelayMs ?? BROADCAST_INTER_BATCH_DELAY_MS;
   const signal = options.signal;
 
-  if (signal?.aborted) return;
+  if (signal?.aborted) return false;
 
   await broadcastService.requeueStaleClaims();
   const initial = await broadcastService.nextRunnableJob();
-  if (!initial) return;
+  if (!initial) return false;
   if (initial.status === 'cancel_requested') {
     await broadcastService.finalizeCancelled(initial.id);
-    return;
+    return true;
   }
 
   const running = await broadcastService.markRunning(initial.id);
   if (!running || running.status === 'cancel_requested') {
     if (running?.status === 'cancel_requested')
       await broadcastService.finalizeCancelled(running.id);
-    return;
+    return true;
   }
 
   let cooldownUntil = 0;
 
   for (;;) {
-    if (signal?.aborted) return;
+    if (signal?.aborted) return true;
     const current = await broadcastService.getJob(running.id);
-    if (!current || current.status === 'completed' || current.status === 'cancelled') return;
+    if (!current || current.status === 'completed' || current.status === 'cancelled') return true;
     if (current.status === 'cancel_requested') {
       await broadcastService.finalizeCancelled(current.id);
-      return;
+      return true;
     }
 
     const recipients = await broadcastService.claimBatch(current.id, batchSize);
     if (recipients.length === 0) {
       await broadcastService.finalizeCompleted(current.id);
-      return;
+      return true;
     }
 
-    await forEachConcurrent(recipients, concurrency, async (telegramId) => {
-      for (let attempt = 0; ; attempt += 1) {
-        if (signal?.aborted) return;
-        const waitMs = cooldownUntil - Date.now();
-        if (waitMs > 0) {
-          const continued = await sleepWithSignal(waitMs, signal);
-          if (!continued) return;
-        }
+    const pendingInBatch = new Set<number>(recipients);
 
-        try {
-          await telegramApi.sendMessage(telegramId, current.message);
-          await broadcastService.markRecipientSent(current.id, telegramId);
-          return;
-        } catch (err) {
-          const retryAfter = extractRetryAfterSeconds(err);
-          if (retryAfter !== undefined && attempt < BROADCAST_MAX_RATE_LIMIT_RETRIES) {
-            const backoffMs = retryAfter * 1000;
-            cooldownUntil = Math.max(cooldownUntil, Date.now() + backoffMs);
-            logger.warn(
-              { retryAfter, broadcastId: current.id, attempt: attempt + 1 },
-              'Broadcast rate limit reached; backing off before retry'
-            );
-            const continued = await sleepWithSignal(backoffMs, signal);
+    await forEachConcurrent(
+      recipients,
+      concurrency,
+      async (telegramId) => {
+        for (let attempt = 0; ; attempt += 1) {
+          if (signal?.aborted) return;
+          const waitMs = cooldownUntil - Date.now();
+          if (waitMs > 0) {
+            const continued = await sleepWithSignal(waitMs, signal);
             if (!continued) return;
-            continue;
           }
 
-          await broadcastService.markRecipientFailed(current.id, telegramId, err);
-          logger.warn({ err, telegramId, broadcastId: current.id }, 'Broadcast recipient failed');
+          try {
+            await telegramApi.sendMessage(telegramId, current.message);
+          } catch (err) {
+            const retryAfter = extractRetryAfterSeconds(err);
+            if (retryAfter !== undefined && attempt < BROADCAST_MAX_RATE_LIMIT_RETRIES) {
+              const backoffMs = retryAfter * 1000;
+              cooldownUntil = Math.max(cooldownUntil, Date.now() + backoffMs);
+              logger.warn(
+                { retryAfter, broadcastId: current.id, attempt: attempt + 1 },
+                'Broadcast rate limit reached; backing off before retry'
+              );
+              const continued = await sleepWithSignal(backoffMs, signal);
+              if (!continued) return;
+              continue;
+            }
+
+            pendingInBatch.delete(telegramId);
+            await broadcastService.markRecipientFailed(current.id, telegramId, err);
+            logger.warn({ err, telegramId, broadcastId: current.id }, 'Broadcast recipient failed');
+            return;
+          }
+
+          // Separate DB status recording from Telegram send so a transient DB
+          // failure never triggers duplicate message delivery or false failure.
+          pendingInBatch.delete(telegramId);
+          try {
+            await broadcastService.markRecipientSent(current.id, telegramId);
+          } catch (dbErr) {
+            logger.error(
+              { err: dbErr, telegramId, broadcastId: current.id },
+              'Broadcast message delivered but failed to record sent status in DB'
+            );
+          }
           return;
         }
+      },
+      { signal, continueOnError: true }
+    );
+
+    // If shutdown aborted mid-batch, immediately release unprocessed claimed
+    // recipients back to `pending` instead of waiting for the 10-min stale timeout.
+    if (signal?.aborted && pendingInBatch.size > 0) {
+      if (typeof broadcastService.releaseClaimedRecipients === 'function') {
+        await broadcastService
+          .releaseClaimedRecipients(current.id, [...pendingInBatch])
+          .catch((err) => {
+            logger.warn(
+              { err, broadcastId: current.id, count: pendingInBatch.size },
+              'Failed to release claimed broadcast recipients during shutdown'
+            );
+          });
       }
-    });
+      return true;
+    }
 
     if (interBatchDelayMs > 0) {
       const continued = await sleepWithSignal(interBatchDelayMs, signal);
-      if (!continued) return;
+      if (!continued) return true;
     }
   }
 }

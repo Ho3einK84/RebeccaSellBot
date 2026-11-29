@@ -306,10 +306,12 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
     }));
 
     const result = await walletService.executePurchaseSaga({ ...purchase, promoCode: 'WELCOME' });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       success: true,
       configUsername: purchase.configUsername,
       subUrl: 'https://sub.example.test/primary',
+      newDataLimit: 15 * 1024 ** 3,
+      newExpire: expect.any(Number),
     });
     expect(mockRebeccaService.createUser).toHaveBeenCalledWith(
       expect.objectContaining({ note: expect.stringMatching(/^rsbot:pi_/u) })

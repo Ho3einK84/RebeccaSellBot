@@ -8,6 +8,7 @@ import type { BotServices, MenuContext } from '../types.js';
 import { localizedNumber, t } from '../locale.js';
 import { buildUserScreen, renderScreen } from '../ui.js';
 import { acquireUserActionCooldown } from '../middleware/actionCooldown.js';
+import { deliverDetachedScreen, launchDetachedTelegramTask } from '../detachedTasks.js';
 import { logger } from '../../infra/logger.js';
 
 export function formatRemainingTime(seconds: number, ctx: MenuContext): string {
@@ -141,36 +142,27 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
       return;
     }
 
-    // Step 2: Render animation & final win screen safely
+    // Step 2: Build frames & final win screen upfront, then run the slot
+    // animation detached so the per-chat update loop returns immediately.
     const chatId = ctx.chat?.id;
     const messageId = ctx.callbackQuery?.message?.message_id;
+    const api = ctx.api;
+    const wheelTitle = t(ctx, 'wheel_title');
 
-    // 5-Frame Text Slot Machine Animation (~2.7-3.0s total)
-    if (chatId && messageId) {
-      const slotFrames = [
-        { reel: '[ 💎 | ✨ | 🌟 ]', delay: 500 },
-        { reel: '[ 🌟 | 👑 | 💎 ]', delay: 500 },
-        { reel: '[ ✨ | 🎁 | 🌟 ]', delay: 500 },
-        { reel: '[ 💎 | 🎁 | 💎 ]', delay: 550 },
-        { reel: '[ 🎁 | 🎁 | 🎁 ]', delay: 600 },
-      ];
-
-      for (const frame of slotFrames) {
-        try {
-          const frameScreen = buildUserScreen({
-            emoji: '🎰',
-            title: t(ctx, 'wheel_title'),
-            footer: `🎰  *${frame.reel}*`,
-          });
-          await ctx.api.editMessageText(chatId, messageId, frameScreen, {
-            parse_mode: 'Markdown',
-          });
-          await new Promise((r) => setTimeout(r, frame.delay));
-        } catch {
-          // If an intermediate frame edit fails (e.g. rate limit), proceed to next/final frame
-        }
-      }
-    }
+    const slotFrames = [
+      { reel: '[ 💎 | ✨ | 🌟 ]', delay: 500 },
+      { reel: '[ 🌟 | 👑 | 💎 ]', delay: 500 },
+      { reel: '[ ✨ | 🎁 | 🌟 ]', delay: 500 },
+      { reel: '[ 💎 | 🎁 | 💎 ]', delay: 550 },
+      { reel: '[ 🎁 | 🎁 | 🎁 ]', delay: 600 },
+    ].map((frame) => ({
+      delay: frame.delay,
+      screen: buildUserScreen({
+        emoji: '🎰',
+        title: wheelTitle,
+        footer: `🎰  *${frame.reel}*`,
+      }),
+    }));
 
     // Final Prize Screen
     const winScreen = buildUserScreen({
@@ -202,31 +194,26 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
 
     const keyboard = new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main');
 
-    try {
-      if (chatId && messageId) {
-        await ctx.api.editMessageText(chatId, messageId, winScreen, {
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
-      } else {
-        await renderScreen(ctx, winScreen, {
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
-      }
-    } catch (renderError) {
-      logger.warn(
-        { renderError, telegramId },
-        'Failed to edit lucky wheel win message; replying fallback'
-      );
-      try {
-        await ctx.reply(winScreen, {
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
-      } catch {
-        // Ignored if user blocked bot
-      }
+    if (!chatId || !messageId) {
+      await renderScreen(ctx, winScreen, {
+        parse_mode: 'Markdown',
+        reply_markup: keyboard,
+      }).catch(() => undefined);
+      return;
     }
+
+    launchDetachedTelegramTask(`wheel_anim:${telegramId}:${messageId}`, async () => {
+      for (const frame of slotFrames) {
+        try {
+          await api.editMessageText(chatId, messageId, frame.screen, {
+            parse_mode: 'Markdown',
+          });
+          await new Promise((r) => setTimeout(r, frame.delay));
+        } catch {
+          // If an intermediate frame edit fails (e.g. rate limit), proceed to next/final frame
+        }
+      }
+      await deliverDetachedScreen(api, chatId, messageId, winScreen, keyboard);
+    });
   });
 }

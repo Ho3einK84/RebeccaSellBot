@@ -7,10 +7,11 @@
 import cron from 'node-cron';
 import type { Api } from 'grammy';
 import { logger } from '../infra/logger.js';
-import { jobRunner } from './workerRuntime.js';
+import { jobRunner, scheduleColdStartRun } from './workerRuntime.js';
 import type { BackupService, BackupSweepResult } from '../domain/services/BackupService.js';
 
 let task: ReturnType<typeof cron.schedule> | null = null;
+let bootTimer: NodeJS.Timeout | null = null;
 
 export function startBackupCron(
   backupService: BackupService,
@@ -21,7 +22,8 @@ export function startBackupCron(
 
   const run = async (): Promise<void> => {
     try {
-      await jobRunner.run('auto-backup', async () => {
+      await jobRunner.run('auto-backup', async (signal) => {
+        if (signal.aborted) return;
         await runBackupSweep(backupService, telegramApi);
       });
     } catch (err) {
@@ -29,17 +31,32 @@ export function startBackupCron(
     }
   };
 
-  // Trigger one-time check on startup (non-blocking)
-  void run();
+  // Staggered cold-start check (non-blocking)
+  bootTimer = scheduleColdStartRun(
+    () => {
+      bootTimer = null;
+      void run();
+    },
+    25_000,
+    50_000
+  );
 
-  task = cron.schedule(schedule, () => {
-    void run();
-  });
+  task = cron.schedule(
+    schedule,
+    () => {
+      void run();
+    },
+    { timezone: 'UTC' }
+  );
 
-  logger.info({ schedule }, 'Automated backup cron worker started');
+  logger.info({ schedule }, 'Automated backup cron worker started (UTC, staggered boot)');
 }
 
 export function stopBackupCron(): void {
+  if (bootTimer) {
+    clearTimeout(bootTimer);
+    bootTimer = null;
+  }
   if (task) {
     task.stop();
     task = null;

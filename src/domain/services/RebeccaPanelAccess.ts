@@ -1,14 +1,21 @@
 import type { RebeccaService } from './RebeccaService.js';
-import type { RebeccaPanelRegistry, RebeccaTarget } from './RebeccaPanelRegistry.js';
+import type {
+  RebeccaPanelRegistry,
+  RebeccaPanelSummary,
+  RebeccaTarget,
+} from './RebeccaPanelRegistry.js';
 
 export type RebeccaPanelAccess =
   | RebeccaService
-  | Pick<RebeccaPanelRegistry, 'getService' | 'getEnabledPanelIds' | 'resolveTarget'>;
+  | (Pick<RebeccaPanelRegistry, 'getService' | 'getEnabledPanelIds' | 'resolveTarget'> &
+      Partial<Pick<RebeccaPanelRegistry, 'getPanel'>>);
 
 export type NormalizedRebeccaPanelAccess = Pick<
   RebeccaPanelRegistry,
   'getService' | 'getEnabledPanelIds' | 'resolveTarget'
->;
+> & {
+  getPanel?: (panelId: string) => RebeccaPanelSummary | undefined;
+};
 
 /** Compatibility boundary for jobs/tests while production always uses the registry. */
 export function normalizeRebeccaPanelAccess(

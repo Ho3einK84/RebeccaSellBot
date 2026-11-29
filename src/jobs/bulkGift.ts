@@ -13,15 +13,19 @@ import { localizedNumberForLocale, resolveServiceLocale, tForLocale } from '../t
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { escapeTelegramMarkdown } from '../telegram/rendering.js';
 import { forEachConcurrent, jobRunner } from './workerRuntime.js';
+import { extractRetryAfterSeconds, sleepWithSignal } from './telegramErrors.js';
 
-const BULK_GIFT_POLL_INTERVAL_MS = 5_000;
+const BULK_GIFT_MIN_IDLE_MS = 5_000;
+const BULK_GIFT_MAX_IDLE_MS = 60_000;
 const BULK_GIFT_BATCH_SIZE = 10;
 const BULK_GIFT_CONCURRENCY = 2;
 const BULK_GIFT_INTER_BATCH_DELAY_MS = 350;
 const BULK_GIFT_MAX_RATE_LIMIT_RETRIES = 2;
 
-let timer: NodeJS.Timeout | null = null;
+let pollTimer: NodeJS.Timeout | null = null;
 let stopController: AbortController | null = null;
+let currentIdleDelayMs = BULK_GIFT_MIN_IDLE_MS;
+let wakeCallback: (() => void) | null = null;
 
 export interface BulkGiftWorkerDeps {
   bulkGiftService: BulkGiftService;
@@ -42,17 +46,40 @@ export interface ProcessBulkGiftOptions {
   translationService?: TranslationService;
 }
 
+/** Wake the idle bulk-gift worker immediately when a new campaign is queued. */
+export function wakeBulkGiftWorker(): void {
+  wakeCallback?.();
+}
+
 export function startBulkGiftWorker(deps: BulkGiftWorkerDeps): void {
   stopBulkGiftWorker();
   stopController = new AbortController();
-  const signal = stopController.signal;
+  const workerSignal = stopController.signal;
+  currentIdleDelayMs = BULK_GIFT_MIN_IDLE_MS;
+
+  const scheduleNext = (delayMs: number): void => {
+    if (workerSignal.aborted) return;
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void run();
+    }, delayMs);
+    if (typeof pollTimer.unref === 'function') {
+      pollTimer.unref();
+    }
+  };
 
   const run = async (): Promise<void> => {
-    if (signal.aborted) return;
+    if (workerSignal.aborted) return;
+    let processedWork = false;
     try {
-      await jobRunner.run('bulk-gift-execution', async () => {
-        await processNextBulkGift(deps.bulkGiftService, {
-          signal,
+      await jobRunner.run('bulk-gift-execution', async (runnerSignal) => {
+        const combinedSignal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([workerSignal, runnerSignal])
+            : workerSignal;
+        processedWork = await processNextBulkGift(deps.bulkGiftService, {
+          signal: combinedSignal,
           telegramApi: deps.telegramApi,
           userService: deps.userService,
           configService: deps.configService,
@@ -62,45 +89,42 @@ export function startBulkGiftWorker(deps: BulkGiftWorkerDeps): void {
     } catch (err) {
       logger.error({ err }, 'Bulk gift worker failed');
     }
+
+    if (workerSignal.aborted) return;
+    if (processedWork) {
+      currentIdleDelayMs = BULK_GIFT_MIN_IDLE_MS;
+      scheduleNext(500);
+    } else {
+      const delay = currentIdleDelayMs;
+      currentIdleDelayMs = Math.min(BULK_GIFT_MAX_IDLE_MS, currentIdleDelayMs * 2);
+      scheduleNext(delay);
+    }
   };
 
-  void run();
-  timer = setInterval(() => void run(), BULK_GIFT_POLL_INTERVAL_MS);
-  logger.info('Durable bulk gift worker started');
+  wakeCallback = () => {
+    if (workerSignal.aborted) return;
+    currentIdleDelayMs = BULK_GIFT_MIN_IDLE_MS;
+    scheduleNext(0);
+  };
+
+  if (typeof deps.bulkGiftService.registerJobQueuedHook === 'function') {
+    deps.bulkGiftService.registerJobQueuedHook(() => wakeBulkGiftWorker());
+  }
+
+  // Slight cold-start jitter (3-7s) before first idle poll.
+  scheduleNext(3_000 + Math.floor(Math.random() * 4_000));
+  logger.info('Durable bulk gift worker started (adaptive backoff + event wake-up)');
 }
 
 export function stopBulkGiftWorker(): void {
+  wakeCallback = null;
   if (stopController) {
     stopController.abort();
     stopController = null;
   }
-  if (!timer) return;
-  clearInterval(timer);
-  timer = null;
-}
-
-function extractRetryAfterSeconds(err: unknown): number | undefined {
-  if (typeof err !== 'object' || err === null || !('parameters' in err)) return undefined;
-  const retryAfter = (err as { parameters?: { retry_after?: unknown } }).parameters?.retry_after;
-  return typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0
-    ? retryAfter
-    : undefined;
-}
-
-async function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<boolean> {
-  if (signal?.aborted) return false;
-  if (ms <= 0) return true;
-  return await new Promise<boolean>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timeoutId);
-      resolve(false);
-    };
-    const timeoutId = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve(true);
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+  if (!pollTimer) return;
+  clearTimeout(pollTimer);
+  pollTimer = null;
 }
 
 function formatGiftNotificationMessage(
@@ -173,20 +197,20 @@ function formatGiftNotificationMessage(
 export async function processNextBulkGift(
   bulkGiftService: BulkGiftService,
   options: ProcessBulkGiftOptions = {}
-): Promise<void> {
+): Promise<boolean> {
   const batchSize = options.batchSize ?? BULK_GIFT_BATCH_SIZE;
   const concurrency = options.concurrency ?? BULK_GIFT_CONCURRENCY;
   const interBatchDelayMs = options.interBatchDelayMs ?? BULK_GIFT_INTER_BATCH_DELAY_MS;
   const signal = options.signal;
 
-  if (signal?.aborted) return;
+  if (signal?.aborted) return false;
 
   await bulkGiftService.requeueStaleClaims();
   const initial = await bulkGiftService.nextRunnableJob();
-  if (!initial) return;
+  if (!initial) return false;
   if (initial.status === 'cancel_requested') {
     await bulkGiftService.finalizeCancelled(initial.id);
-    return;
+    return true;
   }
 
   const running = await bulkGiftService.markRunning(initial.id);
@@ -194,88 +218,121 @@ export async function processNextBulkGift(
     if (running?.status === 'cancel_requested') {
       await bulkGiftService.finalizeCancelled(running.id);
     }
-    return;
+    return true;
   }
 
   let notifyCooldownUntil = 0;
 
   for (;;) {
-    if (signal?.aborted) return;
+    if (signal?.aborted) return true;
     const current = await bulkGiftService.getJob(running.id);
-    if (!current || current.status === 'completed' || current.status === 'cancelled') return;
+    if (!current || current.status === 'completed' || current.status === 'cancelled') return true;
     if (current.status === 'cancel_requested') {
       await bulkGiftService.finalizeCancelled(current.id);
-      return;
+      return true;
     }
 
     const batch = await bulkGiftService.claimBatch(current.id, batchSize);
     if (batch.length === 0) {
       await bulkGiftService.finalizeCompleted(current.id);
-      return;
+      return true;
     }
 
-    await forEachConcurrent(batch, concurrency, async (item) => {
-      if (signal?.aborted) return;
-      const outcome = await bulkGiftService.applyGiftToItem(current, item);
-      if (outcome.status !== 'applied') return;
+    const pendingInBatch = new Set<string>(batch.map((item) => item.configId));
 
-      const notifyText = current.notifyMessage?.trim();
-      if (!notifyText || !options.telegramApi) return;
-
-      const [locale, cfg] = await Promise.all([
-        options.userService?.getLocale?.(item.telegramId).catch(() => undefined),
-        options.configService?.getConfigById?.(item.configId).catch(() => undefined),
-      ]);
-      const resolvedLocale = locale ?? resolveServiceLocale(options.translationService);
-      const formatted = formatGiftNotificationMessage(
-        current,
-        item,
-        resolvedLocale,
-        options.translationService,
-        cfg?.userLabel ?? null
-      );
-
-      for (let attempt = 0; ; attempt += 1) {
+    await forEachConcurrent(
+      batch,
+      concurrency,
+      async (item) => {
         if (signal?.aborted) return;
-        const waitMs = notifyCooldownUntil - Date.now();
-        if (waitMs > 0) {
-          const continued = await sleepWithSignal(waitMs, signal);
-          if (!continued) return;
-        }
-        try {
-          await options.telegramApi.sendMessage(
-            item.telegramId,
-            formatted.text,
-            formatted.parseMode ? { parse_mode: formatted.parseMode } : undefined
-          );
-          await bulkGiftService.markItemNotified(current.id, item.configId);
-          return;
-        } catch (err) {
-          const retryAfter = extractRetryAfterSeconds(err);
-          if (retryAfter !== undefined && attempt < BULK_GIFT_MAX_RATE_LIMIT_RETRIES) {
-            const backoffMs = retryAfter * 1000;
-            notifyCooldownUntil = Math.max(notifyCooldownUntil, Date.now() + backoffMs);
-            logger.warn(
-              { retryAfter, jobId: current.id, telegramId: item.telegramId, attempt: attempt + 1 },
-              'Bulk gift notification rate limited; backing off before retry'
-            );
-            const continued = await sleepWithSignal(backoffMs, signal);
+        pendingInBatch.delete(item.configId);
+        const outcome = await bulkGiftService.applyGiftToItem(current, item);
+        if (outcome.status !== 'applied') return;
+
+        const notifyText = current.notifyMessage?.trim();
+        if (!notifyText || !options.telegramApi) return;
+
+        const [locale, cfg] = await Promise.all([
+          options.userService?.getLocale?.(item.telegramId).catch(() => undefined),
+          options.configService?.getConfigById?.(item.configId).catch(() => undefined),
+        ]);
+        const resolvedLocale = locale ?? resolveServiceLocale(options.translationService);
+        const formatted = formatGiftNotificationMessage(
+          current,
+          item,
+          resolvedLocale,
+          options.translationService,
+          cfg?.userLabel ?? null
+        );
+
+        for (let attempt = 0; ; attempt += 1) {
+          if (signal?.aborted) return;
+          const waitMs = notifyCooldownUntil - Date.now();
+          if (waitMs > 0) {
+            const continued = await sleepWithSignal(waitMs, signal);
             if (!continued) return;
-            continue;
           }
-          // Notification failures must NOT undo or fail an already-applied panel gift.
-          logger.warn(
-            { err, jobId: current.id, telegramId: item.telegramId, configId: item.configId },
-            'Bulk gift notification failed after gift was applied'
-          );
+          try {
+            await options.telegramApi.sendMessage(
+              item.telegramId,
+              formatted.text,
+              formatted.parseMode ? { parse_mode: formatted.parseMode } : undefined
+            );
+          } catch (err) {
+            const retryAfter = extractRetryAfterSeconds(err);
+            if (retryAfter !== undefined && attempt < BULK_GIFT_MAX_RATE_LIMIT_RETRIES) {
+              const backoffMs = retryAfter * 1000;
+              notifyCooldownUntil = Math.max(notifyCooldownUntil, Date.now() + backoffMs);
+              logger.warn(
+                {
+                  retryAfter,
+                  jobId: current.id,
+                  telegramId: item.telegramId,
+                  attempt: attempt + 1,
+                },
+                'Bulk gift notification rate limited; backing off before retry'
+              );
+              const continued = await sleepWithSignal(backoffMs, signal);
+              if (!continued) return;
+              continue;
+            }
+            // Notification failures must NOT undo or fail an already-applied panel gift.
+            logger.warn(
+              { err, jobId: current.id, telegramId: item.telegramId, configId: item.configId },
+              'Bulk gift notification failed after gift was applied'
+            );
+            return;
+          }
+
+          try {
+            await bulkGiftService.markItemNotified(current.id, item.configId);
+          } catch (dbErr) {
+            logger.warn(
+              { err: dbErr, jobId: current.id, configId: item.configId },
+              'Bulk gift notification delivered but DB stamp failed'
+            );
+          }
           return;
         }
+      },
+      { signal, continueOnError: true }
+    );
+
+    if (signal?.aborted && pendingInBatch.size > 0) {
+      if (typeof bulkGiftService.releaseClaimedItems === 'function') {
+        await bulkGiftService.releaseClaimedItems(current.id, [...pendingInBatch]).catch((err) => {
+          logger.warn(
+            { err, jobId: current.id, count: pendingInBatch.size },
+            'Failed to release claimed bulk gift items during shutdown'
+          );
+        });
       }
-    });
+      return true;
+    }
 
     if (interBatchDelayMs > 0) {
       const continued = await sleepWithSignal(interBatchDelayMs, signal);
-      if (!continued) return;
+      if (!continued) return true;
     }
   }
 }

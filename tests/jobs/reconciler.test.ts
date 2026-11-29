@@ -403,7 +403,12 @@ describe('reconcilePendingIntents — renewal settlement, binding, and manual re
     } as unknown as RebeccaService;
     expect(await reconcilePendingIntents(rebeccaDown)).toBe(0);
     expect(dbDown.refundExecuted).toBe(false);
-    expect(dbDown.intentUpdates).toHaveLength(0);
+    expect(dbDown.intentUpdates).toEqual([
+      expect.objectContaining({
+        retryCount: 1,
+        nextRetryAt: expect.any(Date),
+      }),
+    ]);
   });
 
   it('binds new_config intents from subscription_urls and holds on ownership marker mismatch', async () => {

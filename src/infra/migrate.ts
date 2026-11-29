@@ -30,36 +30,71 @@ export const FEATURE_SCHEMA_IDEMPOTENT_SQL: readonly string[] = [
   `DO $$
 DECLARE
   r record;
+  current_def text;
+  other_constraints integer;
 BEGIN
-  FOR r IN
-    SELECT c.conname
-    FROM pg_constraint c
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'topup_receipts'
+    AND c.conname = 'topup_receipts_status_supported';
+
+  SELECT count(*) INTO other_constraints
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'topup_receipts'
+    AND c.contype = 'c'
+    AND c.conname <> 'topup_receipts_status_supported'
+    AND array_length(c.conkey, 1) = 1
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute a
+      WHERE a.attrelid = t.oid
+        AND a.attnum = c.conkey[1]
+        AND a.attname = 'status'
+    );
+
+  IF current_def IS NULL OR current_def NOT LIKE '%voided%' OR other_constraints > 0 THEN
+    FOR r IN
+      SELECT c.conname
+      FROM pg_constraint c
+      JOIN pg_class t ON t.oid = c.conrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE n.nspname = current_schema()
+        AND t.relname = 'topup_receipts'
+        AND c.contype = 'c'
+        AND (
+          c.conname = 'topup_receipts_status_supported'
+          OR (
+            array_length(c.conkey, 1) = 1
+            AND EXISTS (
+              SELECT 1 FROM pg_attribute a
+              WHERE a.attrelid = t.oid
+                AND a.attnum = c.conkey[1]
+                AND a.attname = 'status'
+            )
+          )
+        )
+    LOOP
+      EXECUTE format('ALTER TABLE "topup_receipts" DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+    ALTER TABLE "topup_receipts" ADD CONSTRAINT "topup_receipts_status_supported" CHECK ("topup_receipts"."status" IN ('pending', 'approved', 'rejected', 'voided'));
+  END IF;
+END $$;`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
     JOIN pg_class t ON t.oid = c.conrelid
     JOIN pg_namespace n ON n.oid = t.relnamespace
     WHERE n.nspname = current_schema()
       AND t.relname = 'topup_receipts'
-      AND c.contype = 'c'
-      AND (
-        c.conname = 'topup_receipts_status_supported'
-        OR (
-          array_length(c.conkey, 1) = 1
-          AND EXISTS (
-            SELECT 1 FROM pg_attribute a
-            WHERE a.attrelid = t.oid
-              AND a.attnum = c.conkey[1]
-              AND a.attname = 'status'
-          )
-        )
-      )
-  LOOP
-    EXECUTE format('ALTER TABLE "topup_receipts" DROP CONSTRAINT IF EXISTS %I', r.conname);
-  END LOOP;
-  ALTER TABLE "topup_receipts" ADD CONSTRAINT "topup_receipts_status_supported" CHECK ("topup_receipts"."status" IN ('pending', 'approved', 'rejected', 'voided'));
-END $$;`,
-  `DO $$ BEGIN
-  ALTER TABLE "topup_receipts" ADD CONSTRAINT "topup_receipts_voided_by_safe_integer" CHECK ("topup_receipts"."voided_by" IS NULL OR ("topup_receipts"."voided_by" > 0 AND "topup_receipts"."voided_by" <= 9007199254740991));
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
+      AND c.conname = 'topup_receipts_voided_by_safe_integer'
+  ) THEN
+    ALTER TABLE "topup_receipts" ADD CONSTRAINT "topup_receipts_voided_by_safe_integer" CHECK ("topup_receipts"."voided_by" IS NULL OR ("topup_receipts"."voided_by" > 0 AND "topup_receipts"."voided_by" <= 9007199254740991));
+  END IF;
 END $$;`,
   `CREATE INDEX IF NOT EXISTS "topup_receipts_file_unique_id_idx" ON "topup_receipts" USING btree ("file_unique_id");`,
   `CREATE INDEX IF NOT EXISTS "topup_receipts_file_sha256_idx" ON "topup_receipts" USING btree ("file_sha256");`,
@@ -69,31 +104,59 @@ END $$;`,
   `DO $$
 DECLARE
   r record;
+  current_def text;
+  other_constraints integer;
 BEGIN
-  FOR r IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON t.oid = c.conrelid
-    JOIN pg_namespace n ON n.oid = t.relnamespace
-    WHERE n.nspname = current_schema()
-      AND t.relname = 'wallet_transactions'
-      AND c.contype = 'c'
-      AND (
-        c.conname = 'wallet_transactions_type_supported'
-        OR (
-          array_length(c.conkey, 1) = 1
-          AND EXISTS (
-            SELECT 1 FROM pg_attribute a
-            WHERE a.attrelid = t.oid
-              AND a.attnum = c.conkey[1]
-              AND a.attname = 'type'
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'wallet_transactions'
+    AND c.conname = 'wallet_transactions_type_supported';
+
+  SELECT count(*) INTO other_constraints
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'wallet_transactions'
+    AND c.contype = 'c'
+    AND c.conname <> 'wallet_transactions_type_supported'
+    AND array_length(c.conkey, 1) = 1
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute a
+      WHERE a.attrelid = t.oid
+        AND a.attnum = c.conkey[1]
+        AND a.attname = 'type'
+    );
+
+  IF current_def IS NULL OR current_def NOT LIKE '%lucky_wheel%' OR current_def NOT LIKE '%topup_void%' OR other_constraints > 0 THEN
+    FOR r IN
+      SELECT c.conname
+      FROM pg_constraint c
+      JOIN pg_class t ON t.oid = c.conrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE n.nspname = current_schema()
+        AND t.relname = 'wallet_transactions'
+        AND c.contype = 'c'
+        AND (
+          c.conname = 'wallet_transactions_type_supported'
+          OR (
+            array_length(c.conkey, 1) = 1
+            AND EXISTS (
+              SELECT 1 FROM pg_attribute a
+              WHERE a.attrelid = t.oid
+                AND a.attnum = c.conkey[1]
+                AND a.attname = 'type'
+            )
           )
         )
-      )
-  LOOP
-    EXECUTE format('ALTER TABLE "wallet_transactions" DROP CONSTRAINT IF EXISTS %I', r.conname);
-  END LOOP;
-  ALTER TABLE "wallet_transactions" ADD CONSTRAINT "wallet_transactions_type_supported" CHECK ("wallet_transactions"."type" IN ('topup', 'topup_void', 'purchase', 'refund', 'admin_adjustment', 'promo', 'referral_bonus', 'cashback', 'trial', 'transfer_sent', 'transfer_received', 'lucky_wheel'));
+    LOOP
+      EXECUTE format('ALTER TABLE "wallet_transactions" DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+    ALTER TABLE "wallet_transactions" ADD CONSTRAINT "wallet_transactions_type_supported" CHECK ("wallet_transactions"."type" IN ('topup', 'topup_void', 'purchase', 'refund', 'admin_adjustment', 'promo', 'referral_bonus', 'cashback', 'trial', 'transfer_sent', 'transfer_received', 'lucky_wheel'));
+  END IF;
 END $$;`,
   `CREATE TABLE IF NOT EXISTS "catalog_discounts" (
 	"id" text PRIMARY KEY NOT NULL,
@@ -125,31 +188,59 @@ END $$;`,
   `DO $$
 DECLARE
   r record;
+  current_def text;
+  other_constraints integer;
 BEGIN
-  FOR r IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON t.oid = c.conrelid
-    JOIN pg_namespace n ON n.oid = t.relnamespace
-    WHERE n.nspname = current_schema()
-      AND t.relname = 'notification_deliveries'
-      AND c.contype = 'c'
-      AND (
-        c.conname = 'notification_deliveries_type_supported'
-        OR (
-          array_length(c.conkey, 1) = 1
-          AND EXISTS (
-            SELECT 1 FROM pg_attribute a
-            WHERE a.attrelid = t.oid
-              AND a.attnum = c.conkey[1]
-              AND a.attname = 'notification_type'
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'notification_deliveries'
+    AND c.conname = 'notification_deliveries_type_supported';
+
+  SELECT count(*) INTO other_constraints
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'notification_deliveries'
+    AND c.contype = 'c'
+    AND c.conname <> 'notification_deliveries_type_supported'
+    AND array_length(c.conkey, 1) = 1
+    AND EXISTS (
+      SELECT 1 FROM pg_attribute a
+      WHERE a.attrelid = t.oid
+        AND a.attnum = c.conkey[1]
+        AND a.attname = 'notification_type'
+    );
+
+  IF current_def IS NULL OR current_def NOT LIKE '%expired_cleanup_warn_last%' OR other_constraints > 0 THEN
+    FOR r IN
+      SELECT c.conname
+      FROM pg_constraint c
+      JOIN pg_class t ON t.oid = c.conrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE n.nspname = current_schema()
+        AND t.relname = 'notification_deliveries'
+        AND c.contype = 'c'
+        AND (
+          c.conname = 'notification_deliveries_type_supported'
+          OR (
+            array_length(c.conkey, 1) = 1
+            AND EXISTS (
+              SELECT 1 FROM pg_attribute a
+              WHERE a.attrelid = t.oid
+                AND a.attnum = c.conkey[1]
+                AND a.attname = 'notification_type'
+            )
           )
         )
-      )
-  LOOP
-    EXECUTE format('ALTER TABLE "notification_deliveries" DROP CONSTRAINT IF EXISTS %I', r.conname);
-  END LOOP;
-  ALTER TABLE "notification_deliveries" ADD CONSTRAINT "notification_deliveries_type_supported" CHECK ("notification_deliveries"."notification_type" IN ('low_traffic', 'near_expiry', 'auto_renew_low_balance', 'auto_renew_package_missing', 'first_use_nudge', 'expired_cleanup_warn_first', 'expired_cleanup_warn_last'));
+    LOOP
+      EXECUTE format('ALTER TABLE "notification_deliveries" DROP CONSTRAINT IF EXISTS %I', r.conname);
+    END LOOP;
+    ALTER TABLE "notification_deliveries" ADD CONSTRAINT "notification_deliveries_type_supported" CHECK ("notification_deliveries"."notification_type" IN ('low_traffic', 'near_expiry', 'auto_renew_low_balance', 'auto_renew_package_missing', 'first_use_nudge', 'expired_cleanup_warn_first', 'expired_cleanup_warn_last'));
+  END IF;
 END $$;`,
   `CREATE TABLE IF NOT EXISTS "payment_orders" (
 	"id" text PRIMARY KEY NOT NULL,
@@ -192,7 +283,6 @@ END $$;`,
   `CREATE INDEX IF NOT EXISTS "payment_orders_user_status_idx" ON "payment_orders" USING btree ("telegram_id", "status", "created_at");`,
   `CREATE INDEX IF NOT EXISTS "payment_orders_forapp_pending_match_idx" ON "payment_orders" USING btree ("payable_amount", "expires_at") WHERE "payment_orders"."provider" = 'forapp_card' AND "payment_orders"."status" = 'pending';`,
   `CREATE INDEX IF NOT EXISTS "payment_orders_external_id_idx" ON "payment_orders" USING btree ("provider", "external_id") WHERE "payment_orders"."external_id" IS NOT NULL;`,
-  `CREATE INDEX IF NOT EXISTS "payment_orders_external_payment_id_idx" ON "payment_orders" USING btree ("external_payment_id") WHERE "payment_orders"."external_payment_id" IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS "payment_orders_expiry_idx" ON "payment_orders" USING btree ("expires_at") WHERE "payment_orders"."status" IN ('pending', 'confirming');`,
   `CREATE TABLE IF NOT EXISTS "forapp_deposits" (
 	"id" text PRIMARY KEY NOT NULL,
@@ -335,17 +425,53 @@ EXCEPTION
   WHEN duplicate_object THEN NULL;
 END $$;`,
   `CREATE INDEX IF NOT EXISTS "users_group_id_idx" ON "users" USING btree ("group_id");`,
-  `DO $$ BEGIN
-  ALTER TABLE "users" DROP CONSTRAINT IF EXISTS "users_available_balance_nonnegative";
-  ALTER TABLE "users" ADD CONSTRAINT "users_available_balance_nonnegative" CHECK (("users"."balance" - "users"."reserved_balance") BETWEEN -9007199254740991 AND 9007199254740991);
+  `DO $$
+DECLARE
+  current_def text;
+BEGIN
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'users'
+    AND c.conname = 'users_available_balance_nonnegative';
+  IF current_def IS NULL OR current_def NOT LIKE '%-9007199254740991%' THEN
+    ALTER TABLE "users" DROP CONSTRAINT IF EXISTS "users_available_balance_nonnegative";
+    ALTER TABLE "users" ADD CONSTRAINT "users_available_balance_nonnegative" CHECK (("users"."balance" - "users"."reserved_balance") BETWEEN -9007199254740991 AND 9007199254740991);
+  END IF;
 END $$;`,
-  `DO $$ BEGIN
-  ALTER TABLE "users" DROP CONSTRAINT IF EXISTS "users_balance_safe_integer";
-  ALTER TABLE "users" ADD CONSTRAINT "users_balance_safe_integer" CHECK ("users"."balance" BETWEEN -9007199254740991 AND 9007199254740991);
+  `DO $$
+DECLARE
+  current_def text;
+BEGIN
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'users'
+    AND c.conname = 'users_balance_safe_integer';
+  IF current_def IS NULL OR current_def NOT LIKE '%-9007199254740991%' THEN
+    ALTER TABLE "users" DROP CONSTRAINT IF EXISTS "users_balance_safe_integer";
+    ALTER TABLE "users" ADD CONSTRAINT "users_balance_safe_integer" CHECK ("users"."balance" BETWEEN -9007199254740991 AND 9007199254740991);
+  END IF;
 END $$;`,
-  `DO $$ BEGIN
-  ALTER TABLE "wallet_transactions" DROP CONSTRAINT IF EXISTS "wallet_transactions_balance_after_safe_integer";
-  ALTER TABLE "wallet_transactions" ADD CONSTRAINT "wallet_transactions_balance_after_safe_integer" CHECK ("wallet_transactions"."balance_after" BETWEEN -9007199254740991 AND 9007199254740991);
+  `DO $$
+DECLARE
+  current_def text;
+BEGIN
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'wallet_transactions'
+    AND c.conname = 'wallet_transactions_balance_after_safe_integer';
+  IF current_def IS NULL OR current_def NOT LIKE '%-9007199254740991%' THEN
+    ALTER TABLE "wallet_transactions" DROP CONSTRAINT IF EXISTS "wallet_transactions_balance_after_safe_integer";
+    ALTER TABLE "wallet_transactions" ADD CONSTRAINT "wallet_transactions_balance_after_safe_integer" CHECK ("wallet_transactions"."balance_after" BETWEEN -9007199254740991 AND 9007199254740991);
+  END IF;
 END $$;`,
   `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "credit_limit" bigint DEFAULT 0 NOT NULL;`,
   `DO $$ BEGIN
@@ -474,26 +600,35 @@ FROM (
 ) sub
 WHERE u."telegram_id" = sub.invited_id
 	AND u."referral_bonus_paid_at" IS NULL;`,
-  `UPDATE "payment_orders"
-SET "status" = 'expired', "updated_at" = now()
-WHERE "provider" = 'forapp_card'
-	AND "status" = 'pending'
-	AND "expires_at" <= now();`,
-  `WITH ranked AS (
-	SELECT "id",
-		ROW_NUMBER() OVER (
-			PARTITION BY "payable_amount"
-			ORDER BY "created_at" DESC, "id" DESC
-		) AS rn
-	FROM "payment_orders"
-	WHERE "provider" = 'forapp_card'
-		AND "status" = 'pending'
-)
-UPDATE "payment_orders" po
-SET "status" = 'expired', "updated_at" = now()
-FROM ranked
-WHERE po."id" = ranked."id"
-	AND ranked.rn > 1;`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = current_schema()
+      AND indexname = 'payment_orders_forapp_pending_payable_unique'
+  ) THEN
+    UPDATE "payment_orders"
+    SET "status" = 'expired', "updated_at" = now()
+    WHERE "provider" = 'forapp_card'
+      AND "status" = 'pending'
+      AND "expires_at" <= now();
+
+    WITH ranked AS (
+      SELECT "id",
+        ROW_NUMBER() OVER (
+          PARTITION BY "payable_amount"
+          ORDER BY "created_at" DESC, "id" DESC
+        ) AS rn
+      FROM "payment_orders"
+      WHERE "provider" = 'forapp_card'
+        AND "status" = 'pending'
+    )
+    UPDATE "payment_orders" po
+    SET "status" = 'expired', "updated_at" = now()
+    FROM ranked
+    WHERE po."id" = ranked."id"
+      AND ranked.rn > 1;
+  END IF;
+END $$;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "payment_orders_forapp_pending_payable_unique" ON "payment_orders" USING btree ("payable_amount") WHERE "payment_orders"."provider" = 'forapp_card' AND "payment_orders"."status" = 'pending';`,
   `CREATE INDEX IF NOT EXISTS "payment_orders_forapp_cooldown_idx" ON "payment_orders" USING btree ("updated_at", "payable_amount") WHERE "payment_orders"."provider" = 'forapp_card' AND "payment_orders"."status" IN ('expired', 'cancelled');`,
   `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "previous_used_traffic" bigint;`,
@@ -568,6 +703,85 @@ BEGIN
 		END IF;
 	END LOOP;
 END $$;`,
+  // v0.5.0: retry/dead-letter columns, grammy_sessions TTL timestamp, and hot-path indexes
+  `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "retry_count" integer DEFAULT 0 NOT NULL;`,
+  `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "next_retry_at" timestamp;`,
+  `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "bonus_retry_count" integer DEFAULT 0 NOT NULL;`,
+  `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "bonus_next_retry_at" timestamp;`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = current_schema()
+      AND t.relname = 'purchase_intents'
+      AND c.conname = 'purchase_intents_retry_count_nonnegative'
+  ) THEN
+    ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_retry_count_nonnegative" CHECK ("purchase_intents"."retry_count" >= 0);
+  END IF;
+END $$;`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = current_schema()
+      AND t.relname = 'purchase_intents'
+      AND c.conname = 'purchase_intents_bonus_retry_count_nonnegative'
+  ) THEN
+    ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_bonus_retry_count_nonnegative" CHECK ("purchase_intents"."bonus_retry_count" >= 0);
+  END IF;
+END $$;`,
+  `DO $$
+DECLARE
+  current_def text;
+BEGIN
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'purchase_intents'
+    AND c.conname = 'purchase_intents_status_supported';
+  IF current_def IS NULL OR current_def NOT LIKE '%needs_manual_review%' THEN
+    ALTER TABLE "purchase_intents" DROP CONSTRAINT IF EXISTS "purchase_intents_status_supported";
+    ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_status_supported" CHECK ("purchase_intents"."status" IN ('pending', 'reconciliation_required', 'needs_manual_review', 'completed', 'failed', 'refunded'));
+  END IF;
+END $$;`,
+  `CREATE INDEX IF NOT EXISTS "purchase_intents_panel_username_status_idx" ON "purchase_intents" USING btree ("panel_id", "config_username", "status");`,
+  `CREATE INDEX IF NOT EXISTS "purchase_intents_next_retry_idx" ON "purchase_intents" USING btree ("next_retry_at") WHERE "purchase_intents"."status" IN ('pending', 'reconciliation_required');`,
+  `ALTER TABLE "grammy_sessions" ADD COLUMN IF NOT EXISTS "updated_at" timestamp DEFAULT now() NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS "grammy_sessions_updated_at_idx" ON "grammy_sessions" USING btree ("updated_at");`,
+  `CREATE INDEX IF NOT EXISTS "wallet_transactions_type_created_at_idx" ON "wallet_transactions" USING btree ("type", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "users_referrer_id_idx" ON "users" USING btree ("referrer_id") WHERE "users"."referrer_id" IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS "users_group_expires_at_idx" ON "users" USING btree ("group_expires_at") WHERE "users"."group_expires_at" IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS "payment_orders_provider_status_created_at_idx" ON "payment_orders" USING btree ("provider", "status", "created_at");`,
+  `CREATE INDEX IF NOT EXISTS "user_configs_config_username_idx" ON "user_configs" USING btree ("config_username");`,
+  `CREATE INDEX IF NOT EXISTS "user_configs_auto_renew_enabled_idx" ON "user_configs" USING btree ("panel_expire") WHERE "user_configs"."auto_renew_enabled" = true;`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = current_schema()
+      AND indexname = 'payment_orders_external_payment_id_unique_idx'
+  ) THEN
+    WITH dupes AS (
+      SELECT "id",
+        ROW_NUMBER() OVER (
+          PARTITION BY "external_payment_id"
+          ORDER BY CASE WHEN "status" = 'completed' THEN 0 ELSE 1 END, "updated_at" DESC, "id" DESC
+        ) AS rn
+      FROM "payment_orders"
+      WHERE "external_payment_id" IS NOT NULL
+    )
+    UPDATE "payment_orders" po
+    SET "external_payment_id" = NULL, "updated_at" = now()
+    FROM dupes
+    WHERE po."id" = dupes."id"
+      AND dupes.rn > 1;
+    DROP INDEX IF EXISTS "payment_orders_external_payment_id_idx";
+  END IF;
+END $$;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "payment_orders_external_payment_id_unique_idx" ON "payment_orders" USING btree ("external_payment_id") WHERE "payment_orders"."external_payment_id" IS NOT NULL;`,
 ];
 
 export async function ensureFeatureSchemaMigrations(

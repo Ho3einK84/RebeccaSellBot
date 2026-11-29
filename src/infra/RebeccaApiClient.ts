@@ -152,6 +152,8 @@ export interface RebeccaUserListItem {
   links: string[];
   online_at: string | null;
   created_at: string;
+  service_id?: number | null;
+  service_name?: string | null;
 }
 
 export interface RebeccaUsersResponse {

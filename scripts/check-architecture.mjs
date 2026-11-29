@@ -136,8 +136,10 @@ const coreRoutesSource = await readFile(
   path.join(repositoryRoot, 'src/telegram/features/coreRoutes.ts'),
   'utf8'
 );
-if (!/\bbot\.start\s*\(/.test(botSource)) {
-  failures.push('src/telegram/bot.ts must support long polling via bot.start().');
+if (!/\b(?:bot\.start|run)\s*\(/.test(botSource)) {
+  failures.push(
+    'src/telegram/bot.ts must support long polling via @grammyjs/runner run() or bot.start().'
+  );
 }
 if (!/\bwebhookCallback\s*\(/.test(botSource)) {
   failures.push('src/telegram/bot.ts must support webhook delivery via webhookCallback().');

@@ -207,7 +207,9 @@ describe('ConfigReconciliationService', () => {
       alreadyBound: 0,
       ignoredUnbound: 1,
     });
-    expect(baselineDb.state.insertCalls.map((c) => c.values)).toEqual(
+    expect(
+      baselineDb.state.insertCalls.flatMap((c) => (Array.isArray(c.values) ? c.values : [c.values]))
+    ).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ configUsername: 'legacy_panel_a', status: 'ignored' }),
         expect.objectContaining({ action: 'orphan_remote_baseline_established' }),

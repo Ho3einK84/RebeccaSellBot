@@ -5,7 +5,14 @@
  * No direct RebeccaApiClient imports.
  */
 import { getDb } from '../../infra/db.js';
-import { userConfigs, configCounters, notificationDeliveries, users } from '../../infra/schema.js';
+import {
+  configCounters,
+  configReconciliationIssues,
+  notificationDeliveries,
+  purchaseIntents,
+  userConfigs,
+  users,
+} from '../../infra/schema.js';
 import { withConfigLock } from './ConfigLock.js';
 import {
   RebeccaApiError,
@@ -29,7 +36,7 @@ import {
 } from './ConfigIncarnation.js';
 import { logger } from '../../infra/logger.js';
 import crypto from 'crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   activeConfigCountSql,
   deletedConfigLifecycle,
@@ -174,6 +181,21 @@ export class ConfigService {
   }
 
   private readonly panels: NormalizedRebeccaPanelAccess;
+  private readonly invalidationHooks: Array<(telegramId: number) => void> = [];
+
+  registerInvalidationHook(hook: (telegramId: number) => void): void {
+    this.invalidationHooks.push(hook);
+  }
+
+  private notifyInvalidation(telegramId: number): void {
+    for (const hook of this.invalidationHooks) {
+      try {
+        hook(telegramId);
+      } catch {
+        // hook errors must not break config mutations
+      }
+    }
+  }
 
   /**
    * Change auto-renew only for a config owned by this Telegram user. Disabling
@@ -368,11 +390,23 @@ export class ConfigService {
    *                        {prefix}, {telegram_id}, {counter}, {random4}
    */
   async generateConfigName(telegramId: number, panelId?: string): Promise<string> {
-    if (panelId && !this.counterSyncedPanels.has(panelId)) {
-      await this.syncCounters(panelId);
-    }
     const mode = this.translationService.getSetting('naming_mode', 'custom');
     const prefix = this.translationService.getSetting('naming_prefix', 'rebecca');
+    const template =
+      mode === 'custom'
+        ? this.translationService.getSetting('custom_naming_template', '{prefix}_{counter}')
+        : '';
+
+    const needsCounter =
+      mode === 'prefix_number' ||
+      mode === 'telegramid_number' ||
+      mode === 'prefix_telegramid_number' ||
+      mode === 'prefix_date_counter' ||
+      (mode === 'custom' && templateUsesCounter(template));
+
+    if (needsCounter && panelId && !this.counterSyncedPanels.has(panelId)) {
+      await this.syncCounters(panelId);
+    }
 
     if (mode === 'prefix_number') {
       const counter = await this.incrementCounter(mode);
@@ -390,14 +424,18 @@ export class ConfigService {
     }
 
     if (mode === 'prefix_random') {
-      const random6 = crypto.randomBytes(3).toString('hex');
-      return toRebeccaRandomUsername(`${prefix}_${random6}`, random6);
+      return this.generateUniqueRandomName(panelId, () => {
+        const random6 = crypto.randomBytes(3).toString('hex');
+        return toRebeccaRandomUsername(`${prefix}_${random6}`, random6);
+      });
     }
 
     if (mode === 'random_alphanumeric') {
-      const random8 = crypto.randomBytes(4).toString('hex');
       const shortPrefix = sanitize(prefix).slice(0, 4) || 'cfg';
-      return toRebeccaRandomUsername(`${shortPrefix}_${random8}`, random8);
+      return this.generateUniqueRandomName(panelId, () => {
+        const random8 = crypto.randomBytes(4).toString('hex');
+        return toRebeccaRandomUsername(`${shortPrefix}_${random8}`, random8);
+      });
     }
 
     if (mode === 'prefix_date_counter') {
@@ -410,18 +448,42 @@ export class ConfigService {
     }
 
     // Default 'custom' template mode
-    const template = this.translationService.getSetting(
-      'custom_naming_template',
-      '{prefix}_{counter}'
-    );
     const usesCounter = templateUsesCounter(template);
-    const counter = usesCounter ? await this.incrementCounter('custom') : undefined;
-    const random4 = crypto.randomBytes(2).toString('hex');
-    const random6 = crypto.randomBytes(3).toString('hex');
-    const random8 = crypto.randomBytes(4).toString('hex');
     const now = new Date();
     const dateTokens = getDateTokens(now);
 
+    if (!usesCounter) {
+      return this.generateUniqueRandomName(panelId, (extraEntropy) => {
+        const random4 = crypto.randomBytes(2).toString('hex');
+        const random6 = crypto.randomBytes(3).toString('hex');
+        const random8 = crypto.randomBytes(4).toString('hex');
+        const rendered = renderNamingTemplate(template, {
+          prefix,
+          telegramId,
+          counter: undefined,
+          random4,
+          random6,
+          random8,
+          dateTokens,
+        });
+        const fallbackTail = extraEntropy
+          ? extraEntropy
+          : template.includes('{random8}')
+            ? random8
+            : template.includes('{random6}')
+              ? random6
+              : random4;
+        return toRebeccaRandomUsername(
+          extraEntropy ? `${rendered}_${extraEntropy}` : rendered,
+          fallbackTail
+        );
+      });
+    }
+
+    const counter = await this.incrementCounter('custom');
+    const random4 = crypto.randomBytes(2).toString('hex');
+    const random6 = crypto.randomBytes(3).toString('hex');
+    const random8 = crypto.randomBytes(4).toString('hex');
     const rendered = renderNamingTemplate(template, {
       prefix,
       telegramId,
@@ -432,19 +494,95 @@ export class ConfigService {
       dateTokens,
     });
 
-    if (!usesCounter) {
-      const fallbackTail = template.includes('{random8}')
-        ? random8
-        : template.includes('{random6}')
-          ? random6
-          : random4;
-      return toRebeccaRandomUsername(rendered, fallbackTail);
-    }
-
     // Templates without a counter or random token get a trailing counter so
     // generated usernames remain collision-resistant.
-    const name = template.includes('{counter}') ? rendered : `${rendered}_${counter!}`;
-    return toRebeccaUsername(name, counter!);
+    const name = template.includes('{counter}') ? rendered : `${rendered}_${counter}`;
+    return toRebeccaUsername(name, counter);
+  }
+
+  /**
+   * Generate a random username with collision verification against local
+   * bindings, pending purchase intents, and (when `panelId` is specified) the
+   * live Rebecca panel. Widens entropy on repeated collisions so `{random4}`
+   * never causes silent 409 conflicts under load.
+   */
+  private async generateUniqueRandomName(
+    panelId: string | undefined,
+    buildCandidate: (extraEntropy?: string) => string
+  ): Promise<string> {
+    const MAX_ATTEMPTS = 8;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const candidate = buildCandidate();
+      if (await this.isGeneratedNameAvailable(candidate, panelId)) {
+        return candidate;
+      }
+    }
+
+    // Persistent collision (e.g. dense `{random4}` namespace): widen entropy.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const extraEntropy = crypto.randomBytes(3).toString('hex');
+      const candidate = buildCandidate(extraEntropy);
+      if (await this.isGeneratedNameAvailable(candidate, panelId)) {
+        return candidate;
+      }
+    }
+
+    throw new Error('GENERATED_CONFIG_NAME_UNAVAILABLE');
+  }
+
+  private async isGeneratedNameAvailable(candidate: string, panelId?: string): Promise<boolean> {
+    try {
+      const db = getDb();
+      const [localConfig] = await db
+        .select({ id: userConfigs.id })
+        .from(userConfigs)
+        .where(
+          panelId
+            ? and(eq(userConfigs.panelId, panelId), eq(userConfigs.configUsername, candidate))
+            : eq(userConfigs.configUsername, candidate)
+        )
+        .limit(1);
+      if (localConfig) return false;
+
+      const [activeIntent] = await db
+        .select({ id: purchaseIntents.id })
+        .from(purchaseIntents)
+        .where(
+          panelId
+            ? and(
+                eq(purchaseIntents.panelId, panelId),
+                eq(purchaseIntents.configUsername, candidate),
+                inArray(purchaseIntents.status, ['pending', 'reconciliation_required'])
+              )
+            : and(
+                eq(purchaseIntents.configUsername, candidate),
+                inArray(purchaseIntents.status, ['pending', 'reconciliation_required'])
+              )
+        )
+        .limit(1);
+      if (activeIntent) return false;
+    } catch {
+      // Allow tests without an initialized DB to still generate random names safely.
+    }
+
+    if (panelId) {
+      const rebeccaService = this.panels.getService(panelId);
+      if (typeof rebeccaService?.getUser === 'function') {
+        try {
+          const remote = await rebeccaService.getUser(candidate);
+          if (remote && typeof remote === 'object' && 'username' in remote) {
+            return false;
+          }
+        } catch (err) {
+          if (err instanceof RebeccaApiError && err.status === 404) {
+            return true;
+          }
+          throw err;
+        }
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -750,6 +888,10 @@ export class ConfigService {
         return created;
       });
 
+      if (inserted.length > 0) {
+        this.notifyInvalidation(telegramId);
+      }
+
       if (inserted.length === 0) {
         const [ownerAfterConflict] = await db
           .select({ telegramId: userConfigs.telegramId })
@@ -906,6 +1048,7 @@ export class ConfigService {
           })
           .where(eq(users.telegramId, currentConfig.telegramId));
       });
+      this.notifyInvalidation(currentConfig.telegramId);
       return newSubUrl;
     });
   }
@@ -931,6 +1074,7 @@ export class ConfigService {
           })
           .where(eq(users.telegramId, currentConfig.telegramId));
       });
+      this.notifyInvalidation(currentConfig.telegramId);
       return {
         panelStatus: lifecycle.panelStatus,
         panelDataLimit: lifecycle.panelDataLimit,
@@ -969,6 +1113,7 @@ export class ConfigService {
           })
           .where(eq(users.telegramId, config.telegramId));
       });
+      this.notifyInvalidation(config.telegramId);
     });
   }
 
@@ -1027,6 +1172,7 @@ export class ConfigService {
         })
         .where(eq(users.telegramId, config.telegramId));
     });
+    this.notifyInvalidation(config.telegramId);
   }
 
   private async markLocalConfigStale(config: ConfigRecord): Promise<void> {
@@ -1044,6 +1190,7 @@ export class ConfigService {
         })
         .where(eq(users.telegramId, config.telegramId));
     });
+    this.notifyInvalidation(config.telegramId);
   }
 
   private async assertConfigIncarnation(
@@ -1121,7 +1268,7 @@ export class ConfigService {
             if (!(err instanceof RebeccaApiError && err.status === 404)) throw err;
           }
         }
-        return db.transaction(async (tx) => {
+        const deletedOwnerId = await db.transaction(async (tx) => {
           const [deleted] = await tx
             .delete(userConfigs)
             .where(eq(userConfigs.configUsername, configUsername))
@@ -1129,19 +1276,33 @@ export class ConfigService {
               configUsername: userConfigs.configUsername,
               telegramId: userConfigs.telegramId,
             });
-          if (!deleted) return false;
+          if (!deleted) return null;
+          const now = new Date();
           await tx
             .delete(notificationDeliveries)
             .where(eq(notificationDeliveries.configUsername, configUsername));
           await tx
+            .update(configReconciliationIssues)
+            .set({ status: 'resolved', resolvedAt: now, lastSeenAt: now })
+            .where(
+              and(
+                eq(configReconciliationIssues.kind, 'local_missing_remote'),
+                eq(configReconciliationIssues.configUsername, configUsername),
+                sql`${configReconciliationIssues.status} IN ('open', 'ignored')`
+              )
+            );
+          await tx
             .update(users)
             .set({
               activeSubscriptionCount: activeConfigCountSql(deleted.telegramId),
-              updatedAt: new Date(),
+              updatedAt: now,
             })
             .where(eq(users.telegramId, deleted.telegramId));
-          return true;
+          return deleted.telegramId;
         });
+        if (deletedOwnerId === null) return false;
+        this.notifyInvalidation(deletedOwnerId);
+        return true;
       });
     }
     const config = await this.resolveLocalConfig(configUsername, panelId);
@@ -1185,7 +1346,7 @@ export class ConfigService {
         }
       }
 
-      return db.transaction(async (tx) => {
+      const deletedOk = await db.transaction(async (tx) => {
         const [deleted] = await tx
           .delete(userConfigs)
           .where(eq(userConfigs.id, config.id))
@@ -1194,6 +1355,7 @@ export class ConfigService {
             telegramId: userConfigs.telegramId,
           });
         if (!deleted) return false;
+        const now = new Date();
         await tx
           .delete(notificationDeliveries)
           .where(
@@ -1203,14 +1365,29 @@ export class ConfigService {
             )
           );
         await tx
+          .update(configReconciliationIssues)
+          .set({ status: 'resolved', resolvedAt: now, lastSeenAt: now })
+          .where(
+            and(
+              eq(configReconciliationIssues.kind, 'local_missing_remote'),
+              eq(configReconciliationIssues.panelId, config.panelId),
+              eq(configReconciliationIssues.configUsername, config.configUsername),
+              sql`${configReconciliationIssues.status} IN ('open', 'ignored')`
+            )
+          );
+        await tx
           .update(users)
           .set({
             activeSubscriptionCount: activeConfigCountSql(config.telegramId),
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(users.telegramId, config.telegramId));
         return true;
       });
+      if (deletedOk) {
+        this.notifyInvalidation(config.telegramId);
+      }
+      return deletedOk;
     });
   }
 

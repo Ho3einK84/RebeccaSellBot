@@ -221,6 +221,12 @@ export const users = pgTable(
       .on(table.phoneHash)
       .where(sql`${table.phoneHash} IS NOT NULL`),
     index('users_group_id_idx').on(table.groupId),
+    index('users_referrer_id_idx')
+      .on(table.referrerId)
+      .where(sql`${table.referrerId} IS NOT NULL`),
+    index('users_group_expires_at_idx')
+      .on(table.groupExpiresAt)
+      .where(sql`${table.groupExpiresAt} IS NOT NULL`),
   ]
 );
 
@@ -269,6 +275,7 @@ export const walletTransactions = pgTable(
       sql`${table.type} IN ('topup', 'topup_void', 'purchase', 'refund', 'admin_adjustment', 'promo', 'referral_bonus', 'cashback', 'trial', 'transfer_sent', 'transfer_received', 'lucky_wheel')`
     ),
     index('wallet_transactions_user_created_idx').on(table.telegramId, table.createdAt),
+    index('wallet_transactions_type_created_at_idx').on(table.type, table.createdAt),
   ]
 );
 
@@ -321,6 +328,10 @@ export const purchaseIntents = pgTable(
     // compensated by a concurrent recovery worker.
     operationStartedAt: timestamp('operation_started_at'),
     leaseExpiresAt: timestamp('lease_expires_at'),
+    retryCount: integer('retry_count').notNull().default(0),
+    nextRetryAt: timestamp('next_retry_at'),
+    bonusRetryCount: integer('bonus_retry_count').notNull().default(0),
+    bonusNextRetryAt: timestamp('bonus_next_retry_at'),
     completedAt: timestamp('completed_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
@@ -333,8 +344,10 @@ export const purchaseIntents = pgTable(
     check('purchase_intents_type_supported', sql`${table.type} IN ('new_config', 'renew_config')`),
     check(
       'purchase_intents_status_supported',
-      sql`${table.status} IN ('pending', 'reconciliation_required', 'completed', 'failed', 'refunded')`
+      sql`${table.status} IN ('pending', 'reconciliation_required', 'needs_manual_review', 'completed', 'failed', 'refunded')`
     ),
+    check('purchase_intents_retry_count_nonnegative', sql`${table.retryCount} >= 0`),
+    check('purchase_intents_bonus_retry_count_nonnegative', sql`${table.bonusRetryCount} >= 0`),
     check(
       'purchase_intents_gb_amount_positive',
       sql`${table.gbAmount} IS NULL OR ${table.gbAmount} > 0`
@@ -419,6 +432,14 @@ export const purchaseIntents = pgTable(
       .on(table.checkoutId)
       .where(sql`${table.checkoutId} IS NOT NULL`),
     index('purchase_intents_user_created_idx').on(table.telegramId, table.createdAt),
+    index('purchase_intents_panel_username_status_idx').on(
+      table.panelId,
+      table.configUsername,
+      table.status
+    ),
+    index('purchase_intents_next_retry_idx')
+      .on(table.nextRetryAt)
+      .where(sql`${table.status} IN ('pending', 'reconciliation_required')`),
   ]
 );
 
@@ -485,6 +506,10 @@ export const userConfigs = pgTable(
     ),
     index('user_configs_telegram_id_idx').on(table.telegramId),
     index('user_configs_sub_url_idx').on(table.subUrl),
+    index('user_configs_config_username_idx').on(table.configUsername),
+    index('user_configs_auto_renew_enabled_idx')
+      .on(table.panelExpire)
+      .where(sql`${table.autoRenewEnabled} = true`),
     index('user_configs_panel_service_status_idx').on(
       table.panelId,
       table.serviceId,
@@ -1017,10 +1042,15 @@ export const topupReceipts = pgTable(
 );
 
 // grammY Session Storage Table
-export const grammySessions = pgTable('grammy_sessions', {
-  key: text('key').primaryKey(),
-  value: text('value').notNull(),
-});
+export const grammySessions = pgTable(
+  'grammy_sessions',
+  {
+    key: text('key').primaryKey(),
+    value: text('value').notNull(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [index('grammy_sessions_updated_at_idx').on(table.updatedAt)]
+);
 
 // Counter Table for Dynamic Naming Sync
 export const configCounters = pgTable(
@@ -1217,9 +1247,14 @@ export const paymentOrders = pgTable(
     index('payment_orders_external_id_idx')
       .on(table.provider, table.externalId)
       .where(sql`${table.externalId} IS NOT NULL`),
-    index('payment_orders_external_payment_id_idx')
+    uniqueIndex('payment_orders_external_payment_id_unique_idx')
       .on(table.externalPaymentId)
       .where(sql`${table.externalPaymentId} IS NOT NULL`),
+    index('payment_orders_provider_status_created_at_idx').on(
+      table.provider,
+      table.status,
+      table.createdAt
+    ),
     index('payment_orders_expiry_idx')
       .on(table.expiresAt)
       .where(sql`${table.status} IN ('pending', 'confirming')`),

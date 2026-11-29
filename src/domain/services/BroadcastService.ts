@@ -26,6 +26,21 @@ const STALE_CLAIM_MS = 10 * 60 * 1000;
 
 /** Durable audience snapshots and progress state for Telegram broadcasts. */
 export class BroadcastService {
+  private readonly jobQueuedHooks: Array<(jobId: string) => void> = [];
+
+  registerJobQueuedHook(hook: (jobId: string) => void): void {
+    this.jobQueuedHooks.push(hook);
+  }
+
+  private notifyJobQueued(jobId: string): void {
+    for (const hook of this.jobQueuedHooks) {
+      try {
+        hook(jobId);
+      } catch {
+        // hook errors must not break job creation
+      }
+    }
+  }
   async countAudience(audience: BroadcastAudience, groupId?: string | null): Promise<number> {
     const cleanGroupId = normalizeGroupFilterId(groupId);
     const groupCondition = groupFilterCondition(cleanGroupId);
@@ -50,22 +65,23 @@ export class BroadcastService {
     const cleanGroupId = normalizeGroupFilterId(params.groupId);
     const db = getDb();
     const jobId = crypto.randomUUID();
-    return db.transaction(async (tx) => {
-      await tx.insert(broadcastJobs).values({
-        id: jobId,
-        actorTelegramId: params.actorTelegramId,
-        audience: params.audience,
-        groupId: cleanGroupId,
-        message: params.message,
-        status: 'queued',
-      });
+    return db
+      .transaction(async (tx) => {
+        await tx.insert(broadcastJobs).values({
+          id: jobId,
+          actorTelegramId: params.actorTelegramId,
+          audience: params.audience,
+          groupId: cleanGroupId,
+          message: params.message,
+          status: 'queued',
+        });
 
-      const condition = audienceCondition(params.audience);
-      const groupCondition = groupFilterCondition(cleanGroupId);
-      const combinedCondition = groupCondition
-        ? sql`${condition} AND ${groupCondition}`
-        : condition;
-      await tx.execute(sql`
+        const condition = audienceCondition(params.audience);
+        const groupCondition = groupFilterCondition(cleanGroupId);
+        const combinedCondition = groupCondition
+          ? sql`${condition} AND ${groupCondition}`
+          : condition;
+        await tx.execute(sql`
         INSERT INTO ${broadcastRecipients} (
           "job_id",
           "telegram_id",
@@ -84,39 +100,45 @@ export class BroadcastService {
         ON CONFLICT DO NOTHING
       `);
 
-      const [recipientRow] = await tx
-        .select({ value: count() })
-        .from(broadcastRecipients)
-        .where(eq(broadcastRecipients.jobId, jobId));
-      const recipientCount = recipientRow?.value ?? 0;
-      const terminal = recipientCount === 0;
-      const [job] = await tx
-        .update(broadcastJobs)
-        .set({
-          recipientCount,
-          status: terminal ? 'completed' : 'queued',
-          completedAt: terminal ? new Date() : null,
-          updatedAt: new Date(),
-        })
-        .where(eq(broadcastJobs.id, jobId))
-        .returning();
-      if (!job) throw new Error('BROADCAST_JOB_CREATE_FAILED');
+        const [recipientRow] = await tx
+          .select({ value: count() })
+          .from(broadcastRecipients)
+          .where(eq(broadcastRecipients.jobId, jobId));
+        const recipientCount = recipientRow?.value ?? 0;
+        const terminal = recipientCount === 0;
+        const [job] = await tx
+          .update(broadcastJobs)
+          .set({
+            recipientCount,
+            status: terminal ? 'completed' : 'queued',
+            completedAt: terminal ? new Date() : null,
+            updatedAt: new Date(),
+          })
+          .where(eq(broadcastJobs.id, jobId))
+          .returning();
+        if (!job) throw new Error('BROADCAST_JOB_CREATE_FAILED');
 
-      await tx.insert(auditLogs).values({
-        id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        actorTelegramId: params.actorTelegramId,
-        action: 'broadcast_queued',
-        entityType: 'broadcast',
-        entityId: jobId,
-        metadata: JSON.stringify({
-          audience: params.audience,
-          groupId: cleanGroupId,
-          recipientCount,
-          messageLength: params.message.length,
-        }),
+        await tx.insert(auditLogs).values({
+          id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: params.actorTelegramId,
+          action: 'broadcast_queued',
+          entityType: 'broadcast',
+          entityId: jobId,
+          metadata: JSON.stringify({
+            audience: params.audience,
+            groupId: cleanGroupId,
+            recipientCount,
+            messageLength: params.message.length,
+          }),
+        });
+        return job;
+      })
+      .then((job) => {
+        if (job.status === 'queued') {
+          this.notifyJobQueued(job.id);
+        }
+        return job;
       });
-      return job;
-    });
   }
 
   async getJob(jobId: string): Promise<BroadcastJob | undefined> {
@@ -215,6 +237,24 @@ export class BroadcastService {
       .set({ status: 'pending', claimedAt: null, updatedAt: now })
       .where(
         and(eq(broadcastRecipients.status, 'sending'), lt(broadcastRecipients.claimedAt, cutoff))
+      )
+      .returning({ telegramId: broadcastRecipients.telegramId });
+    return rows.length;
+  }
+
+  /** Immediately release unprocessed `'sending'` rows back to `'pending'` on graceful shutdown. */
+  async releaseClaimedRecipients(jobId: string, telegramIds: number[]): Promise<number> {
+    if (telegramIds.length === 0) return 0;
+    const now = new Date();
+    const rows = await getDb()
+      .update(broadcastRecipients)
+      .set({ status: 'pending', claimedAt: null, updatedAt: now })
+      .where(
+        and(
+          eq(broadcastRecipients.jobId, jobId),
+          eq(broadcastRecipients.status, 'sending'),
+          inArray(broadcastRecipients.telegramId, telegramIds)
+        )
       )
       .returning({ telegramId: broadcastRecipients.telegramId });
     return rows.length;

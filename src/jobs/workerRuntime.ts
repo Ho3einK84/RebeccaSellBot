@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import { getPool } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
 
@@ -6,6 +6,11 @@ export type JobRunResult = 'completed' | 'skipped_local_overlap' | 'skipped_dist
 
 export interface JobLockProvider {
   tryAcquire(name: string): Promise<(() => Promise<void>) | null>;
+}
+
+export interface JobLifecycleObserver {
+  onComplete?(name: string, durationMs: number): void;
+  onError?(name: string, durationMs: number, consecutiveFailures: number, error: unknown): void;
 }
 
 /**
@@ -47,23 +52,53 @@ export class PostgresAdvisoryJobLockProvider implements JobLockProvider {
   }
 }
 
-/** Local single-flight plus cross-replica advisory-lock execution. */
+/** Local single-flight plus cross-replica advisory-lock execution with AbortSignal support. */
 export class JobRunner {
   private readonly running = new Set<string>();
+  private readonly activeControllers = new Map<string, AbortController>();
+  private readonly consecutiveFailures = new Map<string, number>();
   private readonly idleWaiters = new Set<() => void>();
+  private readonly observers = new Set<JobLifecycleObserver>();
+  private shutdownAborted = false;
 
   constructor(
     private readonly lockProvider: JobLockProvider = new PostgresAdvisoryJobLockProvider()
   ) {}
 
-  async run(name: string, task: () => Promise<void>): Promise<JobRunResult> {
+  registerObserver(observer: JobLifecycleObserver): () => void {
+    this.observers.add(observer);
+    return () => {
+      this.observers.delete(observer);
+    };
+  }
+
+  /** Signal all active jobs to abort gracefully (called during shutdown). */
+  abortAll(): void {
+    this.shutdownAborted = true;
+    for (const controller of this.activeControllers.values()) {
+      controller.abort();
+    }
+  }
+
+  /** Reset shutdown state (primarily for tests reusing a runner instance). */
+  resetShutdownState(): void {
+    this.shutdownAborted = false;
+  }
+
+  async run(name: string, task: (signal: AbortSignal) => Promise<void>): Promise<JobRunResult> {
+    if (this.shutdownAborted) {
+      return 'skipped_local_overlap';
+    }
     if (this.running.has(name)) {
       logger.debug({ job: name }, 'Job skipped because a local run is still active');
       return 'skipped_local_overlap';
     }
 
     this.running.add(name);
+    const controller = new AbortController();
+    this.activeControllers.set(name, controller);
     let release: (() => Promise<void>) | null = null;
+    const startedAt = Date.now();
     try {
       release = await this.lockProvider.tryAcquire(name);
       if (!release) {
@@ -71,9 +106,35 @@ export class JobRunner {
         return 'skipped_distributed_lock';
       }
 
-      await task();
+      if (controller.signal.aborted) {
+        return 'completed';
+      }
+
+      await task(controller.signal);
+      this.consecutiveFailures.set(name, 0);
+      const durationMs = Date.now() - startedAt;
+      for (const observer of this.observers) {
+        try {
+          observer.onComplete?.(name, durationMs);
+        } catch {
+          // observer errors must not affect job outcome
+        }
+      }
       return 'completed';
+    } catch (err) {
+      const durationMs = Date.now() - startedAt;
+      const failures = (this.consecutiveFailures.get(name) ?? 0) + 1;
+      this.consecutiveFailures.set(name, failures);
+      for (const observer of this.observers) {
+        try {
+          observer.onError?.(name, durationMs, failures, err);
+        } catch {
+          // observer errors must not mask job error
+        }
+      }
+      throw err;
     } finally {
+      this.activeControllers.delete(name);
       try {
         await release?.();
       } catch (err) {
@@ -118,29 +179,73 @@ export class JobRunner {
 
 export const jobRunner = new JobRunner();
 
+export interface ForEachConcurrentOptions {
+  signal?: AbortSignal;
+  /**
+   * When true, per-item errors are logged and do not reject the outer promise;
+   * remaining items continue processing to completion.
+   */
+  continueOnError?: boolean;
+}
+
 /**
- * Process a finite batch with bounded parallelism. The worker receives the
- * original index so callers can keep deterministic logging/aggregation.
+ * Process a finite batch with bounded parallelism using `Promise.allSettled` so
+ * a single worker failure never aborts or orphans in-flight sibling tasks.
  */
 export async function forEachConcurrent<T>(
   items: readonly T[],
   concurrency: number,
-  worker: (item: T, index: number) => Promise<void>
+  worker: (item: T, index: number) => Promise<void>,
+  options?: ForEachConcurrentOptions
 ): Promise<void> {
   if (items.length === 0) return;
   const normalizedConcurrency = Number.isFinite(concurrency) ? Math.floor(concurrency) : 1;
   const width = Math.max(1, Math.min(normalizedConcurrency, items.length));
+  const signal = options?.signal;
+  const continueOnError = options?.continueOnError ?? false;
   let cursor = 0;
+  const errors: unknown[] = [];
 
   const consume = async (): Promise<void> => {
     for (;;) {
+      if (signal?.aborted) return;
       const index = cursor++;
       if (index >= items.length) return;
-      await worker(items[index]!, index);
+      try {
+        await worker(items[index]!, index);
+      } catch (err) {
+        errors.push(err);
+        if (continueOnError) {
+          logger.warn({ err, index }, 'Concurrent batch item failed; continuing siblings');
+        }
+      }
     }
   };
 
-  await Promise.all(Array.from({ length: width }, () => consume()));
+  await Promise.allSettled(Array.from({ length: width }, () => consume()));
+
+  if (!continueOnError && errors.length > 0) {
+    throw errors[0];
+  }
+}
+
+/**
+ * Schedule a staggered initial worker run with jitter so cold starts never
+ * cause a thundering herd against PostgreSQL and Rebecca panels.
+ */
+export function scheduleColdStartRun(
+  fn: () => void,
+  minDelayMs: number,
+  maxDelayMs: number
+): NodeJS.Timeout {
+  const low = Math.max(0, Math.floor(minDelayMs));
+  const high = Math.max(low, Math.floor(maxDelayMs));
+  const delayMs = low === high ? low : low + Math.floor(Math.random() * (high - low + 1));
+  const timer = setTimeout(fn, delayMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+  return timer;
 }
 
 function advisoryLockKey(name: string): bigint {

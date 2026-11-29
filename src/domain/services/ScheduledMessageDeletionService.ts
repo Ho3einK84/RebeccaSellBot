@@ -200,11 +200,23 @@ export class ScheduledMessageDeletionService {
       ? sql<Date | null>`CASE WHEN ${scheduledMessageDeletions.attempts} + 1 >= ${maxAttempts} THEN CAST(${now.toISOString()} AS timestamp) ELSE NULL END`
       : now;
 
+    // Exponential backoff on retryable errors (1m, 2m, 4m, 8m, capped at 30m)
+    // so transient Telegram errors do not tight-loop on every 1-minute sweep.
+    const nextDeleteAtExpr = options.retryable
+      ? sql<Date>`CASE
+          WHEN ${scheduledMessageDeletions.attempts} + 1 >= ${maxAttempts}
+          THEN ${scheduledMessageDeletions.deleteAt}
+          ELSE CAST(${now.toISOString()} AS timestamp)
+            + make_interval(secs => LEAST(1800, (60 * power(2, LEAST(${scheduledMessageDeletions.attempts}, 5)))::int))
+        END`
+      : scheduledMessageDeletions.deleteAt;
+
     const [updated] = await getDb()
       .update(scheduledMessageDeletions)
       .set({
         attempts: sql`${scheduledMessageDeletions.attempts} + 1`,
         status: nextStatusExpr,
+        deleteAt: nextDeleteAtExpr,
         lastError: summary,
         processedAt: nextProcessedExpr,
         updatedAt: now,

@@ -111,6 +111,10 @@ export interface PurchaseSagaResult {
   success: boolean;
   configUsername: string;
   subUrl?: string;
+  /** Resulting remote expiry timestamp in Unix seconds (null if never-expiring or on_hold). */
+  newExpire?: number | null;
+  /** Resulting remote data limit in bytes (null if unlimited). */
+  newDataLimit?: number | null;
 }
 
 /** A database-enforced re-entry guard caught a duplicate user action. */

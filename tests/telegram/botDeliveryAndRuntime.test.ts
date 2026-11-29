@@ -92,20 +92,41 @@ describe('Telegram Dual-Mode Delivery (Polling & Webhook)', () => {
   });
 
   describe('startBot (long polling)', () => {
-    it('clears lingering webhook prior to starting polling', async () => {
+    const createMockRunner = () => {
+      const handle = {
+        start: vi.fn(),
+        stop: vi.fn().mockResolvedValue(undefined),
+        size: vi.fn(() => 0),
+        task: vi.fn(() => Promise.resolve()),
+        isRunning: vi.fn(() => true),
+      };
+      const runnerFactory = vi.fn(() => handle);
+      return { handle, runnerFactory };
+    };
+
+    it('clears lingering webhook prior to starting concurrent polling runner', async () => {
       const bot = createMockBot();
-      await startBot(bot);
+      const { handle, runnerFactory } = createMockRunner();
+      const returned = await startBot(bot, { runnerFactory: runnerFactory as never });
 
       expect(bot.api.deleteWebhook).toHaveBeenCalledWith({ drop_pending_updates: false });
-      expect(bot.start).toHaveBeenCalled();
+      expect(runnerFactory).toHaveBeenCalledWith(
+        bot,
+        expect.objectContaining({
+          runner: expect.objectContaining({ fetch: { timeout: 30 } }),
+          sink: expect.objectContaining({ concurrency: 250 }),
+        })
+      );
+      expect(returned).toBe(handle);
     });
 
     it('proceeds with polling even if deleteWebhook fails with a non-fatal warning', async () => {
       const bot = createMockBot();
+      const { runnerFactory } = createMockRunner();
       bot.api.deleteWebhook = vi.fn().mockRejectedValue(new Error('Network temporary hiccup'));
 
-      await expect(startBot(bot)).resolves.not.toThrow();
-      expect(bot.start).toHaveBeenCalled();
+      await expect(startBot(bot, { runnerFactory: runnerFactory as never })).resolves.toBeDefined();
+      expect(runnerFactory).toHaveBeenCalled();
     });
   });
 

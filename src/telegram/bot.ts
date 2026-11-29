@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { Bot, webhookCallback } from 'grammy';
+import { run, type RunnerHandle } from '@grammyjs/runner';
 import type { Config } from '../infra/config.js';
 import { logger } from '../infra/logger.js';
 import type { BotServices, MenuContext } from './types.js';
@@ -109,6 +110,8 @@ export function createWebhookHandler(
 ): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
   const callback = webhookCallback(bot, 'http', {
     secretToken: config.WEBHOOK_SECRET_TOKEN,
+    timeoutMilliseconds: 25_000,
+    onTimeout: 'return',
   });
   const targetPath = config.WEBHOOK_PATH;
   const rebeccaPath = config.REBECCA_WEBHOOK_PATH || '/api/rebecca-webhook';
@@ -250,14 +253,42 @@ export async function startWebhookServer(
   return { server, close };
 }
 
-export async function startBot(bot: Bot<MenuContext>): Promise<void> {
+export type PollingRunnerHandle = RunnerHandle;
+
+export interface StartBotOptions {
+  /** Maximum concurrent updates processed across distinct chats. */
+  concurrency?: number;
+  /** Override runner factory for deterministic unit tests. */
+  runnerFactory?: typeof run;
+}
+
+export async function startBot(
+  bot: Bot<MenuContext>,
+  options?: StartBotOptions
+): Promise<PollingRunnerHandle> {
   await clearWebhook(bot).catch((err) => {
     logger.warn({ err }, 'Could not remove existing Telegram webhook before starting long polling');
   });
-  logger.info('Starting Telegram bot long-polling...');
-  return bot.start({
-    onStart: (botInfo) => {
-      logger.info({ username: botInfo.username }, 'Bot started successfully');
+  const concurrency = Math.max(1, Math.min(options?.concurrency ?? 250, 500));
+  logger.info(
+    { concurrency },
+    'Starting Telegram bot concurrent long-polling (@grammyjs/runner)...'
+  );
+  const runnerOptions = {
+    runner: {
+      fetch: { timeout: 30 },
+      silent: true,
     },
-  });
+    sink: {
+      concurrency,
+    },
+  };
+  const handle = options?.runnerFactory
+    ? options.runnerFactory(bot, runnerOptions)
+    : run(bot, runnerOptions);
+  logger.info(
+    { username: bot.isInited() ? bot.botInfo.username : undefined, concurrency },
+    'Bot polling runner started successfully'
+  );
+  return handle;
 }

@@ -22,6 +22,11 @@ import {
 import { logger } from '../../infra/logger.js';
 import { ConfigMutationBusyError, withConfigLock } from './ConfigLock.js';
 import {
+  ConfigIncarnationMismatchError,
+  ConfigIncarnationUnverifiedError,
+  verifyOrEstablishConfigIncarnation,
+} from './ConfigIncarnation.js';
+import {
   activeConfigCountSql,
   normalizeDataLimit,
   observedConfigLifecycle,
@@ -211,11 +216,14 @@ export function computeBulkGiftMutation(
   if (gift.giftDays > 0) {
     const addSeconds = gift.giftDays * SECONDS_PER_DAY;
     if (remote.status === 'on_hold') {
-      const baseOnHold = existingOnHold ?? 0;
-      const rawOnHold = baseOnHold + addSeconds;
-      newOnHoldDuration = Number.isSafeInteger(rawOnHold) ? rawOnHold : Number.MAX_SAFE_INTEGER;
-      payload.on_hold_expire_duration = newOnHoldDuration;
-      payload.status = 'on_hold';
+      // Preserve unlimited/never-expiring on_hold services (`existingOnHold === null`)
+      // rather than downgrading them to a finite duration.
+      if (existingOnHold !== null) {
+        const rawOnHold = existingOnHold + addSeconds;
+        newOnHoldDuration = Number.isSafeInteger(rawOnHold) ? rawOnHold : Number.MAX_SAFE_INTEGER;
+        payload.on_hold_expire_duration = newOnHoldDuration;
+        payload.status = 'on_hold';
+      }
     } else if (existingExpire !== null) {
       const baseExpire = Math.max(existingExpire, nowSec);
       const rawExpire = baseExpire + addSeconds;
@@ -266,9 +274,39 @@ function deterministicUuidFromReference(referenceId: string): string {
 
 export class BulkGiftService {
   private readonly panels: NormalizedRebeccaPanelAccess;
+  private readonly jobQueuedHooks: Array<(jobId: string) => void> = [];
+  private readonly invalidationHooks: Array<(telegramId: number) => void> = [];
 
   constructor(panels: RebeccaPanelRegistry | RebeccaService) {
     this.panels = normalizeRebeccaPanelAccess(panels);
+  }
+
+  registerJobQueuedHook(hook: (jobId: string) => void): void {
+    this.jobQueuedHooks.push(hook);
+  }
+
+  registerInvalidationHook(hook: (telegramId: number) => void): void {
+    this.invalidationHooks.push(hook);
+  }
+
+  private notifyJobQueued(jobId: string): void {
+    for (const hook of this.jobQueuedHooks) {
+      try {
+        hook(jobId);
+      } catch {
+        // hook errors must not break job creation
+      }
+    }
+  }
+
+  private notifyInvalidation(telegramId: number): void {
+    for (const hook of this.invalidationHooks) {
+      try {
+        hook(telegramId);
+      } catch {
+        // hook errors must not break bulk gift updates
+      }
+    }
   }
 
   async previewTargets(filter: BulkGiftFilter): Promise<BulkGiftPreviewResult> {
@@ -330,11 +368,36 @@ export class BulkGiftService {
     const jobId = trimmedRef ? deterministicUuidFromReference(trimmedRef) : crypto.randomUUID();
     const statusesJson = JSON.stringify(filter.targetStatuses);
 
-    return db.transaction(async (tx) => {
-      if (trimmedRef) {
-        const [inserted] = await tx
-          .insert(bulkGiftJobs)
-          .values({
+    return db
+      .transaction(async (tx) => {
+        if (trimmedRef) {
+          const [inserted] = await tx
+            .insert(bulkGiftJobs)
+            .values({
+              id: jobId,
+              actorTelegramId: params.actorTelegramId,
+              giftGb,
+              giftDays,
+              targetStatuses: statusesJson,
+              panelId: filter.panelId,
+              serviceId: filter.serviceId,
+              notifyMessage: trimmedMsg,
+              status: 'queued',
+            })
+            .onConflictDoNothing({ target: bulkGiftJobs.id })
+            .returning();
+
+          if (!inserted) {
+            const [existing] = await tx
+              .select()
+              .from(bulkGiftJobs)
+              .where(eq(bulkGiftJobs.id, jobId))
+              .limit(1);
+            if (existing) return existing;
+            throw new BulkGiftError('BULK_GIFT_JOB_CREATE_FAILED');
+          }
+        } else {
+          await tx.insert(bulkGiftJobs).values({
             id: jobId,
             actorTelegramId: params.actorTelegramId,
             giftGb,
@@ -344,44 +407,22 @@ export class BulkGiftService {
             serviceId: filter.serviceId,
             notifyMessage: trimmedMsg,
             status: 'queued',
-          })
-          .onConflictDoNothing({ target: bulkGiftJobs.id })
-          .returning();
-
-        if (!inserted) {
-          const [existing] = await tx
-            .select()
-            .from(bulkGiftJobs)
-            .where(eq(bulkGiftJobs.id, jobId))
-            .limit(1);
-          if (existing) return existing;
-          throw new BulkGiftError('BULK_GIFT_JOB_CREATE_FAILED');
+          });
         }
-      } else {
-        await tx.insert(bulkGiftJobs).values({
-          id: jobId,
-          actorTelegramId: params.actorTelegramId,
-          giftGb,
-          giftDays,
-          targetStatuses: statusesJson,
-          panelId: filter.panelId,
-          serviceId: filter.serviceId,
-          notifyMessage: trimmedMsg,
-          status: 'queued',
-        });
-      }
 
-      const statusList = sql.join(
-        filter.targetStatuses.map((s) => sql`${s}`),
-        sql`, `
-      );
-      const panelCondition = filter.panelId
-        ? sql`AND ${userConfigs.panelId} = ${filter.panelId}`
-        : sql``;
-      const serviceCondition =
-        filter.serviceId !== null ? sql`AND ${userConfigs.serviceId} = ${filter.serviceId}` : sql``;
+        const statusList = sql.join(
+          filter.targetStatuses.map((s) => sql`${s}`),
+          sql`, `
+        );
+        const panelCondition = filter.panelId
+          ? sql`AND ${userConfigs.panelId} = ${filter.panelId}`
+          : sql``;
+        const serviceCondition =
+          filter.serviceId !== null
+            ? sql`AND ${userConfigs.serviceId} = ${filter.serviceId}`
+            : sql``;
 
-      await tx.execute(sql`
+        await tx.execute(sql`
         INSERT INTO ${bulkGiftItems} (
           "job_id",
           "config_id",
@@ -412,45 +453,51 @@ export class BulkGiftService {
         ON CONFLICT DO NOTHING
       `);
 
-      const [itemRow] = await tx
-        .select({ value: count() })
-        .from(bulkGiftItems)
-        .where(eq(bulkGiftItems.jobId, jobId));
-      const totalCount = Number(itemRow?.value ?? 0);
-      const terminal = totalCount === 0;
-      const now = new Date();
+        const [itemRow] = await tx
+          .select({ value: count() })
+          .from(bulkGiftItems)
+          .where(eq(bulkGiftItems.jobId, jobId));
+        const totalCount = Number(itemRow?.value ?? 0);
+        const terminal = totalCount === 0;
+        const now = new Date();
 
-      const [job] = await tx
-        .update(bulkGiftJobs)
-        .set({
-          totalCount,
-          status: terminal ? 'completed' : 'queued',
-          completedAt: terminal ? now : null,
-          updatedAt: now,
-        })
-        .where(eq(bulkGiftJobs.id, jobId))
-        .returning();
-      if (!job) throw new BulkGiftError('BULK_GIFT_JOB_CREATE_FAILED');
+        const [job] = await tx
+          .update(bulkGiftJobs)
+          .set({
+            totalCount,
+            status: terminal ? 'completed' : 'queued',
+            completedAt: terminal ? now : null,
+            updatedAt: now,
+          })
+          .where(eq(bulkGiftJobs.id, jobId))
+          .returning();
+        if (!job) throw new BulkGiftError('BULK_GIFT_JOB_CREATE_FAILED');
 
-      await tx.insert(auditLogs).values({
-        id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        actorTelegramId: params.actorTelegramId,
-        action: 'bulk_gift_queued',
-        entityType: 'bulk_gift',
-        entityId: jobId,
-        metadata: JSON.stringify({
-          giftGb,
-          giftDays,
-          targetStatuses: filter.targetStatuses,
-          panelId: filter.panelId,
-          serviceId: filter.serviceId,
-          totalCount,
-          hasNotifyMessage: Boolean(trimmedMsg),
-        }),
+        await tx.insert(auditLogs).values({
+          id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: params.actorTelegramId,
+          action: 'bulk_gift_queued',
+          entityType: 'bulk_gift',
+          entityId: jobId,
+          metadata: JSON.stringify({
+            giftGb,
+            giftDays,
+            targetStatuses: filter.targetStatuses,
+            panelId: filter.panelId,
+            serviceId: filter.serviceId,
+            totalCount,
+            hasNotifyMessage: Boolean(trimmedMsg),
+          }),
+        });
+
+        return job;
+      })
+      .then((job) => {
+        if (job.status === 'queued') {
+          this.notifyJobQueued(job.id);
+        }
+        return job;
       });
-
-      return job;
-    });
   }
 
   async getJob(jobId: string): Promise<BulkGiftJob | undefined> {
@@ -550,6 +597,24 @@ export class BulkGiftService {
     return rows.length;
   }
 
+  /** Immediately release unprocessed `'processing'` items back to `'pending'` on graceful shutdown. */
+  async releaseClaimedItems(jobId: string, configIds: string[]): Promise<number> {
+    if (configIds.length === 0) return 0;
+    const now = new Date();
+    const rows = await getDb()
+      .update(bulkGiftItems)
+      .set({ status: 'pending', claimedAt: null, updatedAt: now })
+      .where(
+        and(
+          eq(bulkGiftItems.jobId, jobId),
+          eq(bulkGiftItems.status, 'processing'),
+          inArray(bulkGiftItems.configId, configIds)
+        )
+      )
+      .returning({ configId: bulkGiftItems.configId });
+    return rows.length;
+  }
+
   async claimBatch(jobId: string, requestedLimit = 10): Promise<BulkGiftItem[]> {
     const limit = Math.max(1, Math.min(Math.floor(requestedLimit), 50));
     const db = getDb();
@@ -593,6 +658,17 @@ export class BulkGiftService {
   async applyGiftToItem(job: BulkGiftJob, item: BulkGiftItem): Promise<ApplyBulkGiftItemOutcome> {
     try {
       return await withConfigLock(item.panelId, item.configUsername, async () => {
+        const db = getDb();
+        // Guard against concurrent cancellation race before mutating remote panel.
+        const [liveJob] = await db
+          .select({ status: bulkGiftJobs.status })
+          .from(bulkGiftJobs)
+          .where(eq(bulkGiftJobs.id, job.id))
+          .limit(1);
+        if (!liveJob || liveJob.status === 'cancel_requested' || liveJob.status === 'cancelled') {
+          return { status: 'skipped', reason: 'JOB_CANCELLED' };
+        }
+
         const rebeccaService = this.panels.getService(item.panelId);
         let remote: RebeccaUserDetail;
         try {
@@ -603,6 +679,30 @@ export class BulkGiftService {
             return { status: 'skipped', reason: 'REMOTE_CONFIG_NOT_FOUND' };
           }
           throw err;
+        }
+
+        // Verify local config binding & incarnation before mutating remote user so
+        // a deleted-and-recreated username on Rebecca never gifts the wrong customer.
+        const [localConfig] = await db
+          .select()
+          .from(userConfigs)
+          .where(eq(userConfigs.id, item.configId))
+          .limit(1);
+        if (localConfig) {
+          try {
+            await verifyOrEstablishConfigIncarnation(localConfig, remote);
+          } catch (err) {
+            if (
+              err instanceof ConfigIncarnationMismatchError ||
+              err instanceof ConfigIncarnationUnverifiedError
+            ) {
+              await this.finishItem(job, item, 'skipped', {
+                lastError: 'CONFIG_INCARNATION_MISMATCH',
+              });
+              return { status: 'skipped', reason: 'CONFIG_INCARNATION_MISMATCH' };
+            }
+            throw err;
+          }
         }
 
         const plan = computeBulkGiftMutation(
@@ -632,9 +732,9 @@ export class BulkGiftService {
           return { status: 'skipped', reason: plan.reason };
         }
 
-        // Persist planned target values BEFORE calling PUT so a crash after remote
-        // mutation never causes a double gift on retry.
-        await getDb()
+        // Persist planned target values BEFORE calling PUT and verify the item
+        // is still owned in `processing` state (closes cancel/requeue race).
+        const [planned] = await db
           .update(bulkGiftItems)
           .set({
             previousDataLimit: plan.previousDataLimit,
@@ -651,7 +751,11 @@ export class BulkGiftService {
               eq(bulkGiftItems.configId, item.configId),
               eq(bulkGiftItems.status, 'processing')
             )
-          );
+          )
+          .returning({ configId: bulkGiftItems.configId });
+        if (!planned) {
+          return { status: 'skipped', reason: 'ITEM_NO_LONGER_PROCESSING' };
+        }
 
         const updatedRemote = await rebeccaService.updateUser(item.configUsername, plan.payload);
 
@@ -814,71 +918,78 @@ export class BulkGiftService {
     const db = getDb();
     const observedAt = new Date();
 
-    return db.transaction(async (tx) => {
-      const [finished] = await tx
-        .update(bulkGiftItems)
-        .set({
-          status: 'applied',
-          appliedAt: observedAt,
-          claimedAt: null,
-          lastError: null,
-          updatedAt: observedAt,
-        })
-        .where(
-          and(
-            eq(bulkGiftItems.jobId, job.id),
-            eq(bulkGiftItems.configId, item.configId),
-            eq(bulkGiftItems.status, 'processing')
+    return db
+      .transaction(async (tx) => {
+        const [finished] = await tx
+          .update(bulkGiftItems)
+          .set({
+            status: 'applied',
+            appliedAt: observedAt,
+            claimedAt: null,
+            lastError: null,
+            updatedAt: observedAt,
+          })
+          .where(
+            and(
+              eq(bulkGiftItems.jobId, job.id),
+              eq(bulkGiftItems.configId, item.configId),
+              eq(bulkGiftItems.status, 'processing')
+            )
           )
-        )
-        .returning({ configId: bulkGiftItems.configId });
-      if (!finished) return false;
+          .returning({ configId: bulkGiftItems.configId });
+        if (!finished) return false;
 
-      await tx
-        .update(userConfigs)
-        .set(observedConfigLifecycle(updatedRemote, observedAt))
-        .where(eq(userConfigs.id, item.configId));
+        await tx
+          .update(userConfigs)
+          .set(observedConfigLifecycle(updatedRemote, observedAt))
+          .where(eq(userConfigs.id, item.configId));
 
-      await tx
-        .update(users)
-        .set({
-          activeSubscriptionCount: activeConfigCountSql(item.telegramId),
-          updatedAt: observedAt,
-        })
-        .where(eq(users.telegramId, item.telegramId));
+        await tx
+          .update(users)
+          .set({
+            activeSubscriptionCount: activeConfigCountSql(item.telegramId),
+            updatedAt: observedAt,
+          })
+          .where(eq(users.telegramId, item.telegramId));
 
-      await tx
-        .update(bulkGiftJobs)
-        .set({
-          appliedCount: sql`${bulkGiftJobs.appliedCount} + 1`,
-          updatedAt: observedAt,
-        })
-        .where(eq(bulkGiftJobs.id, job.id));
+        await tx
+          .update(bulkGiftJobs)
+          .set({
+            appliedCount: sql`${bulkGiftJobs.appliedCount} + 1`,
+            updatedAt: observedAt,
+          })
+          .where(eq(bulkGiftJobs.id, job.id));
 
-      await tx.insert(auditLogs).values({
-        id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        actorTelegramId: job.actorTelegramId,
-        action: 'bulk_gift_applied',
-        entityType: 'bulk_gift_item',
-        entityId: `${job.id}:${item.configId}`,
-        targetTelegramId: item.telegramId,
-        metadata: JSON.stringify({
-          jobId: job.id,
-          configId: item.configId,
-          configUsername: item.configUsername,
-          panelId: item.panelId,
-          serviceId: item.serviceId,
-          giftGb: job.giftGb,
-          giftDays: job.giftDays,
-          newDataLimit: meta.newDataLimit,
-          newExpire: meta.newExpire,
-          newOnHoldDuration: meta.newOnHoldDuration,
-          alreadyApplied: meta.alreadyApplied,
-        }),
+        await tx.insert(auditLogs).values({
+          id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: job.actorTelegramId,
+          action: 'bulk_gift_applied',
+          entityType: 'bulk_gift_item',
+          entityId: `${job.id}:${item.configId}`,
+          targetTelegramId: item.telegramId,
+          metadata: JSON.stringify({
+            jobId: job.id,
+            configId: item.configId,
+            configUsername: item.configUsername,
+            panelId: item.panelId,
+            serviceId: item.serviceId,
+            giftGb: job.giftGb,
+            giftDays: job.giftDays,
+            newDataLimit: meta.newDataLimit,
+            newExpire: meta.newExpire,
+            newOnHoldDuration: meta.newOnHoldDuration,
+            alreadyApplied: meta.alreadyApplied,
+          }),
+        });
+
+        return true;
+      })
+      .then((completed) => {
+        if (completed) {
+          this.notifyInvalidation(item.telegramId);
+        }
+        return completed;
       });
-
-      return true;
-    });
   }
 
   private async finishItem(

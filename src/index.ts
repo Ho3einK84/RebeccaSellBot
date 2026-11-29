@@ -41,6 +41,7 @@ import {
   startBot,
   startWebhookServer,
   registerWebhook,
+  type PollingRunnerHandle,
   type WebhookServerHandle,
 } from './telegram/bot.js';
 import { syncAdminBotCommands } from './telegram/admin/adminCommands.js';
@@ -84,6 +85,7 @@ const WORKER_SHUTDOWN_TIMEOUT_MS = 30_000;
 const REBECCA_WEBHOOK_MAX_BYTES = 1024 * 1024;
 let activeWebhookHandle: WebhookServerHandle | null = null;
 let activeWebAppHandle: WebAppServerHandle | null = null;
+let activeRunnerHandle: PollingRunnerHandle | null = null;
 let activeBot: ReturnType<typeof setupBot> | null = null;
 let shuttingDown = false;
 
@@ -295,6 +297,7 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'Shutting down gracefully...');
   let exitCode = 0;
   stopScheduledWorkers();
+  jobRunner.abortAll();
 
   if (activeWebAppHandle) {
     await activeWebAppHandle.close().catch((err) => {
@@ -312,7 +315,13 @@ async function shutdown(signal: string): Promise<void> {
     activeWebhookHandle = null;
   }
 
-  if (activeBot?.isRunning()) {
+  if (activeRunnerHandle?.isRunning()) {
+    await activeRunnerHandle.stop().catch((err) => {
+      exitCode = 1;
+      logger.error({ err }, 'Failed to stop Telegram polling runner during shutdown');
+    });
+    activeRunnerHandle = null;
+  } else if (activeBot?.isRunning()) {
     await activeBot.stop().catch((err) => {
       exitCode = 1;
       logger.error({ err }, 'Failed to stop Telegram polling during shutdown');
@@ -400,6 +409,9 @@ async function main() {
     walletService.invalidateUserCache(telegramId)
   );
   const configService = new ConfigService(panelRegistry, translationService);
+  configService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
   const pricingService = new PricingService(translationService);
   const purchaseCheckoutService = new PurchaseCheckoutService(panelRegistry, inventoryService);
   const trialService = new TrialService(panelRegistry, translationService, inventoryService);
@@ -415,6 +427,9 @@ async function main() {
   );
   const configTransferService = new ConfigTransferService(panelRegistry);
   const configReconciliationService = new ConfigReconciliationService(panelRegistry);
+  configReconciliationService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
   const broadcastService = new BroadcastService();
   const packageCategoryService = new PackageCategoryService(translationService);
   const paymentService = new PaymentService(translationService, walletService);
@@ -446,6 +461,9 @@ async function main() {
     botToken: config.BOT_TOKEN,
   });
   const bulkGiftService = new BulkGiftService(panelRegistry);
+  bulkGiftService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
   const scheduledMessageDeletionService = new ScheduledMessageDeletionService();
   const botApiRef: { current?: BotServices['botApi'] } = {};
   const forcedJoinService = new ForcedJoinService({
@@ -623,6 +641,7 @@ async function main() {
     configReconciliationService,
     purchaseCheckoutService,
     inventoryService,
+    invalidateUserCache: (telegramId) => walletService.invalidateUserCache(telegramId),
   });
   startTrialCleanupCron(panelRegistry, configService);
   startAutoRenewalCron(panelRegistry, walletService, pricingService, translationService, bot.api, {
@@ -704,8 +723,9 @@ async function main() {
       'RebeccaSellBot running in webhook mode'
     );
   } else {
-    pollingTask = startBot(bot);
-    logger.info('RebeccaSellBot running in long-polling mode');
+    activeRunnerHandle = await startBot(bot);
+    pollingTask = activeRunnerHandle.task() ?? null;
+    logger.info('RebeccaSellBot running in concurrent long-polling mode');
   }
 
   markHealthReady();
@@ -733,6 +753,7 @@ if (!process.env.VITEST) {
     markHealthFailed(err);
     logger.fatal({ err }, 'Fatal error on application startup or delivery lifecycle');
     stopScheduledWorkers();
+    jobRunner.abortAll();
     if (activeWebAppHandle) {
       await activeWebAppHandle.close().catch((closeErr) => {
         logger.error({ err: closeErr }, 'Failed to close Web App server after fatal error');
@@ -743,7 +764,12 @@ if (!process.env.VITEST) {
         logger.error({ err: closeErr }, 'Failed to close webhook server after fatal error');
       });
     }
-    if (activeBot?.isRunning()) {
+    if (activeRunnerHandle?.isRunning()) {
+      await activeRunnerHandle.stop().catch((stopErr) => {
+        logger.error({ err: stopErr }, 'Failed to stop Telegram polling runner after fatal error');
+      });
+      activeRunnerHandle = null;
+    } else if (activeBot?.isRunning()) {
       await activeBot.stop().catch((stopErr) => {
         logger.error({ err: stopErr }, 'Failed to stop Telegram bot after fatal error');
       });

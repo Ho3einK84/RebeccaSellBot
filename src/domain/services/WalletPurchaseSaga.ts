@@ -555,7 +555,17 @@ export class WalletPurchaseSaga {
         if (err instanceof PurchaseIntentAlreadySettledError) {
           if (err.status === 'completed') {
             await completeBonuses();
-            return { success: true, configUsername: params.configUsername, subUrl };
+            return {
+              success: true,
+              configUsername: params.configUsername,
+              subUrl,
+              ...(confirmedRemote
+                ? {
+                    newExpire: confirmedRemote.expire ?? null,
+                    newDataLimit: normalizeDataLimit(confirmedRemote.data_limit) ?? null,
+                  }
+                : {}),
+            };
           }
           throw new Error('Transaction is no longer active.', { cause: err });
         }
@@ -579,7 +589,11 @@ export class WalletPurchaseSaga {
           throw new PurchaseOutcomePendingError(intentId, { cause: err });
         }
         if (remoteMutationAttempted && isRemoteOutcomeIndeterminate(err)) {
-          await keepPendingForReconciliation('Remote outcome unknown; awaiting reconciliation');
+          const reason =
+            err instanceof RebeccaApiError && err.status === 409
+              ? 'Remote 409 conflict; awaiting ownership verification'
+              : 'Remote outcome unknown; awaiting reconciliation';
+          await keepPendingForReconciliation(reason);
           throw new PurchaseOutcomePendingError(intentId, { cause: err });
         }
 
@@ -755,7 +769,17 @@ export class WalletPurchaseSaga {
         if (err instanceof PurchaseIntentAlreadySettledError) {
           if (err.status === 'completed') {
             await completeBonuses();
-            return { success: true, configUsername: params.configUsername, subUrl };
+            return {
+              success: true,
+              configUsername: params.configUsername,
+              subUrl,
+              ...(confirmedRemote
+                ? {
+                    newExpire: confirmedRemote.expire ?? null,
+                    newDataLimit: normalizeDataLimit(confirmedRemote.data_limit) ?? null,
+                  }
+                : {}),
+            };
           }
           throw new Error('Transaction is no longer active.', { cause: err });
         }
@@ -808,7 +832,13 @@ export class WalletPurchaseSaga {
       }
 
       await completeBonuses();
-      return { success: true, configUsername: params.configUsername, subUrl };
+      return {
+        success: true,
+        configUsername: params.configUsername,
+        subUrl,
+        newExpire: confirmedRemote.expire ?? null,
+        newDataLimit: normalizeDataLimit(confirmedRemote.data_limit) ?? null,
+      };
     };
 
     if (params.type === 'renew_config') {

@@ -77,6 +77,8 @@ export const rebeccaUserListItemSchema = z
     links: z.array(z.string()),
     online_at: z.string().nullable().optional().default(null),
     created_at: z.string().optional().default(''),
+    service_id: safeInteger.nullable().optional().default(null),
+    service_name: z.string().nullable().optional().default(null),
   })
   .passthrough();
 
