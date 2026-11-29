@@ -318,7 +318,7 @@ export function registerServiceNamingRoutes(): void {
     const kb = new InlineKeyboard();
     for (const m of modes) {
       kb.text(
-        `${current === m ? '✅ ' : ''}${t(ctx, `admin_setting_naming_mode_${m}`)}`,
+        `${current === m ? '✅ ' : ''}${t(ctx, `admin_setting_naming_mode_val_${m}`)}`,
         `adm:cfg:svc:setm:${m}`
       ).row();
     }

@@ -769,6 +769,17 @@ describe('Admin Telegram UI/UX Overhaul (adm:* routes, non-blocking input, P0 fi
         .reverse()
         .find((c) => c.method === 'editMessageText' || c.method === 'sendMessage')?.payload;
 
+    // 0. Naming mode picker shows localized labels (never raw translation keys)
+    await harness.sendCallback('adm:cfg:svc:mode', { userId: 1 });
+    const modePayload = lastRendered();
+    const modeButtons = (
+      (modePayload?.reply_markup as { inline_keyboard?: { text: string }[][] } | undefined)
+        ?.inline_keyboard ?? []
+    ).flat();
+    expect(modeButtons.some((b) => b.text.includes('پیشوند + شمارنده'))).toBe(true);
+    expect(modeButtons.some((b) => b.text.includes('قالب دلخواه (پیشرفته)'))).toBe(true);
+    expect(modeButtons.every((b) => !b.text.includes('admin_setting_naming_mode'))).toBe(true);
+
     // 1. Service Rules screen isolates formula on its own LTR line & offers Advanced button
     await harness.sendCallback('adm:cfg:svc', { userId: 1 });
     const svcPayload = lastRendered();

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Service Naming Mode Button Labels (`serviceNamingRoutes.ts`):** Fixed the `adm:cfg:svc:mode` screen showing raw translation keys (e.g. `admin_setting_naming_mode_prefix_number`) instead of localized names, by resolving the existing `admin_setting_naming_mode_val_*` keys.
+
 ## [0.5.0] - 2026-11-29
 
 **"Rock-Solid Core & Scale"** — Comprehensive scalability, concurrency, database integrity, observability, backup security, legacy admin removal, and WebApp performance release (Migration `0021`).
