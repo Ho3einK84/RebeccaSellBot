@@ -7,6 +7,8 @@
 
 type Labels = Record<string, string>;
 
+export type HttpRequestScope = 'api' | 'probe' | 'static';
+
 interface DynamicMetricsCollector {
   getDbPoolStats?: () => { total: number; idle: number; waiting: number } | null;
   getPanelCircuitStates?: () => Record<string, 'CLOSED' | 'OPEN' | 'HALF_OPEN'>;
@@ -102,9 +104,12 @@ export class MetricsRegistry {
     this.inc('rsbot_admin_alerts_total', { kind, status });
   }
 
-  incHttpRequest(statusCode: number): void {
+  incHttpRequest(statusCode: number, scope?: HttpRequestScope): void {
     const statusClass = `${Math.floor(statusCode / 100)}xx`;
-    this.inc('rsbot_http_requests_total', { status_class: statusClass });
+    const labels: Labels = scope
+      ? { scope, status_class: statusClass }
+      : { status_class: statusClass };
+    this.inc('rsbot_http_requests_total', labels);
   }
 
   reset(): void {

@@ -1,5 +1,6 @@
 /**
  * ExchangeRateClient — Fetches live USDT/Toman market rate with TTL caching,
+ * singleflight concurrency deduplication, failure backoff, ±35% deviation guard,
  * sanity bounds, and multi-source fallback for NOWPayments USD conversion.
  */
 import { logger } from './logger.js';
@@ -10,10 +11,24 @@ export interface LiveUsdRateResult {
   fetchedAt: Date;
 }
 
+export interface ExchangeRateClientOptions {
+  cacheTtlMs?: number;
+  timeoutMs?: number;
+  /** Backoff duration after all upstream providers fail (default: 2 minutes). */
+  failureBackoffMs?: number;
+  /** Maximum allowed fractional deviation from last known valid rate / anchor (default: 0.35 = ±35%). */
+  maxDeviationRatio?: number;
+  /** Optional anchor rate (Toman/USD) used as deviation baseline when cache is cold. */
+  anchorRateToman?: number;
+}
+
 const MIN_SANE_RATE_TOMAN = 10_000;
 const MAX_SANE_RATE_TOMAN = 5_000_000;
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const DEFAULT_TIMEOUT_MS = 6_000;
+const DEFAULT_FAILURE_BACKOFF_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_STALE_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
+const DEFAULT_MAX_DEVIATION_RATIO = 0.35; // ±35%
 
 function isSaneTomanRate(rate: number): boolean {
   return Number.isSafeInteger(rate) && rate >= MIN_SANE_RATE_TOMAN && rate <= MAX_SANE_RATE_TOMAN;
@@ -21,31 +36,84 @@ function isSaneTomanRate(rate: number): boolean {
 
 export class ExchangeRateClient {
   private cached: { value: LiveUsdRateResult; expiresAtMs: number } | null = null;
+  private failureBackoffUntilMs = 0;
+  private inFlight: Promise<LiveUsdRateResult | null> | null = null;
   private readonly cacheTtlMs: number;
   private readonly timeoutMs: number;
+  private readonly failureBackoffMs: number;
+  private readonly maxDeviationRatio: number;
+  private readonly anchorRateToman: number | null;
 
-  constructor(options: { cacheTtlMs?: number; timeoutMs?: number } = {}) {
+  constructor(options: ExchangeRateClientOptions = {}) {
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.failureBackoffMs = options.failureBackoffMs ?? DEFAULT_FAILURE_BACKOFF_MS;
+    this.maxDeviationRatio =
+      options.maxDeviationRatio !== undefined &&
+      Number.isFinite(options.maxDeviationRatio) &&
+      options.maxDeviationRatio > 0
+        ? options.maxDeviationRatio
+        : DEFAULT_MAX_DEVIATION_RATIO;
+    this.anchorRateToman =
+      options.anchorRateToman !== undefined && isSaneTomanRate(options.anchorRateToman)
+        ? options.anchorRateToman
+        : null;
   }
 
   clearCache(): void {
     this.cached = null;
+    this.failureBackoffUntilMs = 0;
+    this.inFlight = null;
+  }
+
+  private getValidStaleCache(nowMs: number): LiveUsdRateResult | null {
+    if (this.cached && nowMs - this.cached.value.fetchedAt.getTime() <= DEFAULT_STALE_MAX_AGE_MS) {
+      return this.cached.value;
+    }
+    return null;
   }
 
   /**
-   * Fetch live USDT/Toman rate from Iranian market tickers with 5-minute TTL caching.
-   * Returns `null` if all upstream feeds are unreachable or return out-of-range prices,
-   * allowing the caller to fall back cleanly to the admin-configured manual rate.
+   * Fetch live USDT/Toman rate from Iranian market tickers with:
+   * - 5-minute positive TTL caching
+   * - Singleflight deduplication of concurrent fetches
+   * - 2-minute negative/stale backoff after total upstream timeout/failure
+   * - ±35% deviation circuit-breaker guard against last known valid rate or anchor
    */
   async fetchUsdTomanRate(
-    options: { forceRefresh?: boolean } = {}
+    options: { forceRefresh?: boolean; anchorRateToman?: number } = {}
   ): Promise<LiveUsdRateResult | null> {
     const now = Date.now();
-    if (!options.forceRefresh && this.cached && now < this.cached.expiresAtMs) {
+    const forceRefresh = Boolean(options.forceRefresh);
+
+    if (!forceRefresh && this.cached && now < this.cached.expiresAtMs) {
       return this.cached.value;
     }
 
+    if (!forceRefresh && now < this.failureBackoffUntilMs) {
+      return this.getValidStaleCache(now);
+    }
+
+    if (this.inFlight) {
+      return this.inFlight;
+    }
+
+    const baselineRate =
+      this.cached?.value.rateToman ??
+      (options.anchorRateToman !== undefined && isSaneTomanRate(options.anchorRateToman)
+        ? options.anchorRateToman
+        : this.anchorRateToman);
+
+    const run = this.fetchFromUpstream(baselineRate).finally(() => {
+      if (this.inFlight === run) {
+        this.inFlight = null;
+      }
+    });
+    this.inFlight = run;
+    return run;
+  }
+
+  private async fetchFromUpstream(baselineRate: number | null): Promise<LiveUsdRateResult | null> {
     const providers: Array<{ name: string; run: () => Promise<number | null> }> = [
       { name: 'nobitex', run: () => this.fetchNobitexUsdtToman() },
       { name: 'wallex', run: () => this.fetchWallexUsdtToman() },
@@ -56,12 +124,31 @@ export class ExchangeRateClient {
       try {
         const rate = await provider.run();
         if (rate !== null && isSaneTomanRate(rate)) {
+          if (baselineRate !== null) {
+            const deviation = Math.abs(rate - baselineRate) / baselineRate;
+            if (deviation > this.maxDeviationRatio) {
+              logger.warn(
+                {
+                  provider: provider.name,
+                  rate,
+                  baselineRate,
+                  deviationRatio: Number(deviation.toFixed(4)),
+                  maxDeviationRatio: this.maxDeviationRatio,
+                },
+                'Exchange rate provider rejected by deviation circuit breaker; trying next source'
+              );
+              continue;
+            }
+          }
+
+          const completedAtMs = Date.now();
           const result: LiveUsdRateResult = {
             rateToman: rate,
             provider: provider.name,
-            fetchedAt: new Date(),
+            fetchedAt: new Date(completedAtMs),
           };
-          this.cached = { value: result, expiresAtMs: now + this.cacheTtlMs };
+          this.cached = { value: result, expiresAtMs: completedAtMs + this.cacheTtlMs };
+          this.failureBackoffUntilMs = 0;
           return result;
         }
       } catch (err) {
@@ -72,12 +159,9 @@ export class ExchangeRateClient {
       }
     }
 
-    // Serve stale last-known-good cache up to 1 hour if live fetch temporarily failed
-    if (this.cached && now - this.cached.value.fetchedAt.getTime() <= 60 * 60 * 1000) {
-      return this.cached.value;
-    }
-
-    return null;
+    const completedAtMs = Date.now();
+    this.failureBackoffUntilMs = completedAtMs + this.failureBackoffMs;
+    return this.getValidStaleCache(completedAtMs);
   }
 
   private async fetchNobitexUsdtToman(): Promise<number | null> {

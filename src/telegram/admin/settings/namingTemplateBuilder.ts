@@ -156,11 +156,24 @@ export function nextNamingSeparator(current: NamingTemplateSeparator): NamingTem
   return SEPARATOR_CYCLE[(index + 1) % SEPARATOR_CYCLE.length] ?? '_';
 }
 
+const UNIQUE_NAMING_TOKENS = new Set(['{prefix}', '{telegram_id}', '{counter}']);
+
 export function appendNamingToken(
   currentTemplate: string,
   token: string,
   separator: NamingTemplateSeparator
-): { template: string; exceededMaxLength: boolean } {
+): { template: string; exceededMaxLength: boolean; duplicateToken?: boolean } {
+  const normalizedToken = token.trim().toLowerCase();
+  const strippedTail = currentTemplate.replace(/[_.-]+$/u, '').toLowerCase();
+  const isConsecutiveDuplicate =
+    normalizedToken.length > 0 && strippedTail.endsWith(normalizedToken);
+  const isRepeatedUniqueToken =
+    UNIQUE_NAMING_TOKENS.has(normalizedToken) &&
+    currentTemplate.toLowerCase().includes(normalizedToken);
+  if (isConsecutiveDuplicate || isRepeatedUniqueToken) {
+    return { template: currentTemplate, exceededMaxLength: false, duplicateToken: true };
+  }
+
   const needsSeparator =
     currentTemplate.length > 0 && separator.length > 0 && !/[_.-]$/u.test(currentTemplate);
   const next = `${currentTemplate}${needsSeparator ? separator : ''}${token}`;

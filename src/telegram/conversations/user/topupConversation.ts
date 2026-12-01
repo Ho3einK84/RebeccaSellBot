@@ -6,6 +6,7 @@ import { downloadTelegramFile } from '../../../infra/telegramFiles.js';
 import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
 import {
   DuplicateReceiptError,
+  PaymentOrderAlreadyCompletedError,
   PendingTopupReceiptError,
 } from '../../../domain/services/WalletService.js';
 import {
@@ -1029,6 +1030,8 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
   const normalizedSubmittedCardNumber =
     cardNumber && cardNumber !== '—' ? normalizeCardNumber(cardNumber) || null : null;
 
+  const fallbackPaymentOrderId = manualFallback?.orderId ?? null;
+
   try {
     const submission = await conversation.external(
       async (
@@ -1037,6 +1040,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         | { status: 'ok'; receiptId: string }
         | { status: 'duplicate_blocked' }
         | { status: 'pending' }
+        | { status: 'already_completed'; creditedAmount?: number }
       > => {
         const targetCtx = outsideCtx?.services ? outsideCtx : ctx;
         const ws = targetCtx.services!.walletService;
@@ -1056,6 +1060,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
               fileSha256,
               cardId: selectedCardId ?? null,
               cardNumber: normalizedSubmittedCardNumber,
+              ...(fallbackPaymentOrderId ? { paymentOrderId: fallbackPaymentOrderId } : {}),
             });
             id = submitted.receiptId;
             duplicateOfReceiptId = submitted.duplicateOfReceiptId;
@@ -1063,6 +1068,22 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
             id = await ws.submitTopupReceipt(telegramId, finalAmountToman, photoFileId, mediaType);
           }
         } catch (submitErr) {
+          if (
+            submitErr instanceof PaymentOrderAlreadyCompletedError ||
+            (submitErr instanceof Error &&
+              ((submitErr as { code?: string }).code === 'ORDER_ALREADY_COMPLETED' ||
+                submitErr.name === 'PaymentOrderAlreadyCompletedError' ||
+                submitErr.message === 'ORDER_ALREADY_COMPLETED'))
+          ) {
+            const creditedAmount =
+              submitErr instanceof PaymentOrderAlreadyCompletedError
+                ? submitErr.creditedAmount
+                : (submitErr as { creditedAmount?: number }).creditedAmount;
+            return {
+              status: 'already_completed',
+              ...(typeof creditedAmount === 'number' ? { creditedAmount } : {}),
+            };
+          }
           if (
             submitErr instanceof DuplicateReceiptError ||
             (submitErr instanceof Error &&
@@ -1112,6 +1133,34 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         return { status: 'ok', receiptId: id };
       }
     );
+
+    if (submission.status === 'already_completed') {
+      const credited = submission.creditedAmount ?? finalAmountToman;
+      await replyInConversation(
+        conversation,
+        ctx,
+        buildUserScreen({
+          emoji: '✅',
+          title: t(ctx, 'auto_pay_credited_title'),
+          subtitle: t(ctx, 'topup_order_already_auto_credited'),
+          primary: {
+            label: t(ctx, 'receipt_result_amount_label'),
+            value: `+${localizedNumber(credited, ctx)} ${t(ctx, 'currency_toman')}`,
+            emphasizeValue: true,
+          },
+        }),
+        {
+          parse_mode: 'Markdown',
+          preferEdit: false,
+          reply_markup: new InlineKeyboard()
+            .text(t(ctx, 'receipt_approved_shop_button'), 'nav:shop')
+            .text(t(ctx, 'menu_wallet'), 'nav:wallet')
+            .row()
+            .text(t(ctx, 'menu_back_main'), 'nav:main'),
+        }
+      );
+      return;
+    }
 
     if (submission.status === 'duplicate_blocked') {
       await replyInConversation(

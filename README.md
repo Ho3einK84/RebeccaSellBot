@@ -29,7 +29,7 @@
 
 ## Documentation
 
-> **Last synced with version:** `v0.5.0`
+> **Last synced with version:** `v0.5.1`
 
 | Document                                                    | Scope                                                                                                                                  |
 | :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
@@ -106,7 +106,7 @@ curl -fsSL https://raw.githubusercontent.com/Ho3einK84/RebeccaSellBot/main/insta
 # Source server: create full snapshot (database.dump + .env + docker-compose.yml + manifest.txt)
 rsbot backup
 
-# Target server: bootstrap directly from archive
+# Target server: bootstrap directly from archive (.tar.gz or RSBOTENC1 .tar.gz.enc)
 curl -fsSL https://raw.githubusercontent.com/Ho3einK84/RebeccaSellBot/main/install.sh \
   | sudo bash -s -- --from-backup /root/backup_main_YYYYMMDD_HHMMSS.tar.gz --non-interactive --yes
 ```

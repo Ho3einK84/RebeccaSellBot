@@ -5,7 +5,7 @@ import { t } from '../locale.js';
 import type { BotServices, MenuContext } from '../types.js';
 import { clearTransientConversationSession, renderScreen } from '../ui.js';
 import { clearAdminInput } from './adminInput.js';
-import { markAdminContext } from './adminNav.js';
+import { markAdminContext, resetAdminNav } from './adminNav.js';
 import { dispatchAdminRoute } from './adminRouter.js';
 import { formatUserDisplayName } from '../features/admin/userRoutes.js';
 import { buildVersionScreen } from '../versionBadge.js';
@@ -87,6 +87,7 @@ export function registerAdminQuickCommands(bot: Bot<MenuContext>, services: BotS
       void ensureAdminCommandsSyncedForChat(ctx.api, telegramId);
       clearTransientConversationSession(ctx.session);
       clearAdminInput(ctx.session);
+      resetAdminNav(ctx.session);
       markAdminContext(ctx);
       return true;
     }

@@ -29,7 +29,10 @@ import {
   userConfigs,
   auditLogs,
   purchaseIntents,
+  paymentOrders,
+  type ConfigDisabledReason,
 } from '../../infra/schema.js';
+import { mergeOrderMetadata } from './automatedPayment/helpers.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { SupportedLocale, TranslationService } from './TranslationService.js';
 import type { ReferralService } from './ReferralService.js';
@@ -52,10 +55,10 @@ import {
   type DashboardStats,
   type PurchaseSagaParams,
   type PurchaseSagaResult,
-  type SubmitTopupReceiptParams,
-  type SubmitTopupReceiptResult,
+  type SubmitTopupReceiptParams as BaseSubmitTopupReceiptParams,
+  type SubmitTopupReceiptResult as BaseSubmitTopupReceiptResult,
   type TopupReceiptFingerprint,
-  type VoidApprovedTopupParams,
+  type VoidApprovedTopupParams as BaseVoidApprovedTopupParams,
   type VoidApprovedTopupResult,
   type WalletTransferParams,
   type WalletTransferResult,
@@ -65,6 +68,38 @@ import {
   assertPositiveSafeInteger,
   sanitizeRegistrationSource,
 } from './WalletSupport.js';
+
+export class PaymentOrderAlreadyCompletedError extends Error {
+  readonly code = 'ORDER_ALREADY_COMPLETED';
+
+  constructor(
+    public readonly paymentOrderId: string,
+    public readonly creditedAmount?: number | null
+  ) {
+    super(`ORDER_ALREADY_COMPLETED:${paymentOrderId}`);
+    this.name = 'PaymentOrderAlreadyCompletedError';
+  }
+}
+
+export interface SubmitTopupReceiptParams extends BaseSubmitTopupReceiptParams {
+  /** Optional automated payment order superseded by this manual fallback receipt. */
+  paymentOrderId?: string | null;
+}
+
+export interface SubmitTopupReceiptResult extends BaseSubmitTopupReceiptResult {
+  paymentOrderId?: string | null;
+}
+
+export interface VoidApprovedTopupParams extends Omit<
+  BaseVoidApprovedTopupParams,
+  'disableConfig'
+> {
+  disableConfig?: (
+    username: string,
+    panelId?: string,
+    actor?: ConfigDisabledReason
+  ) => Promise<void>;
+}
 
 export {
   ADMIN_BALANCE_OPERATIONS,
@@ -80,11 +115,8 @@ export type {
   DashboardStats,
   PurchaseSagaParams,
   PurchaseSagaResult,
-  SubmitTopupReceiptParams,
-  SubmitTopupReceiptResult,
   TopupReceiptFingerprint,
   TopupVoidErrorReason,
-  VoidApprovedTopupParams,
   VoidApprovedTopupResult,
   WalletTransferParams,
   WalletTransferResult,
@@ -488,10 +520,11 @@ export class WalletService {
     adminId: number
   ): Promise<{ telegramId: number; amount: number } | null> {
     const db = getDb();
+    const now = new Date();
     const result = await db.transaction(async (tx) => {
       const [rec] = await tx
         .update(topupReceipts)
-        .set({ status: 'approved', reviewedBy: adminId, updatedAt: new Date() })
+        .set({ status: 'approved', reviewedBy: adminId, updatedAt: now })
         .where(
           sql`${topupReceipts.id} = ${receiptId}
             AND ${topupReceipts.status} = 'pending'
@@ -500,9 +533,59 @@ export class WalletService {
         .returning();
       if (!rec) return null;
 
+      // Anti-2x-credit guard (Race B): when this manual receipt is linked to an automated
+      // payment order, lock `payment_orders` FOR UPDATE (preserving lock order
+      // `topup_receipts` -> `payment_orders` -> `users`). If the order was already settled
+      // (auto-matched or manually matched), reject the receipt cleanly without crediting twice.
+      if (rec.paymentOrderId) {
+        const [linkedOrder] = await tx
+          .select({
+            id: paymentOrders.id,
+            status: paymentOrders.status,
+            metadata: paymentOrders.metadata,
+          })
+          .from(paymentOrders)
+          .where(eq(paymentOrders.id, rec.paymentOrderId))
+          .for('update')
+          .limit(1);
+
+        if (linkedOrder?.status === 'completed') {
+          await tx
+            .update(topupReceipts)
+            .set({ status: 'rejected', reviewedBy: adminId, updatedAt: now })
+            .where(eq(topupReceipts.id, rec.id));
+          await tx.insert(auditLogs).values({
+            id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            actorTelegramId: adminId,
+            action: 'topup_receipt_auto_rejected_order_completed',
+            entityType: 'topup_receipt',
+            entityId: rec.id,
+            targetTelegramId: rec.telegramId,
+            metadata: JSON.stringify({
+              paymentOrderId: rec.paymentOrderId,
+              amount: rec.amount,
+            }),
+          });
+          return null;
+        }
+
+        if (linkedOrder && linkedOrder.status === 'pending') {
+          await tx
+            .update(paymentOrders)
+            .set({
+              status: 'cancelled',
+              metadata: mergeOrderMetadata(linkedOrder.metadata, {
+                supersededByReceiptId: rec.id,
+              }),
+              updatedAt: now,
+            })
+            .where(eq(paymentOrders.id, linkedOrder.id));
+        }
+      }
+
       const updatedUsers = await tx
         .update(users)
-        .set({ balance: sql`${users.balance} + ${rec.amount}`, updatedAt: new Date() })
+        .set({ balance: sql`${users.balance} + ${rec.amount}`, updatedAt: now })
         .where(eq(users.telegramId, rec.telegramId))
         .returning();
 
@@ -531,7 +614,10 @@ export class WalletService {
         entityType: 'topup_receipt',
         entityId: rec.id,
         targetTelegramId: rec.telegramId,
-        metadata: JSON.stringify({ amount: rec.amount }),
+        metadata: JSON.stringify({
+          amount: rec.amount,
+          ...(rec.paymentOrderId ? { paymentOrderId: rec.paymentOrderId } : {}),
+        }),
       });
 
       return { telegramId: rec.telegramId, amount: rec.amount };
@@ -574,10 +660,67 @@ export class WalletService {
     const normalizedFileSha256 = params.fileSha256?.trim().toLowerCase() || null;
     const normalizedCardId = params.cardId?.trim() || null;
     const normalizedCardNumber = params.cardNumber?.trim() || null;
+    const normalizedPaymentOrderId = params.paymentOrderId?.trim() || null;
     const hasFingerprint = Boolean(normalizedFileUniqueId || normalizedFileSha256);
 
     const receiptId = `rec_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const now = new Date();
     const duplicateOfReceiptId = await getDb().transaction(async (tx) => {
+      // Anti-2x-credit guard (Race A): lock the linked payment_orders row FOR UPDATE BEFORE
+      // locking `users` (matching `ForAppProcessor.processWebhook`'s lock order to prevent
+      // deadlocks). If the ForApp webhook already settled the order, abort receipt creation.
+      let linkedOrder:
+        | {
+            id: string;
+            telegramId: number;
+            status: string;
+            creditedAmount: number | null;
+            payableAmount: number;
+            metadata: string | null;
+          }
+        | undefined;
+      if (normalizedPaymentOrderId) {
+        const [orderRow] = await tx
+          .select({
+            id: paymentOrders.id,
+            telegramId: paymentOrders.telegramId,
+            status: paymentOrders.status,
+            creditedAmount: paymentOrders.creditedAmount,
+            payableAmount: paymentOrders.payableAmount,
+            metadata: paymentOrders.metadata,
+          })
+          .from(paymentOrders)
+          .where(eq(paymentOrders.id, normalizedPaymentOrderId))
+          .for('update')
+          .limit(1);
+
+        if (!orderRow || orderRow.telegramId !== telegramId) {
+          throw new Error('PAYMENT_ORDER_NOT_FOUND');
+        }
+        if (orderRow.status === 'completed') {
+          throw new PaymentOrderAlreadyCompletedError(
+            orderRow.id,
+            orderRow.creditedAmount ?? orderRow.payableAmount
+          );
+        }
+
+        const [alreadyApprovedReceipt] = await tx
+          .select({ id: topupReceipts.id })
+          .from(topupReceipts)
+          .where(
+            and(eq(topupReceipts.paymentOrderId, orderRow.id), eq(topupReceipts.status, 'approved'))
+          )
+          .limit(1);
+        if (alreadyApprovedReceipt) {
+          throw new PaymentOrderAlreadyCompletedError(
+            orderRow.id,
+            orderRow.creditedAmount ?? orderRow.payableAmount
+          );
+        }
+
+        linkedOrder = orderRow;
+      }
+
       // Serialize submissions per wallet owner. This prevents two bot workers
       // from accepting duplicate pending receipts for the same user.
       const [owner] = await tx
@@ -646,13 +789,32 @@ export class WalletService {
         ...(matchedDuplicateId ? { duplicateOfReceiptId: matchedDuplicateId } : {}),
         ...(normalizedCardId ? { cardId: normalizedCardId } : {}),
         ...(normalizedCardNumber ? { cardNumber: normalizedCardNumber } : {}),
+        ...(linkedOrder ? { paymentOrderId: linkedOrder.id } : {}),
         status: 'pending',
       });
+
+      if (linkedOrder) {
+        const nextMetadata = mergeOrderMetadata(linkedOrder.metadata, {
+          supersededByReceiptId: receiptId,
+        });
+        await tx
+          .update(paymentOrders)
+          .set({
+            ...(linkedOrder.status === 'pending' ? { status: 'cancelled' } : {}),
+            metadata: nextMetadata,
+            updatedAt: now,
+          })
+          .where(eq(paymentOrders.id, linkedOrder.id));
+      }
 
       return matchedDuplicateId;
     });
 
-    return { receiptId, duplicateOfReceiptId };
+    return {
+      receiptId,
+      duplicateOfReceiptId,
+      ...(normalizedPaymentOrderId ? { paymentOrderId: normalizedPaymentOrderId } : {}),
+    };
   }
 
   async submitTopupReceipt(
@@ -931,7 +1093,7 @@ export class WalletService {
           cfg.configUsername ?? (cfg as { rebeccaUsername?: string }).rebeccaUsername;
         if (!username) continue;
         try {
-          await params.disableConfig(username, cfg.panelId);
+          await params.disableConfig(username, cfg.panelId, 'void_receipt');
           disabledConfigs.push(username);
         } catch (err) {
           logger.warn(

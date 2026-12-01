@@ -102,6 +102,8 @@ export interface ForAppWebhookProcessResult {
     | 'matched';
   enabled?: boolean;
   idempotencyKey?: string;
+  /** Optional non-PII reason code when a webhook is ignored before DB insertion. */
+  reason?: string;
   deposit?: ForAppDepositRow;
   order?: PaymentOrderRow;
   relatedOrder?: PaymentOrderRow;
@@ -111,6 +113,7 @@ export interface ForAppWebhookProcessResult {
 
 export type ForAppUnmatchedCorrelationReason =
   | 'late_or_cancelled_order'
+  | 'exact_requested_amount'
   | 'rial_instead_of_toman'
   | 'extra_zero_rial'
   | 'near_forapp_order'
@@ -143,7 +146,14 @@ export interface NowPaymentsIpnProcessResult {
 export interface ManualMatchForAppDepositResult {
   deposit: ForAppDepositRow;
   telegramId: number;
+  /** Alias of `telegramId` for callers expecting `userId`. */
+  userId: number;
   creditedAmount: number;
   balanceAfter: number;
   walletTransactionId: string;
+  relatedOrderId: string | null;
+  relatedOrder: PaymentOrderRow | null;
+  invoiceMessageIds: number[];
+  invoiceMessageId: number | null;
+  supersededReceiptIds: string[];
 }

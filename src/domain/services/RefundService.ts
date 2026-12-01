@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import type { ExtractTablesWithRelations } from 'drizzle-orm';
+import type { NodePgTransaction } from 'drizzle-orm/node-postgres';
 import { getDb } from '../../infra/db.js';
+import type * as schema from '../../infra/schema.js';
 import {
   auditLogs,
+  codeRedemptions,
   notificationDeliveries,
+  promoCodes,
   purchaseIntents,
   refundIntents,
   userConfigs,
@@ -19,7 +24,11 @@ import {
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { TranslationService } from './TranslationService.js';
 import type { InventoryService } from './InventoryService.js';
-import { purchaseOwnershipMarker, remoteMatchesOwnershipMarker } from './RebeccaOwnership.js';
+import {
+  purchaseOwnershipMarker,
+  remoteFingerprint,
+  remoteMatchesOwnershipMarker,
+} from './RebeccaOwnership.js';
 import {
   ConfigIncarnationMismatchError,
   ConfigIncarnationUnverifiedError,
@@ -30,7 +39,41 @@ import {
   normalizeRebeccaPanelAccess,
   type NormalizedRebeccaPanelAccess,
 } from './RebeccaPanelAccess.js';
-import { withConfigLock } from './ConfigLock.js';
+import { ConfigMutationBusyError, withConfigLock } from './ConfigLock.js';
+
+type DbTransaction = NodePgTransaction<typeof schema, ExtractTablesWithRelations<typeof schema>>;
+
+function notificationDeliveryUsernameMatch(configUsername: string) {
+  const escaped = configUsername.replace(/[\\%_]/gu, '\\$&');
+  return or(
+    eq(notificationDeliveries.configUsername, configUsername),
+    sql`${notificationDeliveries.configUsername} LIKE ${`${escaped}#%`} ESCAPE '\\'`
+  );
+}
+
+/**
+ * Release a completed (or pending) purchase promo redemption atomically inside
+ * the refund commit transaction, decrementing `promo_codes.current_uses` so
+ * refunded unused configs never permanently burn a customer's promo code cap.
+ */
+export async function releasePromoRedemption(
+  tx: DbTransaction,
+  purchaseIntentId: string
+): Promise<boolean> {
+  const [released] = await tx
+    .delete(codeRedemptions)
+    .where(eq(codeRedemptions.purchaseIntentId, purchaseIntentId))
+    .returning({ code: codeRedemptions.code });
+  if (!released) return false;
+
+  await tx
+    .update(promoCodes)
+    .set({
+      currentUses: sql`GREATEST(${promoCodes.currentUses} - 1, 0)`,
+    })
+    .where(eq(promoCodes.code, released.code));
+  return true;
+}
 
 const NON_TERMINAL_REFUND_STATUSES = ['pending', 'reconciliation_required'] as const;
 const REFUND_RECONCILIATION_MIN_AGE_MS = 60_000;
@@ -235,7 +278,7 @@ export class RefundService {
     const quote = await this.quote(telegramId, configId);
     if (!quote.eligible) return quote;
 
-    return withConfigLock(quote.panelId, quote.configUsername, async () => {
+    return withConfigLock(quote.panelId, quote.configUsername, async (lease) => {
       const acquired = await this.acquireRefundIntent(telegramId, quote);
       if (acquired.status !== 'acquired') {
         return { eligible: false, reason: acquired.reason };
@@ -247,8 +290,10 @@ export class RefundService {
       // service that started carrying traffic is never auto-refunded from a
       // stale quote. A 404 is already the desired deleted state.
       let deleteRequired: boolean;
+      let verifiedConfigId: string | undefined;
       const rebeccaService = this.panels.getService(authoritativeQuote.panelId);
       try {
+        lease.assertLeaseHeld();
         await this.refreshLease(refundId);
         const latest = await rebeccaService.getUser(authoritativeQuote.configUsername);
         if (latest.used_traffic > 0 || latest.lifetime_used_traffic > 0) {
@@ -260,7 +305,7 @@ export class RefundService {
           .from(userConfigs)
           .where(eq(userConfigs.id, authoritativeQuote.configId))
           .limit(1);
-        if (!localConfig) {
+        if (!localConfig || localConfig.telegramId !== telegramId) {
           await this.failIntent(refundId, 'Refund rejected: local config binding disappeared');
           return { eligible: false, reason: 'config_not_found' };
         }
@@ -286,6 +331,7 @@ export class RefundService {
           }
           throw err;
         }
+        verifiedConfigId = localConfig.id;
         deleteRequired = latest.status !== 'deleted';
       } catch (err) {
         if (err instanceof RebeccaApiError && err.status === 404) {
@@ -298,7 +344,9 @@ export class RefundService {
 
       try {
         if (deleteRequired) {
+          lease.assertLeaseHeld();
           await this.refreshLease(refundId);
+          lease.assertLeaseHeld();
           await rebeccaService.deleteUser(authoritativeQuote.configUsername);
         }
       } catch (err) {
@@ -319,7 +367,9 @@ export class RefundService {
       }
 
       try {
-        const completed = await completeRefundIntent(refundId, telegramId, this.inventoryService);
+        const completed = await completeRefundIntent(refundId, telegramId, this.inventoryService, {
+          configId: verifiedConfigId,
+        });
         if (!completed) throw new Error('REFUND_INTENT_NO_LONGER_ACTIVE');
       } catch (err) {
         logger.error({ err, refundId }, 'Remote config delete succeeded but refund commit failed');
@@ -466,51 +516,110 @@ export class RefundService {
           )
           .returning({ id: refundIntents.id });
         if (!claimed) continue;
-        const remoteExists = await this.remoteExists(intent.panelId, intent.configUsername);
-        if (remoteExists === undefined) {
-          // Transient panel error: release lease immediately instead of blocking retries for 12m.
-          await getDb()
-            .update(refundIntents)
-            .set({ leaseExpiresAt: new Date(), updatedAt: new Date() })
-            .where(
-              and(
-                eq(refundIntents.id, intent.id),
-                inArray(refundIntents.status, NON_TERMINAL_REFUND_STATUSES)
-              )
+
+        const outcome = await withConfigLock(
+          intent.panelId,
+          intent.configUsername,
+          async (lease) => {
+            lease.assertLeaseHeld();
+            const remoteState = await this.inspectRemoteForRefund(intent);
+            if (remoteState === 'unknown') {
+              // Transient panel error: release lease immediately instead of blocking retries for 12m.
+              await this.releaseRefundLease(intent.id);
+              return false;
+            }
+            if (remoteState === 'original_present') {
+              await this.failIntent(intent.id, 'Reconciled: remote delete was not applied');
+              return true;
+            }
+            lease.assertLeaseHeld();
+            const completed = await completeRefundIntent(
+              intent.id,
+              intent.telegramId,
+              this.inventoryService,
+              { preserveRecreatedBinding: remoteState === 'recreated' }
             );
+            if (!completed) return false;
+            this.notifyInvalidation(intent.telegramId);
+            return true;
+          }
+        );
+        if (outcome) {
+          resolved += 1;
+        }
+      } catch (err) {
+        if (err instanceof ConfigMutationBusyError) {
+          await this.releaseRefundLease(intent.id).catch(() => undefined);
+          logger.debug({ refundId: intent.id }, 'Refund reconciliation deferred: config lock busy');
           continue;
         }
-        if (remoteExists) {
-          await this.failIntent(intent.id, 'Reconciled: remote delete was not applied');
-        } else {
-          const completed = await completeRefundIntent(
-            intent.id,
-            intent.telegramId,
-            this.inventoryService
-          );
-          if (!completed) continue;
-          this.notifyInvalidation(intent.telegramId);
-        }
-        resolved += 1;
-      } catch (err) {
         logger.error({ err, refundId: intent.id }, 'Refund reconciliation deferred');
       }
     }
     return resolved;
   }
 
-  private async remoteExists(
-    panelId: string,
-    configUsername: string
-  ): Promise<boolean | undefined> {
+  private async releaseRefundLease(refundId: string): Promise<void> {
+    await getDb()
+      .update(refundIntents)
+      .set({ leaseExpiresAt: new Date(), updatedAt: new Date() })
+      .where(
+        and(
+          eq(refundIntents.id, refundId),
+          inArray(refundIntents.status, NON_TERMINAL_REFUND_STATUSES)
+        )
+      );
+  }
+
+  private async inspectRemoteForRefund(
+    intent: Pick<
+      typeof refundIntents.$inferSelect,
+      'panelId' | 'configUsername' | 'purchaseIntentId'
+    >
+  ): Promise<'absent' | 'recreated' | 'original_present' | 'unknown'> {
     try {
-      const remote = await this.panels.getService(panelId).getUser(configUsername);
-      return remote.status !== 'deleted';
+      const remote = await this.panels.getService(intent.panelId).getUser(intent.configUsername);
+      if (remote.status === 'deleted') return 'absent';
+
+      // If another purchase recreated the same username after the original
+      // deletion, its ownership marker proves the original incarnation is gone.
+      if (
+        remote.note?.startsWith('rsbot:') &&
+        !remoteMatchesOwnershipMarker(remote, purchaseOwnershipMarker(intent.purchaseIntentId))
+      ) {
+        return 'recreated';
+      }
+
+      const [localConfig] = await getDb()
+        .select({ remoteCreatedAt: userConfigs.remoteCreatedAt })
+        .from(userConfigs)
+        .where(
+          and(
+            eq(userConfigs.panelId, intent.panelId),
+            eq(userConfigs.configUsername, intent.configUsername)
+          )
+        )
+        .limit(1);
+      const storedFingerprint = localConfig?.remoteCreatedAt?.trim();
+      if (storedFingerprint?.startsWith('created:')) {
+        try {
+          if (remoteFingerprint(remote) !== storedFingerprint) {
+            return 'recreated';
+          }
+        } catch {
+          // If remote created_at is missing, conservatively treat as present.
+        }
+      }
+
+      return 'original_present';
     } catch (err) {
-      if (err instanceof RebeccaApiError && err.status === 404) return false;
-      if (err instanceof RebeccaOriginDownError) return undefined;
-      logger.warn({ err, configUsername }, 'Could not establish remote refund state');
-      return undefined;
+      if (err instanceof RebeccaApiError && err.status === 404) return 'absent';
+      if (err instanceof RebeccaOriginDownError) return 'unknown';
+      logger.warn(
+        { err, configUsername: intent.configUsername },
+        'Could not establish remote refund state'
+      );
+      return 'unknown';
     }
   }
 
@@ -559,7 +668,8 @@ export class RefundService {
 async function completeRefundIntent(
   refundId: string,
   telegramId: number,
-  inventoryService?: Pick<InventoryService, 'restoreOnRefundInTransaction'>
+  inventoryService?: Pick<InventoryService, 'restoreOnRefundInTransaction'>,
+  options: { configId?: string; preserveRecreatedBinding?: boolean } = {}
 ): Promise<boolean> {
   const db = getDb();
   return db.transaction(async (tx) => {
@@ -581,13 +691,14 @@ async function completeRefundIntent(
       .for('update')
       .limit(1);
 
+    const now = new Date();
     const [transitioned] = await tx
       .update(refundIntents)
       .set({
         status: 'completed',
         errorMessage: null,
         leaseExpiresAt: null,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(
         and(
@@ -603,9 +714,9 @@ async function completeRefundIntent(
         .update(purchaseIntents)
         .set({
           status: 'refunded',
-          refundedAt: new Date(),
+          refundedAt: now,
           bonusesProcessedAt: sql`COALESCE(${purchaseIntents.bonusesProcessedAt}, NOW())`,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(purchaseIntents.id, intent.purchaseIntentId));
     }
@@ -615,7 +726,7 @@ async function completeRefundIntent(
       .set({
         balance: sql`${users.balance} + ${intent.refundAmount}`,
         totalSpend: sql`GREATEST(0, ${users.totalSpend} - ${intent.grossAmount})`,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(eq(users.telegramId, telegramId))
       .returning({ balance: users.balance });
@@ -631,22 +742,37 @@ async function completeRefundIntent(
       description: `Unused subscription refund ${intent.configUsername}; gross=${intent.grossAmount}; cashback_withheld=${intent.cashbackWithheld}`,
     });
 
-    await tx
-      .delete(notificationDeliveries)
-      .where(
-        and(
-          eq(notificationDeliveries.panelId, intent.panelId),
-          eq(notificationDeliveries.configUsername, intent.configUsername)
-        )
-      );
-    await tx
-      .delete(userConfigs)
-      .where(
-        and(
-          eq(userConfigs.panelId, intent.panelId),
-          eq(userConfigs.configUsername, intent.configUsername)
-        )
-      );
+    if (!options.preserveRecreatedBinding) {
+      await tx
+        .update(notificationDeliveries)
+        .set({ conditionActive: false, updatedAt: now })
+        .where(
+          and(
+            eq(notificationDeliveries.panelId, intent.panelId),
+            notificationDeliveryUsernameMatch(intent.configUsername)
+          )
+        );
+      await tx
+        .delete(notificationDeliveries)
+        .where(
+          and(
+            eq(notificationDeliveries.panelId, intent.panelId),
+            eq(notificationDeliveries.configUsername, intent.configUsername)
+          )
+        );
+      await tx
+        .delete(userConfigs)
+        .where(
+          options.configId
+            ? and(eq(userConfigs.id, options.configId), eq(userConfigs.telegramId, telegramId))
+            : and(
+                eq(userConfigs.panelId, intent.panelId),
+                eq(userConfigs.configUsername, intent.configUsername),
+                eq(userConfigs.telegramId, telegramId)
+              )
+        );
+    }
+
     await tx
       .update(users)
       .set({
@@ -655,9 +781,11 @@ async function completeRefundIntent(
           WHERE ${userConfigs.telegramId} = ${telegramId}
             AND ${userConfigs.panelStatus} = 'active'
         )`,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(eq(users.telegramId, telegramId));
+
+    await releasePromoRedemption(tx, intent.purchaseIntentId);
 
     if (inventoryService) {
       await inventoryService.restoreOnRefundInTransaction(tx, intent.purchaseIntentId);

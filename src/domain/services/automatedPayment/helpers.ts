@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { PaymentOrderRow, PaymentOrderStatus } from '../../../infra/schema.js';
 import type { NowPaymentsPaymentDetail } from '../../../infra/NowPaymentsClient.js';
 import { dbIntegerToSafeNumber } from '../DbNumber.js';
-import { normalizeCardNumber } from '../PaymentService.js';
+import { areIranianBanksCompatible, normalizeCardNumber } from '../PaymentService.js';
 import {
   FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS,
   FORAPP_NEAR_AMOUNT_LOOKBACK_MS,
@@ -46,7 +46,11 @@ export function extractOrderTelegramMessageIds(metadata: string | null | undefin
 /** Merge metadata fields onto a payment order without clobbering existing keys. */
 export function mergeOrderMetadata(
   existing: string | null | undefined,
-  patch: { addTelegramMessageId?: number; manualHintSentAt?: string }
+  patch: {
+    addTelegramMessageId?: number;
+    manualHintSentAt?: string;
+    supersededByReceiptId?: string;
+  }
 ): string {
   const obj = parseOrderMetadataObject(existing);
   if (
@@ -63,16 +67,29 @@ export function mergeOrderMetadata(
   if (patch.manualHintSentAt) {
     obj.manualHintSentAt = patch.manualHintSentAt;
   }
+  if (patch.supersededByReceiptId) {
+    obj.supersededByReceiptId = patch.supersededByReceiptId;
+  }
   return JSON.stringify(obj);
 }
 
+/** Extract a correlated payment order ID (`po_...`) recorded inside a ForApp deposit note. */
+export function extractRelatedOrderIdFromDepositNote(
+  note: string | null | undefined
+): string | null {
+  if (!note || typeof note !== 'string') return null;
+  const match = /(?:^|:)(po_[a-zA-Z0-9_-]+)/u.exec(note.trim());
+  return match ? match[1]! : null;
+}
+
 /**
- * Returns true when `amountToman` is a round thousand-Toman transfer (`% 1000 === 0`, e.g. 2,000,000 Toman).
- * Every automated ForApp order allocates a non-round unique offset (`payableAmount % 100 !== 0`),
- * so round deposits on the cardholder's personal SIM are unrelated non-bot transfers.
+ * Returns true when `amountToman` ends in `0` (`% 10 === 0`, e.g. 50,050 or 2,000,000 Toman).
+ * Every automated ForApp order allocates a non-round unique offset (`offset % 10 !== 0`,
+ * units digit 1..9 Toman), so deposits ending in `0` on the cardholder's personal SIM are
+ * unrelated personal transfers unless they exactly match a recent order.
  */
 export function isRoundForAppDepositToman(amountToman: number): boolean {
-  return Number.isSafeInteger(amountToman) && amountToman > 0 && amountToman % 1_000 === 0;
+  return Number.isSafeInteger(amountToman) && amountToman > 0 && amountToman % 10 === 0;
 }
 
 export function correlateUnmatchedForAppDeposit(params: {
@@ -80,13 +97,25 @@ export function correlateUnmatchedForAppDeposit(params: {
   amountToman: number | null;
   now: Date;
   recentOrders: readonly PaymentOrderRow[];
+  bank?: string | null;
+  payload?: Record<string, unknown>;
 }): { reason: ForAppUnmatchedCorrelationReason; order: PaymentOrderRow } | null {
-  const { amountRial, amountToman, now, recentOrders } = params;
+  const { amountRial, amountToman, now, recentOrders, bank, payload } = params;
   const nowMs = now.getTime();
+
+  // Require strict bank & card compatibility before correlating any unmatched deposit.
+  const compatibleOrders = recentOrders.filter(
+    (order) =>
+      areIranianBanksCompatible(bank, order.bankName, order.cardNumber) &&
+      isForAppCardCompatible(payload ?? {}, order.cardNumber)
+  );
+  if (compatibleOrders.length === 0) {
+    return null;
+  }
 
   // 1. Exact payableAmount match on a recently expired/cancelled ForApp order (up to 48h).
   if (amountToman !== null && amountToman > 0) {
-    for (const order of recentOrders) {
+    for (const order of compatibleOrders) {
       const createdMs = new Date(order.createdAt).getTime();
       if (
         nowMs - createdMs <= FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS &&
@@ -97,8 +126,22 @@ export function correlateUnmatchedForAppDeposit(params: {
     }
   }
 
-  // 2. Classic 10x unit mistake: customer typed invoice Toman figure into Rial field (or added extra 0).
-  for (const order of recentOrders) {
+  // 2. Exact requestedAmount match on a recent ForApp order (customer forgot the unique offset).
+  if (amountToman !== null && amountToman > 0) {
+    for (const order of compatibleOrders) {
+      const createdMs = new Date(order.createdAt).getTime();
+      const expiresMs = new Date(order.expiresAt).getTime();
+      const isRecent =
+        nowMs - createdMs <= FORAPP_NEAR_AMOUNT_LOOKBACK_MS ||
+        nowMs - expiresMs <= FORAPP_NEAR_AMOUNT_LOOKBACK_MS;
+      if (isRecent && order.requestedAmount === amountToman) {
+        return { reason: 'exact_requested_amount', order };
+      }
+    }
+  }
+
+  // 3. Classic 10x unit mistake: customer typed invoice Toman figure into Rial field (or added extra 0).
+  for (const order of compatibleOrders) {
     const createdMs = new Date(order.createdAt).getTime();
     if (nowMs - createdMs > FORAPP_UNIT_MISTAKE_LOOKBACK_MS) continue;
     if (order.payableAmount === amountRial) {
@@ -109,24 +152,19 @@ export function correlateUnmatchedForAppDeposit(params: {
     }
   }
 
-  // 3. Digit typo near an active or recently-active ForApp order (within 2h & ±2,000 Toman).
-  const approxToman = amountToman ?? Math.floor(amountRial / 10);
-  if (approxToman > 0) {
-    for (const order of recentOrders) {
-      const createdMs = new Date(order.createdAt).getTime();
+  // 4. Digit typo near an ACTIVE unexpired pending ForApp order ONLY (never fuzzy-match
+  // cancelled/expired orders, and never fuzzy-match odd-Rial or `% 10 === 0` personal transfers).
+  if (amountToman !== null && amountToman > 0 && amountToman % 10 !== 0) {
+    for (const order of compatibleOrders) {
+      if (order.status !== 'pending') continue;
       const expiresMs = new Date(order.expiresAt).getTime();
-      const isRecent =
-        nowMs - createdMs <= FORAPP_NEAR_AMOUNT_LOOKBACK_MS ||
-        nowMs - expiresMs <= FORAPP_NEAR_AMOUNT_LOOKBACK_MS;
-      if (!isRecent) continue;
+      if (expiresMs <= nowMs) continue;
 
       const nearPayable =
-        Math.abs(approxToman - order.payableAmount) <= FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN;
-      const nearRequested =
-        Math.abs(approxToman - order.requestedAmount) <= FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN;
-      if (nearPayable || nearRequested) {
+        Math.abs(amountToman - order.payableAmount) <= FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN;
+      if (nearPayable) {
         return {
-          reason: amountToman === null ? 'rial_not_multiple_of_10' : 'near_forapp_order',
+          reason: 'near_forapp_order',
           order,
         };
       }
@@ -260,7 +298,11 @@ export function resolvePinnedOrderSandbox(
  */
 export function resolveForwardNowPaymentsStatus(
   currentStatus: string,
-  proposedStatus: PaymentOrderStatus
+  proposedStatus: PaymentOrderStatus,
+  options?: {
+    previousActuallyPaid?: string | number | null;
+    nextActuallyPaid?: string | number | null;
+  }
 ): PaymentOrderStatus | null {
   if (currentStatus === 'completed') return null;
   if (proposedStatus === 'completed') return 'completed';
@@ -272,7 +314,25 @@ export function resolveForwardNowPaymentsStatus(
     if (proposedStatus === 'pending') return null;
     return proposedStatus;
   }
-  if (currentStatus === 'partially_paid' || currentStatus === 'expired') {
+  if (currentStatus === 'partially_paid') {
+    if (proposedStatus === 'pending') return null;
+    if (proposedStatus === 'partially_paid') {
+      const prevPaid =
+        options?.previousActuallyPaid !== undefined && options?.previousActuallyPaid !== null
+          ? Number(options.previousActuallyPaid)
+          : Number.NaN;
+      const nextPaid =
+        options?.nextActuallyPaid !== undefined && options?.nextActuallyPaid !== null
+          ? Number(options.nextActuallyPaid)
+          : Number.NaN;
+      if (Number.isFinite(prevPaid) && Number.isFinite(nextPaid) && nextPaid > prevPaid) {
+        return 'partially_paid';
+      }
+      return null;
+    }
+    return proposedStatus;
+  }
+  if (currentStatus === 'expired') {
     if (proposedStatus === 'pending') return null;
     return proposedStatus;
   }

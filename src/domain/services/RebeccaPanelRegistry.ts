@@ -353,8 +353,18 @@ export class RebeccaPanelRegistry {
 
   getCircuitStates(): Record<string, 'CLOSED' | 'OPEN' | 'HALF_OPEN'> {
     const out: Record<string, 'CLOSED' | 'OPEN' | 'HALF_OPEN'> = {};
+    for (const panel of this.panels) {
+      const service = this.clients.get(panel.id);
+      if (service) {
+        out[panel.id] = service.getCircuitState();
+      } else {
+        out[panel.id] = panel.enabled ? 'OPEN' : 'CLOSED';
+      }
+    }
     for (const [panelId, service] of this.clients.entries()) {
-      out[panelId] = service.getCircuitState();
+      if (!(panelId in out)) {
+        out[panelId] = service.getCircuitState();
+      }
     }
     return out;
   }
@@ -694,14 +704,25 @@ export class RebeccaPanelRegistry {
     if (service.isDefault || panel.services.length <= 1) throw new Error('SERVICE_IS_DEFAULT');
     const references = await this.countServiceReferences(panelId, serviceId);
     if (references > 0) throw new Error('SERVICE_IN_USE');
-    await getDb()
-      .delete(rebeccaPanelServices)
-      .where(
-        and(
-          eq(rebeccaPanelServices.panelId, panelId),
-          eq(rebeccaPanelServices.serviceId, serviceId)
-        )
-      );
+    await getDb().transaction(async (tx) => {
+      await tx
+        .delete(purchaseCheckouts)
+        .where(
+          and(
+            eq(purchaseCheckouts.panelId, panelId),
+            eq(purchaseCheckouts.serviceId, serviceId),
+            inArray(purchaseCheckouts.status, ['expired', 'failed'])
+          )
+        );
+      await tx
+        .delete(rebeccaPanelServices)
+        .where(
+          and(
+            eq(rebeccaPanelServices.panelId, panelId),
+            eq(rebeccaPanelServices.serviceId, serviceId)
+          )
+        );
+    });
     await this.reload();
   }
 
@@ -713,6 +734,32 @@ export class RebeccaPanelRegistry {
       (panel) => panel.id !== panelId && this.clients.has(panel.id)
     )?.id;
     await getDb().transaction(async (tx) => {
+      // Purge non-blocking terminal historical rows that hold RESTRICT FKs so
+      // unused/test panels can be deleted cleanly once no active references exist.
+      await tx
+        .delete(purchaseCheckouts)
+        .where(
+          and(
+            eq(purchaseCheckouts.panelId, panelId),
+            inArray(purchaseCheckouts.status, ['expired', 'failed'])
+          )
+        );
+      await tx
+        .delete(configReconciliationIssues)
+        .where(
+          and(
+            eq(configReconciliationIssues.panelId, panelId),
+            eq(configReconciliationIssues.status, 'resolved')
+          )
+        );
+      await tx
+        .delete(notificationDeliveries)
+        .where(
+          and(
+            eq(notificationDeliveries.panelId, panelId),
+            eq(notificationDeliveries.conditionActive, false)
+          )
+        );
       const [panel] = await tx
         .delete(rebeccaPanels)
         .where(eq(rebeccaPanels.id, panelId))
@@ -794,15 +841,30 @@ export class RebeccaPanelRegistry {
       db
         .select({ value: sql<number>`count(*)` })
         .from(purchaseCheckouts)
-        .where(eq(purchaseCheckouts.panelId, panelId)),
+        .where(
+          and(
+            eq(purchaseCheckouts.panelId, panelId),
+            inArray(purchaseCheckouts.status, ['pending', 'processing', 'completed'])
+          )
+        ),
       db
         .select({ value: sql<number>`count(*)` })
         .from(notificationDeliveries)
-        .where(eq(notificationDeliveries.panelId, panelId)),
+        .where(
+          and(
+            eq(notificationDeliveries.panelId, panelId),
+            eq(notificationDeliveries.conditionActive, true)
+          )
+        ),
       db
         .select({ value: sql<number>`count(*)` })
         .from(configReconciliationIssues)
-        .where(eq(configReconciliationIssues.panelId, panelId)),
+        .where(
+          and(
+            eq(configReconciliationIssues.panelId, panelId),
+            inArray(configReconciliationIssues.status, ['open', 'ignored'])
+          )
+        ),
       db
         .select({ value: sql<number>`count(*)` })
         .from(bulkGiftJobs)
@@ -814,7 +876,12 @@ export class RebeccaPanelRegistry {
       db
         .select({ value: sql<number>`count(*)` })
         .from(inventoryReservations)
-        .where(eq(inventoryReservations.panelId, panelId)),
+        .where(
+          and(
+            eq(inventoryReservations.panelId, panelId),
+            inArray(inventoryReservations.status, ['reserved', 'committed'])
+          )
+        ),
     ]);
     return (
       rows.reduce((total, [row]) => total + Number(row?.value ?? 0), 0) +
@@ -841,7 +908,11 @@ export class RebeccaPanelRegistry {
         .select({ value: sql<number>`count(*)` })
         .from(purchaseCheckouts)
         .where(
-          and(eq(purchaseCheckouts.panelId, panelId), eq(purchaseCheckouts.serviceId, serviceId))
+          and(
+            eq(purchaseCheckouts.panelId, panelId),
+            eq(purchaseCheckouts.serviceId, serviceId),
+            inArray(purchaseCheckouts.status, ['pending', 'processing', 'completed'])
+          )
         ),
       db
         .select({ value: sql<number>`count(*)` })
@@ -857,7 +928,8 @@ export class RebeccaPanelRegistry {
         .where(
           and(
             eq(inventoryReservations.panelId, panelId),
-            eq(inventoryReservations.serviceId, serviceId)
+            eq(inventoryReservations.serviceId, serviceId),
+            inArray(inventoryReservations.status, ['reserved', 'committed'])
           )
         ),
     ]);

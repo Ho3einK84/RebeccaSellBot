@@ -7,10 +7,12 @@ import {
   buildUserPromptScreen,
   buildUserScreen,
   promptInConversation,
+  registerDurablePushMessage,
   replyInConversation,
   waitForCallbackInput,
   waitForTextInput,
   waitForTextOrCallbackInput,
+  withUiMessageRole,
 } from '../../ui.js';
 import {
   MAX_CONFIG_USER_LABEL_LENGTH,
@@ -185,58 +187,61 @@ export async function transferConfigConversation(
             target.telegramId
           )) ?? resolveContextLocale(ctx)
       );
-      await conversation.external(() =>
-        ctx.api.sendMessage(
-          target.telegramId,
-          buildUserScreen({
-            emoji: '🎁',
-            title: tForLocale(
-              ctx.services!.translationService,
-              recipientLocale,
-              'transfer_recipient_notice_title'
-            ),
-            subtitle: tForLocale(
-              ctx.services!.translationService,
-              recipientLocale,
-              'transfer_recipient_notice_subtitle'
-            ),
-            primary: {
-              label: tForLocale(
+      await conversation.external(async () => {
+        const sent = await withUiMessageRole('notification', () =>
+          ctx.api.sendMessage(
+            target.telegramId,
+            buildUserScreen({
+              emoji: '🎁',
+              title: tForLocale(
                 ctx.services!.translationService,
                 recipientLocale,
-                'transfer_service_label'
+                'transfer_recipient_notice_title'
               ),
-              value: `\`${sanitizeTelegramInlineCode(result.configUsername)}\``,
-              inline: true,
-            },
-            sections: [
-              {
-                fields: [
-                  {
-                    label: tForLocale(
-                      ctx.services!.translationService,
-                      recipientLocale,
-                      'transfer_sender_label'
-                    ),
-                    value: `\`${result.fromTelegramId}\``,
-                  },
-                ],
+              subtitle: tForLocale(
+                ctx.services!.translationService,
+                recipientLocale,
+                'transfer_recipient_notice_subtitle'
+              ),
+              primary: {
+                label: tForLocale(
+                  ctx.services!.translationService,
+                  recipientLocale,
+                  'transfer_service_label'
+                ),
+                value: `\`${sanitizeTelegramInlineCode(result.configUsername)}\``,
+                inline: true,
               },
-            ],
-          }),
-          {
-            parse_mode: 'Markdown',
-            reply_markup: new InlineKeyboard().text(
-              tForLocale(
-                ctx.services!.translationService,
-                recipientLocale,
-                'menu_my_subscriptions'
+              sections: [
+                {
+                  fields: [
+                    {
+                      label: tForLocale(
+                        ctx.services!.translationService,
+                        recipientLocale,
+                        'transfer_sender_label'
+                      ),
+                      value: `\`${result.fromTelegramId}\``,
+                    },
+                  ],
+                },
+              ],
+            }),
+            {
+              parse_mode: 'Markdown',
+              reply_markup: new InlineKeyboard().text(
+                tForLocale(
+                  ctx.services!.translationService,
+                  recipientLocale,
+                  'menu_my_subscriptions'
+                ),
+                'subs:page:1'
               ),
-              'subs:page:1'
-            ),
-          }
-        )
-      );
+            }
+          )
+        );
+        registerDurablePushMessage(target.telegramId, sent?.message_id);
+      });
     } catch {
       // Transfer ownership is authoritative even if Telegram delivery is blocked.
     }

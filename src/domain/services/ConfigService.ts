@@ -11,9 +11,12 @@ import {
   notificationDeliveries,
   purchaseIntents,
   userConfigs,
+  userGroups,
   users,
+  type ConfigDisabledReason,
 } from '../../infra/schema.js';
-import { withConfigLock } from './ConfigLock.js';
+import { withConfigLock, type ConfigLockLease } from './ConfigLock.js';
+import { resolveEffectivePolicyFromRows } from './UserGroupService.js';
 import {
   RebeccaApiError,
   type RebeccaService,
@@ -36,7 +39,7 @@ import {
 } from './ConfigIncarnation.js';
 import { logger } from '../../infra/logger.js';
 import crypto from 'crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
   activeConfigCountSql,
   deletedConfigLifecycle,
@@ -65,6 +68,44 @@ export class ConfigLabelValidationError extends Error {
     super(reason === 'too_long' ? 'USER_LABEL_TOO_LONG' : 'INVALID_USER_LABEL');
     this.name = 'ConfigLabelValidationError';
   }
+}
+
+export type ConfigStatusActor = ConfigDisabledReason;
+
+export interface ConfigStatusChangeOptions {
+  actor?: ConfigStatusActor;
+}
+
+export type ConfigSuspensionReason = 'admin' | 'void_receipt' | 'negative_balance';
+
+export class ConfigSuspendedByAdminError extends Error {
+  constructor(
+    readonly reason: ConfigSuspensionReason = 'admin',
+    message = 'CONFIG_SUSPENDED_BY_ADMIN'
+  ) {
+    super(message);
+    this.name = 'ConfigSuspendedByAdminError';
+  }
+}
+
+function resolveConfigStatusActor(
+  input?: ConfigStatusChangeOptions | ConfigStatusActor
+): ConfigStatusActor {
+  if (input === 'user' || input === 'admin' || input === 'void_receipt') {
+    return input;
+  }
+  if (input?.actor === 'user' || input?.actor === 'admin' || input?.actor === 'void_receipt') {
+    return input.actor;
+  }
+  return 'admin';
+}
+
+function notificationDeliveryUsernameMatch(configUsername: string) {
+  const escaped = configUsername.replace(/[\\%_]/gu, '\\$&');
+  return or(
+    eq(notificationDeliveries.configUsername, configUsername),
+    sql`${notificationDeliveries.configUsername} LIKE ${`${escaped}#%`} ESCAPE '\\'`
+  );
 }
 
 function isStrippedLabelChar(ch: string): boolean {
@@ -1020,13 +1061,14 @@ export class ConfigService {
   /** Revoke subscription (rotate UUID) and update cached subUrl in DB */
   async revokeSubscription(configUsername: string, panelId?: string): Promise<string | undefined> {
     const config = await this.resolveLocalConfig(configUsername, panelId);
-    return withConfigLock(config.panelId, config.configUsername, async () => {
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
       const remote = await this.panels
         .getService(currentConfig.panelId)
         .getUser(currentConfig.configUsername);
       await this.assertConfigIncarnation(currentConfig, remote);
 
+      lease.assertLeaseHeld();
       const updated = await this.panels
         .getService(currentConfig.panelId)
         .revokeSubscription(currentConfig.configUsername);
@@ -1088,9 +1130,10 @@ export class ConfigService {
 
   async resetUsage(configUsername: string, panelId?: string): Promise<void> {
     const config = await this.resolveLocalConfig(configUsername, panelId);
-    return withConfigLock(config.panelId, config.configUsername, async () => {
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       const remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
       await this.assertConfigIncarnation(config, remote);
+      lease.assertLeaseHeld();
       await this.panels.getService(config.panelId).resetUserTraffic(config.configUsername);
 
       const observedAt = new Date();
@@ -1118,49 +1161,127 @@ export class ConfigService {
   }
 
   /** Toggle a locally bound config according to its current remote state. */
-  async toggleConfig(configUsername: string, panelId?: string): Promise<'enabled' | 'disabled'> {
+  async toggleConfig(
+    configUsername: string,
+    panelId?: string,
+    options?: ConfigStatusChangeOptions | ConfigStatusActor
+  ): Promise<'enabled' | 'disabled'> {
+    const actor = resolveConfigStatusActor(options);
     const config = await this.resolveLocalConfig(configUsername, panelId);
-    return withConfigLock(config.panelId, config.configUsername, async () => {
-      const remote = await this.getRemoteConfigDetail(config);
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
+      const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      const remote = await this.getRemoteConfigDetail(currentConfig);
       const enabled = remote.status === 'disabled';
       // Reuse the remote snapshot we already fetched to decide the toggle. The
       // old path fetched the same Rebecca user twice before every toggle.
-      await this.setConfigEnabled(config, enabled, remote);
+      await this.setConfigEnabled(currentConfig, enabled, actor, remote, lease);
       return enabled ? 'enabled' : 'disabled';
     });
   }
 
-  async disableConfig(configUsername: string, panelId?: string): Promise<void> {
+  async disableConfig(
+    configUsername: string,
+    panelId?: string,
+    options?: ConfigStatusChangeOptions | ConfigStatusActor
+  ): Promise<void> {
+    const actor = resolveConfigStatusActor(options);
     const config = await this.resolveLocalConfig(configUsername, panelId);
-    return withConfigLock(config.panelId, config.configUsername, async () => {
-      await this.setConfigEnabled(config, false);
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
+      const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      await this.setConfigEnabled(currentConfig, false, actor, undefined, lease);
     });
   }
 
-  async enableConfig(configUsername: string, panelId?: string): Promise<void> {
+  async enableConfig(
+    configUsername: string,
+    panelId?: string,
+    options?: ConfigStatusChangeOptions | ConfigStatusActor
+  ): Promise<void> {
+    const actor = resolveConfigStatusActor(options);
     const config = await this.resolveLocalConfig(configUsername, panelId);
-    return withConfigLock(config.panelId, config.configUsername, async () => {
-      await this.setConfigEnabled(config, true);
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
+      const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      await this.setConfigEnabled(currentConfig, true, actor, undefined, lease);
     });
+  }
+
+  private async assertUserMayEnableConfig(config: ConfigRecord): Promise<void> {
+    if (config.disabledReason === 'admin' || config.disabledReason === 'void_receipt') {
+      throw new ConfigSuspendedByAdminError(config.disabledReason);
+    }
+
+    const db = getDb();
+    const [owner] = await db
+      .select({
+        balance: users.balance,
+        groupId: users.groupId,
+        groupExpiresAt: users.groupExpiresAt,
+      })
+      .from(users)
+      .where(eq(users.telegramId, config.telegramId))
+      .limit(1);
+
+    if (!owner || owner.balance >= 0) {
+      return;
+    }
+
+    const groupRows = await db
+      .select()
+      .from(userGroups)
+      .where(
+        owner.groupId
+          ? or(eq(userGroups.id, owner.groupId), eq(userGroups.isDefault, true))
+          : eq(userGroups.isDefault, true)
+      );
+    const assignedGroup = owner.groupId
+      ? (groupRows.find((group) => group.id === owner.groupId) ?? null)
+      : null;
+    const defaultGroup = groupRows.find((group) => group.isDefault) ?? null;
+    const effectivePolicy = resolveEffectivePolicyFromRows(owner, assignedGroup, defaultGroup);
+
+    if (owner.balance + effectivePolicy.creditLimit < 0) {
+      throw new ConfigSuspendedByAdminError('negative_balance');
+    }
   }
 
   private async setConfigEnabled(
     config: ConfigRecord,
     enabled: boolean,
-    remoteSnapshot?: RebeccaUserDetail
+    actor: ConfigStatusActor,
+    remoteSnapshot?: RebeccaUserDetail,
+    lease?: ConfigLockLease
   ): Promise<void> {
+    if (enabled && actor === 'user') {
+      await this.assertUserMayEnableConfig(config);
+    }
+
     const remoteUser =
       remoteSnapshot ??
       (await this.panels.getService(config.panelId).getUser(config.configUsername));
     await this.assertConfigIncarnation(config, remoteUser);
+
+    if (
+      !enabled &&
+      actor === 'user' &&
+      remoteUser.status === 'disabled' &&
+      (config.disabledReason === 'admin' || config.disabledReason === 'void_receipt')
+    ) {
+      throw new ConfigSuspendedByAdminError(config.disabledReason);
+    }
+
+    lease?.assertLeaseHeld();
     const remote = enabled
       ? await this.panels.getService(config.panelId).enableUser(config.configUsername)
       : await this.panels.getService(config.panelId).disableUser(config.configUsername);
     const observedAt = new Date();
+    const disabledReason: ConfigDisabledReason | null = enabled ? null : actor;
     await getDb().transaction(async (tx) => {
       const [updated] = await tx
         .update(userConfigs)
-        .set(observedConfigLifecycle(remote, observedAt))
+        .set({
+          ...observedConfigLifecycle(remote, observedAt),
+          disabledReason,
+        })
         .where(eq(userConfigs.id, config.id))
         .returning({ id: userConfigs.id });
       if (!updated) throw new Error('CONFIG_NOT_FOUND');
@@ -1182,6 +1303,15 @@ export class ConfigService {
         .update(userConfigs)
         .set(deletedConfigLifecycle(observedAt))
         .where(eq(userConfigs.id, config.id));
+      await tx
+        .update(notificationDeliveries)
+        .set({ conditionActive: false, updatedAt: observedAt })
+        .where(
+          and(
+            eq(notificationDeliveries.panelId, config.panelId),
+            notificationDeliveryUsernameMatch(config.configUsername)
+          )
+        );
       await tx
         .update(users)
         .set({
@@ -1219,7 +1349,7 @@ export class ConfigService {
   async deleteConfigCompletely(configUsername: string, panelId?: string): Promise<boolean> {
     const db = getDb();
     if (this.legacySinglePanel && !panelId) {
-      return withConfigLock('legacy', configUsername, async () => {
+      return withConfigLock('legacy', configUsername, async (lease) => {
         let deleteRemote = true;
         try {
           const remote = await this.panels.getService('legacy').getUser(configUsername);
@@ -1262,6 +1392,7 @@ export class ConfigService {
           }
         }
         if (deleteRemote) {
+          lease.assertLeaseHeld();
           try {
             await this.panels.getService('legacy').deleteUser(configUsername);
           } catch (err) {
@@ -1278,6 +1409,10 @@ export class ConfigService {
             });
           if (!deleted) return null;
           const now = new Date();
+          await tx
+            .update(notificationDeliveries)
+            .set({ conditionActive: false, updatedAt: now })
+            .where(notificationDeliveryUsernameMatch(configUsername));
           await tx
             .delete(notificationDeliveries)
             .where(eq(notificationDeliveries.configUsername, configUsername));
@@ -1306,7 +1441,7 @@ export class ConfigService {
       });
     }
     const config = await this.resolveLocalConfig(configUsername, panelId);
-    return withConfigLock(config.panelId, config.configUsername, async () => {
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       let deleteRemote = true;
       try {
         const remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
@@ -1339,6 +1474,7 @@ export class ConfigService {
       }
 
       if (deleteRemote) {
+        lease.assertLeaseHeld();
         try {
           await this.panels.getService(config.panelId).deleteUser(config.configUsername);
         } catch (err) {
@@ -1356,6 +1492,15 @@ export class ConfigService {
           });
         if (!deleted) return false;
         const now = new Date();
+        await tx
+          .update(notificationDeliveries)
+          .set({ conditionActive: false, updatedAt: now })
+          .where(
+            and(
+              eq(notificationDeliveries.panelId, config.panelId),
+              notificationDeliveryUsernameMatch(config.configUsername)
+            )
+          );
         await tx
           .delete(notificationDeliveries)
           .where(

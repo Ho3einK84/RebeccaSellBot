@@ -28,6 +28,7 @@ import { logger } from '../infra/logger.js';
 import { paymentOrders, topupReceipts, users } from '../infra/schema.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { localizedNumberForLocale, tForLocale } from '../telegram/locale.js';
+import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { jobRunner } from './workerRuntime.js';
 
 export interface ForAppFallbackCandidate {
@@ -38,6 +39,7 @@ export interface ForAppFallbackCandidate {
   createdAt: Date;
   expiresAt: Date;
   locale?: SupportedLocale;
+  isBanned?: boolean;
 }
 
 export interface ForAppFallbackNudgeStore {
@@ -80,11 +82,13 @@ export class PostgresForAppFallbackNudgeStore implements ForAppFallbackNudgeStor
         createdAt: paymentOrders.createdAt,
         expiresAt: paymentOrders.expiresAt,
         locale: users.locale,
+        isBanned: users.isBanned,
       })
       .from(paymentOrders)
       .innerJoin(users, eq(paymentOrders.telegramId, users.telegramId))
       .where(
         and(
+          eq(users.isBanned, false),
           eq(paymentOrders.provider, 'forapp_card'),
           eq(paymentOrders.status, 'pending'),
           lte(paymentOrders.createdAt, thresholdCreatedAt),
@@ -185,12 +189,12 @@ export async function runForAppFallbackNudgeCycle(
     candidates = await store.listCandidates(thresholdCreatedAt, now);
   } catch (err) {
     logger.error({ err }, 'ForApp fallback nudge: failed to query pending orders');
-    summary.skippedErrors += 1;
-    return summary;
+    throw err;
   }
 
   for (const candidate of candidates) {
     if (signal?.aborted) break;
+    if (candidate.isBanned) continue;
     if (
       now.getTime() - candidate.createdAt.getTime() < FORAPP_MANUAL_HINT_DELAY_MS ||
       candidate.expiresAt.getTime() <= now.getTime()
@@ -253,10 +257,13 @@ export async function runForAppFallbackNudgeCycle(
       .text(tForLocale(deps.translationService, locale, 'menu_close'), 'ui:dismiss');
 
     try {
-      const sent = await deps.telegramApi.sendMessage(candidate.telegramId, messageText, {
-        parse_mode: 'Markdown',
-        reply_markup: keyboard,
-      });
+      const sent = await withUiMessageRole('notification', () =>
+        deps.telegramApi.sendMessage(candidate.telegramId, messageText, {
+          parse_mode: 'Markdown',
+          reply_markup: keyboard,
+        })
+      );
+      registerDurablePushMessage(candidate.telegramId, sent?.message_id);
       if (sent?.message_id) {
         if (store.recordSentMessageId) {
           await store.recordSentMessageId(candidate.id, sent.message_id, now).catch(() => {});

@@ -30,6 +30,7 @@ import {
   createMockUserServices,
   createSignedInitData,
   createTestConfig,
+  withWebAppClientHeaders,
 } from './helpers/webappTestHarness.js';
 
 function renderWithProviders(element: React.ReactElement, locale: 'fa' | 'en' = 'fa'): string {
@@ -154,13 +155,15 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         isUserPhoneVerified: vi.fn(async () => false),
       };
 
-      const app = await createWebAppServer(
-        createTestConfig(),
-        {
-          ...base.mockServices,
-          contactVerificationService: contactVerificationService as any,
-        },
-        { serveStatic: false }
+      const app = withWebAppClientHeaders(
+        await createWebAppServer(
+          createTestConfig(),
+          {
+            ...base.mockServices,
+            contactVerificationService: contactVerificationService as any,
+          },
+          { serveStatic: false }
+        )
       );
 
       try {
@@ -349,16 +352,18 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         return profile ? { ...profile, hasUsedTrial: false } : null;
       });
 
-      const app = await createWebAppServer(
-        createTestConfig(),
-        {
-          ...base.mockServices,
-          luckyWheelService: luckyWheelService as any,
-          trialService: trialService as any,
-          referralService: referralService as any,
-          botApi: botApi as any,
-        },
-        { serveStatic: false }
+      const app = withWebAppClientHeaders(
+        await createWebAppServer(
+          createTestConfig(),
+          {
+            ...base.mockServices,
+            luckyWheelService: luckyWheelService as any,
+            trialService: trialService as any,
+            referralService: referralService as any,
+            botApi: botApi as any,
+          },
+          { serveStatic: false }
+        )
       );
 
       try {
@@ -553,17 +558,19 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         })),
       };
 
-      const app = await createWebAppServer(
-        createTestConfig(),
-        {
-          ...base.mockServices,
-          refundService: refundService as any,
-          configTransferService: configTransferService as any,
-          paymentService: paymentService as any,
-          botApi: botApi as any,
-          adminIds: [12345],
-        },
-        { serveStatic: false }
+      const app = withWebAppClientHeaders(
+        await createWebAppServer(
+          createTestConfig(),
+          {
+            ...base.mockServices,
+            refundService: refundService as any,
+            configTransferService: configTransferService as any,
+            paymentService: paymentService as any,
+            botApi: botApi as any,
+            adminIds: [12345],
+          },
+          { serveStatic: false }
+        )
       );
 
       try {

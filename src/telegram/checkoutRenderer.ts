@@ -12,6 +12,7 @@ import type { ResolvedCatalogDiscount } from '../domain/services/CatalogDiscount
 import type { PurchasePromoType } from '../domain/services/PromoService.js';
 import { formatRemainingDiscountDuration } from '../domain/services/PricingService.js';
 import { normalizeDataLimit } from '../domain/services/TrafficLimit.js';
+import { computePurchaseShortfall } from '../domain/services/WalletSupport.js';
 import { formatPackageButtonLabel, localizedNumber, resolveContextLocale, t } from './locale.js';
 import { buildUserScreen, type UserScreenField, type UserScreenSection } from './designSystem.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from './rendering.js';
@@ -451,7 +452,7 @@ export function buildUnifiedInsufficientBalanceScreen(
 ): string {
   const creditLimit = Math.max(0, input.creditLimit ?? 0);
   const purchasingPower = Math.max(0, input.balance + creditLimit);
-  const deficit = Math.max(0, input.packagePrice - purchasingPower);
+  const deficit = computePurchaseShortfall(input.packagePrice, input.balance, creditLimit);
   const currency = t(ctx, 'currency_toman');
   const footerParts = [t(ctx, 'insufficient_balance_continue_hint')];
   if (input.includePromoHint) {

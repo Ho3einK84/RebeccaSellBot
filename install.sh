@@ -25,6 +25,7 @@ ACCESS_METHOD_INPUT="${RSBOT_ACCESS_METHOD:-}"
 SSH_KEY_INPUT="${RSBOT_SSH_KEY_PATH:-}"
 CONFIG_SOURCE_FILE=""
 BACKUP_INPUT="${RSBOT_FROM_BACKUP:-}"
+BACKUP_PASSPHRASE_INPUT="${RSBOT_BACKUP_PASSPHRASE:-}"
 BACKUP_WORKSPACE=""
 MANIFEST_INSTANCE=""
 
@@ -58,7 +59,8 @@ Usage:
 Core Options:
   --instance <name>          Instance namespace (default: main)
   --env-file <path>          Pre-populated KEY=value environment file
-  --from-backup <path>       Bootstrap and restore directly from a backup bundle (.tar.gz)
+  --from-backup <path>       Bootstrap and restore directly from a backup bundle (.tar.gz / .tar.gz.enc)
+  --backup-passphrase <p>    Passphrase to decrypt an RSBOTENC1 encrypted backup archive
   --update                   Update an existing instance (git pull, rebuild, migrate, restart)
   --uninstall                Uninstall an existing instance and its volumes
   --non-interactive          Never prompt; fail if required values are missing
@@ -108,6 +110,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --from-backup)
       BACKUP_INPUT="$(option_value "$1" "${2:-}")"
+      shift 2
+      ;;
+    --backup-passphrase)
+      BACKUP_PASSPHRASE_INPUT="$(option_value "$1" "${2:-}")"
       shift 2
       ;;
     --update)
@@ -290,6 +296,84 @@ load_os_release() {
   OS_UBUNTU_CODENAME="$(env_value_from_file "$file" UBUNTU_CODENAME 2>/dev/null || true)"
 }
 
+is_encrypted_backup_archive() {
+  local file="$1"
+  [[ -f "$file" && -r "$file" ]] || return 1
+  local magic_hex
+  magic_hex="$(dd if="$file" bs=1 count=9 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n' || true)"
+  [[ "$magic_hex" == "5253424f54454e4331" ]]
+}
+
+decrypt_backup_archive() {
+  local input_file="$1" output_file="$2" passphrase="$3"
+  [[ -n "$passphrase" ]] || die "A backup encryption passphrase is required to decrypt '$input_file'."
+  local node_file_script='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const magic = Buffer.from("RSBOTENC1", "ascii");
+    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
+    const buf = fs.readFileSync(process.argv[1]);
+    const headerLen = magic.length + 16 + 12 + 16;
+    if (buf.length < headerLen || !buf.subarray(0, magic.length).equals(magic)) {
+      process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
+      process.exit(3);
+    }
+    const salt = buf.subarray(9, 25);
+    const iv = buf.subarray(25, 37);
+    const tag = buf.subarray(37, 53);
+    const ct = buf.subarray(53);
+    const key = crypto.scryptSync(pass, salt, 32);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    try {
+      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
+      fs.writeFileSync(process.argv[2], out, { mode: 0o600 });
+    } catch {
+      process.stderr.write("Decryption failed: wrong passphrase or corrupted archive\n");
+      process.exit(4);
+    }
+  '
+  local node_stdio_script='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const magic = Buffer.from("RSBOTENC1", "ascii");
+    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
+    const buf = fs.readFileSync(0);
+    const headerLen = magic.length + 16 + 12 + 16;
+    if (buf.length < headerLen || !buf.subarray(0, magic.length).equals(magic)) {
+      process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
+      process.exit(3);
+    }
+    const salt = buf.subarray(9, 25);
+    const iv = buf.subarray(25, 37);
+    const tag = buf.subarray(37, 53);
+    const ct = buf.subarray(53);
+    const key = crypto.scryptSync(pass, salt, 32);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    try {
+      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
+      fs.writeFileSync(1, out);
+    } catch {
+      process.stderr.write("Decryption failed: wrong passphrase or corrupted archive\n");
+      process.exit(4);
+    }
+  '
+  umask 077
+  if command -v node >/dev/null 2>&1; then
+    RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
+      die "Failed to decrypt '$input_file'. Verify BACKUP_ENCRYPTION_PASSPHRASE."
+  elif command -v docker >/dev/null 2>&1; then
+    RSBOT_CRYPTO_PASSPHRASE="$passphrase" docker run --rm -i -e RSBOT_CRYPTO_PASSPHRASE node:22-alpine node -e "$node_stdio_script" < "$input_file" > "$output_file" ||
+      die "Failed to decrypt '$input_file' via Docker node container. Verify BACKUP_ENCRYPTION_PASSPHRASE."
+  else
+    die "Node.js (or Docker) is required to decrypt RSBOTENC1 backup archives."
+  fi
+  chmod 0600 "$output_file"
+}
+
 is_complete_backup_bundle() {
   local backup_file="$1"
   tar -tzf "$backup_file" >/dev/null 2>&1 || return 1
@@ -464,7 +548,7 @@ load_config_file() {
         export INSTANCE_NAME
         [[ -n "${INSTANCE_INPUT:-}" ]] || INSTANCE_INPUT="$value"
         ;;
-      BOT_TOKEN|ADMIN_IDS|PANEL_CREDENTIALS_KEY|REBECCA_API_URL|REBECCA_API_KEY|REBECCA_ADMIN_USERNAME|REBECCA_ADMIN_PASSWORD|REBECCA_SERVICE_ID|DB_USER|DB_PASSWORD|DB_NAME|DATABASE_URL|DATABASE_POOL_SIZE|DEFAULT_LOCALE|SUPPORT_URL|GITHUB_PAT|RSBOT_ACCESS_METHOD|RSBOT_REPOSITORY_URL|RSBOT_SSH_KEY_PATH|BOT_DELIVERY_MODE|WEBHOOK_URL|WEBHOOK_SECRET_TOKEN|WEBHOOK_PORT|WEBHOOK_PATH|WEBHOOK_HOST|WEBHOOK_HOST_PORT|WEBHOOK_BIND_HOST|PORT|HEALTH_CHECK_PORT|REBECCA_WEBHOOK_SECRET|REBECCA_WEBHOOK_PATH|WEBAPP_URL|WEBAPP_PORT|WEBAPP_HOST|WEBAPP_HOST_PORT|WEBAPP_BIND_HOST|ADMIN_SESSION_SECRET|NODE_ENV|REGISTRY_DIR|WEBAPP_TARGET_URL)
+      BOT_TOKEN|ADMIN_IDS|PANEL_CREDENTIALS_KEY|REBECCA_API_URL|REBECCA_API_KEY|REBECCA_ADMIN_USERNAME|REBECCA_ADMIN_PASSWORD|REBECCA_SERVICE_ID|DB_USER|DB_PASSWORD|DB_NAME|DATABASE_URL|DATABASE_POOL_SIZE|DEFAULT_LOCALE|SUPPORT_URL|GITHUB_PAT|RSBOT_ACCESS_METHOD|RSBOT_REPOSITORY_URL|RSBOT_SSH_KEY_PATH|BOT_DELIVERY_MODE|WEBHOOK_URL|WEBHOOK_SECRET_TOKEN|WEBHOOK_PORT|WEBHOOK_PATH|WEBHOOK_HOST|WEBHOOK_HOST_PORT|WEBHOOK_BIND_HOST|PORT|HEALTH_CHECK_PORT|REBECCA_WEBHOOK_SECRET|REBECCA_WEBHOOK_PATH|WEBAPP_URL|WEBAPP_PORT|WEBAPP_HOST|WEBAPP_HOST_PORT|WEBAPP_BIND_HOST|ADMIN_SESSION_SECRET|NODE_ENV|REGISTRY_DIR|WEBAPP_TARGET_URL|BACKUP_ENCRYPTION_PASSPHRASE|TRUST_PROXY|CORS_ALLOW_ALL|ADMIN_ALERT_COOLDOWN_MINUTES|PRUNE_AUDIT_LOGS_DAYS|PRUNE_SESSIONS_DAYS|PRUNE_CHECKOUTS_DAYS|PRUNE_FORAPP_DEPOSITS_DAYS|PRUNE_BROADCASTS_DAYS|PRUNE_BULK_GIFTS_DAYS|PRUNE_SCHEDULED_DELETIONS_DAYS|PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS|PRUNE_NOTIFICATION_DELIVERIES_DAYS)
         # Skip template placeholder values from .env.example
         if [[ "$value" == "123456:replace_me" || "$value" == "replace_with_"* ]]; then
           continue
@@ -495,9 +579,36 @@ if [[ -n "$BACKUP_INPUT" ]]; then
   [[ -f "$BACKUP_INPUT" && -r "$BACKUP_INPUT" ]] || die "Backup file not found or not readable: $BACKUP_INPUT"
   BACKUP_INPUT="$(realpath "$BACKUP_INPUT")"
   BACKUP_WORKSPACE="$(mktemp -d)"
+  chmod 700 "$BACKUP_WORKSPACE"
 
-  extract_complete_backup_bundle "$BACKUP_INPUT" "$BACKUP_WORKSPACE" ||
+  effective_backup_input="$BACKUP_INPUT"
+  if is_encrypted_backup_archive "$BACKUP_INPUT" || [[ "$BACKUP_INPUT" == *.enc ]]; then
+    is_encrypted_backup_archive "$BACKUP_INPUT" ||
+      die "The backup file '$BACKUP_INPUT' does not contain a valid RSBOTENC1 encrypted header."
+    decrypt_passphrase="${BACKUP_PASSPHRASE_INPUT:-${BACKUP_ENCRYPTION_PASSPHRASE:-}}"
+    if [[ -z "$decrypt_passphrase" && -n "$CONFIG_SOURCE_FILE" && -r "$CONFIG_SOURCE_FILE" ]]; then
+      decrypt_passphrase="$(env_value_from_file "$CONFIG_SOURCE_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || true)"
+    fi
+    if [[ -z "$decrypt_passphrase" && "$NON_INTERACTIVE" == false ]]; then
+      if [[ -t 0 ]]; then
+        read -r -s -p "  Backup encryption passphrase: " decrypt_passphrase
+        printf '\n' >&2
+      elif { true </dev/tty; } 2>/dev/null; then
+        read -r -s -p "  Backup encryption passphrase: " decrypt_passphrase </dev/tty
+        printf '\n' >&2
+      fi
+    fi
+    [[ -n "$decrypt_passphrase" ]] ||
+      die "Encrypted backup '$BACKUP_INPUT' requires BACKUP_ENCRYPTION_PASSPHRASE or --backup-passphrase."
+    info "Decrypting RSBOTENC1 backup archive..."
+    decrypted_archive="$BACKUP_WORKSPACE/decrypted_backup.tar.gz"
+    decrypt_backup_archive "$BACKUP_INPUT" "$decrypted_archive" "$decrypt_passphrase"
+    effective_backup_input="$decrypted_archive"
+  fi
+
+  extract_complete_backup_bundle "$effective_backup_input" "$BACKUP_WORKSPACE" ||
     die "The backup file '$BACKUP_INPUT' is not a valid RebeccaSellBot backup bundle."
+  rm -f -- "$BACKUP_WORKSPACE/decrypted_backup.tar.gz"
 
   format_version="$(sed -n 's/^format_version=//p' "$BACKUP_WORKSPACE/manifest.txt" | head -n 1)"
   [[ "$format_version" == "1" ]] ||
@@ -506,7 +617,7 @@ if [[ -n "$BACKUP_INPUT" ]]; then
   MANIFEST_INSTANCE="$(sed -n 's/^instance=//p' "$BACKUP_WORKSPACE/manifest.txt" | head -n 1)"
 
   if [[ -f "$BACKUP_WORKSPACE/.env" ]]; then
-    for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET; do
+    for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET BACKUP_ENCRYPTION_PASSPHRASE TRUST_PROXY CORS_ALLOW_ALL ADMIN_ALERT_COOLDOWN_MINUTES PRUNE_AUDIT_LOGS_DAYS PRUNE_SESSIONS_DAYS PRUNE_CHECKOUTS_DAYS PRUNE_FORAPP_DEPOSITS_DAYS PRUNE_BROADCASTS_DAYS PRUNE_BULK_GIFTS_DAYS PRUNE_SCHEDULED_DELETIONS_DAYS PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS PRUNE_NOTIFICATION_DELIVERIES_DAYS; do
       val="$(env_value_from_file "$BACKUP_WORKSPACE/.env" "$k" 2>/dev/null || true)"
       if [[ -n "$val" && -z "${!k:-}" ]]; then
         printf -v "$k" '%s' "$val"
@@ -949,7 +1060,7 @@ load_existing_env_defaults() {
   local file="$1"
   [[ -f "$file" ]] || return 0
   local k val
-  for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET; do
+  for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET BACKUP_ENCRYPTION_PASSPHRASE TRUST_PROXY CORS_ALLOW_ALL ADMIN_ALERT_COOLDOWN_MINUTES PRUNE_AUDIT_LOGS_DAYS PRUNE_SESSIONS_DAYS PRUNE_CHECKOUTS_DAYS PRUNE_FORAPP_DEPOSITS_DAYS PRUNE_BROADCASTS_DAYS PRUNE_BULK_GIFTS_DAYS PRUNE_SCHEDULED_DELETIONS_DAYS PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS PRUNE_NOTIFICATION_DELIVERIES_DAYS; do
     val="$(env_value_from_file "$file" "$k" 2>/dev/null || true)"
     if [[ -n "$val" && -z "${!k:-}" ]]; then
       printf -v "$k" '%s' "$val"
@@ -1026,6 +1137,19 @@ write_env_file() {
     [[ -n "${PORT:-}" ]] && printf 'PORT=%s\n' "$PORT"
     [[ -n "${REBECCA_WEBHOOK_SECRET:-}" ]] && printf 'REBECCA_WEBHOOK_SECRET=%s\n' "$REBECCA_WEBHOOK_SECRET"
     [[ -n "${REBECCA_WEBHOOK_PATH:-}" ]] && printf 'REBECCA_WEBHOOK_PATH=%s\n' "$REBECCA_WEBHOOK_PATH"
+    [[ -n "${BACKUP_ENCRYPTION_PASSPHRASE:-}" ]] && printf 'BACKUP_ENCRYPTION_PASSPHRASE=%s\n' "$BACKUP_ENCRYPTION_PASSPHRASE"
+    [[ -n "${TRUST_PROXY:-}" ]] && printf 'TRUST_PROXY=%s\n' "$TRUST_PROXY"
+    [[ -n "${CORS_ALLOW_ALL:-}" ]] && printf 'CORS_ALLOW_ALL=%s\n' "$CORS_ALLOW_ALL"
+    [[ -n "${ADMIN_ALERT_COOLDOWN_MINUTES:-}" ]] && printf 'ADMIN_ALERT_COOLDOWN_MINUTES=%s\n' "$ADMIN_ALERT_COOLDOWN_MINUTES"
+    [[ -n "${PRUNE_AUDIT_LOGS_DAYS:-}" ]] && printf 'PRUNE_AUDIT_LOGS_DAYS=%s\n' "$PRUNE_AUDIT_LOGS_DAYS"
+    [[ -n "${PRUNE_SESSIONS_DAYS:-}" ]] && printf 'PRUNE_SESSIONS_DAYS=%s\n' "$PRUNE_SESSIONS_DAYS"
+    [[ -n "${PRUNE_CHECKOUTS_DAYS:-}" ]] && printf 'PRUNE_CHECKOUTS_DAYS=%s\n' "$PRUNE_CHECKOUTS_DAYS"
+    [[ -n "${PRUNE_FORAPP_DEPOSITS_DAYS:-}" ]] && printf 'PRUNE_FORAPP_DEPOSITS_DAYS=%s\n' "$PRUNE_FORAPP_DEPOSITS_DAYS"
+    [[ -n "${PRUNE_BROADCASTS_DAYS:-}" ]] && printf 'PRUNE_BROADCASTS_DAYS=%s\n' "$PRUNE_BROADCASTS_DAYS"
+    [[ -n "${PRUNE_BULK_GIFTS_DAYS:-}" ]] && printf 'PRUNE_BULK_GIFTS_DAYS=%s\n' "$PRUNE_BULK_GIFTS_DAYS"
+    [[ -n "${PRUNE_SCHEDULED_DELETIONS_DAYS:-}" ]] && printf 'PRUNE_SCHEDULED_DELETIONS_DAYS=%s\n' "$PRUNE_SCHEDULED_DELETIONS_DAYS"
+    [[ -n "${PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS:-}" ]] && printf 'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS=%s\n' "$PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS"
+    [[ -n "${PRUNE_NOTIFICATION_DELIVERIES_DAYS:-}" ]] && printf 'PRUNE_NOTIFICATION_DELIVERIES_DAYS=%s\n' "$PRUNE_NOTIFICATION_DELIVERIES_DAYS"
   } > "$ENV_FILE"
   "${SUDO[@]}" chown "$INSTALL_OWNER:$(id -gn "$INSTALL_OWNER")" "$ENV_FILE"
   "${SUDO[@]}" chmod 600 "$ENV_FILE"

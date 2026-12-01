@@ -610,6 +610,146 @@ describe('DomainPrimitives', () => {
       expect(createMock.state.updateCalls[0]?.set).toMatchObject({ isDefault: false });
       expect(createMock.state.insertCalls).toHaveLength(2);
     });
+
+    it('emits circuit breaker states for all registered panels and relaxes terminal references on deletePanel/deleteService', async () => {
+      const cipher = new CredentialCipher(secret);
+      const reloadMock = createMockDb({
+        selectResults: [
+          [
+            {
+              id: LEGACY_PANEL_ID,
+              name: 'Primary',
+              baseUrl: 'https://a.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-a'),
+              adminUsername: 'admin',
+              adminPasswordEncrypted: null,
+              enabled: true,
+              isDefault: true,
+            },
+            {
+              id: 'rp_disabled',
+              name: 'Disabled Node',
+              baseUrl: 'https://b.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-b'),
+              adminUsername: 'admin',
+              adminPasswordEncrypted: null,
+              enabled: false,
+              isDefault: false,
+            },
+            {
+              id: 'rp_broken_enabled',
+              name: 'Broken Enabled',
+              baseUrl: 'https://c.example.com',
+              apiKeyEncrypted: 'not-valid-ciphertext',
+              adminUsername: 'admin',
+              adminPasswordEncrypted: null,
+              enabled: true,
+              isDefault: false,
+            },
+          ],
+          [
+            { panelId: LEGACY_PANEL_ID, serviceId: 1, name: 'Default', isDefault: true },
+            { panelId: 'rp_disabled', serviceId: 1, name: 'Default', isDefault: true },
+            { panelId: 'rp_disabled', serviceId: 2, name: 'Test Svc', isDefault: false },
+            { panelId: 'rp_broken_enabled', serviceId: 1, name: 'Default', isDefault: true },
+          ],
+        ],
+      });
+      getDbMock.mockReturnValue(reloadMock.db);
+      const registry = new RebeccaPanelRegistry({ serviceId: 1 }, secret);
+      await registry.reload();
+
+      // ALL registered panels appear in getCircuitStates() (enabled active, disabled standby, broken enabled)
+      expect(registry.getCircuitStates()).toEqual({
+        [LEGACY_PANEL_ID]: 'CLOSED',
+        rp_disabled: 'CLOSED',
+        rp_broken_enabled: 'OPEN',
+      });
+
+      // deleteService succeeds when only terminal historical references exist (count = 0), purging terminal checkouts in tx
+      const delSvcMock = createMockDb({
+        selectResults: [
+          [{ value: 0 }], // userConfigs
+          [{ value: 0 }], // purchaseIntents
+          [{ value: 0 }], // trialClaims
+          [{ value: 0 }], // purchaseCheckouts (non-expired/non-failed)
+          [{ value: 0 }], // bulkGiftJobs
+          [{ value: 0 }], // bulkGiftItems
+          [{ value: 0 }], // inventoryReservations (non-released/non-refunded)
+          [], // settings
+          // reload() after deleteService
+          [
+            {
+              id: LEGACY_PANEL_ID,
+              name: 'Primary',
+              baseUrl: 'https://a.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-a'),
+              adminUsername: 'admin',
+              adminPasswordEncrypted: null,
+              enabled: true,
+              isDefault: true,
+            },
+            {
+              id: 'rp_disabled',
+              name: 'Disabled Node',
+              baseUrl: 'https://b.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-b'),
+              adminUsername: 'admin',
+              adminPasswordEncrypted: null,
+              enabled: false,
+              isDefault: false,
+            },
+          ],
+          [
+            { panelId: LEGACY_PANEL_ID, serviceId: 1, name: 'Default', isDefault: true },
+            { panelId: 'rp_disabled', serviceId: 1, name: 'Default', isDefault: true },
+          ],
+        ],
+      });
+      getDbMock.mockReturnValue(delSvcMock.db);
+      await registry.deleteService('rp_disabled', 2);
+      // Purged terminal purchase_checkouts AND deleted service row inside transaction
+      expect(delSvcMock.state.transactionCount).toBe(1);
+      expect(delSvcMock.state.deleteCalls).toHaveLength(2);
+
+      // deletePanel succeeds when all active counts are 0 and purges terminal checkouts/issues/notifications in tx
+      const delPanelMock = createMockDb({
+        selectResults: [
+          [{ value: 0 }], // userConfigs
+          [{ value: 0 }], // purchaseIntents
+          [{ value: 0 }], // refundIntents
+          [{ value: 0 }], // trialClaims
+          [{ value: 0 }], // purchaseCheckouts (active)
+          [{ value: 0 }], // notificationDeliveries (conditionActive=true)
+          [{ value: 0 }], // configReconciliationIssues (open/ignored)
+          [{ value: 0 }], // bulkGiftJobs
+          [{ value: 0 }], // bulkGiftItems
+          [{ value: 0 }], // inventoryReservations (reserved/committed)
+          [], // settings
+          // reload() after deletePanel
+          [
+            {
+              id: LEGACY_PANEL_ID,
+              name: 'Primary',
+              baseUrl: 'https://a.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-a'),
+              adminUsername: 'admin',
+              adminPasswordEncrypted: null,
+              enabled: true,
+              isDefault: true,
+            },
+          ],
+          [{ panelId: LEGACY_PANEL_ID, serviceId: 1, name: 'Default', isDefault: true }],
+        ],
+        returningResults: [[{ wasDefault: false }]],
+      });
+      getDbMock.mockReturnValue(delPanelMock.db);
+      await registry.deletePanel('rp_disabled');
+      expect(delPanelMock.state.transactionCount).toBe(1);
+      // 3 terminal-row purges (purchaseCheckouts, configReconciliationIssues, notificationDeliveries) + 1 rebeccaPanels delete
+      expect(delPanelMock.state.deleteCalls).toHaveLength(4);
+      expect(registry.getPanel('rp_disabled')).toBeUndefined();
+    });
   });
 
   describe('RebeccaService', () => {

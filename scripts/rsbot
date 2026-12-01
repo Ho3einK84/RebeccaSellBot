@@ -44,7 +44,7 @@ Commands:
   backup             Create a complete compressed backup (database + .env)
   backups            List existing backups for this instance
   prune-backups [N]  Retain only the most recent N backups (default: 14)
-  restore <file>     Safely restore a complete backup or legacy .dump (pass -y for unattended)
+  restore <file>     Safely restore a backup (.tar.gz / .tar.gz.enc) or legacy .dump (-y, --passphrase <p>)
   uninstall          Permanently remove only this instance and its volume
 HELP
 }
@@ -455,27 +455,161 @@ restore_database_dump() {
     -d "$db_name" < "$dump_file"
 }
 
+is_encrypted_backup_archive() {
+  local file="$1"
+  [[ -f "$file" && -r "$file" ]] || return 1
+  local magic_hex
+  magic_hex="$(dd if="$file" bs=1 count=9 2>/dev/null | od -An -tx1 | tr -d ' \t\r\n' || true)"
+  [[ "$magic_hex" == "5253424f54454e4331" ]]
+}
+
+encrypt_backup_archive() {
+  local input_file="$1" output_file="$2" passphrase="$3"
+  [[ -n "$passphrase" ]] || die "BACKUP_ENCRYPTION_PASSPHRASE is empty."
+  local node_file_script='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const magic = Buffer.from("RSBOTENC1", "ascii");
+    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
+    const plaintext = fs.readFileSync(process.argv[1]);
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const key = crypto.scryptSync(pass, salt, 32);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    fs.writeFileSync(process.argv[2], Buffer.concat([magic, salt, iv, authTag, ciphertext]), { mode: 0o600 });
+  '
+  local node_stdio_script='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const magic = Buffer.from("RSBOTENC1", "ascii");
+    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
+    const plaintext = fs.readFileSync(0);
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const key = crypto.scryptSync(pass, salt, 32);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    fs.writeFileSync(1, Buffer.concat([magic, salt, iv, authTag, ciphertext]));
+  '
+  umask 077
+  if command -v node >/dev/null 2>&1; then
+    RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
+      die "Failed to encrypt backup archive '$input_file'."
+  elif RSBOT_CRYPTO_PASSPHRASE="$passphrase" dc run --rm --no-deps -T -e RSBOT_CRYPTO_PASSPHRASE bot node -e "$node_stdio_script" < "$input_file" > "$output_file"; then
+    :
+  else
+    die "Node.js is required on the host or bot container to encrypt RSBOTENC1 backup archives."
+  fi
+  chmod 0600 "$output_file"
+}
+
+decrypt_backup_archive() {
+  local input_file="$1" output_file="$2" passphrase="$3"
+  [[ -n "$passphrase" ]] || die "A backup encryption passphrase is required to decrypt '$input_file'."
+  local node_file_script='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const magic = Buffer.from("RSBOTENC1", "ascii");
+    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
+    const buf = fs.readFileSync(process.argv[1]);
+    const headerLen = magic.length + 16 + 12 + 16;
+    if (buf.length < headerLen || !buf.subarray(0, magic.length).equals(magic)) {
+      process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
+      process.exit(3);
+    }
+    const salt = buf.subarray(9, 25);
+    const iv = buf.subarray(25, 37);
+    const tag = buf.subarray(37, 53);
+    const ct = buf.subarray(53);
+    const key = crypto.scryptSync(pass, salt, 32);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    try {
+      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
+      fs.writeFileSync(process.argv[2], out, { mode: 0o600 });
+    } catch {
+      process.stderr.write("Decryption failed: wrong passphrase or corrupted archive\n");
+      process.exit(4);
+    }
+  '
+  local node_stdio_script='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const magic = Buffer.from("RSBOTENC1", "ascii");
+    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
+    const buf = fs.readFileSync(0);
+    const headerLen = magic.length + 16 + 12 + 16;
+    if (buf.length < headerLen || !buf.subarray(0, magic.length).equals(magic)) {
+      process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
+      process.exit(3);
+    }
+    const salt = buf.subarray(9, 25);
+    const iv = buf.subarray(25, 37);
+    const tag = buf.subarray(37, 53);
+    const ct = buf.subarray(53);
+    const key = crypto.scryptSync(pass, salt, 32);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    try {
+      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
+      fs.writeFileSync(1, out);
+    } catch {
+      process.stderr.write("Decryption failed: wrong passphrase or corrupted archive\n");
+      process.exit(4);
+    }
+  '
+  umask 077
+  if command -v node >/dev/null 2>&1; then
+    RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
+      die "Failed to decrypt '$input_file'. Verify BACKUP_ENCRYPTION_PASSPHRASE."
+  elif RSBOT_CRYPTO_PASSPHRASE="$passphrase" dc run --rm --no-deps -T -e RSBOT_CRYPTO_PASSPHRASE bot node -e "$node_stdio_script" < "$input_file" > "$output_file"; then
+    :
+  else
+    die "Node.js is required on the host or bot container to decrypt RSBOTENC1 backup archives."
+  fi
+  chmod 0600 "$output_file"
+}
+
 create_backup_bundle() (
   set -Eeuo pipefail
   local label="${1:-backup}"
-  local db_user db_name timestamp output_file temp_dir temp_archive git_commit
+  local allow_encrypt="${2:-true}"
+  local db_user db_name timestamp output_file temp_dir temp_archive temp_encrypted git_commit enc_pass=""
 
   db_user="$(env_value DB_USER)"
   db_name="$(env_value DB_NAME)"
+  if [[ "$allow_encrypt" == true ]]; then
+    enc_pass="$(env_value_from_file "$ENV_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || printf '%s' "${BACKUP_ENCRYPTION_PASSPHRASE:-}")"
+  fi
   mkdir -p "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 
   timestamp="$(date -u +%Y%m%d_%H%M%S)"
   output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}.tar.gz"
+  if [[ -n "$enc_pass" ]]; then
+    output_file="${output_file}.enc"
+  fi
   if [[ -e "$output_file" ]]; then
-    output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}_$$.tar.gz"
+    if [[ -n "$enc_pass" ]]; then
+      output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}_$$.tar.gz.enc"
+    else
+      output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}_$$.tar.gz"
+    fi
   fi
 
   temp_dir="$(mktemp -d "$BACKUP_DIR/.${label}_${INSTANCE}.${timestamp}.XXXXXX")"
   temp_archive="$(mktemp "$BACKUP_DIR/.${label}_${INSTANCE}.${timestamp}.XXXXXX.tar.gz")"
+  temp_encrypted="${temp_archive}.enc"
   cleanup() {
     rm -rf -- "$temp_dir"
-    rm -f -- "$temp_archive"
+    rm -f -- "$temp_archive" "$temp_encrypted"
   }
   trap cleanup EXIT
 
@@ -497,11 +631,20 @@ created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 git_commit=$git_commit
 contents=database.dump,.env,docker-compose.yml,manifest.txt
 MANIFEST
+  if [[ -n "$enc_pass" ]]; then
+    printf 'encrypted=aes-256-gcm\n' >> "$temp_dir/manifest.txt"
+  fi
   chmod 0600 "$temp_dir/database.dump" "$temp_dir/.env" "$temp_dir/docker-compose.yml" "$temp_dir/manifest.txt"
 
   tar -C "$temp_dir" -czf "$temp_archive" database.dump .env docker-compose.yml manifest.txt
   chmod 0600 "$temp_archive"
-  mv -- "$temp_archive" "$output_file"
+  if [[ -n "$enc_pass" ]]; then
+    encrypt_backup_archive "$temp_archive" "$temp_encrypted" "$enc_pass"
+    rm -f -- "$temp_archive"
+    mv -- "$temp_encrypted" "$output_file"
+  else
+    mv -- "$temp_archive" "$output_file"
+  fi
   rm -rf -- "$temp_dir"
   trap - EXIT
   printf '%s\n' "$output_file"
@@ -622,7 +765,7 @@ prune_old_backups() {
   [[ -d "$BACKUP_DIR" ]] || return 0
 
   shopt -s nullglob
-  local files=("$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.dump)
+  local files=("$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.tar.gz.enc "$BACKUP_DIR"/*.dump)
   shopt -u nullglob
   local total="${#files[@]}"
   if (( total <= keep )); then
@@ -651,7 +794,7 @@ list_backups() {
   fi
 
   shopt -s nullglob
-  local files=("$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.dump)
+  local files=("$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.tar.gz.enc "$BACKUP_DIR"/*.dump)
   shopt -u nullglob
 
   if [[ ${#files[@]} -eq 0 ]]; then
@@ -670,7 +813,9 @@ list_backups() {
     size_human="$(du -h "$file" 2>/dev/null | cut -f1)"
     mod_date="$(date -u -r "$file" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || date -u -d "@$(stat -c %Y "$file" 2>/dev/null)" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || printf 'unknown')"
 
-    if is_complete_backup_bundle "$file"; then
+    if is_encrypted_backup_archive "$file"; then
+      extra_info="Encrypted Bundle (RSBOTENC1 AES-256-GCM)"
+    elif is_complete_backup_bundle "$file"; then
       local manifest_content commit format
       manifest_content="$(tar -xzOf "$file" manifest.txt 2>/dev/null || tar -xzOf "$file" ./manifest.txt 2>/dev/null || true)"
       commit="$(printf '%s\n' "$manifest_content" | sed -n 's/^git_commit=//p' | cut -c 1-8)"
@@ -768,8 +913,8 @@ verify_instance() {
     errors=$((errors + 1))
   fi
 
-  # 5. Readyz endpoint probe
-  printf "\n[5/6] Probing internal health endpoint (/readyz)...\n"
+  # 5. Readyz & host-side /api/health endpoint probes
+  printf "\n[5/6] Probing internal (/readyz) and host-side (/api/health) endpoints...\n"
   local health_port health_code
   health_port="$(env_value_from_file "$ENV_FILE" HEALTH_CHECK_PORT 2>/dev/null || env_value_from_file "$ENV_FILE" PORT 2>/dev/null || printf '3001')"
   health_code="$(dc exec -T bot node -e "fetch('http://127.0.0.1:${health_port}/readyz').then(r=>console.log(r.status)).catch(()=>console.log('err'))" 2>/dev/null || printf 'err')"
@@ -778,6 +923,31 @@ verify_instance() {
   else
     printf "  ! Bot health endpoint responded: %s (bot may be initializing or stopped)\n" "$health_code"
     warnings=$((warnings + 1))
+  fi
+
+  local webapp_bind webapp_host_port webapp_url probe_host host_health_code
+  webapp_bind="$(env_value_from_file "$ENV_FILE" WEBAPP_BIND_HOST 2>/dev/null || printf '127.0.0.1')"
+  webapp_host_port="$(env_value_from_file "$ENV_FILE" WEBAPP_HOST_PORT 2>/dev/null || env_value_from_file "$ENV_FILE" WEBAPP_PORT 2>/dev/null || printf '3002')"
+  webapp_url="$(env_value_from_file "$ENV_FILE" WEBAPP_URL 2>/dev/null || true)"
+  probe_host="$webapp_bind"
+  if [[ -z "$probe_host" || "$probe_host" == "0.0.0.0" || "$probe_host" == "::" ]]; then
+    probe_host="127.0.0.1"
+  fi
+  host_health_code="err"
+  if command -v curl >/dev/null 2>&1; then
+    if ! host_health_code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://${probe_host}:${webapp_host_port}/api/health" 2>/dev/null)"; then
+      host_health_code="err"
+    fi
+  elif command -v node >/dev/null 2>&1; then
+    host_health_code="$(node -e "fetch('http://${probe_host}:${webapp_host_port}/api/health').then(r=>console.log(r.status)).catch(()=>console.log('err'))" 2>/dev/null || printf 'err')"
+  fi
+  if [[ "$host_health_code" == "200" ]]; then
+    printf "  ✔ Host Mini App health endpoint responded HTTP 200 (http://%s:%s/api/health)\n" "$probe_host" "$webapp_host_port"
+  elif [[ -n "$webapp_url" ]]; then
+    printf "  ! Host Mini App health endpoint responded: %s (http://%s:%s/api/health)\n" "$host_health_code" "$probe_host" "$webapp_host_port"
+    warnings=$((warnings + 1))
+  else
+    printf "  • Host Mini App health endpoint not listening on http://%s:%s/api/health (WEBAPP_URL not set)\n" "$probe_host" "$webapp_host_port"
   fi
 
   # 6. Multi-instance isolation and port collision audit
@@ -898,7 +1068,11 @@ case "$COMMAND" in
     backup_file="$(create_backup_bundle backup)"
     prune_old_backups
     printf 'Complete backup created: %s\n' "$backup_file"
-    printf 'Contains PostgreSQL data and .env secrets; store this unencrypted file securely.\n'
+    if [[ "$backup_file" == *.enc ]]; then
+      printf 'Encrypted with RSBOTENC1 (AES-256-GCM); keep your BACKUP_ENCRYPTION_PASSPHRASE safe.\n'
+    else
+      printf 'Contains PostgreSQL data and .env secrets; store this unencrypted file securely.\n'
+    fi
     ;;
   backups)
     list_backups
@@ -910,11 +1084,22 @@ case "$COMMAND" in
     ;;
   restore)
     restore_file=""
+    restore_passphrase=""
     assume_yes=false
     while [[ $# -gt 0 ]]; do
       case "$1" in
         -y|--yes)
           assume_yes=true
+          shift
+          ;;
+        --passphrase)
+          [[ $# -ge 2 && -n "${2:-}" ]] || die "Missing value for --passphrase."
+          restore_passphrase="$2"
+          shift 2
+          ;;
+        --passphrase=*)
+          restore_passphrase="${1#--passphrase=}"
+          [[ -n "$restore_passphrase" ]] || die "Missing value for --passphrase."
           shift
           ;;
         *)
@@ -927,7 +1112,7 @@ case "$COMMAND" in
     done
 
     [[ -n "$restore_file" ]] ||
-      die "Usage: rsbot $INSTANCE restore /path/to/backup.tar.gz [-y|--yes]"
+      die "Usage: rsbot $INSTANCE restore /path/to/backup.tar.gz[.enc] [-y|--yes] [--passphrase <secret>]"
 
     if [[ -r "$restore_file" ]]; then
       restore_file="$(realpath "$restore_file")"
@@ -939,29 +1124,57 @@ case "$COMMAND" in
 
     restore_workspace="$(mktemp -d)"
     rollback_workspace="$(mktemp -d)"
+    chmod 700 "$restore_workspace" "$rollback_workspace"
     cleanup_restore_workspaces() {
       rm -rf -- "$restore_workspace" "$rollback_workspace"
     }
     trap cleanup_restore_workspaces EXIT
 
+    effective_restore_file="$restore_file"
+    if is_encrypted_backup_archive "$restore_file" || [[ "$restore_file" == *.enc ]]; then
+      is_encrypted_backup_archive "$restore_file" ||
+        die "The file '$restore_file' does not contain a valid RSBOTENC1 encrypted backup header."
+      decrypt_passphrase="${restore_passphrase:-${BACKUP_ENCRYPTION_PASSPHRASE:-}}"
+      if [[ -z "$decrypt_passphrase" ]]; then
+        decrypt_passphrase="$(env_value_from_file "$ENV_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || true)"
+      fi
+      if [[ -z "$decrypt_passphrase" && "$assume_yes" == false ]]; then
+        if [[ -t 0 ]]; then
+          read -r -s -p "Backup encryption passphrase: " decrypt_passphrase
+          printf '\n' >&2
+        elif { true </dev/tty; } 2>/dev/null; then
+          read -r -s -p "Backup encryption passphrase: " decrypt_passphrase </dev/tty
+          printf '\n' >&2
+        fi
+      fi
+      [[ -n "$decrypt_passphrase" ]] ||
+        die "Encrypted backup '$restore_file' requires BACKUP_ENCRYPTION_PASSPHRASE (in $ENV_FILE, environment, or --passphrase)."
+      printf "Decrypting RSBOTENC1 backup archive...\n"
+      decrypted_archive="$restore_workspace/decrypted_backup.tar.gz"
+      decrypt_backup_archive "$restore_file" "$decrypted_archive" "$decrypt_passphrase"
+      effective_restore_file="$decrypted_archive"
+    fi
+
     bundle_restore=false
     restore_dump=""
+    extracted_dir="$restore_workspace/extracted"
 
-    if [[ "$restore_file" =~ \.(tar\.gz|tgz|tar)$ ]] || tar -tzf "$restore_file" >/dev/null 2>&1; then
+    if [[ "$effective_restore_file" =~ \.(tar\.gz|tgz|tar)$ ]] || tar -tzf "$effective_restore_file" >/dev/null 2>&1; then
       bundle_restore=true
-      if ! is_complete_backup_bundle "$restore_file"; then
+      if ! is_complete_backup_bundle "$effective_restore_file"; then
         die "The archive '$restore_file' is not a valid RebeccaSellBot backup bundle (missing manifest.txt / database.dump or failed security checks)."
       fi
-      extract_complete_backup_bundle "$restore_file" "$restore_workspace" ||
+      extract_complete_backup_bundle "$effective_restore_file" "$extracted_dir" ||
         die "Backup archive failed structural extraction."
-      validate_bundle_identity "$restore_workspace"
-      if [[ -f "$restore_workspace/.env" ]]; then
-        validate_bundle_database_identity "$restore_workspace/.env"
+      rm -f -- "$restore_workspace/decrypted_backup.tar.gz"
+      validate_bundle_identity "$extracted_dir"
+      if [[ -f "$extracted_dir/.env" ]]; then
+        validate_bundle_database_identity "$extracted_dir/.env"
       fi
-      restore_dump="$restore_workspace/database.dump"
+      restore_dump="$extracted_dir/database.dump"
     else
       # Legacy or raw PostgreSQL custom-format dump
-      restore_dump="$restore_file"
+      restore_dump="$effective_restore_file"
     fi
 
     wait_for_stack db
@@ -970,7 +1183,7 @@ case "$COMMAND" in
       if [[ "$bundle_restore" == true ]]; then
         die "The database dump inside the backup bundle ('database.dump') failed PostgreSQL validation."
       else
-        die "The file '$restore_file' is neither a valid backup bundle (.tar.gz) nor a valid PostgreSQL custom-format dump (.dump)."
+        die "The file '$restore_file' is neither a valid backup bundle (.tar.gz / .tar.gz.enc) nor a valid PostgreSQL custom-format dump (.dump)."
       fi
     fi
 
@@ -980,7 +1193,7 @@ case "$COMMAND" in
     fi
 
     printf "Creating automatic pre-restore safety backup...\n"
-    safety_backup="$(create_backup_bundle pre_restore)"
+    safety_backup="$(create_backup_bundle pre_restore false)"
     extract_complete_backup_bundle "$safety_backup" "$rollback_workspace" ||
       die "Could not prepare the automatic rollback snapshot."
     rollback_db_user="$(env_value_from_file "$rollback_workspace/.env" DB_USER)"
@@ -1015,8 +1228,8 @@ case "$COMMAND" in
     dc stop bot
     restore_database_dump "$restore_dump" "$db_user" "$db_name"
 
-    if [[ "$bundle_restore" == true && -f "$restore_workspace/.env" ]]; then
-      atomic_install_env "$restore_workspace/.env"
+    if [[ "$bundle_restore" == true && -f "$extracted_dir/.env" ]]; then
+      atomic_install_env "$extracted_dir/.env"
       ensure_env_defaults
       printf 'Restored .env from the backup bundle.\n'
     elif [[ "$bundle_restore" == true ]]; then

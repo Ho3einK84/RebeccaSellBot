@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture (User & Admin Portal)
 
-> **Last synced with version:** `v0.5.0`
+> **Last synced with version:** `v0.5.1`
 
 RebeccaSellBot ships a unified **Telegram Mini App** (`Fastify 5` backend + `React 19` / `Tailwind CSS v4` / `DaisyUI v5` / `TanStack Query` frontend) that achieves full feature parity with the Telegram bot across both customer self-service and administration.
 
@@ -16,7 +16,12 @@ Telegram Mini App Launch (initData + optional start_param / query string)
   │      ├─ Enforces `registration_mode` (`open` / `invite_only` / `closed`) for new users
   │      ├─ Upserts user profile (username, first_name, last_name, locale)
   │      ├─ Persists first-touch referral code (start_param = ref_...)
-  │      └─ Issues HTTP-only JWT session cookie (`ADMIN_SESSION_SECRET`)
+  │      ├─ Issues HTTP-only `SameSite=None; Secure; Partitioned` JWT cookie (`ADMIN_SESSION_SECRET`)
+  │      └─ Separates rate limits by verified `telegramId` (VPN/CGNAT-friendly) vs strict per-IP cap on invalid auth
+  │
+  ├─► Cookie CSRF Guard (src/webapp/server/server.ts)
+  │      └─ Cookie-authenticated `POST`/`PUT`/`PATCH`/`DELETE` (incl. bodiless routes; exempting external webhooks
+  │         & `/api/auth/telegram-validate`) MUST send `X-Requested-With: RebeccaWebApp` + allowed `Origin`/`Referer` (`403`)
   │
   └─► Guarded /api/user/* Requests (src/webapp/server/middleware/userGuard.ts)
          ├─ Rejects banned users with HTTP 403 `USER_BANNED`
@@ -46,7 +51,7 @@ Customer routes are decomposed into five cohesive domain modules under `src/weba
 | **`user/configRoutes.ts`**     | `GET /api/user/configs` · `POST .../sync-all` · `POST .../claim`<br>`PATCH /api/user/configs/:id/label`<br>`GET .../:id/{usage,renewal-options,refund-quote}`<br>`POST .../:id/{auto-renew,toggle-status,revoke,refresh,delete,transfer/preview,transfer}` | Subscription lifecycle: local personal labels (`user_label`), external sub-link claim, Sync All, per-node usage, group-priced auto-renew/renewals, P2P transfer, self-refund.                            |
 | **`user/shopRoutes.ts`**       | `GET /api/user/packages` · `GET /api/user/quote`<br>`POST /api/user/promo/{quote,redeem}`<br>`POST /api/user/checkout` · `POST /api/user/checkout/:id/confirm`                                                                                             | Group-priced packages & flash sales, stock/per-user availability (`outOfStock`, `lowStock`, `HTTP 409` exhaustion handling), promo quoting/redemption, and 3-phase VIP credit + inventory checkout saga. |
 | **`user/walletRoutes.ts`**     | `GET /api/user/{transactions,receipts}`<br>`POST /api/user/topup/{prepare,receipt,forapp-order,nowpayments-order}`<br>`GET /api/user/topup/orders[/:id/status]` · `POST .../orders/:id/cancel`<br>`POST /api/user/wallet/transfer/{preview,transfer}`      | Category-filtered ledger, manual card prep & Telegram-hosted receipt upload, automated ForApp & NOWPayments order lifecycle, and positive-balance-only P2P transfers.                                    |
-| **`authRoutes.ts` & `server`** | `GET /api/health` · `GET /api/caddy-check`<br>`GET /api/auth/bot-info` · `POST /api/auth/telegram-validate`                                                                                                                                                | Public WebApp health (`version`, `channel`), On-Demand TLS mesh check, sanitized public `appVersion` (`toPublicAppVersion`), and `initData` session auth (full `AppVersionInfo` for admins).             |
+| **`authRoutes.ts` & `server`** | `GET /api/health` · `GET /api/caddy-check` · `GET /metrics` (loopback/mesh)<br>`POST /api/rebecca-webhook`<br>`GET /api/auth/bot-info` · `POST /api/auth/telegram-validate`                                                                                | Cached (5s) DB health probe (`scope="probe"`), On-Demand TLS mesh check, Fastify-mounted Rebecca webhook & internal Prometheus `/metrics`, sanitized public `appVersion`, and `initData` session auth.   |
 | **`paymentWebhookRoutes.ts`**  | `POST /api/webhooks/forapp`<br>`POST /api/webhooks/nowpayments`                                                                                                                                                                                            | Public rate-limited gateway webhooks authenticated via timing-safe `X-API-Key` (ForApp) and `HMAC-SHA512` `x-nowpayments-sig` (NOWPayments).                                                             |
 | **`admin*Routes.ts`**          | `/api/admin/{overview,users,receipts,panels,packages,categories,pricing/custom,...}`<br>`PATCH /api/admin/panels/:id/services/:serviceId`<br>`/api/admin/groups[/:id]` · `/api/admin/{payment-gateways,forced-join,bulk-gift}/*`                           | Full Admin Portal REST APIs across CRM, user groups, receipts/voiding, packages/stock/pricing, per-panel & per-service capacity/creation caps, bank cards, payment gateways, forced join, & bulk gifts.  |
 

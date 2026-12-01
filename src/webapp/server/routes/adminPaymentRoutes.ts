@@ -12,7 +12,10 @@ import type { ForAppDepositStatus } from '../../../infra/schema.js';
 import type { AdminService } from '../../../domain/services/AdminService.js';
 import type { UserService } from '../../../domain/services/UserService.js';
 import type { TranslationService } from '../../../domain/services/TranslationService.js';
-import { sendAutomatedTopupSuccessNotification } from '../../../telegram/features/admin/adminNotifications.js';
+import {
+  deleteOrderTelegramMessages,
+  sendAutomatedTopupSuccessNotification,
+} from '../../../telegram/features/admin/adminNotifications.js';
 
 export interface AdminPaymentRoutesOptions {
   automatedPaymentService?: AutomatedPaymentService;
@@ -197,22 +200,43 @@ export function registerAdminPaymentRoutes(
           note: request.body?.note,
         });
 
-        if (options.botApi && options.translationService) {
-          void sendAutomatedTopupSuccessNotification(
-            options.botApi,
-            {
-              userService: options.userService,
-              translationService: options.translationService,
-              adminIds: options.adminService?.adminIds ?? options.adminIds ?? [],
-            },
-            {
-              telegramId: result.telegramId,
-              amount: result.creditedAmount,
-              balanceAfter: result.balanceAfter,
-              provider: 'forapp_card',
-              orderId: result.deposit.id,
-            }
-          );
+        if (options.botApi) {
+          const orderMetadata = result.relatedOrder?.metadata ?? null;
+          const invoiceMessageIds = result.invoiceMessageIds ?? [];
+          if (options.translationService) {
+            void (async () => {
+              if (orderMetadata || invoiceMessageIds.length > 0) {
+                await deleteOrderTelegramMessages(
+                  options.botApi!,
+                  result.telegramId,
+                  orderMetadata,
+                  invoiceMessageIds
+                );
+              }
+              await sendAutomatedTopupSuccessNotification(
+                options.botApi!,
+                {
+                  userService: options.userService,
+                  translationService: options.translationService!,
+                  adminIds: options.adminService?.adminIds ?? options.adminIds ?? [],
+                },
+                {
+                  telegramId: result.telegramId,
+                  amount: result.creditedAmount,
+                  balanceAfter: result.balanceAfter,
+                  provider: 'forapp_card',
+                  orderId: result.relatedOrderId ?? result.deposit.id,
+                }
+              );
+            })();
+          } else if (orderMetadata || invoiceMessageIds.length > 0) {
+            void deleteOrderTelegramMessages(
+              options.botApi,
+              result.telegramId,
+              orderMetadata,
+              invoiceMessageIds
+            );
+          }
         }
 
         return reply.code(200).send({ success: true, result });
@@ -222,6 +246,8 @@ export function registerAdminPaymentRoutes(
             DEPOSIT_NOT_FOUND: 404,
             USER_NOT_FOUND: 404,
             DEPOSIT_NOT_UNMATCHED: 409,
+            RECEIPT_ALREADY_APPROVED: 409,
+            ORDER_ALREADY_COMPLETED: 409,
           };
           return reply.code(codeMap[err.code] ?? 400).send({ error: err.message, code: err.code });
         }

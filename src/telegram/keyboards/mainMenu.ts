@@ -34,6 +34,7 @@ import {
   safeGetEffectiveUserPolicy,
   type EffectiveUserGroupPolicy,
 } from '../../domain/services/UserGroupService.js';
+import { computePurchaseShortfall } from '../../domain/services/WalletSupport.js';
 import { ContactVerificationService } from '../../domain/services/ContactVerificationService.js';
 import { resolveSupportDestination } from '../../domain/services/SupportDestination.js';
 import { startPhoneVerificationPrompt } from '../features/phoneVerification.js';
@@ -942,13 +943,17 @@ function renderPackageButtons(
             ? Math.max(0, pendingPromo.quote.finalGbAmount - pkg.gbAmount)
             : 0;
           const balance = (await resolveAvailableWalletBalance(c, telegramId)) ?? 0;
-          const purchasingPower = Math.max(0, balance + livePolicy.creditLimit);
-          if (purchasingPower < displayedPrice) {
+          const deficitAmount = computePurchaseShortfall(
+            displayedPrice,
+            balance,
+            livePolicy.creditLimit
+          );
+          if (deficitAmount > 0) {
             c.session.promoCheckoutContext = { kind: 'new_config', packageId: pkg.id };
             c.session.pendingTopupIntent = {
               kind: 'new_config',
               packageId: pkg.id,
-              deficitAmount: displayedPrice - purchasingPower,
+              deficitAmount,
               createdAt: Date.now(),
             };
             const insufficientKeyboard = buildInsufficientBalanceKeyboard(c, {

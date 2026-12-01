@@ -69,7 +69,9 @@ export class NowPaymentsProcessor {
   isEnabled(): boolean {
     return (
       nowpaymentsEnabled(this.deps.translationService) &&
-      Boolean(this.deps.decryptSetting('nowpayments_api_key_encrypted'))
+      Boolean(this.deps.decryptSetting('nowpayments_api_key_encrypted')) &&
+      Boolean(this.deps.decryptSetting('nowpayments_ipn_secret_encrypted')) &&
+      Boolean(this.deps.getWebhookUrl())
     );
   }
 
@@ -266,7 +268,9 @@ export class NowPaymentsProcessor {
     }
 
     const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
-    if (!apiKey) {
+    const ipnSecret = this.deps.decryptSetting('nowpayments_ipn_secret_encrypted');
+    const ipnCallbackUrl = this.deps.getWebhookUrl();
+    if (!apiKey || !ipnSecret || !ipnCallbackUrl) {
       throw new AutomatedPaymentError('NOWPAYMENTS_NOT_CONFIGURED');
     }
 
@@ -287,7 +291,6 @@ export class NowPaymentsProcessor {
     const now = new Date();
     const orderId = `po_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const sandbox = nowpaymentsSandbox(this.deps.translationService);
-    const ipnCallbackUrl = this.deps.getWebhookUrl() ?? undefined;
     const baseUrl = this.deps.resolveBaseUrl();
 
     const invoice = await this.deps.nowPaymentsClient.createInvoice({
@@ -670,7 +673,10 @@ export class NowPaymentsProcessor {
                   ? 'pending'
                   : 'confirming';
 
-        const allowedNextStatus = resolveForwardNowPaymentsStatus(order.status, proposedStatus);
+        const allowedNextStatus = resolveForwardNowPaymentsStatus(order.status, proposedStatus, {
+          previousActuallyPaid: order.actuallyPaid,
+          nextActuallyPaid: verified.actuallyPaid,
+        });
         if (!allowedNextStatus) {
           logger.debug(
             {
@@ -679,16 +685,14 @@ export class NowPaymentsProcessor {
               proposedStatus,
               providerStatus: normalizedStatus,
             },
-            'Ignored backward NOWPayments status transition'
+            'Ignored backward or duplicate NOWPayments status transition'
           );
           const fallbackOutcome: NowPaymentsIpnProcessResult['outcome'] =
             order.status === 'expired'
               ? 'expired'
               : order.status === 'failed'
                 ? 'failed'
-                : order.status === 'partially_paid'
-                  ? 'partially_paid'
-                  : 'in_progress';
+                : 'in_progress';
           return {
             statusCode: 200,
             outcome: fallbackOutcome,

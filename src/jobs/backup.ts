@@ -24,7 +24,10 @@ export function startBackupCron(
     try {
       await jobRunner.run('auto-backup', async (signal) => {
         if (signal.aborted) return;
-        await runBackupSweep(backupService, telegramApi);
+        const result = await runBackupSweep(backupService, telegramApi);
+        if (result.ran && result.success === false) {
+          throw new Error(result.error || 'Scheduled backup failed');
+        }
       });
     } catch (err) {
       logger.error({ err }, 'Automated backup worker encountered an error');

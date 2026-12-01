@@ -12,6 +12,7 @@ import {
   createMockUserServices,
   createResettableRateLimitStore,
   createTestConfig,
+  withWebAppClientHeaders,
 } from './helpers/webappTestHarness.js';
 
 describe('WebApp User Groups & VIP Credit Limit Routes', () => {
@@ -103,10 +104,12 @@ describe('WebApp User Groups & VIP Credit Limit Routes', () => {
       .fn()
       .mockRejectedValue(new Error('INSUFFICIENT_BALANCE'));
 
-    app = await createWebAppServer(mockConfig, harness.mockServices, {
-      serveStatic: false,
-      rateLimitStore: rateLimits.Store,
-    });
+    app = withWebAppClientHeaders(
+      await createWebAppServer(mockConfig, harness.mockServices, {
+        serveStatic: false,
+        rateLimitStore: rateLimits.Store,
+      })
+    );
   });
 
   afterAll(async () => {

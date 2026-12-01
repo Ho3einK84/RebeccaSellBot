@@ -9,6 +9,7 @@ import {
   createResettableRateLimitStore,
   createSignedInitData,
   createTestConfig,
+  withWebAppClientHeaders,
 } from './helpers/webappTestHarness.js';
 import { runNotifierSweep, type ConfigNotificationRecipient } from '../../src/jobs/notifier.js';
 import { runAutoRenewalSweep } from '../../src/jobs/autoRenewal.js';
@@ -52,10 +53,12 @@ describe('WebApp Registration Control & Service Personal Label Routes', () => {
     let currentRegMode = 'open';
 
     beforeAll(async () => {
-      app = await createWebAppServer(mockConfig, base.mockServices, {
-        serveStatic: false,
-        rateLimitStore: rateLimits.Store,
-      });
+      app = withWebAppClientHeaders(
+        await createWebAppServer(mockConfig, base.mockServices, {
+          serveStatic: false,
+          rateLimitStore: rateLimits.Store,
+        })
+      );
     });
 
     afterAll(async () => {
@@ -186,10 +189,12 @@ describe('WebApp Registration Control & Service Personal Label Routes', () => {
     const mockConfig = createTestConfig();
 
     beforeAll(async () => {
-      app = await createWebAppServer(mockConfig, userHarness.mockServices, {
-        serveStatic: false,
-        rateLimitStore: rateLimits.Store,
-      });
+      app = withWebAppClientHeaders(
+        await createWebAppServer(mockConfig, userHarness.mockServices, {
+          serveStatic: false,
+          rateLimitStore: rateLimits.Store,
+        })
+      );
     });
 
     afterAll(async () => {

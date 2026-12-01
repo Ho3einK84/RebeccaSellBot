@@ -196,10 +196,21 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       setConfirmAction(null);
     } catch (err) {
       triggerHaptic('error');
-      const msg =
-        err instanceof ApiClientError && err.code === 'PANEL_DOWN'
-          ? t('user.services.panelDownError')
-          : t('common.error');
+      let msg = t('common.error');
+      if (err instanceof ApiClientError) {
+        if (err.code === 'PANEL_DOWN') {
+          msg = t('user.services.panelDownError');
+        } else if (err.code === 'CONFIG_SUSPENDED_BY_ADMIN') {
+          const reason = (err.data as { reason?: string } | undefined)?.reason;
+          if (reason === 'negative_balance') {
+            msg = t('user.services.suspendedNegativeBalanceError');
+          } else if (reason === 'void_receipt') {
+            msg = t('user.services.suspendedVoidReceiptError');
+          } else {
+            msg = t('user.services.suspendedByAdminError');
+          }
+        }
+      }
       onNotify(msg, 'error');
     } finally {
       mutatingRef.current = false;

@@ -22,6 +22,7 @@ import { logger } from '../infra/logger.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { tForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown } from '../telegram/rendering.js';
+import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { formatTelegramConfigRef } from '../domain/services/TelegramFormatting.js';
 import { jobRunner } from './workerRuntime.js';
 import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
@@ -241,7 +242,7 @@ export async function runNotifierSweep(
     configs = await deliveryStore.listConfigs();
   } catch (err) {
     logger.error({ err }, 'Notifier: failed to read user configs from DB');
-    return;
+    throw err;
   }
 
   const thresholdGb = positiveFinite(
@@ -290,31 +291,34 @@ export async function runNotifierSweep(
             tForLocale(translationService, locale, 'subscription_view_detail'),
             `config:view:${cfg.configId}`
           );
-        await telegramApi.sendMessage(
-          cfg.telegramId,
-          buildUserScreen({
-            emoji: '⚠️',
-            title: tForLocale(translationService, locale, 'renewal_notification_title'),
-            subtitle: tForLocale(translationService, locale, 'renewal_notification_subtitle'),
-            primary: {
-              label: tForLocale(translationService, locale, 'renewal_service_label'),
-              value: formatTelegramConfigRef(cfg.configUsername, cfg.userLabel),
-              inline: true,
-            },
-            sections: [
-              {
-                title: tForLocale(translationService, locale, 'renewal_attention_section'),
-                fields: [
-                  {
-                    label: tForLocale(translationService, locale, 'ui_status_attention'),
-                    value: reasons,
-                  },
-                ],
+        const sent = await withUiMessageRole('notification', () =>
+          telegramApi.sendMessage(
+            cfg.telegramId,
+            buildUserScreen({
+              emoji: '⚠️',
+              title: tForLocale(translationService, locale, 'renewal_notification_title'),
+              subtitle: tForLocale(translationService, locale, 'renewal_notification_subtitle'),
+              primary: {
+                label: tForLocale(translationService, locale, 'renewal_service_label'),
+                value: formatTelegramConfigRef(cfg.configUsername, cfg.userLabel),
+                inline: true,
               },
-            ],
-          }),
-          { parse_mode: 'Markdown', reply_markup: keyboard }
+              sections: [
+                {
+                  title: tForLocale(translationService, locale, 'renewal_attention_section'),
+                  fields: [
+                    {
+                      label: tForLocale(translationService, locale, 'ui_status_attention'),
+                      value: reasons,
+                    },
+                  ],
+                },
+              ],
+            }),
+            { parse_mode: 'Markdown', reply_markup: keyboard }
+          )
         );
+        registerDurablePushMessage(cfg.telegramId, sent?.message_id);
         logger.info(
           {
             telegramId: cfg.telegramId,

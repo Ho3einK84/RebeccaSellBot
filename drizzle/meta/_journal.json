@@ -155,6 +155,13 @@
       "when": 1796200000000,
       "tag": "0021_v050_scale_integrity_and_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796300000000,
+      "tag": "0022_v051_payment_locks_and_suspension_guard",
+      "breakpoints": true
     }
   ]
 }

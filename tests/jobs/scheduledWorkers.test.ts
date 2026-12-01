@@ -63,6 +63,51 @@ describe('backup worker — sweep delegation and cron scheduling', () => {
     expect(hoistedMocks.schedule).toHaveBeenCalledTimes(1);
     stopBackupCron();
   });
+
+  it('reports scheduled backup failures as worker errors to JobRunner observers', async () => {
+    const { jobRunner } = await import('../../src/jobs/workerRuntime.js');
+    const onError = vi.fn();
+    const unreg = jobRunner.registerObserver({ onError });
+    try {
+      const performScheduledSweep = vi.fn().mockResolvedValue({
+        ran: true,
+        success: false,
+        error: 'DATABASE_DUMP_FAILED',
+      });
+      const backupService = { performScheduledSweep } as unknown as BackupService;
+      const telegramApi = {} as Api;
+
+      // Capture scheduled cron callback and execute it with an in-memory lock stub
+      const runnerSpy = vi.spyOn(jobRunner, 'run').mockImplementationOnce(async (name, task) => {
+        const controller = new AbortController();
+        try {
+          await task(controller.signal);
+          return 'completed';
+        } catch (err) {
+          onError(name, 1, 1, err);
+          throw err;
+        }
+      });
+
+      startBackupCron(backupService, telegramApi);
+      const cronCallback = hoistedMocks.schedule.mock.calls.at(-1)?.[1] as (() => void) | undefined;
+      expect(cronCallback).toBeTypeOf('function');
+      cronCallback?.();
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(runnerSpy).toHaveBeenCalledWith('auto-backup', expect.any(Function));
+      expect(onError).toHaveBeenCalledWith(
+        'auto-backup',
+        expect.any(Number),
+        1,
+        expect.objectContaining({ message: 'DATABASE_DUMP_FAILED' })
+      );
+      runnerSpy.mockRestore();
+    } finally {
+      unreg();
+      stopBackupCron();
+    }
+  });
 });
 
 describe('broadcast worker — batch delivery, cancellation, 429 retry_after, and abort signal', () => {

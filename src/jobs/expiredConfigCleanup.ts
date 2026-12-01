@@ -44,6 +44,7 @@ import { callbackData } from '../telegram/callbackData.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { localizedNumberForLocale, tForLocale, tmForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../telegram/rendering.js';
+import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { jobRunner } from './workerRuntime.js';
 import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
 
@@ -60,11 +61,24 @@ export interface ExpiredConfigCandidate {
   telegramId: number;
   panelId: string;
   configUsername: string;
+  remoteCreatedAt?: string | null;
   userLabel?: string | null;
   panelStatus: string | null;
   panelExpire: number | null;
   cleanupHoldUntil: Date | null;
   locale?: SupportedLocale;
+  isBanned?: boolean;
+}
+
+/**
+ * Scope cleanup notification dedupe keys to the exact config incarnation so a
+ * recreated custom username never inherits stale warning suppressions.
+ */
+export function buildCleanupNotificationKey(
+  candidate: Pick<ExpiredConfigCandidate, 'id' | 'configUsername' | 'remoteCreatedAt'>
+): string {
+  const incarnation = candidate.remoteCreatedAt?.trim() || candidate.id;
+  return `${candidate.configUsername}#${incarnation}`;
 }
 
 export interface ExpiredCleanupPreview {
@@ -102,6 +116,12 @@ export interface ExpiredConfigCleanupStore {
     now: Date
   ): Promise<void>;
   clearWarnings(candidate: ExpiredConfigCandidate, now: Date): Promise<void>;
+  /**
+   * Mark all `notification_deliveries` rows for a deleted config as
+   * `condition_active = false` so recreated custom usernames never miss alerts
+   * and `dataPruning` reclaims aged rows.
+   */
+  deactivateNotifications?(candidate: ExpiredConfigCandidate, now: Date): Promise<void>;
   recordCleanupAudit(entry: ExpiredCleanupAuditEntry): Promise<void>;
 }
 
@@ -151,21 +171,26 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         telegramId: userConfigs.telegramId,
         panelId: userConfigs.panelId,
         configUsername: userConfigs.configUsername,
+        remoteCreatedAt: userConfigs.remoteCreatedAt,
         userLabel: userConfigs.userLabel,
         panelStatus: userConfigs.panelStatus,
         panelExpire: userConfigs.panelExpire,
         cleanupHoldUntil: userConfigs.cleanupHoldUntil,
         locale: users.locale,
+        isBanned: users.isBanned,
       })
       .from(userConfigs)
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
       .where(
-        or(
-          eq(userConfigs.panelStatus, 'expired'),
-          and(
-            isNotNull(userConfigs.panelExpire),
-            lte(userConfigs.panelExpire, nowSec),
-            or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
+        and(
+          eq(users.isBanned, false),
+          or(
+            eq(userConfigs.panelStatus, 'expired'),
+            and(
+              isNotNull(userConfigs.panelExpire),
+              lte(userConfigs.panelExpire, nowSec),
+              or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
+            )
           )
         )
       );
@@ -192,12 +217,13 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
     notificationType: CleanupWarningType,
     now: Date
   ): Promise<boolean> {
+    const scopedKey = buildCleanupNotificationKey(candidate);
     const [reserved] = await getDb()
       .insert(notificationDeliveries)
       .values({
         telegramId: candidate.telegramId,
         panelId: candidate.panelId,
-        configUsername: candidate.configUsername,
+        configUsername: scopedKey,
         notificationType,
         conditionActive: true,
         lastSentAt: now,
@@ -227,6 +253,7 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
     notificationType: CleanupWarningType,
     now: Date
   ): Promise<void> {
+    const scopedKey = buildCleanupNotificationKey(candidate);
     await getDb()
       .update(notificationDeliveries)
       .set({ conditionActive: false, updatedAt: now })
@@ -234,13 +261,14 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         and(
           eq(notificationDeliveries.telegramId, candidate.telegramId),
           eq(notificationDeliveries.panelId, candidate.panelId),
-          eq(notificationDeliveries.configUsername, candidate.configUsername),
+          eq(notificationDeliveries.configUsername, scopedKey),
           eq(notificationDeliveries.notificationType, notificationType)
         )
       );
   }
 
   async clearWarnings(candidate: ExpiredConfigCandidate, now: Date): Promise<void> {
+    const scopedKey = buildCleanupNotificationKey(candidate);
     await getDb()
       .update(notificationDeliveries)
       .set({ conditionActive: false, updatedAt: now })
@@ -248,8 +276,22 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         and(
           eq(notificationDeliveries.telegramId, candidate.telegramId),
           eq(notificationDeliveries.panelId, candidate.panelId),
-          eq(notificationDeliveries.configUsername, candidate.configUsername),
+          inArray(notificationDeliveries.configUsername, [candidate.configUsername, scopedKey]),
           inArray(notificationDeliveries.notificationType, [...CLEANUP_WARNING_TYPES])
+        )
+      );
+  }
+
+  async deactivateNotifications(candidate: ExpiredConfigCandidate, now: Date): Promise<void> {
+    const scopedKey = buildCleanupNotificationKey(candidate);
+    await getDb()
+      .update(notificationDeliveries)
+      .set({ conditionActive: false, updatedAt: now })
+      .where(
+        and(
+          eq(notificationDeliveries.telegramId, candidate.telegramId),
+          eq(notificationDeliveries.panelId, candidate.panelId),
+          inArray(notificationDeliveries.configUsername, [candidate.configUsername, scopedKey])
         )
       );
   }
@@ -352,8 +394,7 @@ export async function runExpiredConfigCleanupCycle(
     candidates = await store.listExpiredCandidates(now);
   } catch (err) {
     logger.error({ err }, 'Expired cleanup: failed to query candidate configs from DB');
-    summary.skippedErrors += 1;
-    return summary;
+    throw err;
   }
 
   const downPanels = new Set<string>();
@@ -405,6 +446,18 @@ export async function runExpiredConfigCleanupCycle(
           candidate.panelId
         );
         if (deleted) {
+          if (store.deactivateNotifications) {
+            await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
+              logger.warn(
+                {
+                  err: deactivateErr,
+                  configId: candidate.id,
+                  configUsername: candidate.configUsername,
+                },
+                'Expired cleanup: failed to deactivate notification deliveries after remote-missing purge'
+              );
+            });
+          }
           await store.recordCleanupAudit({
             configId: candidate.id,
             telegramId: candidate.telegramId,
@@ -491,6 +544,18 @@ export async function runExpiredConfigCleanupCycle(
         if (!deleted) {
           continue;
         }
+        if (store.deactivateNotifications) {
+          await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
+            logger.warn(
+              {
+                err: deactivateErr,
+                configId: candidate.id,
+                configUsername: candidate.configUsername,
+              },
+              'Expired cleanup: failed to deactivate notification deliveries after deletion'
+            );
+          });
+        }
         await store.recordCleanupAudit({
           configId: candidate.id,
           telegramId: candidate.telegramId,
@@ -521,6 +586,10 @@ export async function runExpiredConfigCleanupCycle(
         continue;
       }
 
+      if (candidate.isBanned) {
+        continue;
+      }
+
       try {
         const deletedText = buildUserScreen({
           emoji: '🗑️',
@@ -536,9 +605,12 @@ export async function runExpiredConfigCleanupCycle(
           ),
           direction: locale === 'fa' ? 'rtl' : 'ltr',
         });
-        await deps.telegramApi.sendMessage(candidate.telegramId, deletedText, {
-          parse_mode: 'Markdown',
-        });
+        const sent = await withUiMessageRole('notification', () =>
+          deps.telegramApi.sendMessage(candidate.telegramId, deletedText, {
+            parse_mode: 'Markdown',
+          })
+        );
+        registerDurablePushMessage(candidate.telegramId, sent?.message_id);
       } catch (err) {
         logger.warn(
           {
@@ -549,6 +621,10 @@ export async function runExpiredConfigCleanupCycle(
           'Expired cleanup: failed to send deletion notice to user'
         );
       }
+      continue;
+    }
+
+    if (candidate.isBanned) {
       continue;
     }
 
@@ -591,10 +667,13 @@ export async function runExpiredConfigCleanupCycle(
           tForLocale(deps.translationService, locale, 'subscription_cleanup_renew_button'),
           callbackData('renew', 'open', candidate.id)
         );
-        await deps.telegramApi.sendMessage(candidate.telegramId, text, {
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
+        const sent = await withUiMessageRole('notification', () =>
+          deps.telegramApi.sendMessage(candidate.telegramId, text, {
+            parse_mode: 'Markdown',
+            reply_markup: keyboard,
+          })
+        );
+        registerDurablePushMessage(candidate.telegramId, sent?.message_id);
         summary.lastWarningsSent += 1;
       } catch (err) {
         const permanent = isPermanentTelegramDeliveryError(err);
@@ -656,10 +735,13 @@ export async function runExpiredConfigCleanupCycle(
           tForLocale(deps.translationService, locale, 'subscription_cleanup_renew_button'),
           callbackData('renew', 'open', candidate.id)
         );
-        await deps.telegramApi.sendMessage(candidate.telegramId, text, {
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
+        const sent = await withUiMessageRole('notification', () =>
+          deps.telegramApi.sendMessage(candidate.telegramId, text, {
+            parse_mode: 'Markdown',
+            reply_markup: keyboard,
+          })
+        );
+        registerDurablePushMessage(candidate.telegramId, sent?.message_id);
         summary.firstWarningsSent += 1;
       } catch (err) {
         const permanent = isPermanentTelegramDeliveryError(err);

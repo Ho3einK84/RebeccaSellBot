@@ -43,7 +43,11 @@ import type { MenuContext } from '../../src/telegram/types.js';
 import { createWebAppServer } from '../../src/webapp/server/server.js';
 import { createMockDb, pgUniqueViolationError } from './_helpers/mockDb.js';
 import { createBotHarness, createMockServices } from '../telegram/helpers/botHarness.js';
-import { createMockUserServices, createTestConfig } from '../webapp/helpers/webappTestHarness.js';
+import {
+  createMockUserServices,
+  createTestConfig,
+  withWebAppClientHeaders,
+} from '../webapp/helpers/webappTestHarness.js';
 
 vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn() }));
 vi.mock('../../src/infra/logger.js', () => ({
@@ -913,7 +917,7 @@ describe('WebApp /api/user/packages, /api/user/quote & phone gate', () => {
       listActiveDiscounts: vi.fn().mockResolvedValue(activeDiscounts),
     } as unknown as CatalogDiscountService;
 
-    app = await createWebAppServer(createTestConfig(), mockServices);
+    app = withWebAppClientHeaders(await createWebAppServer(createTestConfig(), mockServices));
     const token = app.jwt.sign({ telegramId: 55555, role: 'user' });
 
     const pkgRes = await app.inject({
@@ -956,7 +960,7 @@ describe('WebApp /api/user/packages, /api/user/quote & phone gate', () => {
       shouldRequirePhoneForTrial: vi.fn().mockResolvedValue(true),
     } as unknown as ContactVerificationService;
 
-    app = await createWebAppServer(createTestConfig(), mockServices);
+    app = withWebAppClientHeaders(await createWebAppServer(createTestConfig(), mockServices));
     const token = app.jwt.sign({ telegramId: 55555, role: 'user' });
 
     const checkoutRes = await app.inject({

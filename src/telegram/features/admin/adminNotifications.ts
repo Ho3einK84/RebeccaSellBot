@@ -8,7 +8,7 @@ import type {
 } from '../../../domain/services/TranslationService.js';
 import { logger } from '../../../infra/logger.js';
 import { buildAdminScreen, buildUserScreen } from '../../designSystem.js';
-import { escapeTelegramMarkdown } from '../../rendering.js';
+import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import { registerDurablePushMessage, withUiMessageRole } from '../../ui.js';
 import {
   localizedDateTimeForLocale,
@@ -164,7 +164,7 @@ export async function sendAdminNewReceiptNotification(
               },
               {
                 label: tForLocale(ts, adminLocale, 'admin_receipt_id_label'),
-                value: `\`${params.receiptId}\` (#${shortId})`,
+                value: `\`${sanitizeTelegramInlineCode(params.receiptId)}\` (#${escapeTelegramMarkdown(shortId)})`,
               },
               ...(params.cardSummary
                 ? [
@@ -575,7 +575,7 @@ export async function sendAutomatedTopupSuccessNotification(
       },
       {
         label: tForLocale(ts, locale, 'auto_pay_order_id_label'),
-        value: `\`#${shortId}\``,
+        value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
       },
     ];
     if (params.cashbackAmount && params.cashbackAmount > 0) {
@@ -663,7 +663,7 @@ export async function sendAdminAutomatedTopupReport(
         },
         {
           label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
-          value: `\`#${shortId}\``,
+          value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
         },
       ];
       if (params.bank) {
@@ -675,7 +675,7 @@ export async function sendAdminAutomatedTopupReport(
       if (params.payCurrency) {
         fields.push({
           label: tForLocale(ts, adminLocale, 'auto_pay_crypto_currency_label'),
-          value: `\`${params.payCurrency.toUpperCase()}\``,
+          value: `\`${sanitizeTelegramInlineCode(params.payCurrency.toUpperCase())}\``,
         });
       }
       if (params.cashbackAmount && params.cashbackAmount > 0) {
@@ -751,13 +751,13 @@ export async function sendAdminForAppUnmatchedDepositAlert(
       const fields: Array<{ label: string; value: string }> = [
         {
           label: tForLocale(ts, adminLocale, 'admin_forapp_deposit_id_label'),
-          value: `\`#${shortId}\``,
+          value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
         },
       ];
       if (params.relatedOrderId) {
         fields.push({
           label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
-          value: `\`#${defaultShortId(params.relatedOrderId)}\``,
+          value: `\`#${sanitizeTelegramInlineCode(defaultShortId(params.relatedOrderId))}\``,
         });
       }
       if (params.relatedTelegramId) {
@@ -775,7 +775,7 @@ export async function sendAdminForAppUnmatchedDepositAlert(
       if (params.sender) {
         fields.push({
           label: tForLocale(ts, adminLocale, 'admin_forapp_sender_label'),
-          value: `\`${params.sender}\``,
+          value: `\`${sanitizeTelegramInlineCode(params.sender)}\``,
         });
       }
 
@@ -842,7 +842,7 @@ export async function sendNowPaymentsPartialPaymentNotification(
           subtitle: tForLocale(ts, userLocale, 'nowpayments_partially_paid_subtitle'),
           primary: {
             label: tForLocale(ts, userLocale, 'auto_pay_order_id_label'),
-            value: `\`#${shortId}\``,
+            value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
             inline: true,
           },
           sections: [
@@ -856,7 +856,7 @@ export async function sendNowPaymentsPartialPaymentNotification(
                   ? [
                       {
                         label: tForLocale(ts, userLocale, 'nowpayments_actually_paid_label'),
-                        value: `\`${params.actuallyPaid}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}\``,
+                        value: `\`${sanitizeTelegramInlineCode(`${params.actuallyPaid}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}`)}\``,
                       },
                     ]
                   : []),
@@ -901,11 +901,11 @@ export async function sendNowPaymentsPartialPaymentNotification(
                   },
                   {
                     label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
-                    value: `\`#${shortId}\``,
+                    value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
                   },
                   {
                     label: tForLocale(ts, adminLocale, 'nowpayments_actually_paid_label'),
-                    value: `\`${params.actuallyPaid ?? '—'} / ${params.payAmount ?? '—'}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}\``,
+                    value: `\`${sanitizeTelegramInlineCode(`${params.actuallyPaid ?? '—'} / ${params.payAmount ?? '—'}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}`)}\``,
                   },
                 ],
               },

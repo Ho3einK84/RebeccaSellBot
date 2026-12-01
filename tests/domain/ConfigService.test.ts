@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ConfigService,
+  ConfigSuspendedByAdminError,
   getDateTokens,
   previewConfigName,
   previewCustomNamingTemplate,
 } from '../../src/domain/services/ConfigService.js';
-import { configLockKey, withConfigLock } from '../../src/domain/services/ConfigLock.js';
+import {
+  ConfigLeaseLostError,
+  configLockKey,
+  withConfigLock,
+} from '../../src/domain/services/ConfigLock.js';
 import { ConfigTransferService } from '../../src/domain/services/ConfigTransferService.js';
 import { getDb, getPool } from '../../src/infra/db.js';
 import type {
@@ -157,6 +162,66 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       });
       getPoolMock.mockReturnValue({ query: brokenUnlockQuery, connect: vi.fn() } as never);
       await expect(withConfigLock('panel_1', 'alice', async () => 'ok')).resolves.toBe('ok');
+    });
+
+    it('fences lease loss when heartbeat UPDATE RETURNING updates 0 rows and aborts via signal + assertLeaseHeld()', async () => {
+      vi.useFakeTimers();
+      try {
+        let heartbeatCalls = 0;
+        const query = vi.fn(async (sqlText: string, params?: unknown[]) => {
+          if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+            return { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 };
+          }
+          if (sqlText.includes('UPDATE "config_mutation_leases"')) {
+            heartbeatCalls += 1;
+            // First heartbeat succeeds, second heartbeat sees 0 updated rows (lease reclaimed/expired)
+            return heartbeatCalls === 1
+              ? { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 }
+              : { rows: [], rowCount: 0 };
+          }
+          return { rows: [], rowCount: 1 };
+        });
+        getPoolMock.mockReturnValue({ query, connect: vi.fn() } as never);
+
+        let abortedReason: unknown;
+        let destructiveCalled = false;
+
+        const runPromise = withConfigLock(
+          'panel_1',
+          'alice',
+          async (lease) => {
+            expect(lease.isHeld()).toBe(true);
+            expect(() => lease.assertLeaseHeld()).not.toThrow();
+            lease.signal.addEventListener('abort', () => {
+              abortedReason = lease.signal.reason;
+            });
+
+            // Advance through 1st healthy heartbeat (2s)
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(lease.isHeld()).toBe(true);
+
+            // Advance through 2nd heartbeat (4s) -> 0 rows updated -> lease lost!
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(lease.signal.aborted).toBe(true);
+            expect(lease.isHeld()).toBe(false);
+
+            // Fence MUST throw ConfigLeaseLostError before destructive remote mutation
+            lease.assertLeaseHeld();
+            destructiveCalled = true;
+          },
+          { leaseMs: 6_000, heartbeatMs: 2_000 }
+        );
+
+        await expect(runPromise).rejects.toBeInstanceOf(ConfigLeaseLostError);
+        expect(abortedReason).toBeInstanceOf(ConfigLeaseLostError);
+        expect(destructiveCalled).toBe(false);
+        expect(query).toHaveBeenCalledWith(
+          expect.stringContaining('RETURNING "owner_id"'),
+          expect.any(Array)
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -440,6 +505,115 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       await expect(service.deleteConfigCompletely('alice')).resolves.toBe(true);
       expect(rebeccaService.deleteUser).not.toHaveBeenCalled();
       expect(delRecreateDb.state.deleteCalls).toHaveLength(2);
+      expect(delRecreateDb.state.updateCalls.some((c) => c.set.conditionActive === false)).toBe(
+        true
+      );
+    });
+
+    it('enforces ConfigSuspendedByAdminError for admin/void_receipt disables and negative effective balance, while allowing admin or authorized user enables', async () => {
+      const panelSvc = createPanelService();
+
+      // 1. Admin / void_receipt disable persists disabledReason in user_configs
+      const voidDisableDb = createMockDb({
+        selectResults: [[localConfig], [localConfig]],
+        returningResults: [[{ id: 'uc_1' }]],
+      });
+      getDbMock.mockReturnValue(voidDisableDb.db as never);
+      rebeccaService.getUser.mockResolvedValue(remoteUser('alice', OPAQUE_SUB_URL));
+      rebeccaService.disableUser.mockResolvedValue(
+        remoteUser('alice', OPAQUE_SUB_URL, { status: 'disabled' })
+      );
+      await panelSvc.disableConfig('alice', 'panel_a', { actor: 'void_receipt' });
+      expect(
+        voidDisableDb.state.updateCalls.some(
+          (c) => c.set.panelStatus === 'disabled' && c.set.disabledReason === 'void_receipt'
+        )
+      ).toBe(true);
+
+      // 2. User cannot re-enable a config disabled by admin or void_receipt
+      for (const reason of ['admin', 'void_receipt'] as const) {
+        rebeccaService.enableUser.mockClear();
+        const suspended = { ...localConfig, panelStatus: 'disabled', disabledReason: reason };
+        const blockedDb = createMockDb({ selectResults: [[suspended], [suspended]] });
+        getDbMock.mockReturnValue(blockedDb.db as never);
+        const err = await panelSvc
+          .enableConfig('alice', 'panel_a', { actor: 'user' })
+          .catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ConfigSuspendedByAdminError);
+        expect((err as ConfigSuspendedByAdminError).reason).toBe(reason);
+        expect(rebeccaService.enableUser).not.toHaveBeenCalled();
+      }
+
+      // 3. User cannot downgrade an admin-disabled config to disabledReason='user'
+      rebeccaService.disableUser.mockClear();
+      const adminDisabled = { ...localConfig, panelStatus: 'disabled', disabledReason: 'admin' };
+      const downgradeDb = createMockDb({ selectResults: [[adminDisabled], [adminDisabled]] });
+      getDbMock.mockReturnValue(downgradeDb.db as never);
+      rebeccaService.getUser.mockResolvedValue(
+        remoteUser('alice', OPAQUE_SUB_URL, { status: 'disabled' })
+      );
+      await expect(
+        panelSvc.disableConfig('alice', 'panel_a', { actor: 'user' })
+      ).rejects.toBeInstanceOf(ConfigSuspendedByAdminError);
+      expect(rebeccaService.disableUser).not.toHaveBeenCalled();
+
+      // 4. User cannot enable even a user-disabled config when effective balance (balance + creditLimit) < 0
+      rebeccaService.enableUser.mockClear();
+      const userDisabled = { ...localConfig, panelStatus: 'disabled', disabledReason: 'user' };
+      const negBalDb = createMockDb({
+        selectResults: [
+          [userDisabled],
+          [userDisabled],
+          [{ balance: -80_000, groupId: 'grp_vip', groupExpiresAt: null }],
+          [{ id: 'grp_vip', name: 'VIP', isDefault: false, creditLimit: 50_000 }],
+        ],
+      });
+      getDbMock.mockReturnValue(negBalDb.db as never);
+      const negErr = await panelSvc
+        .enableConfig('alice', 'panel_a', { actor: 'user' })
+        .catch((e: unknown) => e);
+      expect(negErr).toBeInstanceOf(ConfigSuspendedByAdminError);
+      expect((negErr as ConfigSuspendedByAdminError).reason).toBe('negative_balance');
+      expect(rebeccaService.enableUser).not.toHaveBeenCalled();
+
+      // 5. User CAN enable user-disabled config when VIP creditLimit covers negative balance (-30k + 50k >= 0), clearing disabledReason
+      const okVipDb = createMockDb({
+        selectResults: [
+          [userDisabled],
+          [userDisabled],
+          [{ balance: -30_000, groupId: 'grp_vip', groupExpiresAt: null }],
+          [{ id: 'grp_vip', name: 'VIP', isDefault: false, creditLimit: 50_000 }],
+        ],
+        returningResults: [[{ id: 'uc_1' }]],
+      });
+      getDbMock.mockReturnValue(okVipDb.db as never);
+      rebeccaService.getUser.mockResolvedValue(
+        remoteUser('alice', OPAQUE_SUB_URL, { status: 'disabled' })
+      );
+      rebeccaService.enableUser.mockResolvedValue(
+        remoteUser('alice', OPAQUE_SUB_URL, { status: 'active' })
+      );
+      await expect(panelSvc.toggleConfig('alice', 'panel_a', { actor: 'user' })).resolves.toBe(
+        'enabled'
+      );
+      expect(
+        okVipDb.state.updateCalls.some(
+          (c) => c.set.panelStatus === 'active' && c.set.disabledReason === null
+        )
+      ).toBe(true);
+
+      // 6. Admin CAN re-enable a void_receipt suspended config and clears disabledReason
+      const adminEnableDb = createMockDb({
+        selectResults: [[adminDisabled], [adminDisabled]],
+        returningResults: [[{ id: 'uc_1' }]],
+      });
+      getDbMock.mockReturnValue(adminEnableDb.db as never);
+      await panelSvc.enableConfig('alice', 'panel_a', { actor: 'admin' });
+      expect(
+        adminEnableDb.state.updateCalls.some(
+          (c) => c.set.panelStatus === 'active' && c.set.disabledReason === null
+        )
+      ).toBe(true);
     });
   });
 

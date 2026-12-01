@@ -199,4 +199,19 @@ describe('Scheduled payment message deletion worker & hooks', () => {
       now,
     });
   });
+
+  it('rethrows fatal service.listDue errors so JobRunner alerts and metrics fire', async () => {
+    const failingService = {
+      listDue: vi.fn(async () => {
+        throw new Error('pg unavailable');
+      }),
+    } as unknown as ScheduledMessageDeletionService;
+
+    await expect(
+      runScheduledMessageDeletionPass({
+        service: failingService,
+        telegramApi: { deleteMessage: vi.fn() },
+      })
+    ).rejects.toThrow('pg unavailable');
+  });
 });

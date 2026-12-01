@@ -1,6 +1,5 @@
-import type { FastifyInstance } from 'fastify';
-import { validateTelegramInitData } from '../auth.js';
-import { resolveRateLimitKey } from '../server.js';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { validateTelegramInitData, type ValidatedInitData } from '../auth.js';
 import type { AdminService } from '../../../domain/services/AdminService.js';
 import { registrationMode } from '../../../domain/services/FeatureSettings.js';
 import {
@@ -79,6 +78,19 @@ export function registerAuthRoutes(
     });
   });
 
+  const validatedInitDataCache = new WeakMap<FastifyRequest, ValidatedInitData | null>();
+
+  const resolveValidatedInitData = (request: FastifyRequest): ValidatedInitData | null => {
+    if (validatedInitDataCache.has(request)) {
+      return validatedInitDataCache.get(request) ?? null;
+    }
+    const body = request.body as Partial<ValidateRequestBody> | undefined;
+    const rawInitData = typeof body?.initData === 'string' ? body.initData : '';
+    const validated = rawInitData ? validateTelegramInitData(rawInitData, options.botToken) : null;
+    validatedInitDataCache.set(request, validated);
+    return validated;
+  };
+
   app.post<{ Body: ValidateRequestBody }>(
     '/api/auth/telegram-validate',
     {
@@ -86,7 +98,17 @@ export function registerAuthRoutes(
         rateLimit: {
           max: 10,
           timeWindow: '1 minute',
-          keyGenerator: resolveRateLimitKey,
+          // Key valid Telegram HMAC signatures by verified telegramId so legitimate
+          // users behind shared VPN exit IPs / CGNAT never throttle one another,
+          // while invalid/forged auth attempts remain tightly throttled per IP.
+          keyGenerator: (req) => {
+            const validated = resolveValidatedInitData(req);
+            if (validated && Number.isSafeInteger(validated.user.id) && validated.user.id > 0) {
+              return `/api/auth/telegram-validate:tg:${validated.user.id}`;
+            }
+            const clientIp = req.ip || req.raw.socket?.remoteAddress || '127.0.0.1';
+            return `/api/auth/telegram-validate:invalid:ip:${clientIp}`;
+          },
         },
       },
       schema: {
@@ -100,9 +122,7 @@ export function registerAuthRoutes(
       },
     },
     async (request, reply) => {
-      const { initData } = request.body;
-
-      const validated = validateTelegramInitData(initData, options.botToken);
+      const validated = resolveValidatedInitData(request);
       if (!validated) {
         return reply.code(401).send({ error: 'Invalid or expired Telegram authorization data' });
       }
@@ -180,9 +200,10 @@ export function registerAuthRoutes(
         httpOnly: true,
         secure: isSecureCookie,
         // Telegram Mini App webviews / desktop frames issue cross-site requests when
-        // embedded over HTTPS, so SameSite=None (+ Secure) is required in production
-        // while plain-HTTP local dev uses Lax.
+        // embedded over HTTPS, so SameSite=None (+ Secure + Partitioned/CHIPS) is
+        // required in production while plain-HTTP local dev uses Lax.
         sameSite: isSecureCookie ? 'none' : 'lax',
+        partitioned: isSecureCookie,
         maxAge: 12 * 3600,
       });
 

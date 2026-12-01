@@ -44,6 +44,7 @@ import {
 } from '../../../domain/services/FeatureSettings.js';
 import { validateRebeccaBaseUrl } from '../../../infra/rebeccaBaseUrl.js';
 import { getAppVersionInfo } from '../../../infra/appVersion.js';
+import { logger } from '../../../infra/logger.js';
 import { downloadTelegramFile, extensionForContentType } from '../../../infra/telegramFiles.js';
 import {
   formatDuplicateReceiptBanner,
@@ -369,7 +370,7 @@ export function registerAdminRoutes(
                 );
               }
             } catch (err) {
-              request.log.error({ err, receiptId }, 'Batch receipt approval error');
+              logger.error({ err, receiptId }, 'Batch receipt approval error');
             }
           }
 
@@ -480,7 +481,10 @@ export function registerAdminRoutes(
               reason: reason?.trim() || undefined,
               disablePurchasedConfigs: Boolean(disablePurchasedConfigs),
               disableConfig: services.configService
-                ? (username, panelId) => services.configService!.disableConfig(username, panelId)
+                ? (username, panelId) =>
+                    services.configService!.disableConfig(username, panelId, {
+                      actor: 'void_receipt',
+                    })
                 : undefined,
             });
 
@@ -502,7 +506,7 @@ export function registerAdminRoutes(
                   }
                 );
               } catch (notifyErr) {
-                request.log.warn(
+                logger.warn(
                   { err: notifyErr, receiptId: id },
                   'Failed to send receipt void notification'
                 );
@@ -559,7 +563,7 @@ export function registerAdminRoutes(
               }
             );
           } catch (notifyErr) {
-            request.log.warn(
+            logger.warn(
               { err: notifyErr, receiptId: id },
               'Failed to send receipt rejection notification'
             );
@@ -1014,6 +1018,25 @@ export function registerAdminRoutes(
       }
 
       try {
+        if (typeof services.configService.refreshConfig === 'function' && config.id) {
+          const synced = await services.configService.refreshConfig(telegramId, config.id);
+          if (!synced) {
+            return reply.code(404).send({ error: 'Config not found or not owned by user' });
+          }
+          return reply.code(200).send({
+            success: true,
+            detail: {
+              username: config.configUsername,
+              status: synced.panelStatus,
+              data_limit: synced.panelDataLimit,
+              used_traffic: synced.panelUsedTraffic,
+              expire: synced.panelExpire,
+              on_hold_expire_duration: synced.panelOnHoldExpireDuration ?? null,
+              lastSyncedAt: synced.lastSyncedAt,
+            },
+            config: synced,
+          });
+        }
         const detail = await services.configService.getRemoteConfigDetail(config);
         return reply.code(200).send({ success: true, detail });
       } catch (err: unknown) {

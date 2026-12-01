@@ -1,13 +1,19 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKUP_FORMAT_VERSION,
   BackupService,
+  decryptBackupArchive,
+  encryptBackupArchive,
   type BackupTelegramClient,
 } from '../../src/domain/services/BackupService.js';
 import type { TranslationService } from '../../src/domain/services/TranslationService.js';
+
+const execFileAsync = promisify(execFile);
 
 function mockTranslationService(initialSettings: Record<string, string> = {}) {
   const store = new Map<string, string>(Object.entries(initialSettings));
@@ -259,6 +265,109 @@ describe('BackupService', () => {
         success: true,
         messageId: 999,
       });
+    });
+  });
+
+  describe('encrypted backup passphrase storage (CredentialCipher) and RSBOTENC1 round-trip', () => {
+    it('encrypts DB-stored passphrase with CredentialCipher, decrypts transparently, and produces valid RSBOTENC1 .tar.gz.enc bundles', async () => {
+      const secretKey = 'test-panel-credentials-key-0123456789abcdef';
+      const encryptedService = new BackupService(mockTs, {
+        databaseUrl: 'postgres://user:pass@localhost:5432/testdb',
+        instanceName: 'enc_inst',
+        credentialSecret: secretKey,
+      });
+
+      await encryptedService.setEncryptionPassphrase('My$trongPass#2026');
+      const storedRaw = mockTs.store.get('backup_encryption_passphrase');
+      expect(storedRaw).toBeDefined();
+      expect(storedRaw).not.toContain('My$trongPass#2026');
+      expect(storedRaw).toMatch(/^v1:[^:]+:[^:]+:[^:]+$/);
+      expect(encryptedService.hasEncryptionPassphraseConfigured()).toBe(true);
+
+      const bundle = await encryptedService.createBackupBundle({ label: 'enc_roundtrip' });
+      const decryptedTarPath = path.join(os.tmpdir(), `rsbot-dec-${Date.now()}.tar.gz`);
+      try {
+        expect(bundle.encrypted).toBe(true);
+        expect(bundle.fileName).toMatch(/\.tar\.gz\.enc$/);
+        const rawBytes = await fs.readFile(bundle.archivePath);
+        expect(rawBytes.subarray(0, 9).toString('ascii')).toBe('RSBOTENC1');
+
+        await expect(
+          decryptBackupArchive(bundle.archivePath, decryptedTarPath, 'wrong-passphrase')
+        ).rejects.toThrow();
+
+        await decryptBackupArchive(bundle.archivePath, decryptedTarPath, 'My$trongPass#2026');
+        const { stdout } = await execFileAsync('tar', ['-tzf', decryptedTarPath]);
+        expect(stdout).toContain('manifest.txt');
+        expect(stdout).toContain('database.dump');
+      } finally {
+        await bundle.cleanup();
+        await fs.rm(decryptedTarPath, { force: true });
+      }
+
+      // Clearing passphrase reverts to plaintext .tar.gz archives
+      await encryptedService.setEncryptionPassphrase('');
+      expect(encryptedService.hasEncryptionPassphraseConfigured()).toBe(false);
+      const plainBundle = await encryptedService.createBackupBundle({ label: 'plain_after_clear' });
+      try {
+        expect(plainBundle.encrypted).toBeUndefined();
+        expect(plainBundle.fileName).toMatch(/\.tar\.gz$/);
+      } finally {
+        await plainBundle.cleanup();
+      }
+    });
+
+    it('falls back transparently for legacy plaintext DB passphrase and fails closed on wrong CredentialCipher key', async () => {
+      mockTs.store.set('backup_encryption_passphrase', 'legacy-plaintext-passphrase');
+      const svcWithCipher = new BackupService(mockTs, {
+        databaseUrl: 'postgres://user:pass@localhost:5432/testdb',
+        instanceName: 'legacy_inst',
+        credentialSecret: 'key-alpha-0123456789abcdef0123456789',
+      });
+
+      const legacyBundle = await svcWithCipher.createBackupBundle({ label: 'legacy_fallback' });
+      const decryptedPath = path.join(os.tmpdir(), `rsbot-legacy-dec-${Date.now()}.tar.gz`);
+      try {
+        expect(legacyBundle.encrypted).toBe(true);
+        await decryptBackupArchive(
+          legacyBundle.archivePath,
+          decryptedPath,
+          'legacy-plaintext-passphrase'
+        );
+        const { stdout } = await execFileAsync('tar', ['-tzf', decryptedPath]);
+        expect(stdout).toContain('manifest.txt');
+      } finally {
+        await legacyBundle.cleanup();
+        await fs.rm(decryptedPath, { force: true });
+      }
+
+      // Store encrypted envelope with key-alpha, then attempt to read with key-beta -> fail closed!
+      await svcWithCipher.setEncryptionPassphrase('rotated-pass');
+      const wrongKeySvc = new BackupService(mockTs, {
+        databaseUrl: 'postgres://user:pass@localhost:5432/testdb',
+        instanceName: 'wrong_key_inst',
+        credentialSecret: 'key-beta-9876543210fedcba9876543210',
+      });
+      await expect(wrongKeySvc.createBackupBundle({ label: 'should_fail' })).rejects.toThrow(
+        /PANEL_CREDENTIAL_DECRYPT_FAILED/
+      );
+
+      // Direct encryptBackupArchive / decryptBackupArchive sanity check
+      const tmpIn = path.join(os.tmpdir(), `rsbot-plain-${Date.now()}.bin`);
+      const tmpEnc = `${tmpIn}.enc`;
+      const tmpOut = `${tmpIn}.out`;
+      try {
+        await fs.writeFile(tmpIn, Buffer.from('hello-rsbot-enc-1'));
+        await encryptBackupArchive(tmpIn, tmpEnc, 'direct-pass');
+        await decryptBackupArchive(tmpEnc, tmpOut, 'direct-pass');
+        expect((await fs.readFile(tmpOut)).toString('utf8')).toBe('hello-rsbot-enc-1');
+      } finally {
+        await Promise.all([
+          fs.rm(tmpIn, { force: true }),
+          fs.rm(tmpEnc, { force: true }),
+          fs.rm(tmpOut, { force: true }),
+        ]);
+      }
     });
   });
 });

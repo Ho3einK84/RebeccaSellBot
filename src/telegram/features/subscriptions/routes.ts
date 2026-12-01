@@ -28,7 +28,11 @@ import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
 import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
 import { purchaseFailureMessage } from '../../purchaseFeedback.js';
-import type { ConfigService } from '../../../domain/services/ConfigService.js';
+import {
+  ConfigSuspendedByAdminError,
+  type ConfigService,
+  type ConfigStatusActor,
+} from '../../../domain/services/ConfigService.js';
 import {
   customVolumeEnabled,
   renewalRolloverEnabled,
@@ -63,6 +67,7 @@ import {
   safeGetEffectiveUserPolicy,
   type EffectiveUserGroupPolicy,
 } from '../../../domain/services/UserGroupService.js';
+import { computePurchaseShortfall } from '../../../domain/services/WalletSupport.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   formatConfigButtonTitle,
@@ -494,7 +499,7 @@ async function renderRenewalCheckoutForResolvedPackage(
     ? Math.max(0, pendingPromo.quote.finalGbAmount - pkg.gbAmount)
     : 0;
   const balance = await ctx.services!.walletService.getAvailableBalance(targetTelegramId);
-  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
+  const deficitAmount = computePurchaseShortfall(price, balance, userPolicy.creditLimit);
 
   if (ctx.session) {
     ctx.session.promoCheckoutContext = {
@@ -504,14 +509,14 @@ async function renderRenewalCheckoutForResolvedPackage(
     };
   }
 
-  if (purchasingPower < price) {
+  if (deficitAmount > 0) {
     if (ctx.session) {
       ctx.session.pendingTopupIntent = {
         kind: 'renew_config',
         packageId: pkg.id,
         configId: config.id,
         configUsername: config.configUsername,
-        deficitAmount: price - purchasingPower,
+        deficitAmount,
         createdAt: Date.now(),
       };
     }
@@ -950,6 +955,12 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     await showSubscriptionDetail(ctx, ctx.match[1]!, false);
   });
 
+  // Backward-compatible alias for legacy `sub:detail:<id>` Rebecca webhook push buttons.
+  bot.callbackQuery(new RegExp(`^sub:detail:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    await ctx.answerCallbackQuery({ text: t(ctx, 'subscriptions_loading') });
+    await showSubscriptionDetail(ctx, ctx.match[1]!, false);
+  });
+
   bot.callbackQuery(new RegExp(`^config:refresh:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
     const config = await ownedConfig(ctx, ctx.match[1]!);
     if (!config) return;
@@ -1174,24 +1185,44 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress'), show_alert: true });
       return;
     }
+    const isAdminActor = Boolean(
+      ctx.from &&
+      typeof ctx.services?.isAdmin === 'function' &&
+      ctx.services.isAdmin(ctx.from.id) &&
+      (config.telegramId !== ctx.from.id || ctx.session?.adminLastContext === 'admin')
+    );
+    const actor: ConfigStatusActor = isAdminActor ? 'admin' : 'user';
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
     try {
       if (enabled) {
-        await ctx.services!.configService.enableConfig(config.configUsername, config.panelId);
+        await ctx.services!.configService.enableConfig(config.configUsername, config.panelId, {
+          actor,
+        });
       } else {
-        await ctx.services!.configService.disableConfig(config.configUsername, config.panelId);
+        await ctx.services!.configService.disableConfig(config.configUsername, config.panelId, {
+          actor,
+        });
       }
       const card = await buildSubscriptionCard(ctx, config, true);
       await renderSubscriptionScreen(ctx, card.text, card.keyboard);
     } catch (err) {
-      const message =
-        err instanceof RebeccaOriginDownError
-          ? t(ctx, 'config_action_panel_down')
-          : t(ctx, 'config_action_failed');
+      let message: string;
+      if (err instanceof ConfigSuspendedByAdminError) {
+        message =
+          err.reason === 'void_receipt'
+            ? t(ctx, 'config_enable_suspended_void_receipt')
+            : err.reason === 'negative_balance'
+              ? t(ctx, 'config_enable_suspended_negative_balance')
+              : t(ctx, 'config_enable_suspended_by_admin');
+      } else if (err instanceof RebeccaOriginDownError) {
+        message = t(ctx, 'config_action_panel_down');
+      } else {
+        message = t(ctx, 'config_action_failed');
+      }
       await renderSubscriptionScreen(
         ctx,
         buildUserEmptyState('⚠️', t(ctx, 'subscription_status_label'), message),
-        backKeyboard(ctx)
+        new InlineKeyboard().text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id))
       );
     }
   });
@@ -1696,12 +1727,7 @@ async function buildSubscriptionSnapshot(
   }
   const onlineInfo = formatOnline(ctx, remote?.online_at ?? undefined);
   const subUrl = remote?.subscription_url || config.subUrl;
-  const pkgOption = config.autoRenewPackageId
-    ? ctx.services?.pricingService.getPackageById(config.autoRenewPackageId)
-    : undefined;
-  const autoRenewPackageName = pkgOption
-    ? escapeTelegramMarkdown(localizedPackageName(ctx, pkgOption.id, pkgOption.name))
-    : undefined;
+  const autoRenewPackageName = resolveAutoRenewPackageLabel(ctx, config.autoRenewPackageId);
   return {
     remoteAvailable: remote !== undefined,
     status,
@@ -1752,13 +1778,17 @@ export function buildSubscriptionActionKeyboard(
     .row();
 
   // Row 3: Service control & link actions
-  keyboard
-    .text(
+  // Never show a bogus [⏸ Disable] button on already expired/depleted configs.
+  const canToggleStatus = status !== 'expired' && status !== 'depleted' && status !== 'limited';
+  if (canToggleStatus) {
+    keyboard.text(
       status === 'disabled'
         ? t(ctx, 'subscription_enable_button')
         : t(ctx, 'subscription_disable_button'),
       callbackData('config', 'set', status === 'disabled' ? 'on' : 'off', configId)
-    )
+    );
+  }
+  keyboard
     .text(t(ctx, 'subscription_revoke_button'), callbackData('config', 'revoke_prompt', configId))
     .row();
 
@@ -1776,6 +1806,31 @@ export function buildSubscriptionActionKeyboard(
   keyboard.text(t(ctx, 'menu_back'), backCallback ?? 'subs:page:1');
 
   return keyboard;
+}
+
+function resolveAutoRenewPackageLabel(
+  ctx: MenuContext,
+  packageId: string | null | undefined
+): string | undefined {
+  if (!packageId) return undefined;
+  const trimmed = packageId.trim();
+  const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(trimmed);
+  if (customMatch) {
+    const gb = Number(customMatch[1]);
+    const days = Number(customMatch[2]);
+    if (Number.isSafeInteger(gb) && gb > 0 && Number.isSafeInteger(days) && days > 0) {
+      return escapeTelegramMarkdown(
+        t(ctx, 'custom_package_name', {
+          gb: localizedNumber(gb, ctx),
+          days: localizedNumber(days, ctx),
+        })
+      );
+    }
+  }
+  const pkgOption = ctx.services?.pricingService.getPackageById(trimmed);
+  return pkgOption
+    ? escapeTelegramMarkdown(localizedPackageName(ctx, pkgOption.id, pkgOption.name))
+    : undefined;
 }
 
 function effectiveStatus(

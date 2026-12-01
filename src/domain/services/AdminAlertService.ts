@@ -34,6 +34,28 @@ export interface AdminAlertDeliveryAdapter {
   sendMessage: (adminId: number, text: string) => Promise<void>;
 }
 
+/**
+ * Optional transport-layer interceptor (e.g. wrapping sends in Telegram's
+ * `withUiMessageRole('notification', ...)` so Clean-Chat never deletes alerts)
+ * registered by the runtime composition layer without coupling domain to grammY.
+ */
+export type AdminAlertDeliveryWrapper = <T>(adminId: number, fn: () => Promise<T>) => Promise<T>;
+
+let adminAlertDeliveryWrapper: AdminAlertDeliveryWrapper | null = null;
+
+export function registerAdminAlertDeliveryWrapper(wrapper: AdminAlertDeliveryWrapper | null): void {
+  adminAlertDeliveryWrapper = wrapper;
+}
+
+function sanitizeInlineCode(value: string, maxLength = 160): string {
+  return (
+    value
+      .replace(/[`\r\n]+/gu, ' ')
+      .trim()
+      .slice(0, maxLength) || '—'
+  );
+}
+
 export interface AdminAlertServiceOptions {
   /** Minimum interval between identical dedupeKey alerts (default: 15 minutes). */
   cooldownMs?: number;
@@ -84,7 +106,8 @@ export class AdminAlertService {
       try {
         const locale = await this.delivery.getAdminLocale(adminId);
         const text = locale === 'fa' ? payload.messageFa : payload.messageEn;
-        await this.delivery.sendMessage(adminId, text);
+        const deliver = () => this.delivery!.sendMessage(adminId, text);
+        await (adminAlertDeliveryWrapper ? adminAlertDeliveryWrapper(adminId, deliver) : deliver());
         deliveredAny = true;
       } catch (err) {
         metrics.incAdminAlert(payload.kind, 'failed');
@@ -121,20 +144,23 @@ export class AdminAlertService {
     this.consecutiveWorkerErrors.set(event.name, failures);
 
     if (failures >= this.workerFailureThreshold) {
-      const errSummary =
-        event.error instanceof Error ? event.error.name : String(event.error ?? 'UnknownError');
+      const errSummary = sanitizeInlineCode(
+        event.error instanceof Error ? event.error.name : String(event.error ?? 'UnknownError'),
+        120
+      );
+      const safeName = sanitizeInlineCode(event.name, 80);
       await this.notify({
         kind: 'worker_repeated_failure',
         dedupeKey: `worker:${event.name}`,
         messageFa:
           `⚠️ *خطای تکراری در تسک پس‌زمینه*\n\n` +
-          `• تسک: \`${event.name}\`\n` +
+          `• تسک: \`${safeName}\`\n` +
           `• خطاهای متوالی: *${failures}*\n` +
           `• نوع خطا: \`${errSummary}\`\n\n` +
           `لطفاً لاگ سرور را بررسی کنید.`,
         messageEn:
           `⚠️ *Repeated Background Worker Failure*\n\n` +
-          `• Job: \`${event.name}\`\n` +
+          `• Job: \`${safeName}\`\n` +
           `• Consecutive failures: *${failures}*\n` +
           `• Error type: \`${errSummary}\`\n\n` +
           `Please inspect server logs.`,
@@ -184,22 +210,24 @@ export class AdminAlertService {
     reason: string;
   }): Promise<boolean> {
     const safeReason = alert.reason.replace(/[`*_[\]]/gu, '').slice(0, 160);
+    const safeIntentId = sanitizeInlineCode(alert.intentId, 80);
+    const safeConfigUsername = sanitizeInlineCode(alert.configUsername, 80);
     const isBonus = alert.kind === 'deferred_bonus';
     return this.notify({
       kind: 'manual_review_required',
       dedupeKey: `manual_review:${alert.kind}:${alert.intentId}`,
       messageFa:
         `🛑 *نیاز به بررسی دستی (${isBonus ? 'پاداش/کش‌بک' : 'خرید/تمدید'})*\n\n` +
-        `• شناسه Intent: \`${alert.intentId}\`\n` +
+        `• شناسه Intent: \`${safeIntentId}\`\n` +
         `• کاربر: \`${alert.telegramId}\`\n` +
-        `• سرویس: \`${alert.configUsername}\`\n` +
+        `• سرویس: \`${safeConfigUsername}\`\n` +
         `• تعداد تلاش: *${alert.attempts}*\n` +
         `• دلیل: \`${safeReason}\``,
       messageEn:
         `🛑 *Manual Review Required (${isBonus ? 'Deferred Bonus' : 'Purchase Intent'})*\n\n` +
-        `• Intent ID: \`${alert.intentId}\`\n` +
+        `• Intent ID: \`${safeIntentId}\`\n` +
         `• User: \`${alert.telegramId}\`\n` +
-        `• Config: \`${alert.configUsername}\`\n` +
+        `• Config: \`${safeConfigUsername}\`\n` +
         `• Attempts: *${alert.attempts}*\n` +
         `• Reason: \`${safeReason}\``,
     });

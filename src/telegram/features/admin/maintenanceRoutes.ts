@@ -31,7 +31,11 @@ import {
 } from '../../admin/adminNav.js';
 import { registerAdminRoute } from '../../admin/adminRouter.js';
 import { registerAdminInputHandler, startAdminInput } from '../../admin/adminInput.js';
-import { deliverDetachedScreen, launchDetachedTelegramTask } from '../../detachedTasks.js';
+import {
+  createDetachedTaskSnapshot,
+  deliverDetachedScreen,
+  launchDetachedTelegramTask,
+} from '../../detachedTasks.js';
 
 const ORPHAN_PAGE_SIZE = 6;
 const UUID_CAPTURE = '([0-9a-fA-F-]{36})';
@@ -689,26 +693,30 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
   adminCallback('admin:orphans:scan', async (ctx) => {
     if (!ctx.services) return;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
     const services = ctx.services;
     const api = ctx.api;
     const started = launchDetachedTelegramTask('admin:orphans:scan', async () => {
       try {
         const result = await services.configReconciliationService.scan();
         const healthy = result.failedPanels.length === 0;
-        const banner = t(ctx, healthy ? 'admin_orphan_scan_done' : 'admin_orphan_scan_partial', {
-          local: localizedNumber(result.localMissingRemote, ctx),
-          remote: localizedNumber(result.remoteUnbound, ctx),
-          ignored: localizedNumber(result.remoteIgnored, ctx),
-          failed: localizedNumber(result.failedPanels.length, ctx),
-        });
+        const banner = t(
+          renderCtx,
+          healthy ? 'admin_orphan_scan_done' : 'admin_orphan_scan_partial',
+          {
+            local: localizedNumber(result.localMissingRemote, renderCtx),
+            remote: localizedNumber(result.remoteUnbound, renderCtx),
+            ignored: localizedNumber(result.remoteIgnored, renderCtx),
+            failed: localizedNumber(result.failedPanels.length, renderCtx),
+          }
+        );
         const kb = new InlineKeyboard()
-          .text(t(ctx, 'admin_orphan_back_to_list'), 'admin:orphans:back')
+          .text(t(renderCtx, 'admin_orphan_back_to_list'), 'admin:orphans:back')
           .row();
-        appendAdminFooterNav(kb, ctx, {
+        appendAdminFooterNav(kb, renderCtx, {
           backCallback: 'admin:orphans:back',
-          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          backLabel: t(renderCtx, 'admin_orphan_back_to_list'),
           showHome: true,
         });
         await deliverDetachedScreen(
@@ -717,34 +725,38 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           messageId,
           buildAdminScreen({
             emoji: healthy ? '✅' : '⚠️',
-            title: t(ctx, 'admin_orphan_scan_result_title'),
-            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+            title: t(renderCtx, 'admin_orphan_scan_result_title'),
+            breadcrumb: buildBreadcrumb(
+              t(renderCtx, 'admin_home_title'),
+              t(renderCtx, 'admin_nav_panels')
+            ),
             notice: { tone: healthy ? 'success' : 'warning', text: banner },
             sections: [
               {
-                title: t(ctx, 'admin_orphan_overview_section'),
+                title: t(renderCtx, 'admin_orphan_overview_section'),
                 fields: [
                   {
-                    label: t(ctx, 'admin_orphan_local_missing_label'),
-                    value: localizedNumber(result.localMissingRemote, ctx),
+                    label: t(renderCtx, 'admin_orphan_local_missing_label'),
+                    value: localizedNumber(result.localMissingRemote, renderCtx),
                   },
                   {
-                    label: t(ctx, 'admin_orphan_remote_unbound_label'),
-                    value: localizedNumber(result.remoteUnbound, ctx),
+                    label: t(renderCtx, 'admin_orphan_remote_unbound_label'),
+                    value: localizedNumber(result.remoteUnbound, renderCtx),
                   },
                 ],
               },
             ],
           }),
-          kb
+          kb,
+          { expectedRevision }
         );
       } catch {
         const kb = new InlineKeyboard()
-          .text(t(ctx, 'admin_orphan_scan_button'), 'admin:orphans:scan')
+          .text(t(renderCtx, 'admin_orphan_scan_button'), 'admin:orphans:scan')
           .row();
-        appendAdminFooterNav(kb, ctx, {
+        appendAdminFooterNav(kb, renderCtx, {
           backCallback: 'admin:orphans:back',
-          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          backLabel: t(renderCtx, 'admin_orphan_back_to_list'),
           showHome: true,
         });
         await deliverDetachedScreen(
@@ -753,10 +765,11 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           messageId,
           buildAdminEmptyState(
             '⚠️',
-            t(ctx, 'admin_orphan_scan_result_title'),
-            t(ctx, 'admin_orphan_scan_failed')
+            t(renderCtx, 'admin_orphan_scan_result_title'),
+            t(renderCtx, 'admin_orphan_scan_failed')
           ),
-          kb
+          kb,
+          { expectedRevision }
         );
       }
     });
@@ -788,8 +801,8 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
   adminCallback('admin:orphans:baseline_confirm', async (ctx) => {
     if (!ctx.services) return;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
     const services = ctx.services;
     const api = ctx.api;
     const actorId = ctx.from.id;
@@ -797,9 +810,9 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
       try {
         const result = await services.configReconciliationService.establishRemoteBaseline(actorId);
         const kb = new InlineKeyboard();
-        appendAdminFooterNav(kb, ctx, {
+        appendAdminFooterNav(kb, renderCtx, {
           backCallback: 'admin:orphans:back',
-          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          backLabel: t(renderCtx, 'admin_orphan_back_to_list'),
           showHome: true,
         });
         await deliverDetachedScreen(
@@ -808,34 +821,42 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           messageId,
           buildAdminScreen({
             emoji: '✅',
-            title: t(ctx, 'admin_orphan_baseline_result_title'),
-            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+            title: t(renderCtx, 'admin_orphan_baseline_result_title'),
+            breadcrumb: buildBreadcrumb(
+              t(renderCtx, 'admin_home_title'),
+              t(renderCtx, 'admin_nav_panels')
+            ),
             primary: {
-              label: t(ctx, 'admin_orphan_baseline_status_label'),
-              value: buildStatusBadge(ctx, 'healthy', t(ctx, 'admin_orphan_status_synced')),
+              label: t(renderCtx, 'admin_orphan_baseline_status_label'),
+              value: buildStatusBadge(
+                renderCtx,
+                'healthy',
+                t(renderCtx, 'admin_orphan_status_synced')
+              ),
               inline: true,
             },
             sections: [
               {
-                title: t(ctx, 'admin_orphan_overview_section'),
+                title: t(renderCtx, 'admin_orphan_overview_section'),
                 fields: [
                   {
-                    label: t(ctx, 'admin_orphan_remote_total_label'),
-                    value: localizedNumber(result.remoteTotal, ctx),
+                    label: t(renderCtx, 'admin_orphan_remote_total_label'),
+                    value: localizedNumber(result.remoteTotal, renderCtx),
                   },
                   {
-                    label: t(ctx, 'admin_orphan_already_bound_label'),
-                    value: localizedNumber(result.alreadyBound, ctx),
+                    label: t(renderCtx, 'admin_orphan_already_bound_label'),
+                    value: localizedNumber(result.alreadyBound, renderCtx),
                   },
                   {
-                    label: t(ctx, 'admin_orphan_manual_baseline_label'),
-                    value: localizedNumber(result.ignoredUnbound, ctx),
+                    label: t(renderCtx, 'admin_orphan_manual_baseline_label'),
+                    value: localizedNumber(result.ignoredUnbound, renderCtx),
                   },
                 ],
               },
             ],
           }),
-          kb
+          kb,
+          { expectedRevision }
         );
       } catch {
         await deliverDetachedScreen(
@@ -844,10 +865,14 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           messageId,
           buildAdminEmptyState(
             '⚠️',
-            t(ctx, 'admin_orphan_baseline_title'),
-            t(ctx, 'admin_orphan_baseline_failed')
+            t(renderCtx, 'admin_orphan_baseline_title'),
+            t(renderCtx, 'admin_orphan_baseline_failed')
           ),
-          new InlineKeyboard().text(t(ctx, 'admin_orphan_back_to_list'), 'admin:orphans:back')
+          new InlineKeyboard().text(
+            t(renderCtx, 'admin_orphan_back_to_list'),
+            'admin:orphans:back'
+          ),
+          { expectedRevision }
         );
       }
     });
@@ -896,21 +921,21 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
   adminCallback('admin:orphans:clean_local_ok', async (ctx) => {
     if (!ctx.services) return;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
     const services = ctx.services;
     const api = ctx.api;
     const actorId = ctx.from.id;
     const started = launchDetachedTelegramTask('admin:orphans:clean_local', async () => {
       try {
         const result = await services.configReconciliationService.removeAllLocalMissing(actorId);
-        const banner = t(ctx, 'admin_orphan_clean_local_done', {
-          count: localizedNumber(result.removed, ctx),
+        const banner = t(renderCtx, 'admin_orphan_clean_local_done', {
+          count: localizedNumber(result.removed, renderCtx),
         });
         const kb = new InlineKeyboard();
-        appendAdminFooterNav(kb, ctx, {
+        appendAdminFooterNav(kb, renderCtx, {
           backCallback: 'admin:orphans:back',
-          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          backLabel: t(renderCtx, 'admin_orphan_back_to_list'),
           showHome: true,
         });
         await deliverDetachedScreen(
@@ -919,22 +944,26 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           messageId,
           buildAdminScreen({
             emoji: '✅',
-            title: t(ctx, 'admin_orphan_clean_local_title'),
-            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+            title: t(renderCtx, 'admin_orphan_clean_local_title'),
+            breadcrumb: buildBreadcrumb(
+              t(renderCtx, 'admin_home_title'),
+              t(renderCtx, 'admin_nav_panels')
+            ),
             notice: { tone: 'success', text: banner },
             primary: {
-              label: t(ctx, 'admin_orphan_local_missing_label'),
-              value: localizedNumber(result.removed, ctx),
+              label: t(renderCtx, 'admin_orphan_local_missing_label'),
+              value: localizedNumber(result.removed, renderCtx),
               inline: true,
             },
           }),
-          kb
+          kb,
+          { expectedRevision }
         );
       } catch {
         const kb = new InlineKeyboard();
-        appendAdminFooterNav(kb, ctx, {
+        appendAdminFooterNav(kb, renderCtx, {
           backCallback: 'admin:orphans:back',
-          backLabel: t(ctx, 'admin_orphan_back_to_list'),
+          backLabel: t(renderCtx, 'admin_orphan_back_to_list'),
           showHome: true,
         });
         await deliverDetachedScreen(
@@ -943,10 +972,11 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           messageId,
           buildAdminEmptyState(
             '⚠️',
-            t(ctx, 'admin_orphan_clean_local_title'),
-            t(ctx, 'operation_failed')
+            t(renderCtx, 'admin_orphan_clean_local_title'),
+            t(renderCtx, 'operation_failed')
           ),
-          kb
+          kb,
+          { expectedRevision }
         );
       }
     });

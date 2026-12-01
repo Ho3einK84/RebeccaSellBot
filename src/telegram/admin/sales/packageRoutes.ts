@@ -11,6 +11,7 @@ import {
   shopShowOutOfStock,
 } from '../../../domain/services/FeatureSettings.js';
 import { MAX_INVENTORY_VALUE } from '../../../domain/services/InventoryService.js';
+import { callbackData } from '../../callbackData.js';
 import { localizedNumber, normalizeInputDigits, t } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
@@ -45,6 +46,50 @@ import {
   type PackageDraft,
 } from './shared.js';
 
+export const MAX_CALLBACK_PACKAGE_ID_LENGTH = 36;
+export const CALLBACK_SAFE_PACKAGE_ID_RE = /^[a-zA-Z0-9_-]{1,36}$/u;
+
+function packageCallbackToken(pkgId: string, index: number): string {
+  return CALLBACK_SAFE_PACKAGE_ID_RE.test(pkgId) ? pkgId : `i${index}`;
+}
+
+function capGeneratedPackageId(rawId: string, existingPackages: readonly PackageOption[]): string {
+  if (CALLBACK_SAFE_PACKAGE_ID_RE.test(rawId)) return rawId;
+  const cleaned =
+    rawId
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/gu, '_')
+      .replace(/^_+|_+$/gu, '')
+      .slice(0, MAX_CALLBACK_PACKAGE_ID_LENGTH) || 'pkg_custom';
+  const existingIds = new Set(existingPackages.map((p) => p.id));
+  if (!existingIds.has(cleaned)) return cleaned;
+  for (let suffix = 2; suffix <= 999; suffix++) {
+    const suffixStr = `_${suffix}`;
+    const candidate = `${cleaned.slice(0, MAX_CALLBACK_PACKAGE_ID_LENGTH - suffixStr.length)}${suffixStr}`;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+  return cleaned;
+}
+
+function resolvePackageByToken(
+  ctx: MenuContext,
+  token: string
+): { pkg: PackageOption; index: number; packages: PackageOption[] } | null {
+  const packages = loadPackages(ctx);
+  const exactIndex = packages.findIndex((p) => p.id === token);
+  if (exactIndex >= 0) {
+    return { pkg: packages[exactIndex]!, index: exactIndex, packages };
+  }
+  const idxMatch = /^i(\d+)$/u.exec(token);
+  if (idxMatch) {
+    const idx = Number(idxMatch[1]);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < packages.length) {
+      return { pkg: packages[idx]!, index: idx, packages };
+    }
+  }
+  return null;
+}
+
 export async function renderPackagesListScreen(
   ctx: MenuContext,
   requestedPage = 1,
@@ -55,7 +100,8 @@ export async function renderPackagesListScreen(
   const packages = loadPackages(ctx);
   const totalPages = Math.max(1, Math.ceil(packages.length / PKG_PAGE_SIZE));
   const page = Math.min(Math.max(1, requestedPage), totalPages);
-  const visible = packages.slice((page - 1) * PKG_PAGE_SIZE, page * PKG_PAGE_SIZE);
+  const startIdx = (page - 1) * PKG_PAGE_SIZE;
+  const visible = packages.slice(startIdx, startIdx + PKG_PAGE_SIZE);
   const activeCount = packages.filter((p) => p.enabled !== false).length;
   const inactiveCount = packages.length - activeCount;
   const availMap = await ctx.services.inventoryService
@@ -64,20 +110,21 @@ export async function renderPackagesListScreen(
   const showOutOfStock = shopShowOutOfStock(ctx.services.translationService);
 
   const kb = new InlineKeyboard();
-  for (const pkg of visible) {
+  visible.forEach((pkg, offset) => {
     const avail = availMap?.get(pkg.id);
     const icon = pkg.enabled === false ? '⚪' : avail && !avail.available ? '🔴' : '🟢';
     const stockBadge =
       avail && avail.stockRemaining !== null
         ? ` · 📦${localizedNumber(avail.stockRemaining, ctx)}`
         : '';
+    const token = packageCallbackToken(pkg.id, startIdx + offset);
     kb.text(
       truncateButtonLabel(
         `${icon} ${pkg.name} · ${localizedNumber(pkg.gbAmount, ctx)} ${t(ctx, 'traffic_unit_gb')}${stockBadge}`
       ),
-      `adm:pkg:v:${pkg.id}`
+      callbackData('adm', 'pkg', 'v', token)
     ).row();
-  }
+  });
 
   appendAdminPagination(kb, ctx, {
     page,
@@ -148,21 +195,21 @@ export async function renderPackagesListScreen(
 
 export async function renderPackageDetailScreen(
   ctx: MenuContext,
-  pkgId: string,
+  pkgIdOrToken: string,
   notice?: AdminScreenNotice
 ): Promise<void> {
   if (!ctx.services) return;
   markAdminContext(ctx);
-  const packages = loadPackages(ctx);
-  const index = packages.findIndex((p) => p.id === pkgId);
-  if (index === -1) {
+  const resolved = resolvePackageByToken(ctx, pkgIdOrToken);
+  if (!resolved) {
     await renderPackagesListScreen(ctx, 1, {
       tone: 'warning',
       text: t(ctx, 'operation_failed'),
     });
     return;
   }
-  const pkg = packages[index]!;
+  const { pkg, index, packages } = resolved;
+  const token = packageCallbackToken(pkg.id, index);
   const isEnabled = pkg.enabled !== false;
   const category = pkg.categoryId
     ? await ctx.services.packageCategoryService?.getCategoryById(pkg.categoryId).catch(() => null)
@@ -272,41 +319,41 @@ export async function renderPackageDetailScreen(
   const kb = new InlineKeyboard()
     .text(
       isEnabled ? t(ctx, 'admin_pkg_disable_btn') : t(ctx, 'admin_pkg_enable_btn'),
-      `adm:pkg:tg:${pkg.id}`
+      callbackData('adm', 'pkg', 'tg', token)
     )
-    .text(t(ctx, 'admin_pkg_clone_btn'), `adm:pkg:cl:${pkg.id}`)
+    .text(t(ctx, 'admin_pkg_clone_btn'), callbackData('adm', 'pkg', 'cl', token))
     .row()
-    .text(t(ctx, 'admin_pkg_edit_name_btn'), `adm:pkg:ed:name:${pkg.id}`)
-    .text(t(ctx, 'admin_pkg_edit_gb_btn'), `adm:pkg:ed:gb:${pkg.id}`)
+    .text(t(ctx, 'admin_pkg_edit_name_btn'), callbackData('adm', 'pkg', 'ed', 'name', token))
+    .text(t(ctx, 'admin_pkg_edit_gb_btn'), callbackData('adm', 'pkg', 'ed', 'gb', token))
     .row()
-    .text(t(ctx, 'admin_pkg_edit_days_btn'), `adm:pkg:ed:days:${pkg.id}`)
-    .text(t(ctx, 'admin_pkg_edit_price_btn'), `adm:pkg:ed:price:${pkg.id}`)
+    .text(t(ctx, 'admin_pkg_edit_days_btn'), callbackData('adm', 'pkg', 'ed', 'days', token))
+    .text(t(ctx, 'admin_pkg_edit_price_btn'), callbackData('adm', 'pkg', 'ed', 'price', token))
     .row()
-    .text(t(ctx, 'admin_pkg_edit_stock_btn'), `adm:pkg:ed:stk:${pkg.id}`)
-    .text(t(ctx, 'admin_pkg_edit_user_limit_btn'), `adm:pkg:ed:lim:${pkg.id}`)
+    .text(t(ctx, 'admin_pkg_edit_stock_btn'), callbackData('adm', 'pkg', 'ed', 'stk', token))
+    .text(t(ctx, 'admin_pkg_edit_user_limit_btn'), callbackData('adm', 'pkg', 'ed', 'lim', token))
     .row()
-    .text(t(ctx, 'admin_pkg_edit_category_btn'), `adm:pkg:cat:${pkg.id}:1`)
-    .text(t(ctx, 'admin_pkg_edit_target_btn'), `adm:pkg:tgt:${pkg.id}`)
+    .text(t(ctx, 'admin_pkg_edit_category_btn'), callbackData('adm', 'pkg', 'cat', token, 1))
+    .text(t(ctx, 'admin_pkg_edit_target_btn'), callbackData('adm', 'pkg', 'tgt', token))
     .row()
     .text(
       `${t(ctx, 'admin_pkg_on_hold_btn')}: ${effectiveOnHold ? '🟢' : '⚪'}`,
-      `adm:pkg:oh:${pkg.id}`
+      callbackData('adm', 'pkg', 'oh', token)
     )
     .text(
       `${t(ctx, 'admin_pkg_rollover_btn')}: ${effectiveRollover ? '🟢' : '⚪'}`,
-      `adm:pkg:ro:${pkg.id}`
+      callbackData('adm', 'pkg', 'ro', token)
     )
     .row();
 
   if (index > 0) {
-    kb.text(t(ctx, 'admin_pkg_move_up_btn'), `adm:pkg:mv:up:${pkg.id}`);
+    kb.text(t(ctx, 'admin_pkg_move_up_btn'), callbackData('adm', 'pkg', 'mv', 'up', token));
   }
   if (index < packages.length - 1) {
-    kb.text(t(ctx, 'admin_pkg_move_down_btn'), `adm:pkg:mv:dn:${pkg.id}`);
+    kb.text(t(ctx, 'admin_pkg_move_down_btn'), callbackData('adm', 'pkg', 'mv', 'dn', token));
   }
   if (index > 0 || index < packages.length - 1) kb.row();
 
-  kb.text(t(ctx, 'admin_pkg_delete_btn'), `adm:pkg:del:${pkg.id}`).row();
+  kb.text(t(ctx, 'admin_pkg_delete_btn'), callbackData('adm', 'pkg', 'del', token)).row();
 
   const page = Math.floor(index / PKG_PAGE_SIZE) + 1;
   appendAdminFooterNav(kb, ctx, {
@@ -333,82 +380,97 @@ export function registerPackageSalesRoutes(): void {
     await renderPackagesListScreen(ctx, Number(match?.[1]) || 1, notice);
   });
 
-  registerAdminRoute(/^adm:pkg:v:([a-z0-9_-]{1,64})$/u, async (ctx, match, notice) => {
+  registerAdminRoute(/^adm:pkg:v:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match, notice) => {
     await renderPackageDetailScreen(ctx, match![1]!, notice);
   });
 
-  registerAdminRoute(/^adm:pkg:tg:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
-    const id = match![1]!;
-    const pkgs = loadPackages(ctx);
-    const next = pkgs.map((p) => (p.id === id ? { ...p, enabled: p.enabled === false } : p));
+  registerAdminRoute(/^adm:pkg:tg:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg, packages } = resolved;
+    const next = packages.map((p) =>
+      p.id === pkg.id ? { ...p, enabled: p.enabled === false } : p
+    );
     await savePackages(ctx, next);
-    await renderPackageDetailScreen(ctx, id, {
+    await renderPackageDetailScreen(ctx, pkg.id, {
       tone: 'success',
       text: t(ctx, 'admin_setting_saved_title'),
     });
   });
 
-  registerAdminRoute(/^adm:pkg:oh:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
-    const id = match![1]!;
-    const pkgs = loadPackages(ctx);
-    const next = pkgs.map((p) => {
-      if (p.id !== id) return p;
+  registerAdminRoute(/^adm:pkg:oh:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg, packages } = resolved;
+    const next = packages.map((p) => {
+      if (p.id !== pkg.id) return p;
       const nextVal =
         p.startOnFirstUse === undefined ? true : p.startOnFirstUse ? false : undefined;
       return { ...p, startOnFirstUse: nextVal };
     });
     await savePackages(ctx, next);
-    await renderPackageDetailScreen(ctx, id, {
+    await renderPackageDetailScreen(ctx, pkg.id, {
       tone: 'success',
       text: t(ctx, 'admin_setting_saved_title'),
     });
   });
 
-  registerAdminRoute(/^adm:pkg:ro:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
-    const id = match![1]!;
-    const pkgs = loadPackages(ctx);
-    const next = pkgs.map((p) => {
-      if (p.id !== id) return p;
+  registerAdminRoute(/^adm:pkg:ro:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg, packages } = resolved;
+    const next = packages.map((p) => {
+      if (p.id !== pkg.id) return p;
       const nextVal = p.rolloverQuota === undefined ? true : p.rolloverQuota ? false : undefined;
       return { ...p, rolloverQuota: nextVal };
     });
     await savePackages(ctx, next);
-    await renderPackageDetailScreen(ctx, id, {
+    await renderPackageDetailScreen(ctx, pkg.id, {
       tone: 'success',
       text: t(ctx, 'admin_setting_saved_title'),
     });
   });
 
-  registerAdminRoute(/^adm:pkg:mv:(up|dn):([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:pkg:mv:(up|dn):([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     const dir = match![1] === 'up' ? -1 : 1;
-    const id = match![2]!;
-    const pkgs = loadPackages(ctx);
-    const idx = pkgs.findIndex((p) => p.id === id);
+    const resolved = resolvePackageByToken(ctx, match![2]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg, index: idx, packages: pkgs } = resolved;
     const target = idx + dir;
     if (idx >= 0 && target >= 0 && target < pkgs.length) {
       const [moved] = pkgs.splice(idx, 1);
       pkgs.splice(target, 0, moved!);
       await savePackages(ctx, pkgs);
     }
-    await renderPackageDetailScreen(ctx, id);
+    await renderPackageDetailScreen(ctx, pkg.id);
   });
 
-  registerAdminRoute(/^adm:pkg:cl:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
-    const id = match![1]!;
-    const pkgs = loadPackages(ctx);
+  registerAdminRoute(/^adm:pkg:cl:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg: source, index: sourceIdx, packages: pkgs } = resolved;
     if (pkgs.length >= MAX_PACKAGE_COUNT) {
-      await renderPackageDetailScreen(ctx, id, {
+      await renderPackageDetailScreen(ctx, source.id, {
         tone: 'warning',
         text: t(ctx, 'admin_pkg_limit_reached', {
           count: localizedNumber(MAX_PACKAGE_COUNT, ctx),
         }),
       });
-      return;
-    }
-    const sourceIdx = pkgs.findIndex((p) => p.id === id);
-    const source = sourceIdx >= 0 ? pkgs[sourceIdx] : undefined;
-    if (!source) {
-      await renderPackagesListScreen(ctx, 1);
       return;
     }
     const suffix = t(ctx, 'admin_pkg_copy_suffix');
@@ -419,7 +481,7 @@ export function registerPackageSalesRoutes(): void {
     }
     const clone: PackageOption = {
       ...source,
-      id: generatePackageId(cloneName, pkgs),
+      id: capGeneratedPackageId(generatePackageId(cloneName, pkgs), pkgs),
       name: cloneName,
     };
     const next = [...pkgs.slice(0, sourceIdx + 1), clone, ...pkgs.slice(sourceIdx + 1)];
@@ -444,13 +506,14 @@ export function registerPackageSalesRoutes(): void {
     });
   });
 
-  registerAdminRoute(/^adm:pkg:del:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
-    const id = match![1]!;
-    const pkg = loadPackages(ctx).find((p) => p.id === id);
-    if (!pkg) {
+  registerAdminRoute(/^adm:pkg:del:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
       await renderPackagesListScreen(ctx, 1);
       return;
     }
+    const { pkg, index } = resolved;
+    const token = packageCallbackToken(pkg.id, index);
     const text = buildAdminScreen({
       emoji: '🗑️',
       title: t(ctx, 'admin_pkg_delete_title'),
@@ -465,34 +528,44 @@ export function registerPackageSalesRoutes(): void {
     await renderScreen(ctx, text, {
       parse_mode: 'Markdown',
       reply_markup: buildAdminConfirmKeyboard(ctx, {
-        confirmCallback: `adm:pkg:del_ok:${id}`,
-        cancelCallback: `adm:pkg:v:${id}`,
+        confirmCallback: callbackData('adm', 'pkg', 'del_ok', token),
+        cancelCallback: callbackData('adm', 'pkg', 'v', token),
         confirmLabel: t(ctx, 'admin_pkg_delete_btn'),
       }),
     });
   });
 
-  registerAdminRoute(/^adm:pkg:del_ok:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
-    const id = match![1]!;
-    const next = loadPackages(ctx).filter((p) => p.id !== id);
+  registerAdminRoute(/^adm:pkg:del_ok:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg, packages } = resolved;
+    const next = packages.filter((p) => p.id !== pkg.id);
     await savePackages(ctx, next);
-    await ctx.services?.inventoryService?.deletePackageInventory(id).catch(() => undefined);
+    await ctx.services?.inventoryService?.deletePackageInventory(pkg.id).catch(() => undefined);
     await renderPackagesListScreen(ctx, 1, {
       tone: 'success',
       text: t(ctx, 'admin_setting_saved_title'),
     });
   });
 
-  registerAdminRoute(/^adm:pkg:ul:(stk|lim):([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:pkg:ul:(stk|lim):([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services) return;
     if (ctx.session) delete ctx.session.adminInput;
     const field = match![1]!;
-    const id = match![2]!;
+    const resolved = resolvePackageByToken(ctx, match![2]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg } = resolved;
     await ctx.services.inventoryService?.setPackageInventory(
-      id,
+      pkg.id,
       field === 'stk' ? { stockRemaining: null } : { maxPurchasesPerUser: null }
     );
-    await renderPackageDetailScreen(ctx, id, {
+    await renderPackageDetailScreen(ctx, pkg.id, {
       tone: 'success',
       text: t(ctx, 'admin_setting_saved_title'),
     });
@@ -526,15 +599,17 @@ export function registerPackageSalesRoutes(): void {
   };
 
   registerAdminRoute(
-    /^adm:pkg:ed:(name|gb|days|price|stk|lim):([a-z0-9_-]{1,64})$/u,
+    /^adm:pkg:ed:(name|gb|days|price|stk|lim):([a-zA-Z0-9_-]{1,48})$/u,
     async (ctx, match) => {
       const field = match![1]!;
-      const id = match![2]!;
-      const pkg = loadPackages(ctx).find((p) => p.id === id);
-      if (!pkg) {
+      const resolved = resolvePackageByToken(ctx, match![2]!);
+      if (!resolved) {
         await renderPackagesListScreen(ctx, 1);
         return;
       }
+      const { pkg, index } = resolved;
+      const id = pkg.id;
+      const token = packageCallbackToken(id, index);
       let currentDisplay: string | undefined;
       if (field === 'stk' || field === 'lim') {
         const inv = await ctx.services?.inventoryService
@@ -547,7 +622,7 @@ export function registerPackageSalesRoutes(): void {
       await startAdminInput(ctx, {
         kind: 'pkg:edit_field',
         payload: { id, field, ...(currentDisplay !== undefined ? { currentDisplay } : {}) },
-        returnRoute: `adm:pkg:v:${id}`,
+        returnRoute: callbackData('adm', 'pkg', 'v', token),
         promptText: buildAdminPromptScreen({
           emoji: '✏️',
           title: escapeTelegramMarkdown(pkg.name),
@@ -558,7 +633,7 @@ export function registerPackageSalesRoutes(): void {
               keyboard: adminInputCancelKeyboard(ctx, (kb) => {
                 kb.text(
                   t(ctx, 'admin_panel_limit_unlimited_button'),
-                  `adm:pkg:ul:${field}:${id}`
+                  callbackData('adm', 'pkg', 'ul', field, token)
                 ).row();
               }),
             }
@@ -637,24 +712,26 @@ export function registerPackageSalesRoutes(): void {
       }
       await ctx.services?.inventoryService?.setPackageInventory(id, { maxPurchasesPerUser: val });
     }
+    const updatedIdx = loadPackages(ctx).findIndex((p) => p.id === id);
+    const redirectToken = packageCallbackToken(id, updatedIdx >= 0 ? updatedIdx : 0);
     return {
       status: 'done',
-      redirectRoute: `adm:pkg:v:${id}`,
+      redirectRoute: callbackData('adm', 'pkg', 'v', redirectToken),
       notice: { tone: 'success', text: t(ctx, 'admin_setting_saved_title') },
     };
   });
 
   // Package category assignment (paginated; compact index callbacks stay <= 64 bytes)
-  registerAdminRoute(/^adm:pkg:cat:([a-z0-9_-]{1,64}):(\d+)$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:pkg:cat:([a-zA-Z0-9_-]{1,48}):(\d+)$/u, async (ctx, match) => {
     if (!ctx.services) return;
-    const pkgId = match![1]!;
     const reqPage = Number(match?.[2]) || 1;
-    const pkgs = loadPackages(ctx);
-    const pkgIdx = pkgs.findIndex((p) => p.id === pkgId);
-    if (pkgIdx < 0) {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
       await renderPackagesListScreen(ctx, 1);
       return;
     }
+    const { pkg, index: pkgIdx } = resolved;
+    const token = packageCallbackToken(pkg.id, pkgIdx);
     const cats = (await ctx.services.packageCategoryService?.listCategories(true)) ?? [];
     const totalPages = Math.max(1, Math.ceil(cats.length / CAT_PAGE_SIZE));
     const page = Math.min(Math.max(1, reqPage), totalPages);
@@ -662,20 +739,20 @@ export function registerPackageSalesRoutes(): void {
     const visible = cats.slice(startIdx, startIdx + CAT_PAGE_SIZE);
 
     const kb = new InlineKeyboard()
-      .text(t(ctx, 'admin_pkg_no_category'), `adm:pkg:sc:${pkgIdx}:n`)
+      .text(t(ctx, 'admin_pkg_no_category'), callbackData('adm', 'pkg', 'sc', pkgIdx, 'n'))
       .row();
     visible.forEach((c, offset) => {
       kb.text(
         truncateButtonLabel(`${c.icon ? `${c.icon} ` : ''}${c.name}`),
-        `adm:pkg:sc:${pkgIdx}:${startIdx + offset}`
+        callbackData('adm', 'pkg', 'sc', pkgIdx, startIdx + offset)
       ).row();
     });
     appendAdminPagination(kb, ctx, {
       page,
       totalPages,
-      pageCallback: (p) => `adm:pkg:cat:${pkgId}:${p}`,
+      pageCallback: (p) => callbackData('adm', 'pkg', 'cat', token, p),
     });
-    appendAdminFooterNav(kb, ctx, { backCallback: `adm:pkg:v:${pkgId}` });
+    appendAdminFooterNav(kb, ctx, { backCallback: callbackData('adm', 'pkg', 'v', token) });
 
     await renderScreen(
       ctx,
@@ -710,13 +787,18 @@ export function registerPackageSalesRoutes(): void {
   });
 
   registerAdminRoute(
-    /^adm:pkg:setcat:([a-z0-9_-]{1,64}):([a-z0-9_-]{1,64})$/u,
+    /^adm:pkg:setcat:([a-zA-Z0-9_-]{1,48}):([a-zA-Z0-9_-]{1,48})$/u,
     async (ctx, match) => {
-      const pkgId = match![1]!;
+      const resolved = resolvePackageByToken(ctx, match![1]!);
+      if (!resolved) {
+        await renderPackagesListScreen(ctx, 1);
+        return;
+      }
+      const { pkg, packages } = resolved;
       const catId = match![2] === 'none' ? undefined : match![2]!;
-      const next = loadPackages(ctx).map((p) => (p.id === pkgId ? { ...p, categoryId: catId } : p));
+      const next = packages.map((p) => (p.id === pkg.id ? { ...p, categoryId: catId } : p));
       await savePackages(ctx, next);
-      await renderPackageDetailScreen(ctx, pkgId, {
+      await renderPackageDetailScreen(ctx, pkg.id, {
         tone: 'success',
         text: t(ctx, 'admin_setting_saved_title'),
       });
@@ -724,28 +806,28 @@ export function registerPackageSalesRoutes(): void {
   );
 
   // Package target panel/service picker (compact index callbacks stay <= 64 bytes)
-  registerAdminRoute(/^adm:pkg:tgt:([a-z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:pkg:tgt:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services) return;
-    const pkgId = match![1]!;
-    const pkgs = loadPackages(ctx);
-    const pkgIdx = pkgs.findIndex((p) => p.id === pkgId);
-    if (pkgIdx < 0) {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
       await renderPackagesListScreen(ctx, 1);
       return;
     }
+    const { pkg, index: pkgIdx } = resolved;
+    const token = packageCallbackToken(pkg.id, pkgIdx);
     const panels = ctx.services.panelRegistry.listPanels();
     const kb = new InlineKeyboard()
-      .text(t(ctx, 'admin_pkg_default_target'), `adm:pkg:st:${pkgIdx}:d:0`)
+      .text(t(ctx, 'admin_pkg_default_target'), callbackData('adm', 'pkg', 'st', pkgIdx, 'd', 0))
       .row();
     panels.forEach((panel, panelIdx) => {
       for (const svc of panel.services) {
         kb.text(
           truncateButtonLabel(`${panel.enabled ? '🟢' : '⚪'} ${panel.name} · ${svc.name}`),
-          `adm:pkg:st:${pkgIdx}:${panelIdx}:${svc.serviceId}`
+          callbackData('adm', 'pkg', 'st', pkgIdx, panelIdx, svc.serviceId)
         ).row();
       }
     });
-    appendAdminFooterNav(kb, ctx, { backCallback: `adm:pkg:v:${pkgId}` });
+    appendAdminFooterNav(kb, ctx, { backCallback: callbackData('adm', 'pkg', 'v', token) });
     await renderScreen(
       ctx,
       buildAdminScreen({ emoji: '🖥️', title: t(ctx, 'admin_pkg_target_label') }),
@@ -901,18 +983,24 @@ export function registerPackageSalesRoutes(): void {
     const price = parseNonNegInt(rawText);
     if (price === undefined) return retry('admin_pkg_price_prompt', 'admin_setting_invalid');
     const created: PackageOption = {
-      id: generatePackageId(draft.name ?? 'package', pkgs),
+      id: capGeneratedPackageId(generatePackageId(draft.name ?? 'package', pkgs), pkgs),
       name: draft.name ?? 'Package',
       gbAmount: draft.gbAmount ?? 10,
       durationDays: draft.durationDays ?? 30,
       price,
       enabled: true,
     };
-    await savePackages(ctx, [...pkgs, created]);
+    const updatedPackages = [...pkgs, created];
+    await savePackages(ctx, updatedPackages);
     if (ctx.session) delete ctx.session.adminDraft;
     return {
       status: 'done',
-      redirectRoute: `adm:pkg:v:${created.id}`,
+      redirectRoute: callbackData(
+        'adm',
+        'pkg',
+        'v',
+        packageCallbackToken(created.id, updatedPackages.length - 1)
+      ),
       notice: { tone: 'success', text: t(ctx, 'admin_setting_saved_title') },
     };
   });

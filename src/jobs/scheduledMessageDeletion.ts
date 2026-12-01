@@ -98,7 +98,7 @@ export async function runScheduledMessageDeletionPass(
     dueRows = await deps.service.listDue(now, batchSize);
   } catch (err) {
     logger.error({ err }, 'Scheduled message deletion: failed to list due deletions');
-    return summary;
+    throw err;
   }
 
   summary.scanned = dueRows.length;

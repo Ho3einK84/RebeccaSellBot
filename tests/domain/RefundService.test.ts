@@ -254,6 +254,7 @@ describe('RefundService', () => {
         [{ id: 'ri_ok' }], // refreshLease before deleteUser
         [{ id: 'ri_ok' }], // completeRefundIntent status transition
         [{ balance: 190_000 }], // users credit
+        [{ code: 'SAVE20' }], // releasePromoRedemption delete codeRedemptions returning
       ],
     });
     getDbMock.mockReturnValue(successDb.db as never);
@@ -266,6 +267,9 @@ describe('RefundService', () => {
       refundAmount: 90_000,
     });
     expect(mockRebecca.deleteUser).toHaveBeenCalledWith('alice_refund');
+    // Deactivates notification_deliveries and releases promo redemption on unused-config refund
+    expect(successDb.state.updateCalls.some((c) => c.set.conditionActive === false)).toBe(true);
+    expect(successDb.state.updateCalls.some((c) => 'currentUses' in c.set)).toBe(true);
     expect(successDb.state.insertCalls.map((c) => c.values)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -377,6 +381,7 @@ describe('RefundService', () => {
         [{ id: 'ri_abs' }],
         [{ id: 'ri_abs' }],
         [{ balance: 50_000 }],
+        [], // releasePromoRedemption for ri_abs
         [{ id: 'ri_still_there' }],
       ],
     });
@@ -388,5 +393,63 @@ describe('RefundService', () => {
     await expect(refundService.reconcilePendingRefunds()).resolves.toBe(2);
     expect(invalidated).toEqual([2001]);
     expect(reconDb.state.updateCalls.some((c) => c.set.status === 'failed')).toBe(true);
+  });
+
+  it('protects recreated config incarnations during refund reconciliation and enforces config lock fencing', async () => {
+    const refundService = new RefundService(mockPanels, mockTs);
+    const invalidated: number[] = [];
+    refundService.registerInvalidationHook((id) => invalidated.push(id));
+
+    // When a username was recreated by another purchase after the original delete,
+    // reconcilePendingRefunds completes the refund WITHOUT deleting the new userConfigs binding.
+    const recreatedDb = createMockDb({
+      selectResults: [
+        [
+          {
+            id: 'ri_recreated',
+            purchaseIntentId: 'pi_old_owner',
+            telegramId: 3001,
+            panelId: 'legacy',
+            configUsername: 'reused_name',
+            grossAmount: 40_000,
+            cashbackWithheld: 0,
+            refundAmount: 40_000,
+            status: 'reconciliation_required',
+          },
+        ],
+        // completeRefundIntent selects
+        [
+          {
+            id: 'ri_recreated',
+            purchaseIntentId: 'pi_old_owner',
+            telegramId: 3001,
+            panelId: 'legacy',
+            configUsername: 'reused_name',
+            grossAmount: 40_000,
+            cashbackWithheld: 0,
+            refundAmount: 40_000,
+            status: 'reconciliation_required',
+          },
+        ],
+        [{ id: 'pi_old_owner' }],
+      ],
+      returningResults: [
+        [{ id: 'ri_recreated' }],
+        [{ id: 'ri_recreated' }],
+        [{ balance: 90_000 }],
+        [],
+      ],
+    });
+    getDbMock.mockReturnValue(recreatedDb.db as never);
+    mockRebecca.getUser.mockResolvedValueOnce(
+      createRemoteUser('reused_name', '2026-06-01T00:00:00Z', {
+        note: 'rsbot:pi_brand_new_owner',
+      })
+    );
+
+    await expect(refundService.reconcilePendingRefunds()).resolves.toBe(1);
+    expect(invalidated).toEqual([3001]);
+    // Only codeRedemptions delete ran (NOT userConfigs / notificationDeliveries for the new binding!)
+    expect(recreatedDb.state.deleteCalls).toHaveLength(1);
   });
 });

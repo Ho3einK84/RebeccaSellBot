@@ -353,7 +353,12 @@ export function registerPromoAdminRoutes(bot: Bot<MenuContext>): void {
     try {
       if (field === 'val') {
         const parsed = /^\d+$/u.test(normalized) ? Number(normalized) : NaN;
-        const max = promo.type === 'discount_percent' ? 100 : 2_147_483_647;
+        const max =
+          promo.type === 'discount_percent'
+            ? 100
+            : promo.type === 'gift_gb'
+              ? 10_000
+              : 2_147_483_647;
         if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) {
           return makeRetry('admin_invalid_promo_value');
         }

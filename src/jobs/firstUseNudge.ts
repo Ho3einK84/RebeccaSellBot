@@ -22,6 +22,7 @@ import { callbackData } from '../telegram/callbackData.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { tForLocale, tmForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../telegram/rendering.js';
+import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { jobRunner } from './workerRuntime.js';
 
 export const FIRST_USE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -32,9 +33,22 @@ export interface FirstUseNudgeCandidate {
   telegramId: number;
   panelId: string;
   configUsername: string;
+  remoteCreatedAt?: string | null;
   userLabel?: string | null;
   createdAt: Date;
   locale?: SupportedLocale;
+  isBanned?: boolean;
+}
+
+/**
+ * Scope first-use nudge dedupe keys to the exact config incarnation so a
+ * recreated custom username is not suppressed by a deleted incarnation's row.
+ */
+export function buildFirstUseNudgeNotificationKey(
+  candidate: Pick<FirstUseNudgeCandidate, 'id' | 'configUsername' | 'remoteCreatedAt'>
+): string {
+  const incarnation = candidate.remoteCreatedAt?.trim() || candidate.id;
+  return `${candidate.configUsername}#${incarnation}`;
 }
 
 export interface FirstUseNudgeStore {
@@ -75,14 +89,17 @@ export class PostgresFirstUseNudgeStore implements FirstUseNudgeStore {
         telegramId: userConfigs.telegramId,
         panelId: userConfigs.panelId,
         configUsername: userConfigs.configUsername,
+        remoteCreatedAt: userConfigs.remoteCreatedAt,
         userLabel: userConfigs.userLabel,
         createdAt: userConfigs.createdAt,
         locale: users.locale,
+        isBanned: users.isBanned,
       })
       .from(userConfigs)
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
       .where(
         and(
+          eq(users.isBanned, false),
           isNull(userConfigs.firstUseCheckedAt),
           gte(userConfigs.createdAt, windowStart),
           lte(userConfigs.createdAt, windowEnd)
@@ -110,9 +127,9 @@ export class PostgresFirstUseNudgeStore implements FirstUseNudgeStore {
       .values({
         telegramId: candidate.telegramId,
         panelId: candidate.panelId,
-        configUsername: candidate.configUsername,
+        configUsername: buildFirstUseNudgeNotificationKey(candidate),
         notificationType: 'first_use_nudge',
-        conditionActive: true,
+        conditionActive: false,
         lastSentAt: now,
         updatedAt: now,
       })
@@ -177,8 +194,7 @@ export async function runFirstUseNudgeCycle(
     candidates = await store.listCandidates(windowStart, windowEnd);
   } catch (err) {
     logger.error({ err }, 'First-use nudge: failed to query candidate configs from DB');
-    summary.skippedErrors += 1;
-    return summary;
+    throw err;
   }
 
   const downPanels = new Set<string>();
@@ -186,6 +202,7 @@ export async function runFirstUseNudgeCycle(
 
   for (const candidate of candidates) {
     if (signal?.aborted) break;
+    if (candidate.isBanned) continue;
     const createdAtMs = candidate.createdAt.getTime();
     if (createdAtMs < windowStart.getTime() || createdAtMs > windowEnd.getTime()) {
       continue;
@@ -309,10 +326,13 @@ export async function runFirstUseNudgeCycle(
     }
 
     try {
-      await deps.telegramApi.sendMessage(candidate.telegramId, messageText, {
-        parse_mode: 'Markdown',
-        reply_markup: keyboard,
-      });
+      const sent = await withUiMessageRole('notification', () =>
+        deps.telegramApi.sendMessage(candidate.telegramId, messageText, {
+          parse_mode: 'Markdown',
+          reply_markup: keyboard,
+        })
+      );
+      registerDurablePushMessage(candidate.telegramId, sent?.message_id);
       summary.nudged += 1;
       logger.info(
         {

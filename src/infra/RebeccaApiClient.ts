@@ -575,14 +575,34 @@ export class RebeccaApiClient {
             };
           } else if (!res.ok) {
             const errBody = await res.text().catch(() => '');
-            logger.error(
-              {
-                status: res.status,
-                endpoint: safeEndpointForLogs(endpoint),
-                errorBodyLength: errBody.length,
-              },
-              'Rebecca API error'
-            );
+            if (
+              (this.circuitState === 'HALF_OPEN' || holdsHalfOpenProbe) &&
+              (res.status === 404 || res.status === 409)
+            ) {
+              this.recordSuccess();
+            }
+            const method = (options.method ?? 'GET').toUpperCase();
+            const isRoutineGetUser404 =
+              res.status === 404 && method === 'GET' && endpoint.startsWith('/api/user/');
+            if (isRoutineGetUser404) {
+              logger.debug(
+                {
+                  status: res.status,
+                  endpoint: safeEndpointForLogs(endpoint),
+                  errorBodyLength: errBody.length,
+                },
+                'Rebecca API user not found'
+              );
+            } else {
+              logger.error(
+                {
+                  status: res.status,
+                  endpoint: safeEndpointForLogs(endpoint),
+                  errorBodyLength: errBody.length,
+                },
+                'Rebecca API error'
+              );
+            }
             throw new RebeccaApiError(res.status, endpoint, errBody);
           } else if (res.status === 204) {
             this.recordSuccess();

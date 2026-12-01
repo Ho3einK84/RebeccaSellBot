@@ -34,6 +34,7 @@ import type { SupportedLocale, TranslationService } from '../domain/services/Tra
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { tForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown } from '../telegram/rendering.js';
+import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { formatTelegramConfigRef } from '../domain/services/TelegramFormatting.js';
 import {
   PostgresNotificationDeliveryStore,
@@ -357,27 +358,30 @@ export async function runAutoRenewalSweep(
               ? 'auto_renew_price_changed'
               : 'auto_renew_package_unavailable';
 
-            await telegramApi.sendMessage(
-              config.telegramId,
-              buildUserScreen({
-                emoji: '⚠️',
-                title: tForLocale(translationService, locale, titleKey),
-                subtitle: tForLocale(translationService, locale, subtitleKey),
-                primary: {
-                  label: tForLocale(translationService, locale, 'auto_renew_service_label'),
-                  value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-                  inline: true,
-                },
-                footer: tForLocale(translationService, locale, footerKey),
-              }),
-              {
-                parse_mode: 'Markdown',
-                reply_markup: new InlineKeyboard().text(
-                  tForLocale(translationService, locale, 'subscription_view_detail'),
-                  config.configId ? `config:view:${config.configId}` : 'subs:page:1'
-                ),
-              }
+            const sent = await withUiMessageRole('notification', () =>
+              telegramApi.sendMessage(
+                config.telegramId,
+                buildUserScreen({
+                  emoji: '⚠️',
+                  title: tForLocale(translationService, locale, titleKey),
+                  subtitle: tForLocale(translationService, locale, subtitleKey),
+                  primary: {
+                    label: tForLocale(translationService, locale, 'auto_renew_service_label'),
+                    value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+                    inline: true,
+                  },
+                  footer: tForLocale(translationService, locale, footerKey),
+                }),
+                {
+                  parse_mode: 'Markdown',
+                  reply_markup: new InlineKeyboard().text(
+                    tForLocale(translationService, locale, 'subscription_view_detail'),
+                    config.configId ? `config:view:${config.configId}` : 'subs:page:1'
+                  ),
+                }
+              )
             );
+            registerDurablePushMessage(config.telegramId, sent?.message_id);
           } catch (err) {
             if (!isPermanentTelegramDeliveryError(err)) {
               await deliveryStore.release(config, ['auto_renew_package_missing'], now);
@@ -413,44 +417,51 @@ export async function runAutoRenewalSweep(
         if (reserved) {
           try {
             const locale = config.locale ?? translationService.resolveLocale();
-            await telegramApi.sendMessage(
-              config.telegramId,
-              buildUserScreen({
-                emoji: '💳',
-                title: tForLocale(translationService, locale, 'auto_renew_low_balance_title'),
-                subtitle: tForLocale(translationService, locale, 'auto_renew_low_balance_subtitle'),
-                primary: {
-                  label: tForLocale(translationService, locale, 'auto_renew_required_label'),
-                  value: formatAutoRenewalCurrency(effectivePrice, translationService, locale),
-                  emphasizeValue: true,
-                },
-                sections: [
-                  {
-                    fields: [
-                      {
-                        label: tForLocale(translationService, locale, 'auto_renew_service_label'),
-                        value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-                      },
-                      {
-                        label: tForLocale(translationService, locale, 'auto_renew_balance_label'),
-                        value: formatAutoRenewalCurrency(
-                          userPolicy.creditLimit > 0 ? purchasingPower : balance,
-                          translationService,
-                          locale
-                        ),
-                      },
-                    ],
+            const sent = await withUiMessageRole('notification', () =>
+              telegramApi.sendMessage(
+                config.telegramId,
+                buildUserScreen({
+                  emoji: '💳',
+                  title: tForLocale(translationService, locale, 'auto_renew_low_balance_title'),
+                  subtitle: tForLocale(
+                    translationService,
+                    locale,
+                    'auto_renew_low_balance_subtitle'
+                  ),
+                  primary: {
+                    label: tForLocale(translationService, locale, 'auto_renew_required_label'),
+                    value: formatAutoRenewalCurrency(effectivePrice, translationService, locale),
+                    emphasizeValue: true,
                   },
-                ],
-              }),
-              {
-                parse_mode: 'Markdown',
-                reply_markup: new InlineKeyboard().text(
-                  tForLocale(translationService, locale, 'menu_top_up'),
-                  'nav:wallet'
-                ),
-              }
+                  sections: [
+                    {
+                      fields: [
+                        {
+                          label: tForLocale(translationService, locale, 'auto_renew_service_label'),
+                          value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+                        },
+                        {
+                          label: tForLocale(translationService, locale, 'auto_renew_balance_label'),
+                          value: formatAutoRenewalCurrency(
+                            userPolicy.creditLimit > 0 ? purchasingPower : balance,
+                            translationService,
+                            locale
+                          ),
+                        },
+                      ],
+                    },
+                  ],
+                }),
+                {
+                  parse_mode: 'Markdown',
+                  reply_markup: new InlineKeyboard().text(
+                    tForLocale(translationService, locale, 'menu_top_up'),
+                    'nav:wallet'
+                  ),
+                }
+              )
             );
+            registerDurablePushMessage(config.telegramId, sent?.message_id);
           } catch (err) {
             if (!isPermanentTelegramDeliveryError(err)) {
               await deliveryStore.release(config, ['auto_renew_low_balance'], now);
@@ -514,51 +525,54 @@ export async function runAutoRenewalSweep(
           sagaResult.newExpire > 0
             ? new Date(sagaResult.newExpire * 1000)
             : new Date(now.getTime() + selectedPackage.durationDays * 86_400_000);
-        await telegramApi.sendMessage(
-          config.telegramId,
-          buildUserScreen({
-            emoji: '✅',
-            title: tForLocale(translationService, locale, 'auto_renew_success_title'),
-            subtitle: tForLocale(translationService, locale, 'auto_renew_success_subtitle'),
-            primary: {
-              label: tForLocale(translationService, locale, 'auto_renew_service_label'),
-              value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-              inline: true,
-            },
-            sections: [
-              {
-                fields: [
-                  {
-                    label: tForLocale(translationService, locale, 'auto_renew_package_label'),
-                    value: escapeTelegramMarkdown(
-                      formatAutoRenewalPackageName(
-                        translationService,
-                        locale,
-                        selectedPackage.id,
-                        selectedPackage.name
-                      )
-                    ),
-                  },
-                  {
-                    label: tForLocale(translationService, locale, 'auto_renew_quota_label'),
-                    value: `${formatAutoRenewalNumber(selectedPackage.gbAmount, locale)} ${tForLocale(translationService, locale, 'traffic_unit_gb')}`,
-                  },
-                  {
-                    label: tForLocale(translationService, locale, 'auto_renew_expiry_label'),
-                    value: expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US'),
-                  },
-                ],
+        const sent = await withUiMessageRole('notification', () =>
+          telegramApi.sendMessage(
+            config.telegramId,
+            buildUserScreen({
+              emoji: '✅',
+              title: tForLocale(translationService, locale, 'auto_renew_success_title'),
+              subtitle: tForLocale(translationService, locale, 'auto_renew_success_subtitle'),
+              primary: {
+                label: tForLocale(translationService, locale, 'auto_renew_service_label'),
+                value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+                inline: true,
               },
-            ],
-          }),
-          {
-            parse_mode: 'Markdown',
-            reply_markup: new InlineKeyboard().text(
-              tForLocale(translationService, locale, 'subscription_view_detail'),
-              config.configId ? `config:view:${config.configId}` : 'subs:page:1'
-            ),
-          }
+              sections: [
+                {
+                  fields: [
+                    {
+                      label: tForLocale(translationService, locale, 'auto_renew_package_label'),
+                      value: escapeTelegramMarkdown(
+                        formatAutoRenewalPackageName(
+                          translationService,
+                          locale,
+                          selectedPackage.id,
+                          selectedPackage.name
+                        )
+                      ),
+                    },
+                    {
+                      label: tForLocale(translationService, locale, 'auto_renew_quota_label'),
+                      value: `${formatAutoRenewalNumber(selectedPackage.gbAmount, locale)} ${tForLocale(translationService, locale, 'traffic_unit_gb')}`,
+                    },
+                    {
+                      label: tForLocale(translationService, locale, 'auto_renew_expiry_label'),
+                      value: expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US'),
+                    },
+                  ],
+                },
+              ],
+            }),
+            {
+              parse_mode: 'Markdown',
+              reply_markup: new InlineKeyboard().text(
+                tForLocale(translationService, locale, 'subscription_view_detail'),
+                config.configId ? `config:view:${config.configId}` : 'subs:page:1'
+              ),
+            }
+          )
         );
+        registerDurablePushMessage(config.telegramId, sent?.message_id);
       } catch (err) {
         logger.warn(
           { err, configUsername: config.configUsername },

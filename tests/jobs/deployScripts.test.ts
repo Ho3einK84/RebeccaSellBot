@@ -1,10 +1,16 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  decryptBackupArchive,
+  encryptBackupArchive,
+} from '../../src/domain/services/BackupService.js';
+import { loadConfig, resetConfigForTesting } from '../../src/infra/config.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = process.cwd();
@@ -547,5 +553,360 @@ describe('scripts/check-architecture.mjs — architectural dependency guardrails
   it('passes against the current repository layout', async () => {
     const { stdout } = await execFileAsync('node', [CHECK_ARCH_PATH], { cwd: REPO_ROOT });
     expect(stdout).toContain('Architecture check passed');
+  });
+});
+
+describe('v0.5.1 encrypted backups (RSBOTENC1), host /api/health verify, env parity, and Caddy headers', () => {
+  it('supports full RSBOTENC1 .tar.gz.enc lifecycle across BackupService, rsbot backups/prune-backups/restore, and install.sh', async () => {
+    const baseDir = await makeTempDir('rsbot-enc-roundtrip-');
+    const inst = path.join(baseDir, 'main');
+    const backupDir = path.join(baseDir, 'backups', 'main');
+    await fs.mkdir(inst, { recursive: true });
+    await fs.mkdir(backupDir, { recursive: true });
+
+    const passphrase = 'v051-Test$Passphrase!#99';
+    const instEnv = [
+      'INSTANCE_NAME=main',
+      'DB_USER=rsbot_main',
+      'DB_PASSWORD=super_safe_password_1234',
+      'DB_NAME=rsbot_main',
+      'BOT_TOKEN=123456789:ABCDEF_secret_token_1234567890',
+      'PANEL_CREDENTIALS_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      'ADMIN_SESSION_SECRET=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+      `BACKUP_ENCRYPTION_PASSPHRASE=${passphrase}`,
+    ].join('\n');
+    await fs.writeFile(path.join(inst, '.env'), `${instEnv}\n`, { mode: 0o600 });
+    await fs.writeFile(path.join(inst, 'docker-compose.yml'), 'services: {}\n');
+
+    // Create a real tar.gz backup bundle and encrypt it with BackupService's encryptBackupArchive
+    const stageDir = await makeTempDir('rsbot-enc-src-');
+    await fs.writeFile(
+      path.join(stageDir, 'manifest.txt'),
+      'format_version=1\ninstance=main\ncreated_at_utc=2026-12-01T00:00:00Z\ngit_commit=abcdef12\ncontents=database.dump,.env,docker-compose.yml,manifest.txt\nencrypted=aes-256-gcm\n'
+    );
+    await fs.writeFile(path.join(stageDir, 'database.dump'), 'PGDMP-TEST-PAYLOAD-V051\n');
+    await fs.writeFile(path.join(stageDir, '.env'), `${instEnv}\nRESTORED_MARKER=ok\n`);
+    await fs.writeFile(path.join(stageDir, 'docker-compose.yml'), 'services: {}\n');
+
+    const plainArchive = path.join(stageDir, 'backup_main_20261201_010000.tar.gz');
+    await execFileAsync('tar', [
+      '-C',
+      stageDir,
+      '-czf',
+      plainArchive,
+      'manifest.txt',
+      'database.dump',
+      '.env',
+      'docker-compose.yml',
+    ]);
+
+    const encArchive = path.join(backupDir, 'backup_main_20261201_020000.tar.gz.enc');
+    await encryptBackupArchive(plainArchive, encArchive, passphrase);
+
+    // Also add an older .tar.gz and oldest .tar.gz.enc to verify list + prune-backups handle both
+    const olderPlain = path.join(backupDir, 'backup_main_20261129_010000.tar.gz');
+    const oldestEnc = path.join(backupDir, 'backup_main_20261128_010000.tar.gz.enc');
+    await fs.copyFile(plainArchive, olderPlain);
+    await fs.copyFile(encArchive, oldestEnc);
+    await fs.utimes(oldestEnc, new Date('2026-11-28T01:00:00Z'), new Date('2026-11-28T01:00:00Z'));
+    await fs.utimes(olderPlain, new Date('2026-11-29T01:00:00Z'), new Date('2026-11-29T01:00:00Z'));
+    await fs.utimes(encArchive, new Date('2026-12-01T02:00:00Z'), new Date('2026-12-01T02:00:00Z'));
+
+    // Docker stub supporting pg_dump / pg_restore / psql / stop / up / run for restore round-trip
+    const restoredDumpCapture = path.join(baseDir, 'restored-dump.txt');
+    const dockerBin = await makeTempDir('rsbot-restore-bin-');
+    await fs.writeFile(
+      path.join(dockerBin, 'docker'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+cmd="\${1:-}"
+if [[ "$cmd" == "info" || "$cmd" == "network" || "$cmd" == "volume" || "$cmd" == "ps" ]]; then
+  exit 0
+fi
+if [[ "$cmd" == "compose" ]]; then
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --env-file|-p|-f) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  sub="\${1:-}"
+  shift || true
+  case "$sub" in
+    exec)
+      shift || true # -T
+      svc="\${1:-}"
+      shift || true
+      if [[ "$svc" == "db" && "\${1:-}" == "pg_dump" ]]; then
+        printf 'PGDMP-SAFETY-SNAPSHOT\\n'
+        exit 0
+      fi
+      if [[ "$svc" == "db" && "\${1:-}" == "pg_restore" ]]; then
+        if [[ "$*" == *"--list"* ]]; then
+          grep -q "PGDMP-"
+          exit $?
+        fi
+        cat > "${restoredDumpCapture}"
+        exit 0
+      fi
+      exit 0
+      ;;
+    up|stop|run)
+      exit 0
+      ;;
+  esac
+fi
+exit 0
+`,
+      { mode: 0o755 }
+    );
+
+    const cliEnv = {
+      ...process.env,
+      PATH: `${dockerBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      RSBOT_BASE_PATH: baseDir,
+    };
+
+    // 1. `rsbot main backups` lists both .tar.gz and .tar.gz.enc with RSBOTENC1 label
+    const listOut = await execFileAsync('bash', [RSBOT_PATH, 'main', 'backups'], { env: cliEnv });
+    expect(listOut.stdout).toContain('backup_main_20261201_020000.tar.gz.enc');
+    expect(listOut.stdout).toContain('Encrypted Bundle (RSBOTENC1 AES-256-GCM)');
+    expect(listOut.stdout).toContain('backup_main_20261129_010000.tar.gz');
+
+    // 2. `rsbot main prune-backups 2` removes oldest .tar.gz.enc while keeping newest 2
+    await execFileAsync('bash', [RSBOT_PATH, 'main', 'prune-backups', '2'], { env: cliEnv });
+    const remainingFiles = (await fs.readdir(backupDir)).sort();
+    expect(remainingFiles).toEqual([
+      'backup_main_20261129_010000.tar.gz',
+      'backup_main_20261201_020000.tar.gz.enc',
+    ]);
+
+    // 3. `rsbot main restore <enc> -y --passphrase wrong` fails cleanly
+    let wrongExit = 0;
+    try {
+      await execFileAsync(
+        'bash',
+        [RSBOT_PATH, 'main', 'restore', encArchive, '-y', '--passphrase', 'wrong-pass'],
+        { env: cliEnv }
+      );
+    } catch (err) {
+      wrongExit = (err as { code?: number }).code ?? 1;
+    }
+    expect(wrongExit).not.toBe(0);
+
+    // 4. `rsbot main restore <enc> -y` reads BACKUP_ENCRYPTION_PASSPHRASE from .env, decrypts, restores DB & .env
+    const restoreOut = await execFileAsync(
+      'bash',
+      [RSBOT_PATH, 'main', 'restore', encArchive, '-y'],
+      { env: cliEnv }
+    );
+    expect(restoreOut.stdout).toContain('Decrypting RSBOTENC1 backup archive');
+    expect(restoreOut.stdout).toContain("Restore completed for 'main'");
+    expect(await fs.readFile(restoredDumpCapture, 'utf8')).toContain('PGDMP-TEST-PAYLOAD-V051');
+    expect(await fs.readFile(path.join(inst, '.env'), 'utf8')).toContain('RESTORED_MARKER=ok');
+
+    // 5. install.sh helpers decrypt the same BackupService RSBOTENC1 archive byte-for-byte
+    const installDecOut = path.join(baseDir, 'install-decrypted.tar.gz');
+    const installExtractDir = path.join(baseDir, 'install-extracted');
+    const { stdout: instHelperOut } = await runInstallFunctions(
+      `
+      is_encrypted_backup_archive "${encArchive}" && printf 'enc:yes\\n' || printf 'enc:no\\n'
+      is_encrypted_backup_archive "${plainArchive}" && printf 'plain_enc:yes\\n' || printf 'plain_enc:no\\n'
+      decrypt_backup_archive "${encArchive}" "${installDecOut}" "$TEST_PASSPHRASE"
+      extract_complete_backup_bundle "${installDecOut}" "${installExtractDir}"
+      cat "${installExtractDir}/database.dump"
+      `,
+      { TEST_PASSPHRASE: passphrase }
+    );
+    expect(instHelperOut).toContain('enc:yes');
+    expect(instHelperOut).toContain('plain_enc:no');
+    expect(instHelperOut).toContain('PGDMP-TEST-PAYLOAD-V051');
+
+    // Double-check round-trip decrypt with TS decryptBackupArchive matches too
+    const tsDecOut = path.join(baseDir, 'ts-decrypted.tar.gz');
+    await decryptBackupArchive(encArchive, tsDecOut, passphrase);
+    expect(await fs.readFile(tsDecOut)).toEqual(await fs.readFile(plainArchive));
+  });
+
+  it('probes host-side /api/health in `rsbot verify` on the published WEBAPP_HOST_PORT', async () => {
+    let statusToReturn = 200;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(statusToReturn, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: statusToReturn === 200 ? 'ok' : 'error' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as net.AddressInfo).port;
+
+    try {
+      const baseDir = await makeTempDir('rsbot-host-health-');
+      const inst = path.join(baseDir, 'shop');
+      await fs.mkdir(inst, { recursive: true });
+      await fs.writeFile(
+        path.join(inst, '.env'),
+        `DB_USER=rsbot\nDB_NAME=rsbot\nWEBAPP_URL=https://shop.example.com\nWEBAPP_BIND_HOST=127.0.0.1\nWEBAPP_HOST_PORT=${port}\nWEBHOOK_HOST_PORT=3190\n`,
+        { mode: 0o600 }
+      );
+      await fs.writeFile(path.join(inst, 'docker-compose.yml'), 'services: {}\n');
+
+      const okBin = await createDockerStubBin();
+      const env = {
+        ...process.env,
+        PATH: `${okBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        RSBOT_BASE_PATH: baseDir,
+      };
+
+      const healthy = await execFileAsync('bash', [RSBOT_PATH, 'shop', 'verify'], { env });
+      expect(healthy.stdout).toContain(
+        `Host Mini App health endpoint responded HTTP 200 (http://127.0.0.1:${port}/api/health)`
+      );
+      expect(healthy.stdout).toContain('Verification Result: 0 error(s), 0 warning(s).');
+
+      statusToReturn = 503;
+      const degraded = await execFileAsync('bash', [RSBOT_PATH, 'shop', 'verify'], { env });
+      expect(degraded.stdout).toContain(
+        `Host Mini App health endpoint responded: 503 (http://127.0.0.1:${port}/api/health)`
+      );
+      expect(degraded.stdout).toContain('Verification Result: 0 error(s), 1 warning(s).');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('maintains env-var parity across config.ts, docker-compose.yml, install.sh, and Caddyfile security headers', async () => {
+    const requiredOperationalVars = [
+      'BACKUP_ENCRYPTION_PASSPHRASE',
+      'TRUST_PROXY',
+      'CORS_ALLOW_ALL',
+      'ADMIN_ALERT_COOLDOWN_MINUTES',
+      'PRUNE_AUDIT_LOGS_DAYS',
+      'PRUNE_SESSIONS_DAYS',
+      'PRUNE_CHECKOUTS_DAYS',
+      'PRUNE_FORAPP_DEPOSITS_DAYS',
+      'PRUNE_BROADCASTS_DAYS',
+      'PRUNE_BULK_GIFTS_DAYS',
+      'PRUNE_SCHEDULED_DELETIONS_DAYS',
+      'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS',
+      'PRUNE_NOTIFICATION_DELIVERIES_DAYS',
+    ] as const;
+
+    // 1. docker-compose.yml forwards every operational env var to the bot container
+    const composeContent = await fs.readFile(path.join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
+    for (const key of requiredOperationalVars) {
+      expect(composeContent, `docker-compose.yml missing ${key}`).toContain(`${key}: \${${key}-}`);
+    }
+
+    // 2. install.sh accepts every operational env var in load_config_file without rejecting
+    const tmp = await makeTempDir('env-parity-');
+    const envFile = path.join(tmp, 'parity.env');
+    await fs.writeFile(
+      envFile,
+      [
+        'BOT_TOKEN=12345678:abcDEF_12345678901234567890',
+        'ADMIN_IDS=1001',
+        'BACKUP_ENCRYPTION_PASSPHRASE=my-backup-secret',
+        'TRUST_PROXY=127.0.0.1,10.0.0.0/8',
+        'CORS_ALLOW_ALL=false',
+        'ADMIN_ALERT_COOLDOWN_MINUTES=30',
+        'PRUNE_AUDIT_LOGS_DAYS=120',
+        'PRUNE_SESSIONS_DAYS=45',
+        'PRUNE_CHECKOUTS_DAYS=10',
+        'PRUNE_FORAPP_DEPOSITS_DAYS=95',
+        'PRUNE_BROADCASTS_DAYS=45',
+        'PRUNE_BULK_GIFTS_DAYS=45',
+        'PRUNE_SCHEDULED_DELETIONS_DAYS=14',
+        'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS=100',
+        'PRUNE_NOTIFICATION_DELIVERIES_DAYS=100',
+      ].join('\n')
+    );
+    const { stdout: loadedOut } = await runInstallFunctions(`
+      load_config_file "${envFile}"
+      printf 'PASS=%s|TP=%s|CORS=%s|COOL=%s|PAUD=%s|PFOR=%s|PNOT=%s\\n' \
+        "$BACKUP_ENCRYPTION_PASSPHRASE" "$TRUST_PROXY" "$CORS_ALLOW_ALL" "$ADMIN_ALERT_COOLDOWN_MINUTES" \
+        "$PRUNE_AUDIT_LOGS_DAYS" "$PRUNE_FORAPP_DEPOSITS_DAYS" "$PRUNE_NOTIFICATION_DELIVERIES_DAYS"
+    `);
+    expect(loadedOut.trim()).toBe(
+      'PASS=my-backup-secret|TP=127.0.0.1,10.0.0.0/8|CORS=false|COOL=30|PAUD=120|PFOR=95|PNOT=100'
+    );
+
+    const installContent = await fs.readFile(INSTALL_SH_PATH, 'utf8');
+    for (const key of requiredOperationalVars) {
+      expect(installContent, `install.sh write_env_file missing ${key}`).toContain(
+        `printf '${key}=%s\\n' "$${key}"`
+      );
+    }
+
+    // 3. src/infra/config.ts parses all 13 vars (both populated and empty-string from Docker Compose)
+    const prevEnv: Record<string, string | undefined> = {};
+    const keysToRestore = [
+      'NODE_ENV',
+      'BOT_TOKEN',
+      'ADMIN_IDS',
+      'DATABASE_URL',
+      'PANEL_CREDENTIALS_KEY',
+      ...requiredOperationalVars,
+    ];
+    for (const k of keysToRestore) prevEnv[k] = process.env[k];
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.BOT_TOKEN = '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11';
+      process.env.ADMIN_IDS = '1001';
+      process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/rsbot';
+      process.env.PANEL_CREDENTIALS_KEY = 'test-panel-credentials-key-0123456789';
+      process.env.BACKUP_ENCRYPTION_PASSPHRASE = 'enc-pass-123';
+      process.env.TRUST_PROXY = 'true';
+      process.env.CORS_ALLOW_ALL = 'true';
+      process.env.ADMIN_ALERT_COOLDOWN_MINUTES = '25';
+      process.env.PRUNE_AUDIT_LOGS_DAYS = '120';
+      process.env.PRUNE_SESSIONS_DAYS = '45';
+      process.env.PRUNE_CHECKOUTS_DAYS = '10';
+      process.env.PRUNE_FORAPP_DEPOSITS_DAYS = '95';
+      process.env.PRUNE_BROADCASTS_DAYS = '45';
+      process.env.PRUNE_BULK_GIFTS_DAYS = '45';
+      process.env.PRUNE_SCHEDULED_DELETIONS_DAYS = '14';
+      process.env.PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS = '100';
+      process.env.PRUNE_NOTIFICATION_DELIVERIES_DAYS = '100';
+      resetConfigForTesting();
+
+      const populated = loadConfig();
+      expect(populated.BACKUP_ENCRYPTION_PASSPHRASE).toBe('enc-pass-123');
+      expect(populated.TRUST_PROXY).toBe(true);
+      expect(populated.CORS_ALLOW_ALL).toBe(true);
+      expect(populated.ADMIN_ALERT_COOLDOWN_MINUTES).toBe(25);
+      expect(populated.PRUNE_AUDIT_LOGS_DAYS).toBe(120);
+      expect(populated.PRUNE_FORAPP_DEPOSITS_DAYS).toBe(95);
+      expect(populated.PRUNE_NOTIFICATION_DELIVERIES_DAYS).toBe(100);
+
+      // Empty strings (as emitted by Docker Compose `${VAR-}`) resolve to safe defaults
+      for (const key of requiredOperationalVars) process.env[key] = '';
+      resetConfigForTesting();
+      const defaults = loadConfig();
+      expect(defaults.BACKUP_ENCRYPTION_PASSPHRASE).toBeUndefined();
+      expect(defaults.TRUST_PROXY).toBeUndefined();
+      expect(defaults.CORS_ALLOW_ALL).toBe(false);
+      expect(defaults.ADMIN_ALERT_COOLDOWN_MINUTES).toBe(15);
+      expect(defaults.PRUNE_AUDIT_LOGS_DAYS).toBe(180);
+      expect(defaults.PRUNE_FORAPP_DEPOSITS_DAYS).toBe(90);
+    } finally {
+      for (const k of keysToRestore) {
+        if (prevEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = prevEnv[k];
+      }
+      resetConfigForTesting();
+    }
+
+    // 4. deploy/caddy/Caddyfile enforces HSTS, Permissions-Policy, and Telegram-compatible CSP frame-ancestors
+    const caddyfile = await fs.readFile(path.join(REPO_ROOT, 'deploy/caddy/Caddyfile'), 'utf8');
+    expect(caddyfile).toContain('Strict-Transport-Security');
+    expect(caddyfile).toContain('Permissions-Policy');
+    expect(caddyfile).toContain(
+      `Content-Security-Policy "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org;"`
+    );
+    expect(caddyfile).not.toMatch(/X-Frame-Options/i);
   });
 });

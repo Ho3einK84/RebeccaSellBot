@@ -22,6 +22,7 @@ import {
   createMockAdminServices,
   createResettableRateLimitStore,
   createTestConfig,
+  withWebAppClientHeaders,
 } from './helpers/webappTestHarness.js';
 
 function createPackageTestServerHarness() {
@@ -210,10 +211,12 @@ describe('Admin Package, Category & Custom Tariff Routes', () => {
 
   beforeAll(async () => {
     harness = createPackageTestServerHarness();
-    app = await createWebAppServer(createTestConfig(), harness.services, {
-      serveStatic: false,
-      rateLimitStore: rateLimits.Store,
-    });
+    app = withWebAppClientHeaders(
+      await createWebAppServer(createTestConfig(), harness.services, {
+        serveStatic: false,
+        rateLimitStore: rateLimits.Store,
+      })
+    );
   });
 
   afterAll(async () => {

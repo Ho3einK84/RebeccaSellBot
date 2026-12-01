@@ -6,7 +6,16 @@ import {
   ApiClientError,
   getAuthToken,
   setAuthToken,
+  WEBAPP_CSRF_HEADER,
+  WEBAPP_CSRF_HEADER_VALUE,
 } from '../../webapp/src/shared/lib/api.js';
+import { isChunkLoadError } from '../../webapp/src/shared/components/layout/ErrorBoundary.js';
+import {
+  resolveAutoRenewCustomPrice,
+  resolveAutoRenewCyclePrice,
+} from '../../webapp/src/features/user-portal/components/AutoRenewModal.js';
+import { fa } from '../../webapp/src/shared/i18n/locales/fa.js';
+import { en } from '../../webapp/src/shared/i18n/locales/en.js';
 import {
   minimizeOrCloseWebApp,
   openTelegramLinkAndMinimize,
@@ -65,6 +74,7 @@ describe('Webapp API Client, Token Refresh & Transport Helpers', () => {
     const [, init] = mockFetch.mock.calls[0]!;
     const headers = new Headers(init?.headers);
     expect(headers.get('Authorization')).toBe('Bearer jwt-session-xyz');
+    expect(headers.get(WEBAPP_CSRF_HEADER)).toBe(WEBAPP_CSRF_HEADER_VALUE);
     expect(init?.credentials).toBe('same-origin');
   });
 
@@ -546,5 +556,120 @@ describe('Checkout State Machine (checkoutState.ts)', () => {
     const tickedInvalid = checkoutReducer(invalidState, { type: 'TICK_EXPIRY', nowMs: baseMs });
     expect(tickedInvalid.step).toBe('review');
     expect(tickedInvalid.remainingSeconds).toBe(0);
+  });
+});
+
+describe('v0.5.1 WebApp Client — WebKit chunk recovery, VIP AutoRenew pricing & FA/EN i18n parity', () => {
+  it('detects Safari/WKWebView MIME-type and dynamic module chunk load errors in ErrorBoundary', () => {
+    expect(isChunkLoadError(new TypeError('Importing a module script failed.'))).toBe(true);
+    expect(
+      isChunkLoadError(
+        new TypeError(
+          "Failed to load module script: Expected a JavaScript module script but the server responded with a MIME type of 'text/html'."
+        )
+      )
+    ).toBe(true);
+    expect(isChunkLoadError(new Error("'text/html' is not a valid JavaScript MIME type"))).toBe(
+      true
+    );
+    expect(
+      isChunkLoadError(new Error('Strict MIME type checking is enforced for module scripts'))
+    ).toBe(true);
+    expect(
+      isChunkLoadError(new Error('Failed to fetch dynamically imported module: /assets/Tab.js'))
+    ).toBe(true);
+    expect(isChunkLoadError(new Error('Loading CSS chunk 42 failed'))).toBe(true);
+
+    // Normal runtime errors must NOT trigger infinite chunk reloads
+    expect(
+      isChunkLoadError(new TypeError("Cannot read properties of undefined (reading 'id')"))
+    ).toBe(false);
+    expect(isChunkLoadError(null)).toBe(false);
+  });
+
+  it('computes accurate standing VIP group discount prices in AutoRenewModal while excluding temporary flash sales', () => {
+    // VIP 20% discount only (100,000 -> 80,000)
+    expect(
+      resolveAutoRenewCyclePrice({
+        id: 'pkg_vip',
+        name: '30 GB',
+        gbAmount: 30,
+        durationDays: 30,
+        price: 80_000,
+        originalPrice: 100_000,
+        groupDiscountPercent: 20,
+        groupDiscountAmount: 20_000,
+        catalogDiscountAmount: 0,
+      })
+    ).toBe(80_000);
+
+    // VIP 20% + temporary 10,000 flash sale -> standing auto-renew price is 80,000 (not 100,000 and not 70,000)
+    expect(
+      resolveAutoRenewCyclePrice({
+        id: 'pkg_vip_flash',
+        name: '30 GB',
+        gbAmount: 30,
+        durationDays: 30,
+        price: 70_000,
+        originalPrice: 100_000,
+        groupDiscountPercent: 20,
+        groupDiscountAmount: 20_000,
+        catalogDiscountAmount: 10_000,
+      })
+    ).toBe(80_000);
+
+    // Non-VIP temporary flash sale -> standing auto-renew price reverts to originalPrice (100,000)
+    expect(
+      resolveAutoRenewCyclePrice({
+        id: 'pkg_flash_only',
+        name: '30 GB',
+        gbAmount: 30,
+        durationDays: 30,
+        price: 85_000,
+        originalPrice: 100_000,
+        groupDiscountPercent: 0,
+        groupDiscountAmount: 0,
+        catalogDiscountAmount: 15_000,
+      })
+    ).toBe(100_000);
+
+    // Custom quote with VIP discount + flash sale -> standing VIP custom price
+    expect(
+      resolveAutoRenewCustomPrice(
+        {
+          gbAmount: 20,
+          durationDays: 30,
+          totalPrice: 70_000,
+          originalPrice: 100_000,
+          effectivePrice: 70_000,
+          groupDiscountPercent: 20,
+          groupDiscountAmount: 20_000,
+          catalogDiscountAmount: 10_000,
+          pricePerGb: 5000,
+          pricePerDay: 0,
+        },
+        100_000
+      )
+    ).toBe(80_000);
+    expect(resolveAutoRenewCustomPrice(null, 95_000)).toBe(95_000);
+  });
+
+  it('maintains 100% key parity between webapp FA and EN translation catalogs', () => {
+    const collectKeys = (obj: Record<string, unknown>, prefix = ''): string[] => {
+      const keys: string[] = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const full = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          keys.push(...collectKeys(v as Record<string, unknown>, full));
+        } else {
+          keys.push(full);
+        }
+      }
+      return keys.sort();
+    };
+
+    const faKeys = collectKeys(fa as unknown as Record<string, unknown>);
+    const enKeys = collectKeys(en as unknown as Record<string, unknown>);
+    expect(enKeys).toEqual(faKeys);
   });
 });

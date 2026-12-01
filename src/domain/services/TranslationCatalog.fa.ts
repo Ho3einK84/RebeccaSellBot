@@ -2281,4 +2281,24 @@ export const FA_TEXTS: Record<string, string> = {
   version_channel_prerelease: 'پیش‌انتشار',
   version_dirty_tag: 'تغییرات محلی',
   admin_stats_version_label: 'نسخه ربات',
+
+  // v0.5.1 suspension guard, ForApp errors, manual fallback & naming dedup
+  config_enable_suspended_by_admin:
+    'این سرویس توسط مدیریت غیرفعال شده است و امکان فعال‌سازی مجدد آن توسط کاربر وجود ندارد. برای پیگیری با پشتیبانی تماس بگیرید.',
+  config_enable_suspended_void_receipt:
+    'این سرویس به‌دلیل ابطال رسید پرداخت غیرفعال شده است و امکان فعال‌سازی آن وجود ندارد. پس از تسویه حساب با پشتیبانی تماس بگیرید.',
+  config_enable_suspended_negative_balance:
+    'به‌دلیل تراز منفی کیف پول، امکان فعال‌سازی این سرویس وجود ندارد. لطفاً ابتدا کیف پول خود را شارژ و تسویه کنید.',
+  admin_naming_err_duplicate_token:
+    'این متغیر تکراری است و امکان درج مجدد یا پیاپی آن در قالب نام‌گذاری وجود ندارد.',
+  admin_forapp_err_deposit_not_unmatched:
+    'این واریزی دیگر در وضعیت تطبیق‌نخورده نیست و قبلاً پردازش شده است.',
+  admin_forapp_err_deposit_ignored:
+    'این پیامک به‌عنوان تراکنش غیرمرتبط نادیده گرفته شده و قابل تطبیق دستی نیست.',
+  admin_forapp_err_deposit_already_matched: 'این واریزی قبلاً به حساب یک کاربر اعمال شده است.',
+  admin_forapp_err_already_credited:
+    'سفارش یا رسید مرتبط با این واریزی قبلاً تأیید و شارژ شده است؛ برای جلوگیری از شارژ تکراری عملیات متوقف شد.',
+  admin_forapp_err_invalid_amount: 'مبلغ این واریزی برای شارژ کیف پول معتبر نیست.',
+  topup_order_already_auto_credited:
+    'پرداخت شما پیش‌تر به‌صورت خودکار تأیید و به موجودی کیف پول اضافه شده است. نیازی به ارسال رسید دستی نیست.',
 };

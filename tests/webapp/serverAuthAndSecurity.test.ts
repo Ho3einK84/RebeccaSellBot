@@ -7,17 +7,27 @@ import { validateTelegramInitData } from '../../src/webapp/server/auth.js';
 import {
   createWebAppServer,
   extractClientIdentity,
+  isStaticAssetPath,
   resolveCorsAllowlist,
   resolveCorsOptions,
+  resolveHttpMetricsScope,
   resolveRateLimitKey,
   resolveTrustProxy,
+  WEBAPP_CSRF_HEADER,
+  WEBAPP_CSRF_HEADER_VALUE,
 } from '../../src/webapp/server/server.js';
+import { ConfigSuspendedByAdminError } from '../../src/domain/services/ConfigService.js';
+import { AutomatedPaymentError } from '../../src/domain/services/AutomatedPaymentService.js';
+import { PaymentOrderAlreadyCompletedError } from '../../src/domain/services/WalletService.js';
 import { DomainRegistryService } from '../../src/domain/services/DomainRegistryService.js';
+import { metrics } from '../../src/infra/metrics.js';
 import type { Config } from '../../src/infra/config.js';
 import type { BotServices } from '../../src/telegram/types.js';
 import {
+  CSRF_TEST_HEADERS,
   TEST_BOT_TOKEN,
   createMockBaseServices,
+  createMockUserServices,
   createResettableRateLimitStore,
   createSignedInitData,
   createTestConfig,
@@ -984,6 +994,658 @@ describe('WebApp Server Auth, Security & Mesh Proxy', () => {
         expect(deadHttpsRes.json()).toEqual({ error: 'Bad Gateway' });
         expect(deadHttpsRes.body).not.toContain('dead_https');
       });
+    });
+  });
+
+  describe('v0.5.1 Security, Webhooks, Probes, Static 404 & Suspension Guards', () => {
+    afterEach(() => {
+      metrics.reset();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('enforces Cookie CSRF (X-Requested-With + Origin/Referer) on bodiless POSTs and allows valid headers', async () => {
+      const userHarness = createMockUserServices();
+      const deleteConfigCompletely = vi.fn(async () => {});
+      const rotateForAppApiKey = vi.fn(async () => ({
+        apiKey: 'new_forapp_key',
+        apiKeyMasked: 'new_***key',
+        webhookUrl: 'https://app.example.com/api/webhooks/forapp',
+      }));
+      const getForAppAdminConfig = vi.fn(async () => ({
+        enabled: true,
+        orderExpiryMinutes: 20,
+        apiKeyMasked: 'new_***key',
+        webhookUrl: 'https://app.example.com/api/webhooks/forapp',
+        unmatchedCount: 0,
+      }));
+      const cancelBulkGift = vi.fn(async () => ({
+        requested: true,
+        job: { id: 'job_1', status: 'cancelling' },
+      }));
+      const processForAppWebhook = vi.fn(async () => ({
+        statusCode: 200,
+        outcome: 'ignored',
+      }));
+
+      const app = await createWebAppServer(
+        createTestConfig({ WEBAPP_URL: 'https://app.example.com' }),
+        {
+          ...userHarness.mockServices,
+          configService: {
+            ...userHarness.mockConfigService,
+            deleteConfigCompletely,
+          } as any,
+          adminService: { adminIds: [12345], isAdmin: (id: number) => id === 12345 } as any,
+          automatedPaymentService: {
+            rotateForAppApiKey,
+            getForAppAdminConfig,
+            processForAppWebhook,
+          } as any,
+          bulkGiftService: {
+            requestCancel: cancelBulkGift,
+          } as any,
+        },
+        { serveStatic: false }
+      );
+
+      try {
+        const userCookie = app.jwt.sign({ telegramId: 55555, role: 'user' });
+        const adminCookie = app.jwt.sign({ telegramId: 12345, role: 'admin' });
+
+        // 1. Bodiless cookie POST to /delete WITHOUT CSRF header -> 403
+        const delNoHeader = await app.inject({
+          method: 'POST',
+          url: '/api/user/configs/cfg_1/delete',
+          cookies: { session: userCookie },
+          headers: { origin: 'https://app.example.com' },
+        });
+        expect(delNoHeader.statusCode).toBe(403);
+        expect(delNoHeader.json().code).toBe('CSRF_FORBIDDEN');
+        expect(deleteConfigCompletely).not.toHaveBeenCalled();
+
+        // 2. Bodiless cookie POST to /rotate-key WITHOUT CSRF header -> 403
+        const rotateNoHeader = await app.inject({
+          method: 'POST',
+          url: '/api/admin/payment-gateways/forapp/rotate-key',
+          cookies: { session: adminCookie },
+        });
+        expect(rotateNoHeader.statusCode).toBe(403);
+        expect(rotateNoHeader.json().code).toBe('CSRF_FORBIDDEN');
+        expect(rotateForAppApiKey).not.toHaveBeenCalled();
+
+        // 3. Bodiless cookie POSTs with evil Origin, Origin: null, or missing Origin/Referer -> 403
+        for (const badHeaders of [
+          { [WEBAPP_CSRF_HEADER]: WEBAPP_CSRF_HEADER_VALUE, origin: 'https://evil.com' },
+          {
+            [WEBAPP_CSRF_HEADER]: WEBAPP_CSRF_HEADER_VALUE,
+            origin: 'https://evil.com',
+            referer: 'https://app.example.com/admin',
+          },
+          { [WEBAPP_CSRF_HEADER]: WEBAPP_CSRF_HEADER_VALUE, origin: 'null' },
+          { [WEBAPP_CSRF_HEADER]: WEBAPP_CSRF_HEADER_VALUE },
+        ]) {
+          const resRevoke = await app.inject({
+            method: 'POST',
+            url: '/api/user/configs/cfg_1/revoke',
+            cookies: { session: userCookie },
+            headers: badHeaders,
+          });
+          expect(resRevoke.statusCode).toBe(403);
+          expect(resRevoke.json().code).toBe('CSRF_FORBIDDEN');
+
+          const resCancelGift = await app.inject({
+            method: 'POST',
+            url: '/api/admin/bulk-gift/jobs/job_1/cancel',
+            cookies: { session: adminCookie },
+            headers: badHeaders,
+          });
+          expect(resCancelGift.statusCode).toBe(403);
+          expect(resCancelGift.json().code).toBe('CSRF_FORBIDDEN');
+        }
+        expect(cancelBulkGift).not.toHaveBeenCalled();
+
+        // 4. Valid X-Requested-With + allowed Origin -> 200 on bodiless POSTs
+        const delOk = await app.inject({
+          method: 'POST',
+          url: '/api/user/configs/cfg_1/delete',
+          cookies: { session: userCookie },
+          headers: CSRF_TEST_HEADERS,
+        });
+        expect(delOk.statusCode).toBe(200);
+        expect(deleteConfigCompletely).toHaveBeenCalledTimes(1);
+
+        const rotateOk = await app.inject({
+          method: 'POST',
+          url: '/api/admin/payment-gateways/forapp/rotate-key',
+          cookies: { session: adminCookie },
+          headers: CSRF_TEST_HEADERS,
+        });
+        expect(rotateOk.statusCode).toBe(200);
+        expect(rotateForAppApiKey).toHaveBeenCalledTimes(1);
+
+        // 5. Referer fallback when Origin is absent -> 200
+        const refererOk = await app.inject({
+          method: 'POST',
+          url: '/api/user/configs/cfg_1/revoke',
+          cookies: { session: userCookie },
+          headers: {
+            [WEBAPP_CSRF_HEADER]: WEBAPP_CSRF_HEADER_VALUE,
+            referer: 'https://app.example.com/?tab=services',
+          },
+        });
+        expect(refererOk.statusCode).toBe(200);
+
+        // 6. Bearer-only requests (no session cookie) work without CSRF headers
+        const bearerOk = await app.inject({
+          method: 'POST',
+          url: '/api/user/configs/cfg_1/revoke',
+          headers: { authorization: `Bearer ${userCookie}` },
+        });
+        expect(bearerOk.statusCode).toBe(200);
+
+        // 7. External payment webhooks are exempt from Cookie CSRF even if a cookie is present
+        const webhookRes = await app.inject({
+          method: 'POST',
+          url: '/api/webhooks/forapp',
+          cookies: { session: userCookie },
+          payload: { test: true },
+        });
+        expect(webhookRes.statusCode).toBe(200);
+        expect(processForAppWebhook).toHaveBeenCalledTimes(1);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('sets Partitioned attribute on session cookie in production (CHIPS) and omits it in dev', async () => {
+      const { mockServices } = createMockBaseServices();
+      const prodApp = await createWebAppServer(
+        createTestConfig({ NODE_ENV: 'production' }),
+        mockServices,
+        { serveStatic: false }
+      );
+      const devApp = await createWebAppServer(
+        createTestConfig({ NODE_ENV: 'development' }),
+        mockServices,
+        { serveStatic: false }
+      );
+      try {
+        const initData = createSignedInitData({ userId: 12345 });
+        const prodRes = await prodApp.inject({
+          method: 'POST',
+          url: '/api/auth/telegram-validate',
+          payload: { initData },
+        });
+        const prodCookie = String(prodRes.headers['set-cookie'] ?? '');
+        expect(prodCookie).toMatch(/SameSite=None/i);
+        expect(prodCookie).toMatch(/Secure/i);
+        expect(prodCookie).toMatch(/Partitioned/i);
+
+        const devRes = await devApp.inject({
+          method: 'POST',
+          url: '/api/auth/telegram-validate',
+          payload: { initData },
+        });
+        const devCookie = String(devRes.headers['set-cookie'] ?? '');
+        expect(devCookie).toMatch(/SameSite=Lax/i);
+        expect(devCookie).not.toMatch(/Partitioned/i);
+      } finally {
+        await prodApp.close();
+        await devApp.close();
+      }
+    });
+
+    it('mounts /api/rebecca-webhook on Fastify (POST ok/401, non-POST 405) and loopback-only /metrics', async () => {
+      const { mockServices } = createMockBaseServices();
+      const handleWebhook = vi.fn(async (_body: unknown, secret?: string | string[]) => {
+        if (secret === 'reb_secret_123') {
+          return { handled: true, statusCode: 200, message: 'processed', matchedConfigs: 1 };
+        }
+        return { handled: false, statusCode: 401, message: 'Unauthorized' };
+      });
+
+      const app = await createWebAppServer(
+        createTestConfig({ REBECCA_WEBHOOK_SECRET: 'reb_secret_123' } as Partial<Config>),
+        mockServices,
+        {
+          serveStatic: false,
+          rebeccaWebhookService: { handleWebhook },
+        }
+      );
+
+      try {
+        // Authorized POST succeeds (and is exempt from CSRF)
+        const okWebhook = await app.inject({
+          method: 'POST',
+          url: '/api/rebecca-webhook',
+          headers: { 'x-webhook-secret': 'reb_secret_123' },
+          payload: { username: 'u1', action: 'user_expired' },
+        });
+        expect(okWebhook.statusCode).toBe(200);
+        expect(okWebhook.json()).toMatchObject({ handled: true, matchedConfigs: 1 });
+        expect(handleWebhook).toHaveBeenCalledWith(
+          { username: 'u1', action: 'user_expired' },
+          'reb_secret_123'
+        );
+
+        // Wrong secret fails closed with 401
+        const badSecret = await app.inject({
+          method: 'POST',
+          url: '/api/rebecca-webhook',
+          headers: { 'x-webhook-secret': 'wrong' },
+          payload: { username: 'u1', action: 'user_expired' },
+        });
+        expect(badSecret.statusCode).toBe(401);
+
+        // Non-POST returns 405
+        const getWebhook = await app.inject({
+          method: 'GET',
+          url: '/api/rebecca-webhook',
+        });
+        expect(getWebhook.statusCode).toBe(405);
+
+        // /metrics allowed from loopback
+        const metricsLoopback = await app.inject({
+          method: 'GET',
+          url: '/metrics',
+          remoteAddress: '127.0.0.1',
+        });
+        expect(metricsLoopback.statusCode).toBe(200);
+        expect(String(metricsLoopback.headers['content-type'])).toContain('text/plain');
+        expect(metricsLoopback.headers['cache-control']).toBe('no-store');
+        expect(metricsLoopback.body).toContain('rsbot_process_uptime_seconds');
+
+        // /metrics blocked from external IP or proxied header
+        const metricsExternal = await app.inject({
+          method: 'GET',
+          url: '/metrics',
+          remoteAddress: '198.51.100.42',
+        });
+        expect(metricsExternal.statusCode).toBe(403);
+
+        const metricsProxied = await app.inject({
+          method: 'GET',
+          url: '/metrics',
+          remoteAddress: '127.0.0.1',
+          headers: { 'x-forwarded-for': '203.0.113.5' },
+        });
+        expect(metricsProxied.statusCode).toBe(403);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('separates probe/api/static HTTP metrics scopes and caches /api/health DB ping for 5 seconds', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+
+      expect(resolveHttpMetricsScope('/api/health')).toBe('probe');
+      expect(resolveHttpMetricsScope('/api/caddy-check?domain=evil.com')).toBe('probe');
+      expect(resolveHttpMetricsScope('/metrics')).toBe('probe');
+      expect(resolveHttpMetricsScope('/api/user/profile')).toBe('api');
+      expect(resolveHttpMetricsScope('/assets/app.js')).toBe('static');
+
+      const { mockServices } = createMockBaseServices();
+      const probeDatabase = vi.fn(async () => undefined);
+      const app = await createWebAppServer(createTestConfig(), mockServices, {
+        serveStatic: false,
+        probeDatabase,
+      });
+
+      try {
+        metrics.reset();
+
+        // 3 rapid /api/health calls within 5s invoke DB probe only ONCE
+        const h1 = await app.inject({ method: 'GET', url: '/api/health' });
+        const h2 = await app.inject({ method: 'GET', url: '/api/health' });
+        const h3 = await app.inject({ method: 'GET', url: '/api/health' });
+        expect(h1.statusCode).toBe(200);
+        expect(h2.statusCode).toBe(200);
+        expect(h3.statusCode).toBe(200);
+        expect(probeDatabase).toHaveBeenCalledTimes(1);
+
+        // After >5s TTL, /api/health re-probes DB
+        vi.advanceTimersByTime(5_100);
+        const h4 = await app.inject({ method: 'GET', url: '/api/health' });
+        expect(h4.statusCode).toBe(200);
+        expect(probeDatabase).toHaveBeenCalledTimes(2);
+
+        // Scanner 403 on /api/caddy-check is tagged scope="probe", NOT scope="api"
+        const caddyReject = await app.inject({
+          method: 'GET',
+          url: '/api/caddy-check?domain=scanner-probe.invalid',
+        });
+        expect(caddyReject.statusCode).toBe(403);
+
+        // Real API call is tagged scope="api"
+        const botInfo = await app.inject({ method: 'GET', url: '/api/auth/bot-info' });
+        expect(botInfo.statusCode).toBe(200);
+
+        // Missing static asset 404 is tagged scope="static"
+        const missingAsset = await app.inject({ method: 'GET', url: '/assets/missing.js' });
+        expect(missingAsset.statusCode).toBe(404);
+
+        const prom = metrics.renderPrometheus();
+        expect(prom).toContain('rsbot_http_requests_total{scope="probe",status_class="2xx"} 4');
+        expect(prom).toContain('rsbot_http_requests_total{scope="probe",status_class="4xx"} 1');
+        expect(prom).toContain('rsbot_http_requests_total{scope="api",status_class="2xx"} 1');
+        expect(prom).not.toContain('rsbot_http_requests_total{scope="api",status_class="4xx"}');
+        expect(prom).toContain('rsbot_http_requests_total{scope="static",status_class="4xx"} 1');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('keys /api/auth/telegram-validate rate limit per verified telegramId so shared VPN IPs do not throttle distinct users', async () => {
+      const { mockServices } = createMockBaseServices();
+      const rateLimits = createResettableRateLimitStore();
+      const app = await createWebAppServer(createTestConfig(), mockServices, {
+        serveStatic: false,
+        rateLimitStore: rateLimits.Store,
+      });
+
+      try {
+        const sharedVpnIp = '198.51.100.88';
+
+        // 15 distinct legitimate Telegram users behind the SAME shared VPN exit IP all succeed
+        for (let i = 1; i <= 15; i++) {
+          const initData = createSignedInitData({ userId: 70_000 + i, botToken: TEST_BOT_TOKEN });
+          const res = await app.inject({
+            method: 'POST',
+            url: '/api/auth/telegram-validate',
+            remoteAddress: sharedVpnIp,
+            payload: { initData },
+          });
+          expect(res.statusCode).toBe(200);
+        }
+
+        // Attacker floods 10 invalid attempts from the SAME VPN IP -> 11th is throttled (429)
+        for (let i = 0; i < 10; i++) {
+          const bad = await app.inject({
+            method: 'POST',
+            url: '/api/auth/telegram-validate',
+            remoteAddress: sharedVpnIp,
+            payload: { initData: 'auth_date=1&user={}&hash=forged' },
+          });
+          expect(bad.statusCode).toBe(401);
+        }
+        const blockedInvalid = await app.inject({
+          method: 'POST',
+          url: '/api/auth/telegram-validate',
+          remoteAddress: sharedVpnIp,
+          payload: { initData: 'auth_date=1&user={}&hash=forged' },
+        });
+        expect(blockedInvalid.statusCode).toBe(429);
+
+        // Another legitimate user behind the exact same VPN IP is STILL unaffected!
+        const legitRes = await app.inject({
+          method: 'POST',
+          url: '/api/auth/telegram-validate',
+          remoteAddress: sharedVpnIp,
+          payload: {
+            initData: createSignedInitData({ userId: 88_888, botToken: TEST_BOT_TOKEN }),
+          },
+        });
+        expect(legitRes.statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('returns real 404 for missing /assets/* & static files and sends no-cache headers on index.html', async () => {
+      expect(isStaticAssetPath('/assets/missing.js')).toBe(true);
+      expect(isStaticAssetPath('/favicon.ico')).toBe(true);
+      expect(isStaticAssetPath('/manifest.json')).toBe(true);
+      expect(isStaticAssetPath('/wallet')).toBe(false);
+
+      const tempStaticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rsbot-static-test-'));
+      fs.mkdirSync(path.join(tempStaticDir, 'assets'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tempStaticDir, 'index.html'),
+        '<!doctype html><html><body>SPA</body></html>',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(tempStaticDir, 'assets', 'chunk-abc.js'),
+        'export const ok = true;\n',
+        'utf8'
+      );
+
+      const { mockServices } = createMockBaseServices();
+      const app = await createWebAppServer(createTestConfig(), mockServices, {
+        serveStatic: true,
+        staticRoot: tempStaticDir,
+      });
+
+      try {
+        // Missing hashed chunk returns real 404 JSON (NEVER 200 HTML shell)
+        const missingChunk = await app.inject({ method: 'GET', url: '/assets/missing.js' });
+        expect(missingChunk.statusCode).toBe(404);
+        expect(String(missingChunk.headers['content-type'])).not.toContain('text/html');
+
+        const missingCss = await app.inject({ method: 'GET', url: '/styles/missing.css' });
+        expect(missingCss.statusCode).toBe(404);
+
+        // Existing hashed asset returns 200 with immutable cache
+        const realChunk = await app.inject({ method: 'GET', url: '/assets/chunk-abc.js' });
+        expect(realChunk.statusCode).toBe(200);
+        expect(realChunk.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+
+        // Direct index.html & SPA route return 200 HTML with strict no-cache headers
+        const rootRes = await app.inject({ method: 'GET', url: '/' });
+        expect(rootRes.statusCode).toBe(200);
+        expect(rootRes.headers['cache-control']).toBe('no-cache, no-store, must-revalidate');
+
+        const spaRouteRes = await app.inject({ method: 'GET', url: '/wallet' });
+        expect(spaRouteRes.statusCode).toBe(200);
+        expect(spaRouteRes.headers['cache-control']).toBe('no-cache, no-store, must-revalidate');
+        expect(spaRouteRes.body).toContain('SPA');
+      } finally {
+        await app.close();
+        fs.rmSync(tempStaticDir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns localized 403 CONFIG_SUSPENDED_BY_ADMIN on toggle-status and exact negative-balance shortfall on checkout', async () => {
+      const userHarness = createMockUserServices();
+      const app = await createWebAppServer(createTestConfig(), userHarness.mockServices, {
+        serveStatic: false,
+      });
+
+      try {
+        const userCookie = app.jwt.sign({ telegramId: 55555, role: 'user' });
+
+        // 1. Admin-suspended config returns 403 CONFIG_SUSPENDED_BY_ADMIN (Persian default + English locale)
+        userHarness.mockConfigService.enableConfig.mockRejectedValueOnce(
+          new ConfigSuspendedByAdminError('admin')
+        );
+        const suspendedFa = await app.inject({
+          method: 'POST',
+          url: '/api/user/configs/cfg_1/toggle-status',
+          cookies: { session: userCookie },
+          headers: CSRF_TEST_HEADERS,
+          payload: { status: 'active' },
+        });
+        expect(suspendedFa.statusCode).toBe(403);
+        expect(suspendedFa.json()).toMatchObject({
+          code: 'CONFIG_SUSPENDED_BY_ADMIN',
+          reason: 'admin',
+        });
+        expect(suspendedFa.json().error).toContain('تعلیق');
+        expect(userHarness.mockConfigService.enableConfig).toHaveBeenCalledWith(
+          'u55555_srv1',
+          'panel_1',
+          { actor: 'user' }
+        );
+
+        userHarness.mockUserService.getLocale.mockResolvedValueOnce('en');
+        userHarness.mockConfigService.enableConfig.mockRejectedValueOnce(
+          new ConfigSuspendedByAdminError('negative_balance')
+        );
+        const suspendedEn = await app.inject({
+          method: 'POST',
+          url: '/api/user/configs/cfg_1/toggle-status',
+          cookies: { session: userCookie },
+          headers: CSRF_TEST_HEADERS,
+          payload: { status: 'active' },
+        });
+        expect(suspendedEn.statusCode).toBe(403);
+        expect(suspendedEn.json()).toMatchObject({
+          code: 'CONFIG_SUSPENDED_BY_ADMIN',
+          reason: 'negative_balance',
+        });
+        expect(suspendedEn.json().error).toContain('negative');
+
+        // 2. Negative-balance shortfall uses computePurchaseShortfall (never clamped to 0)
+        userHarness.mockUserService.findProfile.mockResolvedValueOnce({
+          id: 'u-neg',
+          telegramId: 55555,
+          username: 'neg_user',
+          firstName: 'Neg',
+          lastName: null,
+          balance: -50_000,
+          reservedBalance: 0,
+          referralCode: 'ref_55555',
+          totalSpend: 0,
+          activeSubscriptionCount: 0,
+          transactionCount: 0,
+          referredUserCount: 0,
+          referralBonusEarned: 0,
+          cashbackEarned: 0,
+          hasUsedTrial: false,
+          createdAt: new Date(),
+        } as any);
+        // Package pkg_30gb_30d costs 120_000; balance = -50_000, creditLimit = 0 -> shortfall = 170_000!
+        const checkoutRes = await app.inject({
+          method: 'POST',
+          url: '/api/user/checkout',
+          cookies: { session: userCookie },
+          headers: CSRF_TEST_HEADERS,
+          payload: { packageId: 'pkg_30gb_30d' },
+        });
+        expect(checkoutRes.statusCode).toBe(409);
+        expect(checkoutRes.json()).toMatchObject({
+          code: 'INSUFFICIENT_BALANCE',
+          deficit: 170_000,
+          availableBalance: -50_000,
+          purchasingPower: 0,
+        });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('wires paymentOrderId race protection in /api/user/topup/receipt and 409/invoice cleanup in ForApp manual match', async () => {
+      const userHarness = createMockUserServices();
+      const deleteMessage = vi.fn(async () => true);
+      const sendMessage = vi.fn(async () => ({ message_id: 999 }));
+      const sendPhoto = vi.fn(async () => ({
+        photo: [{ file_id: 'tg_file_1', file_unique_id: 'tg_uniq_1' }],
+      }));
+      const submitTopupReceiptDetailed = vi.fn(async () => {
+        throw new PaymentOrderAlreadyCompletedError('ord_123', 100_000);
+      });
+      const manualMatchForAppDeposit = vi.fn(async (params: { depositId: string }) => {
+        if (params.depositId === 'dep_race') {
+          throw new AutomatedPaymentError(
+            'RECEIPT_ALREADY_APPROVED',
+            'Linked receipt already approved'
+          );
+        }
+        return {
+          deposit: { id: 'dep_ok', status: 'manual_matched' },
+          telegramId: 55555,
+          userId: 'u_55555',
+          creditedAmount: 100_051,
+          balanceAfter: 175_051,
+          walletTransactionId: 'tx_1',
+          relatedOrderId: 'ord_related_1',
+          relatedOrder: {
+            id: 'ord_related_1',
+            metadata: JSON.stringify({ telegramMessageIds: [401, 402] }),
+          },
+          invoiceMessageIds: [401, 402],
+          invoiceMessageId: 401,
+          supersededReceiptIds: [],
+        };
+      });
+
+      const app = await createWebAppServer(
+        createTestConfig(),
+        {
+          ...userHarness.mockServices,
+          adminService: { adminIds: [12345], isAdmin: (id: number) => id === 12345 } as any,
+          botApi: { sendMessage, sendPhoto, deleteMessage } as any,
+          walletService: {
+            ...userHarness.mockWalletService,
+            submitTopupReceiptDetailed,
+            getPendingReceiptForUser: vi.fn(async () => null),
+          } as any,
+          automatedPaymentService: {
+            manualMatchForAppDeposit,
+          } as any,
+        },
+        { serveStatic: false }
+      );
+
+      try {
+        const userCookie = app.jwt.sign({ telegramId: 55555, role: 'user' });
+        const adminCookie = app.jwt.sign({ telegramId: 12345, role: 'admin' });
+
+        // 1. Minimal valid PNG (>=16 bytes) submitted against an already-completed ForApp order -> 409 ORDER_ALREADY_COMPLETED
+        const pngHeader = Buffer.from([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+          0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        ]).toString('base64');
+        const receiptRes = await app.inject({
+          method: 'POST',
+          url: '/api/user/topup/receipt',
+          cookies: { session: userCookie },
+          headers: CSRF_TEST_HEADERS,
+          payload: {
+            amount: 100_000,
+            paymentOrderId: 'ord_123',
+            fileBase64: `data:image/png;base64,${pngHeader}`,
+          },
+        });
+        expect(receiptRes.statusCode).toBe(409);
+        expect(receiptRes.json()).toMatchObject({
+          code: 'ORDER_ALREADY_COMPLETED',
+          paymentOrderId: 'ord_123',
+          creditedAmount: 100_000,
+        });
+        expect(submitTopupReceiptDetailed).toHaveBeenCalledWith(
+          expect.objectContaining({ paymentOrderId: 'ord_123' })
+        );
+
+        // 2. ForApp manual match Race B conflict -> 409 RECEIPT_ALREADY_APPROVED
+        const raceRes = await app.inject({
+          method: 'POST',
+          url: '/api/admin/payment-gateways/forapp/deposits/dep_race/match',
+          cookies: { session: adminCookie },
+          headers: CSRF_TEST_HEADERS,
+          payload: { targetTelegramId: 55555 },
+        });
+        expect(raceRes.statusCode).toBe(409);
+        expect(raceRes.json().code).toBe('RECEIPT_ALREADY_APPROVED');
+
+        // 3. ForApp manual match success triggers invoice message cleanup & notification
+        const okRes = await app.inject({
+          method: 'POST',
+          url: '/api/admin/payment-gateways/forapp/deposits/dep_ok/match',
+          cookies: { session: adminCookie },
+          headers: CSRF_TEST_HEADERS,
+          payload: { targetTelegramId: 55555 },
+        });
+        expect(okRes.statusCode).toBe(200);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(deleteMessage).toHaveBeenCalledWith(55555, 401);
+        expect(deleteMessage).toHaveBeenCalledWith(55555, 402);
+        expect(sendMessage).toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
     });
   });
 });

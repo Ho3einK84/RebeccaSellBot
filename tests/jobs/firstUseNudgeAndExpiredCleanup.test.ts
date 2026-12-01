@@ -25,6 +25,8 @@ vi.mock('../../src/infra/db.js', () => ({
 }));
 
 import {
+  buildFirstUseNudgeNotificationKey,
+  PostgresFirstUseNudgeStore,
   runFirstUseNudgeCycle,
   startFirstUseNudgeJob,
   stopFirstUseNudgeJob,
@@ -32,8 +34,10 @@ import {
   type FirstUseNudgeStore,
 } from '../../src/jobs/firstUseNudge.js';
 import {
+  buildCleanupNotificationKey,
   computeCleanupSchedule,
   countConfigsApproachingCleanup,
+  PostgresExpiredConfigCleanupStore,
   runExpiredConfigCleanupCycle,
   startExpiredConfigCleanupJob,
   stopExpiredConfigCleanupJob,
@@ -463,6 +467,103 @@ describe('24h First-Use Smart Nudge Job', () => {
     expect(hoistedMocks.schedule).toHaveBeenCalledTimes(1);
     stopFirstUseNudgeJob();
   });
+
+  it('rethrows fatal listCandidates DB errors, skips banned users, and scopes dedupe keys by incarnation', async () => {
+    const { service: enabledTs } = makeTranslationService({ first_use_nudge_enabled: 'true' });
+    const rebecca = {
+      getUser: vi.fn(async (username: string) => makeRemoteUser(username)),
+    } as unknown as RebeccaService;
+
+    const failingStore: FirstUseNudgeStore = {
+      listCandidates: vi.fn(async () => {
+        throw new Error('db down during first-use query');
+      }),
+      claimFirstUseCheck: vi.fn(async () => true),
+    };
+    await expect(
+      runFirstUseNudgeCycle(
+        {
+          panels: rebecca,
+          translationService: enabledTs,
+          telegramApi: { sendMessage: vi.fn() } as unknown as Pick<Api, 'sendMessage'>,
+          store: failingStore,
+        },
+        NOW
+      )
+    ).rejects.toThrow('db down during first-use query');
+
+    // Incarnation-scoped keys distinguish recreated custom usernames
+    const key1 = buildFirstUseNudgeNotificationKey({
+      id: 'cfg_old',
+      configUsername: 'custom_alias',
+      remoteCreatedAt: 'created:2026-10-01T00:00:00Z',
+    });
+    const key2 = buildFirstUseNudgeNotificationKey({
+      id: 'cfg_new',
+      configUsername: 'custom_alias',
+      remoteCreatedAt: 'created:2026-11-19T00:00:00Z',
+    });
+    expect(key1).toBe('custom_alias#created:2026-10-01T00:00:00Z');
+    expect(key2).toBe('custom_alias#created:2026-11-19T00:00:00Z');
+    expect(key1).not.toBe(key2);
+
+    // Banned users are never nudged even if returned by a custom store
+    const bannedCandidate: FirstUseNudgeCandidate = {
+      id: 'cfg_banned',
+      telegramId: 9001,
+      panelId: 'legacy',
+      configUsername: 'banned_u',
+      createdAt: new Date(NOW.getTime() - 30 * HOUR_MS),
+      isBanned: true,
+    };
+    const { store } = makeMemoryNudgeStore([bannedCandidate]);
+    const sendMessage = vi.fn();
+    const summary = await runFirstUseNudgeCycle(
+      {
+        panels: rebecca,
+        translationService: enabledTs,
+        telegramApi: { sendMessage } as unknown as Pick<Api, 'sendMessage'>,
+        store,
+      },
+      NOW
+    );
+    expect(summary.nudged).toBe(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // PostgresFirstUseNudgeStore.recordDelivery persists the incarnation-scoped key with conditionActive=false
+    const insertedValues: unknown[] = [];
+    hoistedMocks.getDb.mockReturnValue({
+      insert: () => ({
+        values: (v: unknown) => {
+          insertedValues.push(v);
+          return {
+            onConflictDoNothing: () => ({
+              returning: async () => [{ notificationType: 'first_use_nudge' }],
+            }),
+          };
+        },
+      }),
+    });
+    const pgStore = new PostgresFirstUseNudgeStore();
+    await expect(
+      pgStore.recordDelivery(
+        {
+          id: 'cfg_inc_2',
+          telegramId: 1234,
+          panelId: 'p1',
+          configUsername: 'vip_name',
+          remoteCreatedAt: 'created:2026-11-19T00:00:00Z',
+          createdAt: NOW,
+        },
+        NOW
+      )
+    ).resolves.toBe(true);
+    expect(insertedValues[0]).toMatchObject({
+      configUsername: 'vip_name#created:2026-11-19T00:00:00Z',
+      notificationType: 'first_use_nudge',
+      conditionActive: false,
+    });
+  });
 });
 
 describe('Staged Automatic Expired-Config Cleanup Job', () => {
@@ -842,6 +943,136 @@ describe('Staged Automatic Expired-Config Cleanup Job', () => {
     });
     expect(hoistedMocks.schedule).toHaveBeenCalledTimes(1);
     stopExpiredConfigCleanupJob();
+  });
+
+  it('rethrows fatal listExpiredCandidates errors, scopes warning keys by incarnation, deactivates notifications on delete, and skips banned users', async () => {
+    const enabledAtIso = new Date(NOW.getTime() - 60 * DAY_MS).toISOString();
+    const { service: translationService } = makeTranslationService({
+      expired_cleanup_enabled: 'true',
+      expired_cleanup_grace_days: '14',
+      expired_cleanup_warn_days: '3,1',
+      expired_cleanup_enabled_at: enabledAtIso,
+    });
+
+    // 1. Fatal DB query failure rethrows so JobRunner records worker failure
+    const failingStore: ExpiredConfigCleanupStore = {
+      listExpiredCandidates: vi.fn(async () => {
+        throw new Error('pg query timeout');
+      }),
+      syncLocalConfigCache: vi.fn(async () => undefined),
+      reserveWarning: vi.fn(async () => true),
+      releaseWarning: vi.fn(async () => undefined),
+      clearWarnings: vi.fn(async () => undefined),
+      recordCleanupAudit: vi.fn(async () => undefined),
+    };
+    await expect(
+      runExpiredConfigCleanupCycle(
+        {
+          panels: { getUser: vi.fn() } as unknown as RebeccaService,
+          configService: { deleteConfigCompletely: vi.fn() } as unknown as Pick<
+            ConfigService,
+            'deleteConfigCompletely'
+          >,
+          translationService,
+          telegramApi: { sendMessage: vi.fn() } as unknown as Pick<Api, 'sendMessage'>,
+          store: failingStore,
+        },
+        NOW
+      )
+    ).rejects.toThrow('pg query timeout');
+
+    // 2. Incarnation-scoped keys prevent recreated custom usernames from missing expiry warnings
+    expect(
+      buildCleanupNotificationKey({
+        id: 'cfg_1',
+        configUsername: 'my_custom',
+        remoteCreatedAt: 'created:2026-09-01T00:00:00Z',
+      })
+    ).toBe('my_custom#created:2026-09-01T00:00:00Z');
+    expect(
+      buildCleanupNotificationKey({
+        id: 'cfg_2',
+        configUsername: 'my_custom',
+        remoteCreatedAt: null,
+      })
+    ).toBe('my_custom#cfg_2');
+
+    // 3. Deleting a config calls deactivateNotifications AND banned users are never sent warnings/notices
+    const deactivated: ExpiredConfigCandidate[] = [];
+    const expireDueSec = NOW_SEC - 15 * 86_400;
+    const expireWarnSec = NOW_SEC - 12 * 86_400;
+    const candidates: ExpiredConfigCandidate[] = [
+      {
+        id: 'cfg_del_inc',
+        telegramId: 8001,
+        panelId: 'p1',
+        configUsername: 'custom_reusable',
+        remoteCreatedAt: 'created:2026-08-01T00:00:00Z',
+        panelStatus: 'expired',
+        panelExpire: expireDueSec,
+        cleanupHoldUntil: null,
+        locale: 'en',
+      },
+      {
+        id: 'cfg_banned_warn',
+        telegramId: 8002,
+        panelId: 'p1',
+        configUsername: 'banned_warn_user',
+        panelStatus: 'expired',
+        panelExpire: expireWarnSec,
+        cleanupHoldUntil: null,
+        locale: 'en',
+        isBanned: true,
+      },
+    ];
+    const { store } = makeMemoryCleanupStore(candidates);
+    store.deactivateNotifications = vi.fn(async (c) => {
+      deactivated.push(c);
+    });
+    const deleteConfigCompletely = vi.fn(async () => true);
+    const sendMessage = vi.fn(async () => ({ message_id: 88 }));
+    const rebecca = {
+      getUser: vi.fn(async (username: string) => {
+        const match = candidates.find((c) => c.configUsername === username)!;
+        return makeRemoteUser(username, { status: 'expired', expire: match.panelExpire });
+      }),
+    } as unknown as RebeccaService;
+
+    const summary = await runExpiredConfigCleanupCycle(
+      {
+        panels: rebecca,
+        configService: { deleteConfigCompletely } as unknown as Pick<
+          ConfigService,
+          'deleteConfigCompletely'
+        >,
+        translationService,
+        telegramApi: { sendMessage } as unknown as Pick<Api, 'sendMessage'>,
+        store,
+      },
+      NOW
+    );
+
+    expect(summary.deleted).toBe(1);
+    expect(summary.firstWarningsSent).toBe(0);
+    expect(summary.lastWarningsSent).toBe(0);
+    expect(deactivated.map((c) => c.id)).toEqual(['cfg_del_inc']);
+    // Only the non-banned deletion notice was sent; banned user received nothing
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage.mock.calls[0]?.[0]).toBe(8001);
+
+    // 4. PostgresExpiredConfigCleanupStore.deactivateNotifications sets conditionActive=false
+    const updatedSets: unknown[] = [];
+    hoistedMocks.getDb.mockReturnValue({
+      update: () => ({
+        set: (s: unknown) => {
+          updatedSets.push(s);
+          return { where: vi.fn(async () => undefined) };
+        },
+      }),
+    });
+    const pgStore = new PostgresExpiredConfigCleanupStore();
+    await pgStore.deactivateNotifications(candidates[0]!, NOW);
+    expect(updatedSets[0]).toEqual({ conditionActive: false, updatedAt: NOW });
   });
 });
 

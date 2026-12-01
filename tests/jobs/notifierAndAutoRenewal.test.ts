@@ -34,6 +34,7 @@ import {
   type AutoRenewalCandidate,
   type AutoRenewalCandidateStore,
 } from '../../src/jobs/autoRenewal.js';
+import { isRegisteredDurablePushMessage } from '../../src/telegram/ui.js';
 
 const NOW = new Date('2026-08-15T12:00:00Z');
 const DAY = 86_400;
@@ -227,7 +228,7 @@ describe('notifier — thresholds, dedupe, deterministic release time, and local
     expect(telegramApi.sendMessage).toHaveBeenCalledTimes(2);
   });
 
-  it('handles deliveryStore.listConfigs failure gracefully, isolates per-panel outages, and schedules hourly cron', async () => {
+  it('propagates fatal deliveryStore.listConfigs failure, registers durable push notifications, isolates per-panel outages, and schedules hourly cron', async () => {
     const failingStore: NotificationDeliveryStore = {
       listConfigs: vi.fn(async () => {
         throw new Error('pg timeout');
@@ -237,11 +238,11 @@ describe('notifier — thresholds, dedupe, deterministic release time, and local
       release: vi.fn(async () => undefined),
     };
     const rebecca = { getUser: vi.fn() } as unknown as RebeccaService;
-    const telegramApi = { sendMessage: vi.fn(async () => ({ message_id: 1 })) } as unknown as Api;
+    const telegramApi = { sendMessage: vi.fn(async () => ({ message_id: 901 })) } as unknown as Api;
 
     await expect(
       runNotifierSweep(rebecca, makeTranslationService(), telegramApi, failingStore, NOW)
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow('pg timeout');
     expect(rebecca.getUser).not.toHaveBeenCalled();
 
     const r1 = makeRecipient({ configId: 'c_down_1', configUsername: 'down_1', panelId: 'p_down' });
@@ -264,6 +265,7 @@ describe('notifier — thresholds, dedupe, deterministic release time, and local
     expect(downService.getUser).toHaveBeenCalledTimes(1);
     expect(okService.getUser).toHaveBeenCalledWith('ok_u');
     expect(telegramApi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(isRegisteredDurablePushMessage(rOk.telegramId, 901)).toBe(true);
 
     startNotifierCron(registry, makeTranslationService(), telegramApi);
     expect(hoistedMocks.schedule).toHaveBeenCalledWith('0 * * * *', expect.any(Function), {
@@ -610,5 +612,45 @@ describe('autoRenewal — eligible statuses, price ceiling fail-closed, uncondit
     expect(hoistedMocks.schedule).toHaveBeenCalledWith('20 * * * *', expect.any(Function), {
       timezone: 'UTC',
     });
+  });
+
+  it('registers auto-renewal receipts and notices as durable push messages', async () => {
+    const candidate = makeCandidate({ telegramId: 7777, configId: 'cfg_dur_1' });
+    const rebecca = {
+      getUser: vi.fn(async () =>
+        makeRemoteUser(candidate.configUsername, { used_traffic: 19 * GB })
+      ),
+    } as unknown as RebeccaService;
+    const pricingService = {
+      getPackageById: vi.fn(() => ({
+        id: 'pkg_1',
+        name: '20 GB',
+        panelId: 'legacy',
+        serviceId: 1,
+        enabled: true,
+        price: 50_000,
+        gbAmount: 20,
+        durationDays: 30,
+      })),
+    } as unknown as PricingService;
+    const walletService = {
+      getBalance: vi.fn(async () => 200_000),
+      executePurchaseSaga: vi.fn(async () => ({ intentId: 'pi_dur' })),
+    } as unknown as WalletService;
+    const telegramApi = {
+      sendMessage: vi.fn(async () => ({ message_id: 9501 })),
+    } as unknown as Api;
+
+    await runAutoRenewalSweep(
+      rebecca,
+      walletService,
+      pricingService,
+      makeTranslationService(),
+      telegramApi,
+      { listEnabledConfigs: vi.fn(async () => [candidate]) },
+      makeMemoryDeliveryStore().store,
+      NOW
+    );
+    expect(isRegisteredDurablePushMessage(7777, 9501)).toBe(true);
   });
 });

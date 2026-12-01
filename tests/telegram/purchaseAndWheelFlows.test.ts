@@ -328,7 +328,7 @@ describe('Edit In Place Conversation Navigation', () => {
 
     await harness.sendText('/start', { userId: 123 });
     const startSend = harness.callsFor('sendMessage')[0]?.payload;
-    const startMsgId = 101;
+    const startMsgId = harness.getSession(123)?.uiMessageIds?.[0] ?? 102;
     const startButtons = (
       startSend?.reply_markup as {
         inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;

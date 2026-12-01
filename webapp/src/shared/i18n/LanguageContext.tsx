@@ -88,7 +88,7 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
   languageSelectionEnabled = true,
 }) => {
   const [locale, setLocaleState] = useState<SupportedLocale>(initialLocale);
-  const [, setLoadedVersion] = useState(0);
+  const [loadedVersion, setLoadedVersion] = useState(0);
   const isRtl = locale === 'fa';
 
   // Sync locale state if initialLocale changes
@@ -124,6 +124,7 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
       params?: Record<string, string | number>,
       targetLocale?: SupportedLocale
     ): string => {
+      void loadedVersion;
       const activeLocale = targetLocale ?? locale;
       const currentDict = loadedLocales[activeLocale] ?? loadedLocales.fa ?? fa;
       let text = getNestedValue(currentDict, key) ?? getNestedValue(fa, key) ?? key;
@@ -135,7 +136,7 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
       }
       return text;
     },
-    [locale]
+    [locale, loadedVersion]
   );
 
   const setLocale = async (newLocale: SupportedLocale): Promise<boolean> => {

@@ -15,7 +15,9 @@ import type { TranslationService } from '../../src/domain/services/TranslationSe
 import {
   AutomatedPaymentError,
   AutomatedPaymentService,
+  correlateUnmatchedForAppDeposit,
   isForAppCardCompatible,
+  resolveForwardNowPaymentsStatus,
   timingSafeSecretEqual,
 } from '../../src/domain/services/AutomatedPaymentService.js';
 import { createMockDb, pgUniqueViolationError } from './_helpers/mockDb.js';
@@ -132,20 +134,31 @@ describe('AutomatedPaymentService', () => {
     expect(settings.nowpayments_ipn_secret_encrypted).not.toContain('NP_IPN_HMAC_SECRET_888');
   });
 
-  it('creates ForApp automated orders with unique Toman & exact Rial amounts', async () => {
+  it('creates ForApp automated orders with unique Toman (offset % 10 !== 0) & exact Rial amounts and expires stale orders before daily cap selection', async () => {
     const rotated = await service.rotateForAppApiKey();
     expect(rotated.apiKey).toBeTruthy();
     settings.forapp_enabled = 'true';
+
+    const callOrder: string[] = [];
+    const expireSpy = vi.spyOn(service, 'expireStaleOrders').mockImplementation(async () => {
+      callOrder.push('expireStaleOrders');
+      return 0;
+    });
+    const capSpy = vi.spyOn(paymentService, 'selectCardForTopupWithDailyCaps');
+    capSpy.mockImplementationOnce(async (opts) => {
+      callOrder.push('selectCardForTopupWithDailyCaps');
+      return PaymentService.prototype.selectCardForTopupWithDailyCaps.call(paymentService, opts);
+    });
 
     const mock = createMockDb({
       selectResults: [
         [], // getTodayCardUsageMap receipts
         [], // getTodayCardUsageMap orders
+        [], // getTodayCardUsageMap manual_matched deposits
         [], // loadRecentPendingReceiptAmounts receipts
         [], // loadRecentPendingReceiptAmounts orders
       ],
       returningResults: [
-        [], // expireStaleOrders
         [], // cancelPendingForAppOrdersForUser
         [
           {
@@ -154,8 +167,8 @@ describe('AutomatedPaymentService', () => {
             provider: 'forapp_card',
             status: 'pending',
             requestedAmount: 100_000,
-            payableAmount: 99_877,
-            payableAmountRial: 998_770,
+            payableAmount: 100_877,
+            payableAmountRial: 1_008_770,
             cashbackAmount: 0,
             cardId: 'legacy_default',
             cardNumber: '6037997900000001',
@@ -176,17 +189,25 @@ describe('AutomatedPaymentService', () => {
       locale: 'fa',
     });
 
+    expect(callOrder[0]).toBe('expireStaleOrders');
+    expect(callOrder[1]).toBe('selectCardForTopupWithDailyCaps');
+    expect(expireSpy).toHaveBeenCalled();
+
     expect(order.provider).toBe('forapp_card');
     expect(order.payableAmountRial).toBe(order.payableAmount * 10);
     const insertedOrder = mock.state.insertCalls[0]?.values as Record<string, unknown>;
-    expect(Number(insertedOrder.payableAmount)).toBeGreaterThan(100_000);
-    expect(Number(insertedOrder.payableAmount)).toBeLessThanOrEqual(100_999);
-    expect(Number(insertedOrder.payableAmount) % 100).not.toBe(0);
-    expect(Number(insertedOrder.payableAmount) % 1_000).not.toBe(0);
-    expect(insertedOrder.payableAmountRial).toBe(Number(insertedOrder.payableAmount) * 10);
+    const insertedPayable = Number(insertedOrder.payableAmount);
+    const insertedOffset = insertedPayable - 100_000;
+    expect(insertedPayable).toBeGreaterThan(100_000);
+    expect(insertedPayable).toBeLessThanOrEqual(100_899);
+    expect(insertedOffset % 10).not.toBe(0);
+    expect(insertedPayable % 10).not.toBe(0);
+    expect(insertedPayable % 100).not.toBe(0);
+    expect(insertedPayable % 1_000).not.toBe(0);
+    expect(insertedOrder.payableAmountRial).toBe(insertedPayable * 10);
   });
 
-  it('handles ForApp webhook auth, test ping, duplicate idempotency, non-deposit, and odd-Rial deposits', async () => {
+  it('handles ForApp webhook auth, test ping, duplicate idempotency, and zero-DB-insert privacy for non-deposits / non-rial / odd-Rial', async () => {
     const { apiKey } = await service.rotateForAppApiKey();
     settings.forapp_enabled = 'true';
     const now = new Date('2026-11-24T07:06:00Z');
@@ -216,8 +237,8 @@ describe('AutomatedPaymentService', () => {
     expect(testRes).toMatchObject({ statusCode: 200, outcome: 'test_ok', enabled: true });
     expect(testMock.state.insertCalls).toHaveLength(0);
 
-    // 3. Duplicate Idempotency-Key -> 200 duplicate without crediting
-    const dupMock = createMockDb({ returningResults: [[]] });
+    // 3. Duplicate Idempotency-Key -> 200 duplicate without crediting or inserting
+    const dupMock = createMockDb({ selectResults: [[{ id: 'fad_existing_1' }]] });
     getDbMock.mockReturnValue(dupMock.db as never);
     const dupRes = await service.processForAppWebhook({
       apiKeyHeader: apiKey,
@@ -225,43 +246,86 @@ describe('AutomatedPaymentService', () => {
       body: { id: 'msg-dup-1', amount: 999_000, unit: 'rial', is_deposit: true },
     });
     expect(dupRes).toMatchObject({ statusCode: 200, outcome: 'duplicate' });
+    expect(dupMock.state.insertCalls).toHaveLength(0);
 
-    // 4. Withdrawal SMS (is_deposit: false) -> 200 ignored
-    const ignMock = createMockDb({
-      returningResults: [
-        [{ id: 'fad_1', status: 'unmatched', amountRial: 500_000, amountToman: 50_000 }],
-        [{ id: 'fad_1', status: 'ignored', note: 'not_deposit' }],
-      ],
-    });
+    // 4a. Withdrawal SMS (is_deposit: false) -> 200 ignored with ZERO DB insert (no rawBody PII stored!)
+    const ignMock = createMockDb();
     getDbMock.mockReturnValue(ignMock.db as never);
     const ignRes = await service.processForAppWebhook({
       apiKeyHeader: apiKey,
       idempotencyKeyHeader: 'msg-withdraw-1',
-      body: { id: 'msg-withdraw-1', amount: 500_000, unit: 'rial', is_deposit: false },
+      body: {
+        id: 'msg-withdraw-1',
+        amount: 500_000,
+        unit: 'rial',
+        is_deposit: false,
+        body: 'برداشت ۵۰۰,۰۰۰ ریال مانده ۱۲۰,۰۰۰,۰۰۰ ریال',
+      },
     });
-    expect(ignRes).toMatchObject({ statusCode: 200, outcome: 'ignored' });
+    expect(ignRes).toMatchObject({ statusCode: 200, outcome: 'ignored', reason: 'not_deposit' });
+    expect(ignRes.deposit).toBeUndefined();
+    expect(ignMock.state.insertCalls).toHaveLength(0);
+    expect(ignMock.state.transactionCount).toBe(0);
 
-    // 5a. Odd Rial with NO recent ForApp order (e.g. bank interest 184,637 Rial) -> 200 ignored
+    // 4b. Non-rial unit / non-positive amount -> 200 ignored with ZERO DB insert
+    const nonRialRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'msg-usd-1',
+      body: { id: 'msg-usd-1', amount: 50_000, unit: 'toman', is_deposit: true, body: 'PII' },
+    });
+    expect(nonRialRes).toMatchObject({
+      statusCode: 200,
+      outcome: 'ignored',
+      reason: 'unsupported_unit:toman',
+    });
+    expect(ignMock.state.insertCalls).toHaveLength(0);
+
+    const zeroAmtRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'msg-zero-1',
+      body: { id: 'msg-zero-1', amount: 0, unit: 'rial', is_deposit: true, body: 'PII' },
+    });
+    expect(zeroAmtRes).toMatchObject({
+      statusCode: 200,
+      outcome: 'ignored',
+      reason: 'non_positive_amount',
+    });
+    expect(ignMock.state.insertCalls).toHaveLength(0);
+
+    // 5a. Odd Rial with NO matching ForApp order (e.g. bank interest 184,637 Rial) -> 200 ignored with ZERO DB insert
     const unrelatedOddRialMock = createMockDb({
-      selectResults: [[]],
-      returningResults: [
-        [{ id: 'fad_2a', status: 'unmatched', amountRial: 184_637, amountToman: null }],
-        [{ id: 'fad_2a', status: 'ignored', note: 'unrelated_odd_rial' }],
+      selectResults: [
+        [], // idempotency check
+        [], // concurrent idempotency re-check
+        [], // recent orders
       ],
     });
     getDbMock.mockReturnValue(unrelatedOddRialMock.db as never);
     const unrelatedOddRes = await service.processForAppWebhook({
       apiKeyHeader: apiKey,
       idempotencyKeyHeader: 'msg-odd-interest',
-      body: { id: 'msg-odd-interest', amount: 184_637, unit: 'rial', is_deposit: true },
+      body: {
+        id: 'msg-odd-interest',
+        amount: 184_637,
+        unit: 'rial',
+        is_deposit: true,
+        body: 'سود سپرده ۱۸۴,۶۳۷ ریال',
+      },
       now,
     });
-    expect(unrelatedOddRes).toMatchObject({ statusCode: 200, outcome: 'ignored' });
-    expect(unrelatedOddRes.deposit?.note).toBe('unrelated_odd_rial');
+    expect(unrelatedOddRes).toMatchObject({
+      statusCode: 200,
+      outcome: 'ignored',
+      reason: 'unrelated_odd_rial',
+    });
+    expect(unrelatedOddRes.deposit).toBeUndefined();
+    expect(unrelatedOddRialMock.state.insertCalls).toHaveLength(0);
 
-    // 5b. Odd Rial near an active ForApp order -> 200 unmatched (rial_not_multiple_of_10)
+    // 5b. Odd Rial (amountToman === null) near active ForApp order (NOT exact 10x Rial mistake) -> ignored with ZERO DB insert!
     const oddRialMock = createMockDb({
       selectResults: [
+        [], // idempotency check
+        [], // concurrent idempotency re-check
         [
           {
             id: 'po_active_1',
@@ -271,25 +335,29 @@ describe('AutomatedPaymentService', () => {
             requestedAmount: 100_000,
             payableAmount: 100_012,
             payableAmountRial: 1_000_120,
+            cardNumber: '6037997900000001',
+            bankName: 'بانک ملی',
             createdAt: new Date('2026-11-24T07:00:00Z'),
             expiresAt: new Date('2026-11-24T07:20:00Z'),
           },
         ],
-      ],
-      returningResults: [
-        [{ id: 'fad_2', status: 'unmatched', amountRial: 1_000_123, amountToman: null }],
-        [{ id: 'fad_2', status: 'unmatched', note: 'rial_not_multiple_of_10' }],
       ],
     });
     getDbMock.mockReturnValue(oddRialMock.db as never);
     const oddRes = await service.processForAppWebhook({
       apiKeyHeader: apiKey,
       idempotencyKeyHeader: 'msg-odd-1',
-      body: { id: 'msg-odd-1', amount: 1_000_123, unit: 'rial', is_deposit: true },
+      body: {
+        id: 'msg-odd-1',
+        amount: 1_000_123,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+      },
       now,
     });
-    expect(oddRes).toMatchObject({ statusCode: 200, outcome: 'unmatched' });
-    expect(oddRes.deposit?.note).toBe('rial_not_multiple_of_10');
+    expect(oddRes).toMatchObject({ statusCode: 200, outcome: 'ignored' });
+    expect(oddRialMock.state.insertCalls).toHaveLength(0);
   });
 
   it('atomically matches unexpired ForApp order with FOR UPDATE and credits wallet', async () => {
@@ -302,8 +370,8 @@ describe('AutomatedPaymentService', () => {
       provider: 'forapp_card',
       status: 'pending',
       requestedAmount: 100_000,
-      payableAmount: 99_850,
-      payableAmountRial: 998_500,
+      payableAmount: 100_321,
+      payableAmountRial: 1_003_210,
       cardId: 'card_1',
       bankName: 'ملی',
       expiresAt: new Date('2026-11-22T20:20:00Z'),
@@ -312,14 +380,15 @@ describe('AutomatedPaymentService', () => {
 
     const mock = createMockDb({
       selectResults: [
+        [], // idempotency check
         [pendingOrder], // FOR UPDATE order match
         [{ telegramId: 55555, balance: 20_000 }], // FOR UPDATE user balance
         [], // idempotency check in wallet_transactions
       ],
       returningResults: [
-        [{ id: 'fad_match_1', amountRial: 998_500, amountToman: 99_850, status: 'unmatched' }], // insert deposit
-        [{ balance: 119_850 }], // update user balance
-        [{ ...pendingOrder, status: 'completed', creditedAmount: 99_850 }], // complete order
+        [{ id: 'fad_match_1', amountRial: 1_003_210, amountToman: 100_321, status: 'unmatched' }], // insert deposit
+        [{ balance: 120_321 }], // update user balance
+        [{ ...pendingOrder, status: 'completed', creditedAmount: 100_321 }], // complete order
         [{ id: 'fad_match_1', status: 'matched', matchedOrderId: 'po_match_1' }], // update deposit
       ],
     });
@@ -327,10 +396,10 @@ describe('AutomatedPaymentService', () => {
 
     const res = await service.processForAppWebhook({
       apiKeyHeader: apiKey,
-      idempotencyKeyHeader: 'sms-unique-99850',
+      idempotencyKeyHeader: 'sms-unique-100321',
       body: {
-        id: 'sms-unique-99850',
-        amount: 998_500,
+        id: 'sms-unique-100321',
+        amount: 1_003_210,
         unit: 'rial',
         is_deposit: true,
         bank: 'ملی',
@@ -340,38 +409,24 @@ describe('AutomatedPaymentService', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.outcome).toBe('matched');
-    expect(res.creditedAmount).toBe(99_850);
-    expect(res.balanceAfter).toBe(119_850);
-    expect(mock.state.selectCalls[0]?.lock).toBe('update');
+    expect(res.creditedAmount).toBe(100_321);
+    expect(res.balanceAfter).toBe(120_321);
+    expect(mock.state.selectCalls[1]?.lock).toBe('update');
     expect(walletService.invalidateUserCache).toHaveBeenCalledWith(55555);
   });
 
-  it('ignores round & unrelated personal deposits while flagging expired/near ForApp orders as unmatched', async () => {
+  it('ignores personal/round deposits without DB writes while flagging strictly-correlated expired orders and completing them on manualMatch', async () => {
     const { apiKey } = await service.rotateForAppApiKey();
     settings.forapp_enabled = 'true';
     const now = new Date('2026-11-24T07:06:13Z');
 
-    // 1. Personal round 2,000,000 Toman (20,000,000 Rial) BluBank deposit -> ignored (no alert!)
+    // 1. Personal round 2,000,000 Toman (20,000,000 Rial) BluBank deposit -> ignored with ZERO DB insert!
     const roundMock = createMockDb({
-      selectResults: [[]],
-      returningResults: [
-        [
-          {
-            id: 'fad_f7006155',
-            amountRial: 20_000_000,
-            amountToman: 2_000_000,
-            status: 'unmatched',
-          },
-        ],
-        [
-          {
-            id: 'fad_f7006155',
-            amountRial: 20_000_000,
-            amountToman: 2_000_000,
-            status: 'ignored',
-            note: 'round_amount',
-          },
-        ],
+      selectResults: [
+        [], // idempotency check
+        [], // active pending order
+        [], // concurrent idempotency re-check
+        [], // recent orders
       ],
     });
     getDbMock.mockReturnValue(roundMock.db as never);
@@ -386,29 +441,22 @@ describe('AutomatedPaymentService', () => {
         is_deposit: true,
         bank: 'بلوبانک',
         sender: '+989999987641',
+        body: 'واریز ۲,۰۰۰,۰۰۰ تومان از حسین',
       },
       now,
     });
     expect(roundRes.outcome).toBe('ignored');
-    expect(roundRes.deposit?.note).toBe('round_amount');
+    expect(roundRes.reason).toBe('round_amount');
+    expect(roundRes.deposit).toBeUndefined();
+    expect(roundMock.state.insertCalls).toHaveLength(0);
 
-    // 2. Unrelated non-round deposit (850,450 Toman refund) with no correlated ForApp order -> ignored
+    // 2. Unrelated deposit ending in 0 (850,450 Toman refund) with no correlated ForApp order -> ignored with ZERO DB insert!
     const unrelatedMock = createMockDb({
       selectResults: [
+        [], // idempotency check
         [], // no active pending match
+        [], // concurrent idempotency re-check
         [], // no recent uncompleted ForApp orders
-      ],
-      returningResults: [
-        [{ id: 'fad_unrel', amountRial: 8_504_500, amountToman: 850_450, status: 'unmatched' }],
-        [
-          {
-            id: 'fad_unrel',
-            amountRial: 8_504_500,
-            amountToman: 850_450,
-            status: 'ignored',
-            note: 'unrelated_deposit',
-          },
-        ],
       ],
     });
     getDbMock.mockReturnValue(unrelatedMock.db as never);
@@ -420,9 +468,10 @@ describe('AutomatedPaymentService', () => {
       now,
     });
     expect(unrelatedRes.outcome).toBe('ignored');
-    expect(unrelatedRes.deposit?.note).toBe('unrelated_deposit');
+    expect(unrelatedRes.reason).toBe('round_amount');
+    expect(unrelatedMock.state.insertCalls).toHaveLength(0);
 
-    // 3. Late payment matching a recently expired ForApp order (50,532 Toman) -> unmatched + relatedOrder!
+    // 3. Late payment matching a recently expired ForApp order (50,532 Toman) with compatible bank -> unmatched + relatedOrder!
     const expiredOrder = {
       id: 'po_exp_50532',
       telegramId: 77777,
@@ -431,16 +480,21 @@ describe('AutomatedPaymentService', () => {
       requestedAmount: 50_000,
       payableAmount: 50_532,
       payableAmountRial: 505_320,
+      cardId: 'card_melli',
+      cardNumber: '6037997900000001',
+      bankName: 'بانک ملی',
+      metadata: JSON.stringify({ telegramMessageIds: [901, 902] }),
       createdAt: new Date('2026-11-24T06:20:00Z'),
       expiresAt: new Date('2026-11-24T06:40:00Z'),
     };
     const unmatchedMock = createMockDb({
       selectResults: [
+        [], // idempotency check
         [], // no unexpired pending order
+        [], // concurrent idempotency re-check
         [expiredOrder], // recent uncompleted ForApp orders
       ],
       returningResults: [
-        [{ id: 'fad_u1', amountRial: 505_320, amountToman: 50_532, status: 'unmatched' }],
         [
           {
             id: 'fad_u1',
@@ -457,14 +511,21 @@ describe('AutomatedPaymentService', () => {
     const unmatchedRes = await service.processForAppWebhook({
       apiKeyHeader: apiKey,
       idempotencyKeyHeader: 'sms-expired-order',
-      body: { id: 'sms-expired-order', amount: 505_320, unit: 'rial', is_deposit: true },
+      body: {
+        id: 'sms-expired-order',
+        amount: 505_320,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+      },
       now,
     });
     expect(unmatchedRes.outcome).toBe('unmatched');
     expect(unmatchedRes.relatedOrder?.id).toBe('po_exp_50532');
     expect(unmatchedRes.relatedOrder?.telegramId).toBe(77777);
 
-    // 4. Admin manually matches the unmatched deposit
+    // 4. Admin manually matches the unmatched deposit -> completes order, records daily card usage, supersedes pending receipt, returns invoice metadata
+    const recordUsageSpy = vi.spyOn(paymentService, 'recordCardDailyUsage');
     const manualMock = createMockDb({
       selectResults: [
         [
@@ -473,15 +534,28 @@ describe('AutomatedPaymentService', () => {
             amountRial: 505_320,
             amountToman: 50_532,
             status: 'unmatched',
+            bank: 'بانک ملی',
+            matchedOrderId: null,
             note: 'late_or_cancelled_order:po_exp_50532',
           },
         ],
+        [{ id: 'rec_pend_1', telegramId: 77777, status: 'pending' }], // linked topup_receipts FOR UPDATE
+        [expiredOrder], // linked payment_orders FOR UPDATE
         [{ telegramId: 77777, balance: 10_000 }], // user FOR UPDATE
         [], // no prior wallet tx
       ],
       returningResults: [
-        [{ balance: 60_532 }],
-        [{ id: 'fad_u1', status: 'manual_matched', matchedTelegramId: 77777 }],
+        [{ balance: 60_532 }], // user balance update
+        [{ ...expiredOrder, status: 'completed', creditedAmount: 50_532 }], // order completed
+        [{ id: 'rec_pend_1' }], // superseded pending receipt
+        [
+          {
+            id: 'fad_u1',
+            status: 'manual_matched',
+            matchedOrderId: 'po_exp_50532',
+            matchedTelegramId: 77777,
+          },
+        ],
       ],
     });
     getDbMock.mockReturnValue(manualMock.db as never);
@@ -493,7 +567,14 @@ describe('AutomatedPaymentService', () => {
     });
     expect(matched.creditedAmount).toBe(50_532);
     expect(matched.balanceAfter).toBe(60_532);
+    expect(matched.userId).toBe(77777);
+    expect(matched.relatedOrderId).toBe('po_exp_50532');
+    expect(matched.relatedOrder?.status).toBe('completed');
+    expect(matched.invoiceMessageIds).toEqual([901, 902]);
+    expect(matched.invoiceMessageId).toBe(902);
+    expect(matched.supersededReceiptIds).toEqual(['rec_pend_1']);
     expect(walletService.invalidateUserCache).toHaveBeenCalledWith(77777);
+    expect(recordUsageSpy).toHaveBeenCalledWith('card_melli', 50_532, expect.any(Date));
   });
 
   it('resolves NOWPayments USD rate (manual, auto, fallback) and creates invoice', async () => {
@@ -746,13 +827,15 @@ describe('AutomatedPaymentService', () => {
       selectResults: [
         [], // getTodayCardUsageMap receipts
         [], // getTodayCardUsageMap orders
+        [], // getTodayCardUsageMap manual_matched deposits
         [], // attempt 1 receipts
         [], // attempt 1 orders
         [], // attempt 2 receipts
         [], // attempt 2 orders
       ],
       returningResults: [
-        [], // expireStaleOrders
+        [], // pre-cap expireStaleOrders
+        [], // in-tx expireStaleOrders
         [], // cancelPendingForAppOrdersForUser
         [
           {
@@ -817,7 +900,7 @@ describe('AutomatedPaymentService', () => {
       updatedAt: new Date(),
     };
     const bankMismatchMock = createMockDb({
-      selectResults: [[melliOrder]],
+      selectResults: [[], [melliOrder]],
       returningResults: [
         [
           {
@@ -825,9 +908,9 @@ describe('AutomatedPaymentService', () => {
             status: 'unmatched',
             amountRial: 1_001_230,
             amountToman: 100_123,
+            note: 'bank_mismatch:po_melli_1',
           },
         ],
-        [{ id: 'fad_mismatch_1', status: 'unmatched', note: 'bank_mismatch:po_melli_1' }],
       ],
     });
     getDbMock.mockReturnValue(bankMismatchMock.db as never);
@@ -851,10 +934,17 @@ describe('AutomatedPaymentService', () => {
 
     // 4. Card last-4 mismatch also holds deposit as unmatched
     const cardMismatchMock = createMockDb({
-      selectResults: [[melliOrder]],
+      selectResults: [[], [melliOrder]],
       returningResults: [
-        [{ id: 'fad_card_1', status: 'unmatched', amountRial: 1_001_230, amountToman: 100_123 }],
-        [{ id: 'fad_card_1', status: 'unmatched', note: 'card_mismatch:po_melli_1' }],
+        [
+          {
+            id: 'fad_card_1',
+            status: 'unmatched',
+            amountRial: 1_001_230,
+            amountToman: 100_123,
+            note: 'card_mismatch:po_melli_1',
+          },
+        ],
       ],
     });
     getDbMock.mockReturnValue(cardMismatchMock.db as never);
@@ -872,5 +962,266 @@ describe('AutomatedPaymentService', () => {
     });
     expect(cardMismatchRes.outcome).toBe('unmatched');
     expect(cardMismatchRes.deposit?.note).toBe('card_mismatch:po_melli_1');
+  });
+
+  it('enforces strict bank/card correlation, removes fuzzy ±2,000 match on cancelled/expired orders, and guards manualMatchDeposit', async () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const expiredMelliOrder = {
+      id: 'po_exp_melli',
+      telegramId: 88888,
+      provider: 'forapp_card',
+      status: 'expired',
+      requestedAmount: 50_000,
+      payableAmount: 50_532,
+      payableAmountRial: 505_320,
+      cashbackAmount: 0,
+      cardId: 'card_melli',
+      cardNumber: '6037997900000001',
+      cardHolder: 'Ali',
+      bankName: 'بانک ملی',
+      externalId: null,
+      externalPaymentId: null,
+      paymentUrl: null,
+      fiatAmountUsd: null,
+      exchangeRateTomanPerUsd: null,
+      payCurrency: null,
+      payAmount: null,
+      actuallyPaid: null,
+      providerStatus: null,
+      walletTransactionId: null,
+      creditedAmount: null,
+      metadata: null,
+      createdAt: new Date('2026-12-01T11:30:00Z'),
+      expiresAt: new Date('2026-12-01T11:50:00Z'),
+      completedAt: null,
+      updatedAt: new Date('2026-12-01T11:50:00Z'),
+    };
+    const activeMelliOrder = {
+      ...expiredMelliOrder,
+      id: 'po_active_melli',
+      status: 'pending',
+      expiresAt: new Date('2026-12-01T12:15:00Z'),
+    };
+
+    // 1. Fuzzy ±2,000 Toman near an EXPIRED order MUST return null (removed!)
+    expect(
+      correlateUnmatchedForAppDeposit({
+        amountRial: 506_030,
+        amountToman: 50_603,
+        now,
+        recentOrders: [expiredMelliOrder],
+        bank: 'بانک ملی',
+        payload: { card_last4: '0001' },
+      })
+    ).toBeNull();
+
+    // 2. Exact payableAmount on expired order with WRONG bank or WRONG card MUST return null
+    expect(
+      correlateUnmatchedForAppDeposit({
+        amountRial: 505_320,
+        amountToman: 50_532,
+        now,
+        recentOrders: [expiredMelliOrder],
+        bank: 'بانک ملت',
+      })
+    ).toBeNull();
+    expect(
+      correlateUnmatchedForAppDeposit({
+        amountRial: 505_320,
+        amountToman: 50_532,
+        now,
+        recentOrders: [expiredMelliOrder],
+        bank: 'بانک ملی',
+        payload: { card_last4: '9999' },
+      })
+    ).toBeNull();
+
+    // 3. Exact payableAmount OR exact requestedAmount with compatible bank & card correlates cleanly
+    expect(
+      correlateUnmatchedForAppDeposit({
+        amountRial: 505_320,
+        amountToman: 50_532,
+        now,
+        recentOrders: [expiredMelliOrder],
+        bank: 'بانک ملی',
+        payload: { card_last4: '0001' },
+      })
+    ).toMatchObject({ reason: 'late_or_cancelled_order', order: { id: 'po_exp_melli' } });
+    expect(
+      correlateUnmatchedForAppDeposit({
+        amountRial: 500_000,
+        amountToman: 50_000,
+        now,
+        recentOrders: [expiredMelliOrder],
+        bank: 'بانک ملی',
+        payload: { card_last4: '0001' },
+      })
+    ).toMatchObject({ reason: 'exact_requested_amount', order: { id: 'po_exp_melli' } });
+
+    // 4. Non-round typo near an ACTIVE unexpired pending order with compatible bank/card still correlates
+    expect(
+      correlateUnmatchedForAppDeposit({
+        amountRial: 505_330,
+        amountToman: 50_533,
+        now,
+        recentOrders: [activeMelliOrder],
+        bank: 'بانک ملی',
+        payload: { card_last4: '0001' },
+      })
+    ).toMatchObject({ reason: 'near_forapp_order', order: { id: 'po_active_melli' } });
+
+    // 5. manualMatchDeposit rejects deposits with status === 'ignored'
+    const ignoredDepositMock = createMockDb({
+      selectResults: [
+        [{ id: 'fad_ign_1', status: 'ignored', amountRial: 500_000, amountToman: 50_000 }],
+      ],
+    });
+    getDbMock.mockReturnValue(ignoredDepositMock.db as never);
+    await expect(
+      service.manualMatchForAppDeposit({
+        depositId: 'fad_ign_1',
+        targetTelegramId: 88888,
+        adminId: 1,
+      })
+    ).rejects.toMatchObject({ code: 'DEPOSIT_NOT_UNMATCHED' });
+
+    // 6. manualMatchDeposit rejects Race B when linked manual receipt is already approved
+    const approvedReceiptRaceMock = createMockDb({
+      selectResults: [
+        [
+          {
+            id: 'fad_race_b',
+            status: 'unmatched',
+            amountRial: 505_320,
+            amountToman: 50_532,
+            note: 'late_or_cancelled_order:po_exp_melli',
+          },
+        ],
+        [{ id: 'rec_approved_1', telegramId: 88888, status: 'approved' }], // topup_receipts FOR UPDATE
+        [expiredMelliOrder], // payment_orders FOR UPDATE
+      ],
+    });
+    getDbMock.mockReturnValue(approvedReceiptRaceMock.db as never);
+    await expect(
+      service.manualMatchForAppDeposit({
+        depositId: 'fad_race_b',
+        targetTelegramId: 88888,
+        adminId: 1,
+      })
+    ).rejects.toMatchObject({ code: 'RECEIPT_ALREADY_APPROVED' });
+
+    // 7. manualMatchDeposit rejects when related payment_order is already completed
+    const completedOrderRaceMock = createMockDb({
+      selectResults: [
+        [
+          {
+            id: 'fad_race_b2',
+            status: 'unmatched',
+            amountRial: 505_320,
+            amountToman: 50_532,
+            note: 'late_or_cancelled_order:po_exp_melli',
+          },
+        ],
+        [], // no linked receipts
+        [{ ...expiredMelliOrder, status: 'completed' }], // payment_orders FOR UPDATE
+      ],
+    });
+    getDbMock.mockReturnValue(completedOrderRaceMock.db as never);
+    await expect(
+      service.manualMatchForAppDeposit({
+        depositId: 'fad_race_b2',
+        targetTelegramId: 88888,
+        adminId: 1,
+      })
+    ).rejects.toMatchObject({ code: 'ORDER_ALREADY_COMPLETED' });
+  });
+
+  it('requires ipnSecret and webhookUrl in NowPaymentsProcessor.isEnabled and suppresses duplicate partially_paid IPN spam', async () => {
+    // 1. Missing ipnSecret -> disabled even when apiKey & webhookUrl exist
+    await service.updateNowPaymentsConfig({
+      enabled: true,
+      apiKey: 'np_api_key_valid_123456',
+      ipnSecret: null,
+    });
+    expect(service.isNowPaymentsEnabled()).toBe(false);
+
+    // 2. Adding ipnSecret with webapp_url set -> enabled
+    const ipnSecret = 'np_ipn_secret_valid_123456';
+    await service.updateNowPaymentsConfig({ ipnSecret });
+    expect(service.isNowPaymentsEnabled()).toBe(true);
+
+    // 3. Clearing webapp_url (so getWebhookUrl() returns null) -> disabled!
+    settings.webapp_url = '';
+    expect(service.isNowPaymentsEnabled()).toBe(false);
+    settings.webapp_url = 'https://bot.example.com';
+    expect(service.isNowPaymentsEnabled()).toBe(true);
+
+    // 4. resolveForwardNowPaymentsStatus suppresses duplicate partially_paid when actuallyPaid did not increase
+    expect(resolveForwardNowPaymentsStatus('partially_paid', 'partially_paid')).toBeNull();
+    expect(
+      resolveForwardNowPaymentsStatus('partially_paid', 'partially_paid', {
+        previousActuallyPaid: '6.5',
+        nextActuallyPaid: '6.5',
+      })
+    ).toBeNull();
+    expect(
+      resolveForwardNowPaymentsStatus('partially_paid', 'partially_paid', {
+        previousActuallyPaid: '6.5',
+        nextActuallyPaid: '5.0',
+      })
+    ).toBeNull();
+    expect(
+      resolveForwardNowPaymentsStatus('partially_paid', 'partially_paid', {
+        previousActuallyPaid: '6.5',
+        nextActuallyPaid: '8.25',
+      })
+    ).toBe('partially_paid');
+
+    // 5. Duplicate partially_paid IPN on already partially_paid order produces NO audit log spam and returns outcome 'in_progress'
+    const ipnPayload = {
+      payment_id: 888999000,
+      invoice_id: 'inv_dup_pp',
+      order_id: 'po_np_pp',
+      payment_status: 'partially_paid',
+      pay_currency: 'usdttrc20',
+      pay_amount: 10,
+      actually_paid: 6.5,
+    };
+    const validSig = computeNowPaymentsSignature(ipnPayload, ipnSecret);
+    nowPaymentsClient.getPaymentStatus.mockResolvedValueOnce({
+      paymentId: '888999000',
+      invoiceId: 'inv_dup_pp',
+      orderId: 'po_np_pp',
+      paymentStatus: 'partially_paid',
+      payCurrency: 'usdttrc20',
+      payAmount: '10',
+      actuallyPaid: '6.5',
+    });
+    const existingPartialOrder = {
+      id: 'po_np_pp',
+      telegramId: 55555,
+      provider: 'nowpayments',
+      status: 'partially_paid',
+      requestedAmount: 800_000,
+      payableAmount: 800_000,
+      cashbackAmount: 0,
+      actuallyPaid: '6.5',
+      metadata: JSON.stringify({ sandbox: false }),
+      expiresAt: new Date(Date.now() + 3600_000),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const dupPartialMock = createMockDb({
+      selectResults: [[existingPartialOrder], [existingPartialOrder]],
+    });
+    getDbMock.mockReturnValue(dupPartialMock.db as never);
+
+    const dupPartialRes = await service.processNowPaymentsIpn({
+      payload: ipnPayload,
+      signatureHeader: validSig,
+    });
+    expect(dupPartialRes.outcome).toBe('in_progress');
+    expect(dupPartialMock.state.updateCalls).toHaveLength(0);
+    expect(dupPartialMock.state.insertCalls).toHaveLength(0);
   });
 });

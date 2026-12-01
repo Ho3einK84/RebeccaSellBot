@@ -6,6 +6,8 @@ import {
 } from '../../src/domain/services/WalletService.js';
 import { PARTIAL_RENEWAL_REVIEW_MESSAGE } from '../../src/domain/services/WalletContracts.js';
 import { WalletPurchaseSaga } from '../../src/domain/services/WalletPurchaseSaga.js';
+import { computePurchaseShortfall } from '../../src/domain/services/WalletSupport.js';
+import { ConfigLeaseLostError } from '../../src/domain/services/ConfigLock.js';
 import {
   RebeccaApiError,
   RebeccaContractError,
@@ -596,5 +598,101 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
           c.set.errorMessage === 'Local commit failed after remote success; awaiting reconciliation'
       )
     ).toBe(true);
+  });
+
+  it('computes purchase shortfall accurately for negative balances and VIP credit limits without zero-clamping', () => {
+    expect(computePurchaseShortfall(50_000, 100_000, 0)).toBe(0);
+    expect(computePurchaseShortfall(50_000, 20_000, 30_000)).toBe(0);
+    expect(computePurchaseShortfall(50_000, 20_000, 10_000)).toBe(20_000);
+    // Negative balance below credit limit: -80k + 50k = -30k -> shortfall for 50k purchase is 80k (not 50k!)
+    expect(computePurchaseShortfall(50_000, -80_000, 50_000)).toBe(80_000);
+    // Negative balance with zero credit limit: -20k + 0 = -20k -> shortfall for 50k purchase is 70k
+    expect(computePurchaseShortfall(50_000, -20_000, 0)).toBe(70_000);
+    // Zero-price promo still requires clearing negative debt below credit limit
+    expect(computePurchaseShortfall(0, -20_000, 0)).toBe(20_000);
+    expect(computePurchaseShortfall(0, -20_000, 50_000)).toBe(0);
+  });
+
+  it('wraps new_config in withConfigLock, releases reservation on CONFIG_MUTATION_BUSY, and aborts before createUser on lease loss', async () => {
+    // 1. Busy lock on new_config releases reservation cleanly and rejects with CONFIG_MUTATION_BUSY
+    getPoolMock.mockReturnValue({
+      query: vi.fn().mockResolvedValue({ rows: [], rowCount: 0 }),
+    } as never);
+    const busyDb = createMockDb({
+      returningResults: [
+        [{ telegramId: purchase.telegramId }], // reserve
+        [{ id: 'pi_busy' }], // releaseReservation: fail intent
+        [{ telegramId: purchase.telegramId }], // releaseReservation: release reservedBalance
+      ],
+    });
+    getDbMock.mockReturnValue(busyDb.db as never);
+    await expect(walletService.executePurchaseSaga(purchase)).rejects.toThrow(
+      'CONFIG_MUTATION_BUSY'
+    );
+    expect(mockRebeccaService.createUser).not.toHaveBeenCalled();
+    expect(busyDb.state.updateCalls.some((c) => c.set.status === 'failed')).toBe(true);
+
+    // 2. Lease lost during DB pause before createUser aborts with ConfigLeaseLostError without touching panel
+    vi.useFakeTimers();
+    try {
+      const poolQuery = vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 };
+        }
+        if (sqlText.includes('UPDATE "config_mutation_leases"')) {
+          // Heartbeat loses lease
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 1 };
+      });
+      getPoolMock.mockReturnValue({ query: poolQuery } as never);
+
+      let leaseUpdateCount = 0;
+      const lossDb = createMockDb({
+        returningResults: [
+          [{ telegramId: purchase.telegramId }], // reserve
+          [{ id: 'pi_lost' }], // releaseReservation: fail intent
+          [{ telegramId: purchase.telegramId }], // releaseReservation: release reservedBalance
+        ],
+      });
+      const origUpdate = lossDb.db.update as (...args: unknown[]) => {
+        set: (vals: Record<string, unknown>) => {
+          where: (...w: unknown[]) => unknown;
+        };
+      };
+      lossDb.db.update = vi.fn((table: unknown) => {
+        const chain = origUpdate(table);
+        const origSet = chain.set.bind(chain);
+        chain.set = (vals: Record<string, unknown>) => {
+          const setChain = origSet(vals);
+          if ('leaseExpiresAt' in vals && !('status' in vals)) {
+            leaseUpdateCount += 1;
+            if (leaseUpdateCount === 1) {
+              const origWhere = setChain.where.bind(setChain);
+              setChain.where = (...w: unknown[]) => {
+                const base = origWhere(...w);
+                return Promise.resolve().then(async () => {
+                  // Simulate event-loop/DB stall long enough for heartbeat to observe 0 updated rows
+                  await vi.advanceTimersByTimeAsync(35_000);
+                  return base;
+                });
+              };
+            }
+          }
+          return setChain;
+        };
+        return chain;
+      });
+      getDbMock.mockReturnValue(lossDb.db as never);
+      mockRebeccaService.createUser.mockClear();
+
+      await expect(walletService.executePurchaseSaga(purchase)).rejects.toBeInstanceOf(
+        ConfigLeaseLostError
+      );
+      expect(mockRebeccaService.createUser).not.toHaveBeenCalled();
+      expect(lossDb.state.updateCalls.some((c) => c.set.status === 'failed')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

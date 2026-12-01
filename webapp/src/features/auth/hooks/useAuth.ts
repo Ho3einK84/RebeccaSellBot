@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import type { AuthResponse } from '@/shared/types/api.js';
 import type { TelegramWebAppUser } from '@/shared/types/telegram.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
+import { preloadLocale } from '@/shared/i18n/LanguageContext.js';
 
 export function useAuth() {
   const [loading, setLoading] = useState(true);
@@ -51,32 +52,54 @@ export function useAuth() {
       return;
     }
 
+    let cancelled = false;
+
     api
       .validateTelegramAuth(initData)
-      .then((data) => {
-        setAuthData(data);
+      .then(async (data) => {
+        if (data.locale && data.locale !== 'fa') {
+          try {
+            await preloadLocale(data.locale);
+          } catch {
+            // Non-fatal: fallback dictionary remains usable if secondary locale chunk fails
+          }
+        }
+        if (!cancelled) {
+          setAuthData(data);
+        }
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         if (err instanceof ApiClientError) {
-          setErrorCode(err.code ?? null);
           const payload = (err.data && typeof err.data === 'object' ? err.data : {}) as {
             title?: unknown;
             message?: unknown;
             locale?: unknown;
             error?: unknown;
           };
-          setErrorTitle(
-            typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : null
-          );
-          setErrorLocale(
-            payload.locale === 'en' || payload.locale === 'fa' ? payload.locale : null
-          );
-          setError(
-            (typeof payload.message === 'string' && payload.message.trim()) ||
-              err.message ||
-              'authFailed'
-          );
-        } else {
+          const resolvedLocale =
+            payload.locale === 'en' || payload.locale === 'fa' ? payload.locale : null;
+          if (resolvedLocale && resolvedLocale !== 'fa') {
+            try {
+              await preloadLocale(resolvedLocale);
+            } catch {
+              // Non-fatal
+            }
+          }
+          if (!cancelled) {
+            setErrorCode(err.code ?? null);
+            setErrorTitle(
+              typeof payload.title === 'string' && payload.title.trim()
+                ? payload.title.trim()
+                : null
+            );
+            setErrorLocale(resolvedLocale);
+            setError(
+              (typeof payload.message === 'string' && payload.message.trim()) ||
+                err.message ||
+                'authFailed'
+            );
+          }
+        } else if (!cancelled) {
           setErrorCode(null);
           setErrorTitle(null);
           setErrorLocale(null);
@@ -84,8 +107,14 @@ export function useAuth() {
         }
       })
       .finally(() => {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return { loading, error, errorCode, errorTitle, errorLocale, authData };

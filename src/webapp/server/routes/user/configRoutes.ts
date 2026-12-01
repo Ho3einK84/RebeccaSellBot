@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import {
+  ConfigSuspendedByAdminError,
   MAX_CONFIG_USER_LABEL_LENGTH,
   sanitizeConfigUserLabel,
 } from '../../../../domain/services/ConfigService.js';
@@ -468,21 +469,50 @@ export function registerUserConfigRoutes(
       try {
         let finalStatus: 'active' | 'disabled';
         if (requestedStatus === 'active') {
-          await options.configService.enableConfig(config.configUsername, config.panelId);
+          await options.configService.enableConfig(config.configUsername, config.panelId, {
+            actor: 'user',
+          });
           finalStatus = 'active';
         } else if (requestedStatus === 'disabled') {
-          await options.configService.disableConfig(config.configUsername, config.panelId);
+          await options.configService.disableConfig(config.configUsername, config.panelId, {
+            actor: 'user',
+          });
           finalStatus = 'disabled';
         } else {
           const res = await options.configService.toggleConfig(
             config.configUsername,
-            config.panelId
+            config.panelId,
+            { actor: 'user' }
           );
           finalStatus = res === 'enabled' ? 'active' : 'disabled';
         }
 
         return reply.code(200).send({ success: true, status: finalStatus });
       } catch (err) {
+        if (
+          err instanceof ConfigSuspendedByAdminError ||
+          (err instanceof Error && err.name === 'ConfigSuspendedByAdminError')
+        ) {
+          const reason = (err as Partial<ConfigSuspendedByAdminError>).reason ?? 'admin';
+          const locale = await resolveUserLocale(telegramId, options);
+          const localizedError =
+            reason === 'negative_balance'
+              ? locale === 'en'
+                ? 'This service cannot be enabled while your wallet balance is negative. Please top up your wallet first.'
+                : 'تا زمانی که موجودی کیف پول شما منفی است، امکان فعال‌سازی این سرویس وجود ندارد. لطفاً ابتدا کیف پول خود را شارژ کنید.'
+              : reason === 'void_receipt'
+                ? locale === 'en'
+                  ? 'This service was suspended after a voided payment receipt. Please contact support.'
+                  : 'این سرویس به‌دلیل ابطال رسید پرداخت تعلیق شده است. لطفاً با پشتیبانی تماس بگیرید.'
+                : locale === 'en'
+                  ? 'This service has been suspended by an administrator and cannot be re-enabled.'
+                  : 'این سرویس توسط مدیریت تعلیق شده است و امکان فعال‌سازی مجدد وجود ندارد.';
+          return reply.code(403).send({
+            error: localizedError,
+            code: 'CONFIG_SUSPENDED_BY_ADMIN',
+            reason,
+          });
+        }
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
         }

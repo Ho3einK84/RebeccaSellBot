@@ -12,6 +12,7 @@ import {
 } from '../../../../domain/services/FeatureSettings.js';
 import {
   DuplicateReceiptError,
+  PaymentOrderAlreadyCompletedError,
   PendingTopupReceiptError,
 } from '../../../../domain/services/WalletService.js';
 import {
@@ -295,6 +296,7 @@ export function registerUserWalletRoutes(
       amount?: number;
       cardId?: string;
       cardNumber?: string;
+      paymentOrderId?: string;
       fileBase64?: string;
       fileName?: string;
     };
@@ -398,6 +400,10 @@ export function registerUserWalletRoutes(
         typeof request.body?.cardId === 'string' && request.body.cardId.trim()
           ? request.body.cardId.trim()
           : undefined;
+      const paymentOrderId =
+        typeof request.body?.paymentOrderId === 'string' && request.body.paymentOrderId.trim()
+          ? request.body.paymentOrderId.trim()
+          : undefined;
 
       try {
         const submitted = await options.walletService.submitTopupReceiptDetailed({
@@ -409,6 +415,7 @@ export function registerUserWalletRoutes(
           fileSha256,
           cardId,
           cardNumber: normalizedCardNumber,
+          ...(paymentOrderId ? { paymentOrderId } : {}),
         });
 
         if (cardId && typeof options.paymentService?.recordCardDailyUsage === 'function') {
@@ -416,8 +423,11 @@ export function registerUserWalletRoutes(
         }
 
         // Prevent double credit if the user fell back from a pending ForApp automated order
-        // to manual receipt upload.
-        await options.automatedPaymentService?.cancelPendingForAppOrdersForUser?.(telegramId);
+        // without passing an explicit paymentOrderId (when paymentOrderId is passed,
+        // submitTopupReceiptDetailed atomically supersedes it inside the transaction).
+        if (!paymentOrderId) {
+          await options.automatedPaymentService?.cancelPendingForAppOrdersForUser?.(telegramId);
+        }
 
         const cardSummary =
           typeof options.paymentService?.resolveCardDisplayLabel === 'function'
@@ -454,6 +464,24 @@ export function registerUserWalletRoutes(
           duplicateWarning: Boolean(submitted.duplicateOfReceiptId),
         });
       } catch (err: unknown) {
+        if (
+          err instanceof PaymentOrderAlreadyCompletedError ||
+          (err instanceof Error && (err as { code?: unknown }).code === 'ORDER_ALREADY_COMPLETED')
+        ) {
+          const orderErr = err as Partial<PaymentOrderAlreadyCompletedError>;
+          return reply.code(409).send({
+            error: 'This payment order was already verified and credited automatically',
+            code: 'ORDER_ALREADY_COMPLETED',
+            paymentOrderId: orderErr.paymentOrderId ?? paymentOrderId ?? null,
+            creditedAmount: orderErr.creditedAmount ?? null,
+          });
+        }
+        if (err instanceof Error && err.message === 'PAYMENT_ORDER_NOT_FOUND') {
+          return reply.code(404).send({
+            error: 'Payment order not found',
+            code: 'ORDER_NOT_FOUND',
+          });
+        }
         if (err instanceof PendingTopupReceiptError) {
           return reply.code(409).send({
             error: 'You already have a pending receipt under review',

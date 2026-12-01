@@ -315,7 +315,7 @@ describe('Private-chat UI cleanup, message roles & screen rendering', () => {
     });
   });
 
-  it('keeps transiently undeletable IDs and adopts untracked callback screens edited in place', async () => {
+  it('keeps transiently undeletable IDs and preserves untracked post-restart push messages without editing or deleting them', async () => {
     const middleware = cleanChatUiMiddleware() as (
       ctx: MenuContext,
       next: () => Promise<unknown>
@@ -332,27 +332,51 @@ describe('Private-chat UI cleanup, message roles & screen rendering', () => {
     await middleware(failCtx, async () => undefined);
     expect(failCtx.session.uiMessageIds).toEqual([10]);
 
+    // Stateless push protection after bot restart: message 15 is NOT in uiMessageIds
+    // (e.g. receipt approval, subscription card, auto-renew alert, or P2P notice).
+    // Clicking a button on it must NEVER edit or delete message 15, and must send a fresh screen.
     const deleteMsg = vi.fn().mockResolvedValue(true);
-    const adoptCtx = {
+    const editMsg = vi.fn();
+    const replyMsg = vi.fn().mockResolvedValue({ message_id: 16 });
+    const pushCtx = {
       chat: { id: 123, type: 'private' },
-      callbackQuery: { message: { message_id: 15 } },
-      session: {},
+      callbackQuery: { data: 'nav:shop', message: { message_id: 15, text: 'Receipt Approved!' } },
+      session: { uiMessageIds: [10] },
+      editMessageText: editMsg,
+      reply: replyMsg,
       api: { deleteMessage: deleteMsg, config: { use: vi.fn() } },
     } as unknown as MenuContext;
-    await middleware(adoptCtx, async () => rememberUiMessage(adoptCtx.session, 15, 'screen'));
+    await middleware(pushCtx, async () => {
+      const result = await renderUiScreen(pushCtx, 'Fresh Shop Screen');
+      expect(result).toBe('replied');
+    });
+    expect(editMsg).not.toHaveBeenCalled();
+    expect(replyMsg).toHaveBeenCalledWith('Fresh Shop Screen', expect.any(Object));
+    expect(deleteMsg).toHaveBeenCalledWith(123, 10);
     expect(deleteMsg).not.toHaveBeenCalledWith(123, 15);
-    expect(adoptCtx.session.uiMessageIds).toEqual([15]);
+    expect(pushCtx.session.uiMessageIds).toEqual([16]);
   });
 
   it('handles shared renderUiScreen in-place edits, no-op errors, artifact protection, and fallback replies', async () => {
     const unchangedCtx = {
       callbackQuery: { message: { message_id: 15 } },
-      session: {},
+      session: { uiMessageIds: [15] },
       editMessageText: vi.fn().mockRejectedValue(new Error('Bad Request: message is not modified')),
       reply: vi.fn(),
     } as unknown as MenuContext;
     await expect(renderUiScreen(unchangedCtx, 'same screen')).resolves.toBe('unchanged');
     expect(unchangedCtx.reply).not.toHaveBeenCalled();
+
+    // Untracked callback (empty uiMessageIds after restart) must NEVER editMessageText in place
+    const untrackedCtx = {
+      callbackQuery: { message: { message_id: 15 } },
+      session: {},
+      editMessageText: vi.fn(),
+      reply: vi.fn().mockResolvedValue({ message_id: 18 }),
+    } as unknown as MenuContext;
+    await expect(renderUiScreen(untrackedCtx, 'new screen')).resolves.toBe('replied');
+    expect(untrackedCtx.editMessageText).not.toHaveBeenCalled();
+    expect(untrackedCtx.session.uiMessageIds).toEqual([18]);
 
     const artifactCtx = {
       callbackQuery: { message: { message_id: 15 } },

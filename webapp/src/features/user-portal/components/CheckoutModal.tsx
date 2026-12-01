@@ -365,9 +365,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 ? errData.purchasingPower
                 : purchasingPowerRef.current
             );
-            const deficit =
-              errData?.deficit ??
-              Math.max(0, serverPrice - (errData?.purchasingPower ?? purchasingPowerRef.current));
+            const effectiveBalance =
+              availableBalanceRef.current + Math.max(0, creditLimitRef.current);
+            const deficit = errData?.deficit ?? Math.max(0, serverPrice - effectiveBalance);
             dispatch({ type: 'CREATE_INSUFFICIENT_BALANCE', deficit });
             return;
           }
@@ -646,14 +646,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           err.status === 409 &&
           (err.code === 'INSUFFICIENT_BALANCE' || errData?.code === 'INSUFFICIENT_BALANCE')
         ) {
+          const effectiveBalance =
+            availableBalanceRef.current + Math.max(0, creditLimitRef.current);
           dispatch({
             type: 'CONFIRM_INSUFFICIENT_BALANCE',
             deficit:
               errData?.deficit ??
-              Math.max(
-                0,
-                (checkout?.price ?? effectivePkg?.price ?? 0) - purchasingPowerRef.current
-              ),
+              Math.max(0, (checkout?.price ?? effectivePkg?.price ?? 0) - effectiveBalance),
           });
           return;
         }

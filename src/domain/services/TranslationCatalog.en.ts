@@ -2289,4 +2289,24 @@ export const EN_TEXTS: Record<string, string> = {
   version_channel_prerelease: 'Pre-release',
   version_dirty_tag: 'local changes',
   admin_stats_version_label: 'Bot Version',
+
+  // v0.5.1 suspension guard, ForApp errors, manual fallback & naming dedup
+  config_enable_suspended_by_admin:
+    'This service was disabled by an administrator and cannot be re-enabled by the user. Please contact support.',
+  config_enable_suspended_void_receipt:
+    'This service was suspended due to a voided payment receipt and cannot be re-enabled. Please settle your balance or contact support.',
+  config_enable_suspended_negative_balance:
+    'Your wallet balance is negative. Please top up and settle your balance before re-enabling this service.',
+  admin_naming_err_duplicate_token:
+    'This token is already in the template and cannot be duplicated or repeated consecutively.',
+  admin_forapp_err_deposit_not_unmatched:
+    'This deposit is no longer unmatched and has already been processed.',
+  admin_forapp_err_deposit_ignored:
+    'This SMS deposit was marked as ignored and cannot be manually matched.',
+  admin_forapp_err_deposit_already_matched: 'This deposit has already been matched and credited.',
+  admin_forapp_err_already_credited:
+    'The related order or receipt has already been approved and credited; matching was blocked to prevent double crediting.',
+  admin_forapp_err_invalid_amount: 'The deposit amount is not valid for wallet crediting.',
+  topup_order_already_auto_credited:
+    'Your payment was already verified and credited automatically. No manual receipt is needed.',
 };

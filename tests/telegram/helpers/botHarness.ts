@@ -447,12 +447,18 @@ export function createBotHarness(options: BotHarnessOptions = {}) {
       messageId?: number;
       isCaptionMessage?: boolean;
       username?: string;
+      /** Simulate clicking a button on an untracked push/receipt message (e.g. after bot restart). */
+      untrackedMessage?: boolean;
     } = {}
   ) {
     const userId = opts.userId ?? 100;
     const chatId = opts.chatId ?? userId;
     const chatType = opts.chatType ?? 'private';
     const messageId = opts.messageId ?? nextMessageId;
+    const sessionKey = `${chatId}:${userId}`;
+    if (!opts.untrackedMessage && chatType === 'private' && !sessionMap.has(sessionKey)) {
+      sessionMap.set(sessionKey, { uiMessageIds: [messageId] });
+    }
     const update: Update = {
       update_id: nextUpdateId++,
       callback_query: {

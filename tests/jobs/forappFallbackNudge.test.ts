@@ -166,4 +166,53 @@ describe('ForApp 5-minute manual-receipt fallback nudge worker', () => {
     });
     expect(store.listCandidates).not.toHaveBeenCalled();
   });
+
+  it('rethrows fatal store.listCandidates errors and skips banned users', async () => {
+    const now = new Date('2026-11-22T23:00:00.000Z');
+    const failingStore: ForAppFallbackNudgeStore = {
+      listCandidates: vi.fn(async () => {
+        throw new Error('pg connection refused');
+      }),
+      claimManualHint: vi.fn(async () => true),
+    };
+
+    await expect(
+      runForAppFallbackNudgeCycle(
+        {
+          translationService: createTranslationService('true'),
+          telegramApi: { sendMessage: vi.fn() },
+          store: failingStore,
+        },
+        now
+      )
+    ).rejects.toThrow('pg connection refused');
+
+    const bannedCandidate: ForAppFallbackCandidate = {
+      id: 'po_banned_1',
+      telegramId: 99999,
+      payableAmount: 49_104,
+      metadata: null,
+      createdAt: new Date(now.getTime() - FORAPP_MANUAL_HINT_DELAY_MS - 60_000),
+      expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+      isBanned: true,
+    };
+    const bannedStore: ForAppFallbackNudgeStore = {
+      listCandidates: vi.fn(async () => [bannedCandidate]),
+      claimManualHint: vi.fn(async () => true),
+    };
+    const sendMessage = vi.fn();
+
+    const summary = await runForAppFallbackNudgeCycle(
+      {
+        translationService: createTranslationService('true'),
+        telegramApi: { sendMessage },
+        store: bannedStore,
+      },
+      now
+    );
+
+    expect(summary).toEqual({ enabled: true, checked: 0, nudged: 0, skippedErrors: 0 });
+    expect(bannedStore.claimManualHint).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
 });

@@ -47,6 +47,7 @@ import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import type {
   UserPortalProfile,
   UserPortalSettings,
+  UserProfileResponse,
   UserTransactionRecord,
   PendingReceiptInfo,
   UserPaymentOrderDto,
@@ -276,6 +277,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
           setShowManualFallbackOnOrder(false);
           setAmountInput('');
           onClearDeficit?.();
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: null } : prev
+          );
           await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
           triggerHaptic('success');
@@ -287,6 +291,15 @@ export const WalletTab: React.FC<WalletTabProps> = ({
           );
         } else if (res.order.status !== activeOrder.status) {
           setActiveOrder(res.order);
+          const nextCachedOrder =
+            res.order.status === 'pending' ||
+            res.order.status === 'confirming' ||
+            res.order.status === 'partially_paid'
+              ? res.order
+              : null;
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: nextCachedOrder } : prev
+          );
         }
       } catch {
         // Silent background poll failure
@@ -395,12 +408,20 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         const res = await api.createUserNowPaymentsOrder(parsedAmount);
         setActiveOrder(res.order);
         setShowManualFallbackOnOrder(false);
+        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+          prev ? { ...prev, activePaymentOrder: res.order } : prev
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
         triggerHaptic('success');
       } else if (paymentMethod === 'card' && forappEnabled) {
         const res = await api.createUserForAppOrder(parsedAmount);
         setActiveOrder(res.order);
         setShowManualFallbackOnOrder(false);
         setSelectedFile(null);
+        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+          prev ? { ...prev, activePaymentOrder: res.order } : prev
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
         triggerHaptic('success');
       } else {
         const res = await api.prepareUserTopup(parsedAmount);
@@ -439,6 +460,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         setShowManualFallbackOnOrder(false);
         setAmountInput('');
         onClearDeficit?.();
+        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+          prev ? { ...prev, activePaymentOrder: null } : prev
+        );
         await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
         await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
         triggerHaptic('success');
@@ -450,9 +474,19 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         );
       } else {
         setActiveOrder(res.order);
+        const nextCachedOrder =
+          res.order.status === 'pending' ||
+          res.order.status === 'confirming' ||
+          res.order.status === 'partially_paid'
+            ? res.order
+            : null;
+        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+          prev ? { ...prev, activePaymentOrder: nextCachedOrder } : prev
+        );
         if (res.order.status === 'confirming') {
           onNotify(t('user.wallet.orderConfirmingToast'), 'success');
         } else if (res.order.status === 'expired') {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           onNotify(t('user.wallet.orderExpired'), 'error');
         } else if (res.order.status === 'partially_paid') {
           onNotify(t('user.wallet.cryptoPartialPaidWarning'), 'error');
@@ -482,6 +516,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
       setActiveOrder(null);
       setShowManualFallbackOnOrder(false);
       setSelectedFile(null);
+      queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+        prev ? { ...prev, activePaymentOrder: null } : prev
+      );
       await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
       onNotify(t('user.wallet.orderCancelledToast'), 'success');
     } catch {
@@ -548,13 +585,18 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     triggerHaptic('medium');
 
     try {
+      const paymentOrderId = !preparedTopup && activeOrder ? activeOrder.id : undefined;
       const res = await api.submitUserTopupReceipt({
         amount: targetAmount,
         cardId: targetCardId,
         cardNumber: targetCardNumber,
+        ...(paymentOrderId ? { paymentOrderId } : {}),
         fileBase64: selectedFile.base64,
         fileName: selectedFile.name,
       });
+      queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+        prev ? { ...prev, activePaymentOrder: null } : prev
+      );
       await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
       await queryClient.invalidateQueries({ queryKey: ['user', 'receipts'] });
       triggerHaptic('success');
@@ -572,6 +614,20 @@ export const WalletTab: React.FC<WalletTabProps> = ({
       triggerHaptic('error');
       let msg = t('common.error');
       if (err instanceof ApiClientError) {
+        if (err.code === 'ORDER_ALREADY_COMPLETED') {
+          setActiveOrder(null);
+          setShowManualFallbackOnOrder(false);
+          setSelectedFile(null);
+          setAmountInput('');
+          onClearDeficit?.();
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: null } : prev
+          );
+          void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
+          onNotify(t('user.wallet.orderAlreadyCompletedNotice'), 'success');
+          return;
+        }
         if (err.code === 'DUPLICATE_RECEIPT') msg = t('user.wallet.receiptDuplicateError');
         else if (err.code === 'PENDING_RECEIPT_EXISTS') {
           msg = t('user.wallet.pendingReceiptSubtitle');

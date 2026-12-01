@@ -337,7 +337,7 @@ describe('Duplicate Receipt Detection & Payment Void (WalletService)', () => {
       });
 
       expect(disableConfig).toHaveBeenCalledTimes(1);
-      expect(disableConfig).toHaveBeenCalledWith('new_after_topup', 'panel_de');
+      expect(disableConfig).toHaveBeenCalledWith('new_after_topup', 'panel_de', 'void_receipt');
 
       // Audit log records disabled configs
       const disabledAudit = db.state.insertCalls.find(
@@ -694,6 +694,107 @@ describe('Multi-Card Rotation & Unique Payable Amount (PaymentService)', () => {
       offset: 501,
       isUnique: true,
     });
+
+    // avoidRoundMultiplesOf: 10 on 1..899 enforces units digit 1..9 Toman (810 unique slots)
+    const allocatedOffsets = new Set<number>();
+    const allocatedAmounts: number[] = [];
+    for (let i = 0; i < 810; i += 1) {
+      const slot = computeUniquePayableAmount(100_000, allocatedAmounts, {
+        minOffset: 1,
+        maxOffset: 899,
+        step: 1,
+        mode: 'add',
+        avoidRoundMultiplesOf: 10,
+        random: () => 0,
+      });
+      expect(slot.isUnique).toBe(true);
+      expect(slot.offset).toBeGreaterThanOrEqual(1);
+      expect(slot.offset).toBeLessThanOrEqual(899);
+      expect(slot.offset % 10).not.toBe(0);
+      expect(slot.payableAmount % 10).not.toBe(0);
+      allocatedOffsets.add(slot.offset);
+      allocatedAmounts.push(slot.payableAmount);
+    }
+    expect(allocatedOffsets.size).toBe(810);
+
+    // Also enforces offset % 10 !== 0 AND payableAmount % 10 !== 0 for non-round requestedAmount
+    const nonRoundBase = computeUniquePayableAmount(50_003, [], {
+      minOffset: 7,
+      maxOffset: 11,
+      step: 1,
+      mode: 'add',
+      avoidMultiplesOf: 10,
+      random: () => 0,
+    });
+    // offset=7 -> 50,010 (payable%10===0, skipped), offset=8 -> 50,011 (valid!)
+    expect(nonRoundBase).toEqual({
+      requestedAmount: 50_003,
+      payableAmount: 50_011,
+      offset: 8,
+      isUnique: true,
+    });
+  });
+
+  it('counts manual_matched ForApp deposits in getTodayCardUsageMap without double-counting today orders', async () => {
+    const fixedNow = new Date('2026-10-15T10:00:00Z');
+    await paymentService.updateBankCards([
+      {
+        id: 'card_melli',
+        cardNumber: '6037997900001111',
+        cardHolder: 'Holder A',
+        enabled: true,
+        dailyCapToman: 500_000,
+        bankName: 'بانک ملی',
+      },
+    ]);
+
+    getDbMock.mockReturnValue(
+      createMockDb({
+        selectResults: [
+          [], // today's receipts
+          [{ cardId: 'card_melli', cardNumber: '6037997900001111', amount: 100_000 }], // today's payment_orders
+          [
+            // Today-created completed order -> already counted above, must NOT be double-counted
+            {
+              amountToman: 100_000,
+              amountRial: 1_000_000,
+              bank: 'بانک ملی',
+              matchedOrderId: 'po_today_1',
+              orderCardId: 'card_melli',
+              orderCardNumber: '6037997900001111',
+              orderStatus: 'completed',
+              orderCreatedAt: new Date('2026-10-15T08:00:00Z'),
+            },
+            // Yesterday's order manually matched today -> MUST be counted toward today's cap
+            {
+              amountToman: 150_000,
+              amountRial: 1_500_000,
+              bank: 'بانک ملی',
+              matchedOrderId: 'po_yesterday_1',
+              orderCardId: 'card_melli',
+              orderCardNumber: '6037997900001111',
+              orderStatus: 'completed',
+              orderCreatedAt: new Date('2026-10-14T18:00:00Z'),
+            },
+            // Unlinked manual_matched deposit attributed via unambiguous bank match -> MUST be counted
+            {
+              amountToman: 50_000,
+              amountRial: 500_000,
+              bank: 'بانک ملی',
+              matchedOrderId: null,
+              orderCardId: null,
+              orderCardNumber: null,
+              orderStatus: null,
+              orderCreatedAt: null,
+            },
+          ],
+        ],
+      }).db as never
+    );
+
+    const usageMap = await paymentService.getTodayCardUsageMap(fixedNow);
+    expect(usageMap.get('card_melli')).toBe(300_000);
+    expect(usageMap.get('6037997900001111')).toBe(300_000);
   });
 });
 
@@ -945,8 +1046,13 @@ describe('Telegram Admin Notifications, Receipt Routes, Conversation & WebApp AP
         disablePurchasedConfigs: true,
       })
     );
-    expect(disableConfig).toHaveBeenCalledWith('cfg_purchased_1', 'panel_1');
-    const resultText = String(harness.callsFor('editMessageText').at(-1)?.payload.text);
+    expect(disableConfig).toHaveBeenCalledWith('cfg_purchased_1', 'panel_1', {
+      actor: 'void_receipt',
+    });
+    const resultText = String(
+      harness.callsFor('editMessageText').at(-1)?.payload.text ??
+        harness.callsFor('sendMessage').find((c) => c.payload.chat_id === 1)?.payload.text
+    );
     expect(resultText).toContain('admin_receipt_void_success_with_disabled');
     const userNotice = harness.callsFor('sendMessage').find((c) => c.payload.chat_id === 5555);
     expect(String(userNotice?.payload.text)).toContain('receipt_result_voided_title');
@@ -1016,20 +1122,29 @@ describe('Telegram Admin Notifications, Receipt Routes, Conversation & WebApp AP
     registerAdminUserRoutes(harness.bot);
 
     await harness.sendCallback('admin:user:reports:receipts:5555:1', { userId: 1 });
-    const receiptsText = String(harness.callsFor('editMessageText').at(-1)?.payload.text);
+    const receiptsText = String(
+      harness.callsFor('editMessageText').at(-1)?.payload.text ??
+        harness.callsFor('sendMessage').at(-1)?.payload.text
+    );
     expect(receiptsText).toContain('🚫');
     expect(receiptsText).toContain('admin_user_receipt_status_voided');
     expect(receiptsText).not.toContain('admin_user_receipt_status_approved');
 
     harness.clearCalls();
     await harness.sendCallback('admin:user:reports:ledger:5555:1', { userId: 1 });
-    const ledgerText = String(harness.callsFor('editMessageText').at(-1)?.payload.text);
+    const ledgerText = String(
+      harness.callsFor('editMessageText').at(-1)?.payload.text ??
+        harness.callsFor('sendMessage').at(-1)?.payload.text
+    );
     expect(ledgerText).toContain('🚫');
     expect(ledgerText).toContain('tx_type_topup_void');
 
     harness.clearCalls();
     await harness.sendCallback('admin:user:reports:audit:5555:1', { userId: 1 });
-    const auditText = String(harness.callsFor('editMessageText').at(-1)?.payload.text);
+    const auditText = String(
+      harness.callsFor('editMessageText').at(-1)?.payload.text ??
+        harness.callsFor('sendMessage').at(-1)?.payload.text
+    );
     expect(auditText).toContain('🚫');
     expect(auditText).toContain('admin_user_audit_action_receipt_voided');
   });
@@ -1119,10 +1234,16 @@ describe('Telegram Admin Notifications, Receipt Routes, Conversation & WebApp AP
       });
       expect(String(item.duplicateWarning)).toContain('prev');
 
+      const csrfHeaders = {
+        'x-requested-with': 'RebeccaWebApp',
+        origin: mockConfig.WEBAPP_URL ?? 'http://localhost:3002',
+      };
+
       // Void approved receipt with disablePurchasedConfigs
       const voidRes = await app.inject({
         method: 'POST',
         url: '/api/admin/receipts/rec_approved/action',
+        headers: csrfHeaders,
         cookies: { session: token },
         payload: {
           action: 'void',
@@ -1144,12 +1265,13 @@ describe('Telegram Admin Notifications, Receipt Routes, Conversation & WebApp AP
       expect(
         (mocks.mockConfigService as unknown as { disableConfig: ReturnType<typeof vi.fn> })
           .disableConfig
-      ).toHaveBeenCalledWith('cfg_test', 'panel_1');
+      ).toHaveBeenCalledWith('cfg_test', 'panel_1', { actor: 'void_receipt' });
 
       // Non-approved receipt returns 400 with not_approved code
       const errRes = await app.inject({
         method: 'POST',
         url: '/api/admin/receipts/rec_pending_err/action',
+        headers: csrfHeaders,
         cookies: { session: token },
         payload: { action: 'void' },
       });

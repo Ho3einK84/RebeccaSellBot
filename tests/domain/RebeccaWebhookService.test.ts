@@ -173,7 +173,7 @@ describe('RebeccaWebhookService & TelegramFormatting', () => {
     expect(text).toContain('`vip_user_01`');
     expect(text).not.toContain('\\_');
     expect(options.reply_markup).toEqual({
-      inline_keyboard: [[{ text: 'webhook_renew_button', callback_data: 'sub:detail:cfg-101' }]],
+      inline_keyboard: [[{ text: 'webhook_renew_button', callback_data: 'renew:open:cfg-101' }]],
     });
 
     // Duplicate on same panel-a suppressed at 10_000, allowed again after window expires at 70_000

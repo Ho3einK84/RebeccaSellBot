@@ -1,6 +1,6 @@
 # RebeccaSellBot — Deployment & Operations Guide
 
-> **Last synced with version:** `v0.5.0`
+> **Last synced with version:** `v0.5.1`
 
 This guide covers production installation, single and multi-instance lifecycle management with `rsbot`, SemVer release-channel telemetry, reverse proxy integration (Caddy On-Demand TLS mesh and static proxies), and transactional disaster recovery.
 
@@ -54,28 +54,29 @@ curl -fsSL https://raw.githubusercontent.com/Ho3einK84/RebeccaSellBot/main/insta
 
 #### `install.sh` Options
 
-| Flag                      | Description                                                           | Default                 |
-| :------------------------ | :-------------------------------------------------------------------- | :---------------------- |
-| `--instance <name>`       | Instance identifier (`[a-z0-9][a-z0-9_-]{0,31}`).                     | `main`                  |
-| `--env-file <path>`       | Pre-populated `KEY=value` environment file.                           | —                       |
-| `--from-backup <path>`    | Bootstrap and restore directly from a `.tar.gz` backup bundle.        | —                       |
-| `--update`                | Update an existing instance (delegates to `rsbot <instance> update`). | —                       |
-| `--uninstall`             | Uninstall an existing instance and its volumes.                       | —                       |
-| `--repository <url>`      | Git repository URL (HTTPS or SSH).                                    | Official repo           |
-| `--access-method <m>`     | Repository auth mode: `public`, `ssh`, or `pat`.                      | Auto-detected           |
-| `--ssh-key <path>`        | Private SSH deploy key path (when `--access-method ssh`).             | —                       |
-| `--webhook`               | Enable Telegram Webhook delivery mode.                                | Polling                 |
-| `--webhook-url <url>`     | Public HTTPS URL for Telegram webhook updates.                        | —                       |
-| `--webhook-secret <tok>`  | `X-Telegram-Bot-Api-Secret-Token` value.                              | Auto-generated          |
-| `--webhook-port <port>`   | Internal container webhook port.                                      | `3000`                  |
-| `--webhook-host-port <p>` | Host published webhook port for reverse proxy.                        | Auto-resolved (`3000`+) |
-| `--webapp-url <url>`      | Public HTTPS URL for the Telegram Mini App.                           | —                       |
-| `--webapp-port <port>`    | Internal container Fastify port.                                      | `3002`                  |
-| `--webapp-host-port <p>`  | Host published Mini App port.                                         | Auto-resolved (`3002`+) |
-| `--webapp-bind-host <ip>` | Host IP bound by published Mini App port.                             | `127.0.0.1`             |
-| `--admin-session-secret`  | 32+ char secret for Mini App admin JWT cookies.                       | Auto-generated          |
-| `--non-interactive`       | Never prompt; exit non-zero if required inputs are missing.           | `false`                 |
-| `--yes`, `-y`             | Overwrite existing instance `.env` without interactive confirmation.  | `false`                 |
+| Flag                      | Description                                                                          | Default                 |
+| :------------------------ | :----------------------------------------------------------------------------------- | :---------------------- |
+| `--instance <name>`       | Instance identifier (`[a-z0-9][a-z0-9_-]{0,31}`).                                    | `main`                  |
+| `--env-file <path>`       | Pre-populated `KEY=value` environment file.                                          | —                       |
+| `--from-backup <path>`    | Bootstrap and restore directly from a `.tar.gz` or `RSBOTENC1` `.tar.gz.enc` bundle. | —                       |
+| `--backup-passphrase <p>` | Passphrase used to decrypt an `RSBOTENC1` encrypted archive (or env/TTY prompt).     | —                       |
+| `--update`                | Update an existing instance (delegates to `rsbot <instance> update`).                | —                       |
+| `--uninstall`             | Uninstall an existing instance and its volumes.                                      | —                       |
+| `--repository <url>`      | Git repository URL (HTTPS or SSH).                                                   | Official repo           |
+| `--access-method <m>`     | Repository auth mode: `public`, `ssh`, or `pat`.                                     | Auto-detected           |
+| `--ssh-key <path>`        | Private SSH deploy key path (when `--access-method ssh`).                            | —                       |
+| `--webhook`               | Enable Telegram Webhook delivery mode.                                               | Polling                 |
+| `--webhook-url <url>`     | Public HTTPS URL for Telegram webhook updates.                                       | —                       |
+| `--webhook-secret <tok>`  | `X-Telegram-Bot-Api-Secret-Token` value.                                             | Auto-generated          |
+| `--webhook-port <port>`   | Internal container webhook port.                                                     | `3000`                  |
+| `--webhook-host-port <p>` | Host published webhook port for reverse proxy.                                       | Auto-resolved (`3000`+) |
+| `--webapp-url <url>`      | Public HTTPS URL for the Telegram Mini App.                                          | —                       |
+| `--webapp-port <port>`    | Internal container Fastify port.                                                     | `3002`                  |
+| `--webapp-host-port <p>`  | Host published Mini App port.                                                        | Auto-resolved (`3002`+) |
+| `--webapp-bind-host <ip>` | Host IP bound by published Mini App port.                                            | `127.0.0.1`             |
+| `--admin-session-secret`  | 32+ char secret for Mini App admin JWT cookies.                                      | Auto-generated          |
+| `--non-interactive`       | Never prompt; exit non-zero if required inputs are missing.                          | `false`                 |
+| `--yes`, `-y`             | Overwrite existing instance `.env` without interactive confirmation.                 | `false`                 |
 
 ---
 
@@ -84,31 +85,31 @@ curl -fsSL https://raw.githubusercontent.com/Ho3einK84/RebeccaSellBot/main/insta
 All instances under `/opt/RebeccaSellBot/<instance>` are managed through `/usr/local/bin/rsbot`.
 When `<instance>` is omitted (e.g. `rsbot update`), `rsbot` automatically targets `main` (or the sole installed instance). Pass `all` as the instance name (e.g. `rsbot all update`) to run a command across every installed instance.
 
-| Command                            | Action                                                                                                              |
-| :--------------------------------- | :------------------------------------------------------------------------------------------------------------------ |
-| `rsbot list` (or `rsbot ls`)       | List all instances, running state, published ports, delivery mode, and WebApp URL.                                  |
-| `rsbot [name] up`                  | Ensure `.env` defaults & mesh resources, bake Git build metadata, build/start containers, and wait for `/readyz`.   |
-| `rsbot [name] down`                | Stop containers while preserving PostgreSQL volumes and `.env`.                                                     |
-| `rsbot [name] restart`             | Restart instance containers and verify readiness.                                                                   |
-| `rsbot [name] status`              | Display container states and health status.                                                                         |
-| `rsbot [name] verify`              | Deep diagnostics: `.env` permissions (`0600`), port collisions, PostgreSQL readiness, and `/readyz` HTTP 200 probe. |
-| `rsbot [name] env`                 | Display sanitized instance configuration, SemVer version & release channel (`main`/`dev`), commit SHA, and ports.   |
-| `rsbot [name] logs [-f]`           | View or follow (`-f`) container logs.                                                                               |
-| `rsbot [name] update`              | Fetch tags, pull latest Git commits, self-reexec updated `rsbot`, rebuild image, migrate SQL, and verify `/readyz`. |
-| `rsbot [name] backup`              | Create a compressed `0600` backup bundle in `/opt/RebeccaSellBot/backups/<name>/`.                                  |
-| `rsbot [name] backups`             | List available backup archives with timestamps, git commits, and sizes.                                             |
-| `rsbot [name] prune-backups [N]`   | Retain the newest `N` backups (default: `14`) and remove older archives.                                            |
-| `rsbot [name] restore <file> [-y]` | Validate and restore a `.tar.gz` bundle (or legacy `.dump`) with automatic pre-restore rollback protection.         |
-| `rsbot [name] uninstall`           | Permanently remove the instance directory, containers, and database volume.                                         |
-| `rsbot all <cmd>`                  | Run `status`, `verify`, `update`, `backup`, `restart`, `up`, `down`, or `env` across all installed instances.       |
+| Command                                               | Action                                                                                                                                                          |
+| :---------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rsbot list` (or `rsbot ls`)                          | List all instances, running state, published ports, delivery mode, and WebApp URL.                                                                              |
+| `rsbot [name] up`                                     | Ensure `.env` defaults & mesh resources, bake Git build metadata, build/start containers, and wait for `/readyz`.                                               |
+| `rsbot [name] down`                                   | Stop containers while preserving PostgreSQL volumes and `.env`.                                                                                                 |
+| `rsbot [name] restart`                                | Restart instance containers and verify readiness.                                                                                                               |
+| `rsbot [name] status`                                 | Display container states and health status.                                                                                                                     |
+| `rsbot [name] verify`                                 | Deep diagnostics: `.env` permissions (`0600`), port collisions, PostgreSQL readiness, internal `/readyz`, and host-side `/api/health` on `WEBAPP_HOST_PORT`.    |
+| `rsbot [name] env`                                    | Display sanitized instance configuration, SemVer version & release channel (`main`/`dev`), commit SHA, and ports.                                               |
+| `rsbot [name] logs [-f]`                              | View or follow (`-f`) container logs.                                                                                                                           |
+| `rsbot [name] update`                                 | Fetch tags, pull latest Git commits, self-reexec updated `rsbot`, rebuild image, migrate SQL, and verify `/readyz`.                                             |
+| `rsbot [name] backup`                                 | Create a compressed `0600` `.tar.gz` (or `RSBOTENC1` `.tar.gz.enc` when `BACKUP_ENCRYPTION_PASSPHRASE` is set) bundle in `/opt/RebeccaSellBot/backups/<name>/`. |
+| `rsbot [name] backups`                                | List available `.tar.gz`, `.tar.gz.enc` (`RSBOTENC1`), and `.dump` archives with timestamps, git commits, and sizes.                                            |
+| `rsbot [name] prune-backups [N]`                      | Retain the newest `N` backups (`.tar.gz`, `.tar.gz.enc`, `.dump`; default: `14`) and remove older archives.                                                     |
+| `rsbot [name] restore <file> [-y] [--passphrase <p>]` | Validate, decrypt (`RSBOTENC1`), and restore a `.tar.gz` / `.tar.gz.enc` bundle (or legacy `.dump`) with automatic pre-restore rollback protection.             |
+| `rsbot [name] uninstall`                              | Permanently remove the instance directory, containers, and database volume.                                                                                     |
+| `rsbot all <cmd>`                                     | Run `status`, `verify`, `update`, `backup`, `restart`, `up`, `down`, or `env` across all installed instances.                                                   |
 
 ### Release Channels & Health Telemetry
 
 During `rsbot up` and `rsbot update`, Git build metadata (`APP_GIT_BRANCH`, `APP_GIT_SHA`, `APP_GIT_TAG`, `APP_GIT_COMMITS_AHEAD`) is baked into `dist/build-info.json` and Vite (`__APP_VERSION_INFO__`):
 
-- **`main` (`stable` channel):** Displays clean SemVer (`v0.5.0`, `fullVersion: "v0.5.0+<sha>"`).
-- **`dev` (`dev` channel):** Displays commits ahead of the latest release tag (`v0.5.0-dev.N`, `fullVersion: "v0.5.0-dev.N+<sha>"`).
-- **Health & Prometheus Probes:** Internal container probes serve `GET http://127.0.0.1:3001/readyz` (`{ state, phase, version, fullVersion, channel, branch, commit }`) and Prometheus text exposition at `GET http://127.0.0.1:3001/metrics` (blocked externally in Caddy). The public WebApp readiness probe `GET /api/health` checks PostgreSQL connectivity and returns `200 { status: "ok", database: "ok", ... }` or `503 { status: "degraded", database: "unavailable", ... }`.
+- **`main` (`stable` channel):** Displays clean SemVer (`v0.5.1`, `fullVersion: "v0.5.1+<sha>"`).
+- **`dev` (`dev` channel):** Displays commits ahead of the latest release tag (`v0.5.1-dev.N`, `fullVersion: "v0.5.1-dev.N+<sha>"`).
+- **Health & Prometheus Probes:** Internal container probes serve `GET http://127.0.0.1:3001/readyz` and Prometheus exposition at `GET http://127.0.0.1:3001/metrics` (also exposed loopback/mesh-only on Fastify `:3002/metrics`, blocked externally in Caddy, with `scope="api"|"probe"|"static"` separating Caddy health/check probes from API requests). Fastify also mounts `POST /api/rebecca-webhook` for panel webhooks behind Caddy in polling mode. The public WebApp readiness probe `GET /api/health` caches DB pings for 5s and returns `200 { status: "ok", database: "ok", ... }` or `503 { status: "degraded", database: "unavailable", ... }`.
 
 ---
 
@@ -161,9 +162,10 @@ Every archive created by `rsbot backup` (or the automated in-bot backup job, whi
 
 ### Transactional Restore Flow
 
-Running `rsbot [instance] restore <bundle.tar.gz> -y`:
+Running `rsbot [instance] restore <bundle.tar.gz|bundle.tar.gz.enc> -y [--passphrase <secret>]`:
 
-1. **Archive Security Check:** Rejects archives containing symlinks, special device nodes, absolute paths, or `..` traversal, and verifies `manifest.txt` + `database.dump`.
-2. **Pre-Restore Safety Snapshot:** Automatically creates a `pre_restore_<instance>_<timestamp>.tar.gz` bundle before modifying any state.
-3. **Single-Transaction Restore:** Restores `database.dump` inside a single PostgreSQL transaction (with automatic GUC compatibility fallback across PG versions), applies pending Drizzle migrations, and verifies `/readyz`.
-4. **Automatic Rollback:** If migration or health verification fails, the pre-restore snapshot is automatically restored.
+1. **Encrypted Archive Detection (`RSBOTENC1`):** Detects the 9-byte `RSBOTENC1` header automatically, resolves the passphrase (`--passphrase`, `BACKUP_ENCRYPTION_PASSPHRASE` env, `.env`, or interactive TTY prompt), and decrypts (`scrypt` + `AES-256-GCM`) into a `0600` trap-cleaned temporary workspace without passing secrets on command-line argv.
+2. **Archive Security Check:** Rejects archives containing symlinks, hard-links, special device nodes, absolute paths, or `..` traversal, and verifies `manifest.txt` + `database.dump`.
+3. **Pre-Restore Safety Snapshot:** Automatically creates a `pre_restore_<instance>_<timestamp>.tar.gz` bundle before modifying any state.
+4. **Single-Transaction Restore:** Restores `database.dump` inside a single PostgreSQL transaction (with automatic GUC compatibility fallback across PG versions), applies pending Drizzle migrations, and verifies `/readyz`.
+5. **Automatic Rollback:** If migration or health verification fails, the pre-restore snapshot is automatically restored.

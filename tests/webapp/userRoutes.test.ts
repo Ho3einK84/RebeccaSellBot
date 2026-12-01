@@ -12,6 +12,7 @@ import {
   createMockUserServices,
   createResettableRateLimitStore,
   createTestConfig,
+  withWebAppClientHeaders,
 } from './helpers/webappTestHarness.js';
 
 describe('WebApp User Routes (/api/user/*)', () => {
@@ -31,10 +32,12 @@ describe('WebApp User Routes (/api/user/*)', () => {
   const defaultGetPendingReceiptForUser = mockWalletService.getPendingReceiptForUser;
 
   beforeAll(async () => {
-    app = await createWebAppServer(mockConfig, mockServices, {
-      serveStatic: false,
-      rateLimitStore: rateLimits.Store,
-    });
+    app = withWebAppClientHeaders(
+      await createWebAppServer(mockConfig, mockServices, {
+        serveStatic: false,
+        rateLimitStore: rateLimits.Store,
+      })
+    );
   });
 
   afterAll(async () => {
@@ -999,7 +1002,9 @@ describe('WebApp User Routes (/api/user/*)', () => {
 
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({ success: true, status: 'disabled' });
-        expect(mockConfigService.toggleConfig).toHaveBeenCalledWith('u55555_srv1', 'panel_1');
+        expect(mockConfigService.toggleConfig).toHaveBeenCalledWith('u55555_srv1', 'panel_1', {
+          actor: 'user',
+        });
       });
 
       it('explicitly enables config when status is active', async () => {
@@ -1013,7 +1018,9 @@ describe('WebApp User Routes (/api/user/*)', () => {
 
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({ success: true, status: 'active' });
-        expect(mockConfigService.enableConfig).toHaveBeenCalledWith('u55555_srv1', 'panel_1');
+        expect(mockConfigService.enableConfig).toHaveBeenCalledWith('u55555_srv1', 'panel_1', {
+          actor: 'user',
+        });
       });
 
       it('explicitly disables config when status is disabled', async () => {
@@ -1027,7 +1034,9 @@ describe('WebApp User Routes (/api/user/*)', () => {
 
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({ success: true, status: 'disabled' });
-        expect(mockConfigService.disableConfig).toHaveBeenCalledWith('u55555_srv1', 'panel_1');
+        expect(mockConfigService.disableConfig).toHaveBeenCalledWith('u55555_srv1', 'panel_1', {
+          actor: 'user',
+        });
       });
 
       it('returns 404 CONFIG_NOT_FOUND when config does not exist', async () => {
@@ -1338,13 +1347,15 @@ describe('WebApp User Routes (/api/user/*)', () => {
             };
           }),
         };
-        const promoApp = await createWebAppServer(
-          mockConfig,
-          {
-            ...mockServices,
-            promoService: promoService as any,
-          },
-          { serveStatic: false }
+        const promoApp = withWebAppClientHeaders(
+          await createWebAppServer(
+            mockConfig,
+            {
+              ...mockServices,
+              promoService: promoService as any,
+            },
+            { serveStatic: false }
+          )
         );
         try {
           const token = promoApp.jwt.sign({ telegramId: 55555, role: 'user' });

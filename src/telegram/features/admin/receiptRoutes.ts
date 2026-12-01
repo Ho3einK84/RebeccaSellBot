@@ -709,14 +709,15 @@ async function showApprovedReceiptDetail(
         : t(ctx, 'admin_user_receipt_status_pending');
 
   const stackedOrigin = peekAdminNav(ctx.session);
-  const backCallback =
-    stackedOrigin && stackedOrigin.startsWith('adm:usr:') ? 'adm:back' : `adm:rcpt:h:${page}`;
-  const backLabel =
-    stackedOrigin && stackedOrigin.startsWith('adm:usr:')
-      ? t(ctx, 'menu_back')
-      : t(ctx, 'admin_receipt_back_history');
+  const cameFromUserScreen = Boolean(stackedOrigin && stackedOrigin.startsWith('adm:usr:'));
+  const backCallback = cameFromUserScreen ? 'adm:back' : `adm:rcpt:h:${page}`;
+  const backLabel = cameFromUserScreen ? t(ctx, 'menu_back') : t(ctx, 'admin_receipt_back_history');
 
-  pushAdminNav(ctx.session, callbackData('adm', 'rcpt', 'va', receipt.id, page));
+  // Never push self onto `adminNavStack` when Back uses `adm:back`, otherwise
+  // tapping Back pops this very route and creates an infinite self-loop.
+  if (!cameFromUserScreen) {
+    pushAdminNav(ctx.session, callbackData('adm', 'rcpt', 'va', receipt.id, page));
+  }
 
   const keyboard = new InlineKeyboard();
   if (isApproved) {
@@ -877,7 +878,7 @@ async function executeReceiptVoid(
       adminId: ctx.from.id,
       disablePurchasedConfigs,
       disableConfig: (username, panelId) =>
-        ctx.services!.configService.disableConfig(username, panelId),
+        ctx.services!.configService.disableConfig(username, panelId, { actor: 'void_receipt' }),
     });
 
     if (result.alreadyVoided) {

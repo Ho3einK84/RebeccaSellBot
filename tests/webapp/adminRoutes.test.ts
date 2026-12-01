@@ -7,6 +7,7 @@ import {
   createMockAdminServices,
   createResettableRateLimitStore,
   createTestConfig,
+  withWebAppClientHeaders,
 } from './helpers/webappTestHarness.js';
 
 describe('WebApp Server & Admin Routes', () => {
@@ -27,10 +28,12 @@ describe('WebApp Server & Admin Routes', () => {
   const defaultUpdateSettings = mockTranslationService.updateSettings;
 
   beforeAll(async () => {
-    app = await createWebAppServer(mockConfig, mockServices, {
-      serveStatic: false,
-      rateLimitStore: rateLimits.Store,
-    });
+    app = withWebAppClientHeaders(
+      await createWebAppServer(mockConfig, mockServices, {
+        serveStatic: false,
+        rateLimitStore: rateLimits.Store,
+      })
+    );
   });
 
   afterAll(async () => {
@@ -395,7 +398,7 @@ describe('WebApp Server & Admin Routes', () => {
       expect(mockConfigService.revokeSubscription).toHaveBeenCalledWith('cfg_test', 'panel_1');
     });
 
-    it('POST /api/admin/users/:id/configs/:configUsername/sync gets live detail', async () => {
+    it('POST /api/admin/users/:id/configs/:configUsername/sync persists live detail via refreshConfig', async () => {
       const res = await app.inject({
         method: 'POST',
         url: '/api/admin/users/55555/configs/cfg_test/sync',
@@ -406,6 +409,7 @@ describe('WebApp Server & Admin Routes', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json().success).toBe(true);
       expect(res.json().detail.username).toBe('cfg_test');
+      expect(mockConfigService.refreshConfig).toHaveBeenCalledWith(55555, 'uc_101');
     });
 
     it('GET /api/admin/panels returns panel registry list', async () => {
@@ -1005,9 +1009,7 @@ describe('WebApp Server & Admin Routes', () => {
       mockConfigService.revokeSubscription.mockRejectedValueOnce(
         new RebeccaOriginDownError('down')
       );
-      mockConfigService.getRemoteConfigDetail.mockRejectedValueOnce(
-        new RebeccaOriginDownError('down')
-      );
+      mockConfigService.refreshConfig.mockRejectedValueOnce(new RebeccaOriginDownError('down'));
 
       for (const action of actions) {
         const downRes = await app.inject({
@@ -1321,13 +1323,15 @@ describe('WebApp Server & Admin Routes', () => {
 
       const sendMessage = vi.fn().mockResolvedValue({ message_id: 99 });
       mockUserService.recordAdminAction.mockClear();
-      const dmApp = await createWebAppServer(
-        mockConfig,
-        {
-          ...mockServices,
-          botApi: { sendMessage } as unknown as NonNullable<typeof mockServices.botApi>,
-        },
-        { serveStatic: false }
+      const dmApp = withWebAppClientHeaders(
+        await createWebAppServer(
+          mockConfig,
+          {
+            ...mockServices,
+            botApi: { sendMessage } as unknown as NonNullable<typeof mockServices.botApi>,
+          },
+          { serveStatic: false }
+        )
       );
       try {
         const dmToken = dmApp.jwt.sign({ telegramId: 12345, role: 'admin' });

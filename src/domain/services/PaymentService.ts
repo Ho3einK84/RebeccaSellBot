@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { and, eq, gte, inArray, isNotNull, or } from 'drizzle-orm';
 import { getDb, type DbTransaction } from '../../infra/db.js';
-import { paymentOrders, topupReceipts } from '../../infra/schema.js';
+import { forappDeposits, paymentOrders, topupReceipts } from '../../infra/schema.js';
 import type { TranslationService } from './TranslationService.js';
 import type { WalletService } from './WalletService.js';
 import { logger } from '../../infra/logger.js';
@@ -77,10 +77,13 @@ export interface UniquePayableAmountOptions {
   /** Skip DB lookup when existingPendingAmounts is omitted. */
   skipDbLookup?: boolean;
   /**
-   * Optional positive integer (>= 2): disallow candidate payable amounts divisible by this
-   * multiple (e.g. `100` ensures automated ForApp invoices never land on round `...00` or `...000` Toman).
+   * Optional positive integer (>= 2): disallow candidate payable amounts or offsets divisible
+   * by this multiple (e.g. `10` ensures automated ForApp invoices always end in 1..9 Toman and
+   * `offset % 10 !== 0`).
    */
   avoidRoundMultiplesOf?: number;
+  /** Alias of `avoidRoundMultiplesOf`. */
+  avoidMultiplesOf?: number;
 }
 
 export interface UniquePayableAmountAllocation {
@@ -482,14 +485,17 @@ export function computeUniquePayableAmount(
     options.step !== undefined && Number.isSafeInteger(options.step) && options.step >= 1
       ? options.step
       : DEFAULT_UNIQUE_STEP;
+  const rawAvoidMultiple = options.avoidMultiplesOf ?? options.avoidRoundMultiplesOf;
   const avoidMultiple =
-    options.avoidRoundMultiplesOf !== undefined &&
-    Number.isSafeInteger(options.avoidRoundMultiplesOf) &&
-    options.avoidRoundMultiplesOf >= 2
-      ? options.avoidRoundMultiplesOf
+    rawAvoidMultiple !== undefined &&
+    Number.isSafeInteger(rawAvoidMultiple) &&
+    rawAvoidMultiple >= 2
+      ? rawAvoidMultiple
       : null;
-  const isDisallowedRound = (value: number): boolean =>
-    avoidMultiple !== null && value % avoidMultiple === 0;
+  const isDisallowedRound = (value: number, offsetValue?: number): boolean =>
+    avoidMultiple !== null &&
+    (value % avoidMultiple === 0 ||
+      (offsetValue !== undefined && Math.abs(offsetValue) % avoidMultiple === 0));
 
   const preferredMode = options.mode ?? 'add';
   const effectiveMode: 'deduct' | 'add' =
@@ -513,7 +519,7 @@ export function computeUniquePayableAmount(
       candidate > 0 &&
       Number.isSafeInteger(candidate) &&
       !pendingSet.has(candidate) &&
-      !isDisallowedRound(candidate)
+      !isDisallowedRound(candidate, offset)
     ) {
       availableCandidates.push({
         payableAmount: candidate,
@@ -547,7 +553,7 @@ export function computeUniquePayableAmount(
     if (
       Number.isSafeInteger(candidate) &&
       !pendingSet.has(candidate) &&
-      !isDisallowedRound(candidate)
+      !isDisallowedRound(candidate, offset)
     ) {
       return {
         requestedAmount,
@@ -562,7 +568,7 @@ export function computeUniquePayableAmount(
     requestedAmount,
     payableAmount: requestedAmount,
     offset: 0,
-    isUnique: !pendingSet.has(requestedAmount) && !isDisallowedRound(requestedAmount),
+    isUnique: !pendingSet.has(requestedAmount) && !isDisallowedRound(requestedAmount, 0),
   };
 }
 
@@ -695,7 +701,10 @@ export class NowPaymentsPaymentProvider implements PaymentProvider {
     const encryptedKey = this.translationService
       .getSetting('nowpayments_api_key_encrypted', '')
       .trim();
-    return encryptedKey.length > 0;
+    const encryptedIpnSecret = this.translationService
+      .getSetting('nowpayments_ipn_secret_encrypted', '')
+      .trim();
+    return encryptedKey.length > 0 && encryptedIpnSecret.length > 0;
   }
 
   getTitleKey(): string {
@@ -949,6 +958,76 @@ export class PaymentService {
         logger.debug(
           { err: orderErr },
           'Could not query DB for today ForApp card orders; continuing with receipt totals'
+        );
+      }
+
+      // Include today's manually matched ForApp deposits that are not already counted
+      // via a today-created pending/completed `payment_orders` row.
+      try {
+        const manualMatchedRows = await db
+          .select({
+            amountToman: forappDeposits.amountToman,
+            amountRial: forappDeposits.amountRial,
+            bank: forappDeposits.bank,
+            matchedOrderId: forappDeposits.matchedOrderId,
+            orderCardId: paymentOrders.cardId,
+            orderCardNumber: paymentOrders.cardNumber,
+            orderStatus: paymentOrders.status,
+            orderCreatedAt: paymentOrders.createdAt,
+          })
+          .from(forappDeposits)
+          .leftJoin(paymentOrders, eq(forappDeposits.matchedOrderId, paymentOrders.id))
+          .where(
+            and(
+              eq(forappDeposits.status, 'manual_matched'),
+              gte(forappDeposits.updatedAt, dayStartUtc)
+            )
+          );
+
+        const activeCards = this.getActiveBankCards();
+        for (const row of manualMatchedRows) {
+          // Avoid double-counting deposits whose linked order was already counted in the query above.
+          if (
+            row.matchedOrderId &&
+            (row.orderStatus === 'completed' || row.orderStatus === 'pending') &&
+            row.orderCreatedAt &&
+            new Date(row.orderCreatedAt).getTime() >= dayStartUtc.getTime()
+          ) {
+            continue;
+          }
+
+          const amount =
+            row.amountToman !== null && row.amountToman !== undefined
+              ? Number(row.amountToman)
+              : row.amountRial !== null && row.amountRial !== undefined
+                ? Math.floor(Number(row.amountRial) / 10)
+                : 0;
+          if (!Number.isFinite(amount) || amount <= 0) continue;
+
+          let cid = row.orderCardId?.trim() ?? '';
+          let cnum = row.orderCardNumber ? normalizeCardNumber(row.orderCardNumber) : '';
+          if (!cid && !cnum && activeCards.length > 0) {
+            const matchedCards = row.bank
+              ? activeCards.filter((card) =>
+                  areIranianBanksCompatible(row.bank, card.bankName, card.cardNumber)
+                )
+              : activeCards;
+            if (matchedCards.length === 1) {
+              cid = matchedCards[0]!.id;
+              cnum = normalizeCardNumber(matchedCards[0]!.cardNumber);
+            }
+          }
+          if (cid) {
+            dbById.set(cid, (dbById.get(cid) ?? 0) + amount);
+          }
+          if (cnum) {
+            dbByNumber.set(cnum, (dbByNumber.get(cnum) ?? 0) + amount);
+          }
+        }
+      } catch (depositErr) {
+        logger.debug(
+          { err: depositErr },
+          'Could not query DB for today manual_matched ForApp deposits; continuing'
         );
       }
 

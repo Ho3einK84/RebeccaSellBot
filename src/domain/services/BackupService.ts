@@ -5,6 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { CredentialCipher } from '../../infra/CredentialCipher.js';
 import { logger } from '../../infra/logger.js';
 import type { TranslationService } from './TranslationService.js';
 import {
@@ -89,10 +90,24 @@ export interface BackupServiceOptions {
   baseDir?: string;
   tempBaseDir?: string;
   encryptionPassphrase?: string;
+  credentialSecret?: string;
   sizeWarningThresholdBytes?: number;
   onFailure?: (errorMessage: string) => void | Promise<void>;
   onSizeWarning?: (sizeBytes: number, limitBytes: number) => void | Promise<void>;
   createDocumentInput?: (filePath: string, fileName: string) => unknown;
+}
+
+function isCredentialCipherEnvelope(value: string): boolean {
+  const parts = value.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1' || !parts[1] || !parts[2]) return false;
+  try {
+    return (
+      Buffer.from(parts[1], 'base64url').length === 12 &&
+      Buffer.from(parts[2], 'base64url').length === 16
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -186,6 +201,7 @@ export class BackupService {
   private readonly baseDir: string;
   private readonly tempBaseDir: string;
   private readonly encryptionPassphrase?: string;
+  private readonly credentialCipher?: CredentialCipher;
   private readonly sizeWarningThresholdBytes: number;
   private onFailureHook?: (errorMessage: string) => void | Promise<void>;
   private onSizeWarningHook?: (sizeBytes: number, limitBytes: number) => void | Promise<void>;
@@ -204,6 +220,13 @@ export class BackupService {
     this.tempBaseDir = options.tempBaseDir ?? os.tmpdir();
     this.encryptionPassphrase =
       options.encryptionPassphrase ?? process.env.BACKUP_ENCRYPTION_PASSPHRASE;
+    const credentialSecret = (
+      options.credentialSecret ??
+      process.env.PANEL_CREDENTIALS_KEY ??
+      process.env.BOT_TOKEN ??
+      ''
+    ).trim();
+    this.credentialCipher = credentialSecret ? new CredentialCipher(credentialSecret) : undefined;
     this.sizeWarningThresholdBytes = options.sizeWarningThresholdBytes ?? BACKUP_SIZE_WARNING_BYTES;
     this.onFailureHook = options.onFailure;
     this.onSizeWarningHook = options.onSizeWarning;
@@ -219,13 +242,58 @@ export class BackupService {
     if (hooks.onSizeWarning) this.onSizeWarningHook = hooks.onSizeWarning;
   }
 
+  /**
+   * Persist `backup_encryption_passphrase` in PostgreSQL settings encrypted via
+   * `CredentialCipher` (or clear it when empty/null).
+   */
+  async setEncryptionPassphrase(passphrase: string | null | undefined): Promise<void> {
+    const trimmed = (passphrase ?? '').trim();
+    if (!trimmed) {
+      await this.translationService.updateSetting('backup_encryption_passphrase', '');
+      return;
+    }
+    if (!this.credentialCipher) {
+      throw new Error('PANEL_CREDENTIALS_KEY_MISSING');
+    }
+    const encrypted = this.credentialCipher.encrypt(trimmed);
+    if (!encrypted) {
+      throw new Error('BACKUP_PASSPHRASE_ENCRYPT_FAILED');
+    }
+    await this.translationService.updateSetting('backup_encryption_passphrase', encrypted);
+  }
+
+  /** Whether an archive encryption passphrase is active (via env or DB setting). */
+  hasEncryptionPassphraseConfigured(): boolean {
+    return this.resolveEncryptionPassphrase() !== undefined;
+  }
+
   private resolveEncryptionPassphrase(explicit?: string): string | undefined {
-    const candidate = (
-      explicit ??
-      this.encryptionPassphrase ??
-      this.translationService.getSetting('backup_encryption_passphrase', '')
-    ).trim();
-    return candidate.length > 0 ? candidate : undefined;
+    const direct = (explicit ?? this.encryptionPassphrase ?? '').trim();
+    if (direct.length > 0) return direct;
+
+    const stored = this.translationService.getSetting('backup_encryption_passphrase', '').trim();
+    if (!stored) return undefined;
+
+    if (this.credentialCipher) {
+      try {
+        const decrypted = this.credentialCipher.decrypt(stored)?.trim();
+        return decrypted && decrypted.length > 0 ? decrypted : undefined;
+      } catch (err) {
+        if (err instanceof Error && err.message === 'PANEL_CREDENTIAL_ENVELOPE_INVALID') {
+          logger.warn(
+            'DB backup_encryption_passphrase is stored in legacy plaintext; falling back transparently'
+          );
+          return stored;
+        }
+        logger.error({ err }, 'Failed to decrypt DB-stored backup_encryption_passphrase');
+        throw err;
+      }
+    }
+
+    if (isCredentialCipherEnvelope(stored)) {
+      throw new Error('PANEL_CREDENTIALS_KEY_MISSING');
+    }
+    return stored;
   }
 
   private isInFailureBackoff(now = new Date()): boolean {
@@ -680,6 +748,25 @@ export class BackupService {
     if (process.env.BACKUP_ENCRYPTION_PASSPHRASE) {
       lines.push(`BACKUP_ENCRYPTION_PASSPHRASE=${process.env.BACKUP_ENCRYPTION_PASSPHRASE}`);
     }
+    const optionalRuntimeKeys = [
+      'TRUST_PROXY',
+      'CORS_ALLOW_ALL',
+      'ADMIN_ALERT_COOLDOWN_MINUTES',
+      'PRUNE_AUDIT_LOGS_DAYS',
+      'PRUNE_SESSIONS_DAYS',
+      'PRUNE_CHECKOUTS_DAYS',
+      'PRUNE_FORAPP_DEPOSITS_DAYS',
+      'PRUNE_BROADCASTS_DAYS',
+      'PRUNE_BULK_GIFTS_DAYS',
+      'PRUNE_SCHEDULED_DELETIONS_DAYS',
+      'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS',
+      'PRUNE_NOTIFICATION_DELIVERIES_DAYS',
+    ] as const;
+    for (const key of optionalRuntimeKeys) {
+      if (process.env[key]) {
+        lines.push(`${key}=${process.env[key]}`);
+      }
+    }
 
     return lines.join('\n') + '\n';
   }
@@ -751,6 +838,18 @@ export class BackupService {
       WEBAPP_HOST_PORT: \${WEBAPP_HOST_PORT:-3002}
       ADMIN_SESSION_SECRET: \${ADMIN_SESSION_SECRET-}
       BACKUP_ENCRYPTION_PASSPHRASE: \${BACKUP_ENCRYPTION_PASSPHRASE-}
+      TRUST_PROXY: \${TRUST_PROXY-}
+      CORS_ALLOW_ALL: \${CORS_ALLOW_ALL-}
+      ADMIN_ALERT_COOLDOWN_MINUTES: \${ADMIN_ALERT_COOLDOWN_MINUTES-}
+      PRUNE_AUDIT_LOGS_DAYS: \${PRUNE_AUDIT_LOGS_DAYS-}
+      PRUNE_SESSIONS_DAYS: \${PRUNE_SESSIONS_DAYS-}
+      PRUNE_CHECKOUTS_DAYS: \${PRUNE_CHECKOUTS_DAYS-}
+      PRUNE_FORAPP_DEPOSITS_DAYS: \${PRUNE_FORAPP_DEPOSITS_DAYS-}
+      PRUNE_BROADCASTS_DAYS: \${PRUNE_BROADCASTS_DAYS-}
+      PRUNE_BULK_GIFTS_DAYS: \${PRUNE_BULK_GIFTS_DAYS-}
+      PRUNE_SCHEDULED_DELETIONS_DAYS: \${PRUNE_SCHEDULED_DELETIONS_DAYS-}
+      PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS: \${PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS-}
+      PRUNE_NOTIFICATION_DELIVERIES_DAYS: \${PRUNE_NOTIFICATION_DELIVERIES_DAYS-}
     ports:
       - '\${WEBHOOK_BIND_HOST:-127.0.0.1}:\${WEBHOOK_HOST_PORT:-3000}:\${WEBHOOK_PORT:-3000}'
       - '\${WEBAPP_BIND_HOST:-127.0.0.1}:\${WEBAPP_HOST_PORT:-3002}:\${WEBAPP_PORT:-3002}'

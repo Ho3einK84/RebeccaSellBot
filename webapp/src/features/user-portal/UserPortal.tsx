@@ -28,7 +28,7 @@ import { useUserNavItems } from './hooks/useUserNavItems.js';
 import { useTelegramBackButton } from '@/shared/hooks/useTelegramBackButton.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
-import { ApiClientError } from '@/shared/lib/api.js';
+import { ApiClientError, onSessionExpired } from '@/shared/lib/api.js';
 import { resolveClientAppVersion } from '@/shared/lib/appVersion.js';
 import { parseWebAppDeepLink } from '@/shared/lib/deepLinks.js';
 import { minimizeOrCloseWebApp } from '@/shared/lib/telegramNavigation.js';
@@ -187,6 +187,13 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
   const [trialResult, setTrialResult] = useState<TrialClaimResponse | null>(null);
   const [walletDeficit, setWalletDeficit] = useState<WalletDeficitContext | null>(null);
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
+
+  useEffect(() => {
+    return onSessionExpired(() => {
+      setIsSessionExpired(true);
+    });
+  }, []);
 
   // Data fetching
   const {
@@ -225,7 +232,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     [profileError, configsError, packagesError, transactionsError]
   );
 
-  const is401 = allErrors.some((err) => err instanceof ApiClientError && err.status === 401);
+  const is401 =
+    isSessionExpired ||
+    allErrors.some((err) => err instanceof ApiClientError && err.status === 401);
 
   // Strict code matching avoids false positives from non-ban 403 responses
   const bannedError = allErrors.find(

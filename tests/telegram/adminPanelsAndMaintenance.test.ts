@@ -256,7 +256,7 @@ describe('Markdown-safe admin registry', () => {
 
     const ctx = {
       from: { id: 6698253699 },
-      session: {},
+      session: { uiMessageIds: [101] },
       editMessageText: vi.fn(async (text: string, options?: { reply_markup?: unknown }) => {
         capturedText = text;
         capturedKeyboard = options?.reply_markup;
@@ -389,7 +389,7 @@ describe('Markdown-safe admin registry', () => {
     let queueKeyboard: unknown = null;
     const ctx = {
       from: { id: 1 },
-      session: {},
+      session: { uiMessageIds: [202] },
       editMessageText: vi.fn(async (text: string, options?: { reply_markup?: unknown }) => {
         queueText = text;
         queueKeyboard = options?.reply_markup;

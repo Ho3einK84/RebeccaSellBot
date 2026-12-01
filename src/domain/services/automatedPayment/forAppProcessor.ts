@@ -5,6 +5,7 @@ import {
   auditLogs,
   forappDeposits,
   paymentOrders,
+  topupReceipts,
   type ForAppDepositRow,
   type ForAppDepositStatus,
   type PaymentOrderRow,
@@ -23,6 +24,8 @@ import type { TranslationService } from '../TranslationService.js';
 import type { WalletService } from '../WalletService.js';
 import {
   correlateUnmatchedForAppDeposit,
+  extractOrderTelegramMessageIds,
+  extractRelatedOrderIdFromDepositNote,
   isForAppCardCompatible,
   isPgUniqueViolation,
   isRoundForAppDepositToman,
@@ -156,8 +159,14 @@ export class ForAppProcessor {
       throw new AutomatedPaymentError('INVALID_TOPUP_AMOUNT');
     }
 
+    const now = new Date();
+    // Expire stale pending orders BEFORE evaluating daily card caps so overdue
+    // orders never falsely block eligible cards with ALL_CARDS_CAP_REACHED.
+    await this.deps.expireStaleOrders(now);
+
     const selectedCard = await this.deps.paymentService.selectCardForTopupWithDailyCaps({
       amountToman: amount,
+      now,
     });
     if (!selectedCard) {
       const activeCards = this.deps.paymentService.getActiveBankCards();
@@ -166,7 +175,6 @@ export class ForAppProcessor {
       );
     }
 
-    const now = new Date();
     const expiryMinutes = forappOrderExpiryMinutes(this.deps.translationService);
     const expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
 
@@ -191,8 +199,8 @@ export class ForAppProcessor {
         const allocation = await this.deps.paymentService.allocateUniquePayableAmount(amount, {
           mode: 'add',
           minOffset: 1,
-          maxOffset: 999,
-          avoidRoundMultiplesOf: 100,
+          maxOffset: 899,
+          avoidRoundMultiplesOf: 10,
           tx,
           now,
           cooldownMinutes: FORAPP_AMOUNT_COOLDOWN_MINUTES,
@@ -347,34 +355,37 @@ export class ForAppProcessor {
       ? dbIntegerToSafeNumber(BigInt(amountRial) / 10n, 'forapp_deposit_toman')
       : null;
 
+    // Pre-DB privacy gate #1: reject non-deposits, non-rial units, or non-positive amounts
+    // BEFORE inserting anything into `forapp_deposits` so personal SMS PII (`rawBody`) is never stored.
+    if (isDeposit !== true) {
+      return {
+        statusCode: 200,
+        outcome: 'ignored',
+        idempotencyKey,
+        reason: 'not_deposit',
+      };
+    }
+
+    if (unit !== 'rial' || amountRial <= 0) {
+      return {
+        statusCode: 200,
+        outcome: 'ignored',
+        idempotencyKey,
+        reason: unit !== 'rial' ? `unsupported_unit:${unit}` : 'non_positive_amount',
+      };
+    }
+
     const depositId = `fad_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const db = getDb();
 
     const txResult = await db.transaction(async (tx): Promise<ForAppWebhookProcessResult> => {
-      const [insertedDeposit] = await tx
-        .insert(forappDeposits)
-        .values({
-          id: depositId,
-          idempotencyKey,
-          forappMessageId,
-          amountRial,
-          amountToman,
-          unit,
-          isDeposit,
-          bank,
-          sender,
-          code,
-          rawBody,
-          device,
-          receivedAt,
-          status: 'unmatched',
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing({ target: forappDeposits.idempotencyKey })
-        .returning();
+      const [existingDeposit] = await tx
+        .select({ id: forappDeposits.id })
+        .from(forappDeposits)
+        .where(eq(forappDeposits.idempotencyKey, idempotencyKey))
+        .limit(1);
 
-      if (!insertedDeposit) {
+      if (existingDeposit) {
         return {
           statusCode: 200,
           outcome: 'duplicate',
@@ -382,34 +393,35 @@ export class ForAppProcessor {
         };
       }
 
-      if (isDeposit !== true) {
-        const [ignoredDeposit] = await tx
-          .update(forappDeposits)
-          .set({ status: 'ignored', note: 'not_deposit', updatedAt: now })
-          .where(eq(forappDeposits.id, insertedDeposit.id))
+      const insertDepositRow = async (
+        status: ForAppDepositStatus,
+        note: string | null
+      ): Promise<ForAppDepositRow | null> => {
+        const [inserted] = await tx
+          .insert(forappDeposits)
+          .values({
+            id: depositId,
+            idempotencyKey,
+            forappMessageId,
+            amountRial,
+            amountToman,
+            unit,
+            isDeposit,
+            bank,
+            sender,
+            code,
+            rawBody,
+            device,
+            receivedAt,
+            status,
+            note,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing({ target: forappDeposits.idempotencyKey })
           .returning();
-        return {
-          statusCode: 200,
-          outcome: 'ignored',
-          idempotencyKey,
-          deposit: ignoredDeposit ?? { ...insertedDeposit, status: 'ignored', note: 'not_deposit' },
-        };
-      }
-
-      if (unit !== 'rial' || amountRial <= 0) {
-        const note = unit !== 'rial' ? `unsupported_unit:${unit}` : 'non_positive_amount';
-        const [ignoredDeposit] = await tx
-          .update(forappDeposits)
-          .set({ status: 'ignored', note, updatedAt: now })
-          .where(eq(forappDeposits.id, insertedDeposit.id))
-          .returning();
-        return {
-          statusCode: 200,
-          outcome: 'ignored',
-          idempotencyKey,
-          deposit: ignoredDeposit ?? { ...insertedDeposit, status: 'ignored', note },
-        };
-      }
+        return inserted ?? null;
+      };
 
       // 1. Atomic row lock on oldest unexpired pending ForApp order with exact Toman amount.
       const [matchedOrder] =
@@ -431,18 +443,19 @@ export class ForAppProcessor {
           : [undefined];
 
       if (!matchedOrder || amountToman === null) {
-        if (amountToman !== null && isRoundForAppDepositToman(amountToman)) {
-          const note = 'round_amount';
-          const [ignoredDeposit] = await tx
-            .update(forappDeposits)
-            .set({ status: 'ignored', note, updatedAt: now })
-            .where(eq(forappDeposits.id, insertedDeposit.id))
-            .returning();
+        // Re-check idempotency after waiting on any concurrent FOR UPDATE order lock:
+        // if a parallel delivery of this exact webhook just settled the order and committed,
+        // report `duplicate` cleanly instead of `ignored`.
+        const [concurrentDuplicate] = await tx
+          .select({ id: forappDeposits.id })
+          .from(forappDeposits)
+          .where(eq(forappDeposits.idempotencyKey, idempotencyKey))
+          .limit(1);
+        if (concurrentDuplicate) {
           return {
             statusCode: 200,
-            outcome: 'ignored',
+            outcome: 'duplicate',
             idempotencyKey,
-            deposit: ignoredDeposit ?? { ...insertedDeposit, status: 'ignored', note },
           };
         }
 
@@ -465,42 +478,43 @@ export class ForAppProcessor {
           amountToman,
           now,
           recentOrders,
+          bank,
+          payload,
         });
 
+        // Pre-DB privacy gate #2: ignore unrelated personal transfers (including round `% 10 === 0`
+        // and odd-Rial deposits that do not strictly correlate to a bot order with compatible bank/card)
+        // WITHOUT inserting into `forapp_deposits` (zero rawBody PII stored, zero admin spam).
         if (!correlation) {
-          const note = amountToman === null ? 'unrelated_odd_rial' : 'unrelated_deposit';
-          const [ignoredDeposit] = await tx
-            .update(forappDeposits)
-            .set({ status: 'ignored', note, updatedAt: now })
-            .where(eq(forappDeposits.id, insertedDeposit.id))
-            .returning();
+          const reason =
+            amountToman === null
+              ? 'unrelated_odd_rial'
+              : isRoundForAppDepositToman(amountToman)
+                ? 'round_amount'
+                : 'unrelated_deposit';
           return {
             statusCode: 200,
             outcome: 'ignored',
             idempotencyKey,
-            deposit: ignoredDeposit ?? { ...insertedDeposit, status: 'ignored', note },
+            reason,
           };
         }
 
-        const note =
-          correlation.reason === 'rial_not_multiple_of_10'
-            ? 'rial_not_multiple_of_10'
-            : `${correlation.reason}:${correlation.order.id}`;
-        const [unmatchedDeposit] = await tx
-          .update(forappDeposits)
-          .set({ status: 'unmatched', note, updatedAt: now })
-          .where(eq(forappDeposits.id, insertedDeposit.id))
-          .returning();
+        const note = `${correlation.reason}:${correlation.order.id}`;
+        const unmatchedDeposit = await insertDepositRow('unmatched', note);
+        if (!unmatchedDeposit) {
+          return {
+            statusCode: 200,
+            outcome: 'duplicate',
+            idempotencyKey,
+          };
+        }
         return {
           statusCode: 200,
           outcome: 'unmatched',
           idempotencyKey,
           relatedOrder: correlation.order,
-          deposit: unmatchedDeposit ?? {
-            ...insertedDeposit,
-            status: 'unmatched',
-            note,
-          },
+          deposit: unmatchedDeposit,
         };
       }
 
@@ -513,14 +527,17 @@ export class ForAppProcessor {
       if (!bankMatches || !cardMatches) {
         const mismatchReason = !cardMatches ? 'card_mismatch' : 'bank_mismatch';
         const note = `${mismatchReason}:${matchedOrder.id}`;
-        const [unmatchedDeposit] = await tx
-          .update(forappDeposits)
-          .set({ status: 'unmatched', note, updatedAt: now })
-          .where(eq(forappDeposits.id, insertedDeposit.id))
-          .returning();
+        const unmatchedDeposit = await insertDepositRow('unmatched', note);
+        if (!unmatchedDeposit) {
+          return {
+            statusCode: 200,
+            outcome: 'duplicate',
+            idempotencyKey,
+          };
+        }
         logger.warn(
           {
-            depositId: insertedDeposit.id,
+            depositId: unmatchedDeposit.id,
             orderId: matchedOrder.id,
             smsBank: bank,
             orderBank: matchedOrder.bankName,
@@ -533,11 +550,16 @@ export class ForAppProcessor {
           outcome: 'unmatched',
           idempotencyKey,
           relatedOrder: matchedOrder,
-          deposit: unmatchedDeposit ?? {
-            ...insertedDeposit,
-            status: 'unmatched',
-            note,
-          },
+          deposit: unmatchedDeposit,
+        };
+      }
+
+      const insertedDeposit = await insertDepositRow('unmatched', null);
+      if (!insertedDeposit) {
+        return {
+          statusCode: 200,
+          outcome: 'duplicate',
+          idempotencyKey,
         };
       }
 
@@ -673,6 +695,7 @@ export class ForAppProcessor {
     adminId: number;
     overrideAmountToman?: number;
     note?: string;
+    relatedOrderId?: string | null;
   }): Promise<ManualMatchForAppDepositResult> {
     if (!Number.isSafeInteger(params.targetTelegramId) || params.targetTelegramId <= 0) {
       throw new AutomatedPaymentError('INVALID_TARGET_USER');
@@ -695,7 +718,9 @@ export class ForAppProcessor {
       if (!deposit) {
         throw new AutomatedPaymentError('DEPOSIT_NOT_FOUND');
       }
-      if (deposit.status !== 'unmatched' && deposit.status !== 'ignored') {
+      // Only genuinely `unmatched` deposits may be manually matched; `ignored`, `matched`,
+      // `manual_matched`, and `dismissed` deposits are strictly rejected.
+      if (deposit.status !== 'unmatched') {
         throw new AutomatedPaymentError('DEPOSIT_NOT_UNMATCHED');
       }
 
@@ -712,6 +737,53 @@ export class ForAppProcessor {
         throw new AutomatedPaymentError('INVALID_DEPOSIT_AMOUNT');
       }
 
+      const candidateOrderId =
+        params.relatedOrderId?.trim() ||
+        deposit.matchedOrderId?.trim() ||
+        extractRelatedOrderIdFromDepositNote(deposit.note);
+
+      let matchedOrder: PaymentOrderRow | null = null;
+      let pendingLinkedReceipts: Array<{ id: string; telegramId: number; status: string }> = [];
+
+      if (candidateOrderId) {
+        // Strict lock order: `topup_receipts` -> `payment_orders` -> `users`, matching
+        // `WalletService.approveTopup` so concurrent receipt approval & manual deposit
+        // matching serialize cleanly without AB-BA deadlocks or 2x wallet credits (Race B).
+        const linkedReceipts = await tx
+          .select({
+            id: topupReceipts.id,
+            telegramId: topupReceipts.telegramId,
+            status: topupReceipts.status,
+          })
+          .from(topupReceipts)
+          .where(eq(topupReceipts.paymentOrderId, candidateOrderId))
+          .for('update');
+
+        const [orderRow] = await tx
+          .select()
+          .from(paymentOrders)
+          .where(eq(paymentOrders.id, candidateOrderId))
+          .for('update')
+          .limit(1);
+
+        if (orderRow && orderRow.telegramId === params.targetTelegramId) {
+          if (linkedReceipts.some((r) => r.status === 'approved')) {
+            throw new AutomatedPaymentError(
+              'RECEIPT_ALREADY_APPROVED',
+              'A manual top-up receipt for this payment order was already approved'
+            );
+          }
+          if (orderRow.status === 'completed') {
+            throw new AutomatedPaymentError(
+              'ORDER_ALREADY_COMPLETED',
+              'The related payment order has already been completed'
+            );
+          }
+          matchedOrder = orderRow;
+          pendingLinkedReceipts = linkedReceipts.filter((r) => r.status === 'pending');
+        }
+      }
+
       const credit = await creditWalletInTransaction(tx, {
         telegramId: params.targetTelegramId,
         amountToman: derivedToman,
@@ -723,6 +795,7 @@ export class ForAppProcessor {
         auditEntityId: deposit.id,
         auditMetadata: {
           depositId: deposit.id,
+          relatedOrderId: matchedOrder?.id ?? null,
           amountRial: deposit.amountRial,
           creditedAmount: derivedToman,
           note: params.note?.trim() || null,
@@ -730,34 +803,116 @@ export class ForAppProcessor {
         now,
       });
 
+      let completedOrder: PaymentOrderRow | null = matchedOrder;
+      const supersededReceiptIds: string[] = [];
+
+      if (matchedOrder) {
+        const [updatedOrder] = await tx
+          .update(paymentOrders)
+          .set({
+            status: 'completed',
+            creditedAmount: derivedToman,
+            externalId: deposit.id,
+            walletTransactionId: credit.walletTransactionId,
+            completedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(paymentOrders.id, matchedOrder.id))
+          .returning();
+        completedOrder = updatedOrder ?? {
+          ...matchedOrder,
+          status: 'completed',
+          creditedAmount: derivedToman,
+          externalId: deposit.id,
+          walletTransactionId: credit.walletTransactionId,
+          completedAt: now,
+          updatedAt: now,
+        };
+
+        for (const pendingReceipt of pendingLinkedReceipts) {
+          const [superseded] = await tx
+            .update(topupReceipts)
+            .set({ status: 'rejected', reviewedBy: params.adminId, updatedAt: now })
+            .where(
+              and(eq(topupReceipts.id, pendingReceipt.id), eq(topupReceipts.status, 'pending'))
+            )
+            .returning({ id: topupReceipts.id });
+          if (superseded) {
+            supersededReceiptIds.push(superseded.id);
+            await tx.insert(auditLogs).values({
+              id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              actorTelegramId: params.adminId,
+              action: 'topup_receipt_superseded_by_forapp_match',
+              entityType: 'topup_receipt',
+              entityId: superseded.id,
+              targetTelegramId: params.targetTelegramId,
+              metadata: JSON.stringify({
+                depositId: deposit.id,
+                paymentOrderId: matchedOrder.id,
+              }),
+            });
+          }
+        }
+      }
+
       const [updated] = await tx
         .update(forappDeposits)
         .set({
           status: 'manual_matched',
+          matchedOrderId: completedOrder?.id ?? deposit.matchedOrderId,
           matchedTelegramId: params.targetTelegramId,
           matchedByAdminId: params.adminId,
           walletTransactionId: credit.walletTransactionId,
           note: params.note?.trim() || deposit.note,
           updatedAt: now,
         })
-        .where(
-          and(
-            eq(forappDeposits.id, deposit.id),
-            inArray(forappDeposits.status, ['unmatched', 'ignored'])
-          )
-        )
+        .where(and(eq(forappDeposits.id, deposit.id), eq(forappDeposits.status, 'unmatched')))
         .returning();
 
+      const invoiceMessageIds = completedOrder
+        ? extractOrderTelegramMessageIds(completedOrder.metadata)
+        : [];
+
       return {
-        deposit: updated ?? { ...deposit, status: 'manual_matched' },
+        deposit: updated ?? {
+          ...deposit,
+          status: 'manual_matched',
+          matchedOrderId: completedOrder?.id ?? deposit.matchedOrderId,
+          matchedTelegramId: params.targetTelegramId,
+        },
         telegramId: params.targetTelegramId,
+        userId: params.targetTelegramId,
         creditedAmount: derivedToman,
         balanceAfter: credit.balanceAfter,
         walletTransactionId: credit.walletTransactionId,
+        relatedOrderId: completedOrder?.id ?? null,
+        relatedOrder: completedOrder,
+        invoiceMessageIds,
+        invoiceMessageId:
+          invoiceMessageIds.length > 0 ? invoiceMessageIds[invoiceMessageIds.length - 1]! : null,
+        supersededReceiptIds,
       };
     });
 
     this.deps.walletService?.invalidateUserCache?.(result.telegramId);
+
+    // Record daily card usage against the linked order's card (or unambiguous active card matching bank).
+    let cardIdForUsage = result.relatedOrder?.cardId?.trim() || null;
+    if (!cardIdForUsage) {
+      const activeCards = this.deps.paymentService.getActiveBankCards();
+      const matchedCards = result.deposit.bank
+        ? activeCards.filter((card) =>
+            areIranianBanksCompatible(result.deposit.bank, card.bankName, card.cardNumber)
+          )
+        : activeCards;
+      if (matchedCards.length === 1) {
+        cardIdForUsage = matchedCards[0]!.id;
+      }
+    }
+    if (cardIdForUsage && result.creditedAmount > 0) {
+      this.deps.paymentService.recordCardDailyUsage(cardIdForUsage, result.creditedAmount, now);
+    }
+
     return result;
   }
 

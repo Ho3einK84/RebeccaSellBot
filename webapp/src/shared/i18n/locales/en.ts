@@ -283,6 +283,12 @@ export const en: DeepPartial<TranslationSchema> = {
       deleteService: 'Delete & Refund Service',
       deleteHint: 'Check refund eligibility and remove service directly here',
       panelDownError: 'Service panel is temporarily unavailable. Please try again shortly.',
+      suspendedByAdminError:
+        'This service has been suspended by an administrator and cannot be re-enabled.',
+      suspendedNegativeBalanceError:
+        'This service cannot be enabled while your wallet balance is negative. Please top up your wallet first.',
+      suspendedVoidReceiptError:
+        'This service was suspended after a voided payment receipt. Please contact support.',
       botActionsTitle: 'Ownership & Deletion',
       quickActionsTitle: 'Quick Actions',
       controlsTitle: 'Service Controls',
@@ -543,6 +549,8 @@ export const en: DeepPartial<TranslationSchema> = {
       submittingReceipt: 'Uploading receipt...',
       receiptSubmittedSuccess: 'Receipt (#{shortId}) submitted successfully for review.',
       receiptDuplicateError: 'This receipt image has already been submitted.',
+      orderAlreadyCompletedNotice:
+        'Your payment has already been verified and credited to your wallet automatically.',
       allCardsCapTitle: 'Daily Card Deposit Cap Reached',
       allCardsCapDesc:
         'All bank cards have reached their daily deposit limit. Please try again later or contact support.',

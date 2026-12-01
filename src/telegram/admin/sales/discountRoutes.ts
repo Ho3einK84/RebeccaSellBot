@@ -71,6 +71,42 @@ function formatDiscountScope(
   return t(ctx, 'admin_sales_discount_scope_all');
 }
 
+export const MAX_CALLBACK_DISCOUNT_ID_LENGTH = 36;
+export const CALLBACK_SAFE_DISCOUNT_ID_RE = /^[a-zA-Z0-9_-]{1,36}$/u;
+
+function discountCallbackToken(discountId: string, index: number): string {
+  return CALLBACK_SAFE_DISCOUNT_ID_RE.test(discountId) ? discountId : `i${index}`;
+}
+
+async function resolveDiscountByToken(
+  ctx: MenuContext,
+  token: string
+): Promise<{
+  discount: CatalogDiscountRow;
+  index: number;
+  discounts: CatalogDiscountRow[];
+} | null> {
+  if (!ctx.services) return null;
+  const service = getCatalogDiscountService(ctx.services);
+  const discounts = (await service.listDiscounts?.().catch(() => [])) ?? [];
+  const exactIndex = discounts.findIndex((d) => d.id === token);
+  if (exactIndex >= 0) {
+    return { discount: discounts[exactIndex]!, index: exactIndex, discounts };
+  }
+  const idxMatch = /^i(\d+)$/u.exec(token);
+  if (idxMatch) {
+    const idx = Number(idxMatch[1]);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < discounts.length) {
+      return { discount: discounts[idx]!, index: idx, discounts };
+    }
+  }
+  const direct = await service.getDiscountById(token).catch(() => null);
+  if (direct) {
+    return { discount: direct, index: 0, discounts: [direct] };
+  }
+  return null;
+}
+
 export async function renderDiscountsListScreen(
   ctx: MenuContext,
   requestedPage = 1,
@@ -82,16 +118,18 @@ export async function renderDiscountsListScreen(
   const discounts = await service.listDiscounts();
   const totalPages = Math.max(1, Math.ceil(discounts.length / DISC_PAGE_SIZE));
   const page = Math.min(Math.max(1, requestedPage), totalPages);
-  const visible = discounts.slice((page - 1) * DISC_PAGE_SIZE, page * DISC_PAGE_SIZE);
+  const startIdx = (page - 1) * DISC_PAGE_SIZE;
+  const visible = discounts.slice(startIdx, startIdx + DISC_PAGE_SIZE);
 
   const kb = new InlineKeyboard();
-  for (const d of visible) {
+  visible.forEach((d, offset) => {
     const dot = d.active ? '🟢' : '⚪';
+    const token = discountCallbackToken(d.id, startIdx + offset);
     kb.text(
       truncateButtonLabel(`${dot} ${d.title} · ${formatDiscountValue(ctx, d)}`),
-      `adm:dsc:v:${d.id}`
+      callbackData('adm', 'dsc', 'v', token)
     ).row();
-  }
+  });
 
   appendAdminPagination(kb, ctx, {
     page,
@@ -142,20 +180,21 @@ export async function renderDiscountsListScreen(
 
 export async function renderDiscountDetailScreen(
   ctx: MenuContext,
-  discountId: string,
+  discountIdOrToken: string,
   notice?: AdminScreenNotice
 ): Promise<void> {
   if (!ctx.services) return;
   markAdminContext(ctx);
-  const service = getCatalogDiscountService(ctx.services);
-  const discount = await service.getDiscountById(discountId);
-  if (!discount) {
+  const resolved = await resolveDiscountByToken(ctx, discountIdOrToken);
+  if (!resolved) {
     await renderDiscountsListScreen(ctx, 1, {
       tone: 'warning',
       text: t(ctx, 'admin_sales_discount_not_found'),
     });
     return;
   }
+  const { discount, index } = resolved;
+  const token = discountCallbackToken(discount.id, index);
 
   let resolvedTargetName: string | undefined;
   if (discount.scope === 'category' && discount.targetId) {
@@ -227,20 +266,20 @@ export async function renderDiscountDetailScreen(
       discount.active
         ? t(ctx, 'admin_sales_discount_deactivate_button')
         : t(ctx, 'admin_sales_discount_activate_button'),
-      `adm:dsc:tg:${discount.id}`
+      callbackData('adm', 'dsc', 'tg', token)
     )
     .row()
-    .text(t(ctx, 'admin_cdisc_edit_title_btn'), `adm:dsc:ed:title:${discount.id}`)
-    .text(t(ctx, 'admin_cdisc_edit_value_btn'), `adm:dsc:ed:val:${discount.id}`)
+    .text(t(ctx, 'admin_cdisc_edit_title_btn'), callbackData('adm', 'dsc', 'ed', 'title', token))
+    .text(t(ctx, 'admin_cdisc_edit_value_btn'), callbackData('adm', 'dsc', 'ed', 'val', token))
     .row();
 
   if (discount.discountType === 'percent') {
-    kb.text(t(ctx, 'admin_cdisc_edit_cap_btn'), `adm:dsc:ed:cap:${discount.id}`);
+    kb.text(t(ctx, 'admin_cdisc_edit_cap_btn'), callbackData('adm', 'dsc', 'ed', 'cap', token));
   }
-  kb.text(t(ctx, 'admin_cdisc_edit_expiry_btn'), `adm:dsc:ed:exp:${discount.id}`)
+  kb.text(t(ctx, 'admin_cdisc_edit_expiry_btn'), callbackData('adm', 'dsc', 'ed', 'exp', token))
     .row()
-    .text(t(ctx, 'admin_sales_discount_broadcast_button'), `adm:dsc:bc:${discount.id}`)
-    .text(t(ctx, 'admin_sales_discount_delete_button'), `adm:dsc:del:${discount.id}`)
+    .text(t(ctx, 'admin_sales_discount_broadcast_button'), callbackData('adm', 'dsc', 'bc', token))
+    .text(t(ctx, 'admin_sales_discount_delete_button'), callbackData('adm', 'dsc', 'del', token))
     .row();
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:dsc:p:1',
@@ -258,13 +297,21 @@ export function registerDiscountSalesRoutes(): void {
     await renderDiscountsListScreen(ctx, Number(match?.[1]) || 1, notice);
   });
 
-  registerAdminRoute(/^adm:dsc:v:([a-zA-Z0-9_-]{1,64})$/u, async (ctx, match, notice) => {
+  registerAdminRoute(/^adm:dsc:v:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match, notice) => {
     await renderDiscountDetailScreen(ctx, match![1]!, notice);
   });
 
-  registerAdminRoute(/^adm:dsc:tg:([a-zA-Z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:dsc:tg:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services) return;
-    const id = match![1]!;
+    const resolved = await resolveDiscountByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderDiscountsListScreen(ctx, 1, {
+        tone: 'warning',
+        text: t(ctx, 'admin_sales_discount_not_found'),
+      });
+      return;
+    }
+    const id = resolved.discount.id;
     const updated = await getCatalogDiscountService(ctx.services).toggleDiscount(id);
     if (!updated) {
       await renderDiscountsListScreen(ctx, 1, {
@@ -285,14 +332,15 @@ export function registerDiscountSalesRoutes(): void {
   });
 
   // Delete confirmation (vertical, safe!)
-  registerAdminRoute(/^adm:dsc:del:([a-zA-Z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:dsc:del:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services) return;
-    const id = match![1]!;
-    const discount = await getCatalogDiscountService(ctx.services).getDiscountById(id);
-    if (!discount) {
+    const resolved = await resolveDiscountByToken(ctx, match![1]!);
+    if (!resolved) {
       await renderDiscountsListScreen(ctx, 1);
       return;
     }
+    const { discount, index } = resolved;
+    const token = discountCallbackToken(discount.id, index);
     await renderScreen(
       ctx,
       buildAdminScreen({
@@ -309,39 +357,47 @@ export function registerDiscountSalesRoutes(): void {
       {
         parse_mode: 'Markdown',
         reply_markup: buildAdminConfirmKeyboard(ctx, {
-          confirmCallback: `adm:dsc:del_ok:${id}`,
-          cancelCallback: `adm:dsc:v:${id}`,
+          confirmCallback: callbackData('adm', 'dsc', 'del_ok', token),
+          cancelCallback: callbackData('adm', 'dsc', 'v', token),
           confirmLabel: t(ctx, 'admin_sales_discount_delete_button'),
         }),
       }
     );
   });
 
-  registerAdminRoute(/^adm:dsc:del_ok:([a-zA-Z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:dsc:del_ok:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services) return;
-    const id = match![1]!;
     const service = getCatalogDiscountService(ctx.services);
-    const existing = await service.getDiscountById(id);
-    const deleted = await service.deleteDiscount(id);
+    const resolved = await resolveDiscountByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderDiscountsListScreen(ctx, 1, {
+        tone: 'warning',
+        text: t(ctx, 'admin_sales_discount_not_found'),
+      });
+      return;
+    }
+    const existing = resolved.discount;
+    const deleted = await service.deleteDiscount(existing.id);
     await renderDiscountsListScreen(ctx, 1, {
       tone: deleted ? 'success' : 'warning',
       text: deleted
         ? t(ctx, 'admin_sales_discount_deleted', {
-            name: escapeTelegramMarkdown(existing?.title ?? id),
+            name: escapeTelegramMarkdown(existing.title),
           })
         : t(ctx, 'admin_sales_discount_not_found'),
     });
   });
 
   // Broadcast confirmation (shows exact recipient count before queueing!)
-  registerAdminRoute(/^adm:dsc:bc:([a-zA-Z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:dsc:bc:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services) return;
-    const id = match![1]!;
-    const discount = await getCatalogDiscountService(ctx.services).getDiscountById(id);
-    if (!discount) {
+    const resolved = await resolveDiscountByToken(ctx, match![1]!);
+    if (!resolved) {
       await renderDiscountsListScreen(ctx, 1);
       return;
     }
+    const { discount, index } = resolved;
+    const token = discountCallbackToken(discount.id, index);
     const count = await ctx.services.broadcastService.countAudience('all');
     await renderScreen(
       ctx,
@@ -361,22 +417,22 @@ export function registerDiscountSalesRoutes(): void {
       {
         parse_mode: 'Markdown',
         reply_markup: buildAdminConfirmKeyboard(ctx, {
-          confirmCallback: `adm:dsc:bc_ok:${id}`,
-          cancelCallback: `adm:dsc:v:${id}`,
+          confirmCallback: callbackData('adm', 'dsc', 'bc_ok', token),
+          cancelCallback: callbackData('adm', 'dsc', 'v', token),
           confirmLabel: t(ctx, 'admin_cdisc_bcast_confirm_button'),
         }),
       }
     );
   });
 
-  registerAdminRoute(/^adm:dsc:bc_ok:([a-zA-Z0-9_-]{1,64})$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:dsc:bc_ok:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
     if (!ctx.services || !ctx.from) return;
-    const id = match![1]!;
-    const discount = await getCatalogDiscountService(ctx.services).getDiscountById(id);
-    if (!discount) {
+    const resolved = await resolveDiscountByToken(ctx, match![1]!);
+    if (!resolved) {
       await renderDiscountsListScreen(ctx, 1);
       return;
     }
+    const discount = resolved.discount;
     let resolvedTargetName: string | undefined;
     if (discount.scope === 'category' && discount.targetId) {
       const cat = await ctx.services.packageCategoryService
@@ -398,7 +454,7 @@ export function registerDiscountSalesRoutes(): void {
       audience: 'all',
       message,
     });
-    await renderDiscountDetailScreen(ctx, id, {
+    await renderDiscountDetailScreen(ctx, discount.id, {
       tone: 'success',
       text: t(ctx, 'admin_sales_discount_broadcast_queued', {
         count: localizedNumber(job.recipientCount, ctx),
@@ -408,11 +464,19 @@ export function registerDiscountSalesRoutes(): void {
 
   // Discount single-field edit + quick presets
   registerAdminRoute(
-    /^adm:dsc:ep:(24h|3d|7d|30d|never|nocap):([a-zA-Z0-9_-]{1,64})$/u,
+    /^adm:dsc:ep:(24h|3d|7d|30d|never|nocap):([a-zA-Z0-9_-]{1,48})$/u,
     async (ctx, match) => {
       if (!ctx.services) return;
       const preset = match![1]!;
-      const id = match![2]!;
+      const resolved = await resolveDiscountByToken(ctx, match![2]!);
+      if (!resolved) {
+        await renderDiscountsListScreen(ctx, 1, {
+          tone: 'warning',
+          text: t(ctx, 'admin_sales_discount_not_found'),
+        });
+        return;
+      }
+      const id = resolved.discount.id;
       const service = getCatalogDiscountService(ctx.services);
       const now = Date.now();
       const msMap: Record<string, number> = {
@@ -443,16 +507,18 @@ export function registerDiscountSalesRoutes(): void {
   );
 
   registerAdminRoute(
-    /^adm:dsc:ed:(title|val|cap|exp):([a-zA-Z0-9_-]{1,64})$/u,
+    /^adm:dsc:ed:(title|val|cap|exp):([a-zA-Z0-9_-]{1,48})$/u,
     async (ctx, match) => {
       if (!ctx.services) return;
       const field = match![1]!;
-      const id = match![2]!;
-      const discount = await getCatalogDiscountService(ctx.services).getDiscountById(id);
-      if (!discount) {
+      const resolved = await resolveDiscountByToken(ctx, match![2]!);
+      if (!resolved) {
         await renderDiscountsListScreen(ctx, 1);
         return;
       }
+      const { discount, index } = resolved;
+      const id = discount.id;
+      const token = discountCallbackToken(id, index);
       const promptKeyMap: Record<string, string> = {
         title: 'admin_sales_discount_title_prompt',
         val: 'admin_sales_discount_value_prompt',
@@ -461,22 +527,28 @@ export function registerDiscountSalesRoutes(): void {
       };
       const keyboard = adminInputCancelKeyboard(ctx, (kb) => {
         if (field === 'cap') {
-          kb.text(t(ctx, 'admin_promo_preset_no_cap'), `adm:dsc:ep:nocap:${id}`).row();
+          kb.text(
+            t(ctx, 'admin_promo_preset_no_cap'),
+            callbackData('adm', 'dsc', 'ep', 'nocap', token)
+          ).row();
         } else if (field === 'exp') {
-          kb.text(t(ctx, 'admin_cdisc_preset_24h'), `adm:dsc:ep:24h:${id}`)
-            .text(t(ctx, 'admin_cdisc_preset_3d'), `adm:dsc:ep:3d:${id}`)
+          kb.text(t(ctx, 'admin_cdisc_preset_24h'), callbackData('adm', 'dsc', 'ep', '24h', token))
+            .text(t(ctx, 'admin_cdisc_preset_3d'), callbackData('adm', 'dsc', 'ep', '3d', token))
             .row()
-            .text(t(ctx, 'admin_cdisc_preset_7d'), `adm:dsc:ep:7d:${id}`)
-            .text(t(ctx, 'admin_cdisc_preset_30d'), `adm:dsc:ep:30d:${id}`)
+            .text(t(ctx, 'admin_cdisc_preset_7d'), callbackData('adm', 'dsc', 'ep', '7d', token))
+            .text(t(ctx, 'admin_cdisc_preset_30d'), callbackData('adm', 'dsc', 'ep', '30d', token))
             .row()
-            .text(t(ctx, 'admin_promo_preset_never'), `adm:dsc:ep:never:${id}`)
+            .text(
+              t(ctx, 'admin_promo_preset_never'),
+              callbackData('adm', 'dsc', 'ep', 'never', token)
+            )
             .row();
         }
       });
       await startAdminInput(ctx, {
         kind: 'dsc:edit_field',
         payload: { id, field },
-        returnRoute: `adm:dsc:v:${id}`,
+        returnRoute: callbackData('adm', 'dsc', 'v', token),
         promptText: buildAdminPromptScreen({
           emoji: '✏️',
           title: escapeTelegramMarkdown(discount.title),
@@ -536,9 +608,11 @@ export function registerDiscountSalesRoutes(): void {
           await service.updateDiscount(id, { expiresAt: parsed });
         }
       }
+      const resolvedAfter = await resolveDiscountByToken(ctx, id);
+      const redirectToken = discountCallbackToken(id, resolvedAfter?.index ?? 0);
       return {
         status: 'done',
-        redirectRoute: `adm:dsc:v:${id}`,
+        redirectRoute: callbackData('adm', 'dsc', 'v', redirectToken),
         notice: { tone: 'success', text: t(ctx, 'admin_cdisc_saved_notice') },
       };
     } catch {
@@ -877,9 +951,11 @@ export function registerDiscountSalesRoutes(): void {
         notice: { tone: 'error', text: t(ctx, 'operation_failed') },
       };
     }
+    const createdResolved = await resolveDiscountByToken(ctx, created.id);
+    const createdToken = discountCallbackToken(created.id, createdResolved?.index ?? 0);
     return {
       status: 'done',
-      redirectRoute: `adm:dsc:v:${created.id}`,
+      redirectRoute: callbackData('adm', 'dsc', 'v', createdToken),
       notice: {
         tone: 'success',
         text: t(ctx, 'admin_sales_discount_created', {

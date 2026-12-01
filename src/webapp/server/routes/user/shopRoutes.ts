@@ -14,6 +14,7 @@ import {
   PurchaseInProgressError,
   PurchaseOutcomePendingError,
 } from '../../../../domain/services/WalletService.js';
+import { computePurchaseShortfall } from '../../../../domain/services/WalletSupport.js';
 import { RebeccaOriginDownError } from '../../../../domain/services/RebeccaService.js';
 import { resolvePurchasePackage } from '../../../../domain/services/PurchasePackageResolver.js';
 import {
@@ -792,11 +793,12 @@ export function registerUserShopRoutes(
       const availableBalance = profile.balance - profile.reservedBalance;
       const creditLimit = userPolicy.creditLimit;
       const purchasingPower = Math.max(0, availableBalance + creditLimit);
-      if (purchasingPower < quotedAmount) {
+      const shortfall = computePurchaseShortfall(quotedAmount, availableBalance, creditLimit);
+      if (shortfall > 0) {
         return reply.code(409).send({
           error: 'Insufficient balance',
           code: 'INSUFFICIENT_BALANCE',
-          deficit: quotedAmount - purchasingPower,
+          deficit: shortfall,
           availableBalance,
           creditLimit,
           purchasingPower,
@@ -1025,12 +1027,17 @@ export function registerUserShopRoutes(
       const availableBalance = profile ? profile.balance - profile.reservedBalance : 0;
       const creditLimit = confirmPolicy.creditLimit;
       const purchasingPower = Math.max(0, availableBalance + creditLimit);
-      if (purchasingPower < checkout.quotedAmount) {
+      const shortfall = computePurchaseShortfall(
+        checkout.quotedAmount,
+        availableBalance,
+        creditLimit
+      );
+      if (shortfall > 0) {
         await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
         return reply.code(409).send({
           error: 'Insufficient balance',
           code: 'INSUFFICIENT_BALANCE',
-          deficit: checkout.quotedAmount - purchasingPower,
+          deficit: shortfall,
           availableBalance,
           creditLimit,
           purchasingPower,

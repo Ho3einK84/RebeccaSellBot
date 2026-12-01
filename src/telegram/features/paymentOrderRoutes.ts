@@ -418,6 +418,14 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
 
     const order = await services.automatedPaymentService.getOrderByIdForUser(orderId, telegramId);
     if (!order || order.provider !== 'forapp_card' || order.status !== 'pending') {
+      if (order && order.status === 'completed') {
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+        await ctx.answerCallbackQuery({
+          text: t(ctx, 'topup_order_already_auto_credited'),
+          show_alert: true,
+        });
+        return;
+      }
       await ctx.answerCallbackQuery({
         text: t(ctx, 'auto_pay_cancel_unavailable'),
         show_alert: true,

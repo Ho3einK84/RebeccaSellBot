@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '../../src/infra/logger.js';
 import {
   RebeccaApiClient,
   RebeccaApiError,
@@ -582,5 +583,71 @@ describe('RebeccaApiClient — auth, retries, timeouts, stream cancellation, and
     });
 
     await expect(client.getUserUsage('bad_contract')).rejects.toBeInstanceOf(RebeccaContractError);
+  });
+
+  it('downgrades routine GET /api/user/* 404 logs from error to debug and closes HALF_OPEN circuit on deterministic 404/409 probes', async () => {
+    vi.useFakeTimers();
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+
+    const client = new RebeccaApiClient({ baseUrl: 'https://panel.example.com', apiKey: 'k' });
+
+    // 1. Routine GET /api/user/:username 404 logs at debug, NOT error
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('not found', { status: 404 })) as unknown as typeof fetch
+    );
+    await expect(client.getUser('missing_user')).rejects.toBeInstanceOf(RebeccaApiError);
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 404, endpoint: '/api/user/missing_user' }),
+      'Rebecca API user not found'
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Non-GET 404 or 422 still logs at error
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('invalid', { status: 422 })) as unknown as typeof fetch
+    );
+    await expect(client.updateUser('u1', { status: 'active' })).rejects.toBeInstanceOf(
+      RebeccaApiError
+    );
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+
+    // 2. HALF_OPEN circuit closes on deterministic 404 and 409 responses
+    for (const probeStatus of [404, 409] as const) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('down', { status: 503 })) as unknown as typeof fetch
+      );
+      for (let i = 0; i < 2; i += 1) {
+        const settled = captureOutcome(client.getUser('trip'));
+        await vi.runAllTimersAsync();
+        const out = await settled;
+        expect(out.ok).toBe(false);
+      }
+      expect(client.getCircuitState()).toBe('OPEN');
+
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(client.getCircuitState()).toBe('HALF_OPEN');
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () => new Response('deterministic', { status: probeStatus })
+        ) as unknown as typeof fetch
+      );
+      const probeCall =
+        probeStatus === 404
+          ? client.getUser('deleted_probe')
+          : client.createUser({ username: 'existing', service_id: 1 });
+      await expect(probeCall).rejects.toMatchObject({
+        name: 'RebeccaApiError',
+        status: probeStatus,
+      });
+      // Deterministic 404/409 proved connectivity and closed the circuit
+      expect(client.getCircuitState()).toBe('CLOSED');
+      expect(client.isCircuitOpen()).toBe(false);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  PaymentOrderAlreadyCompletedError,
   PendingTopupReceiptError,
   PurchaseInProgressError,
   WalletService,
@@ -15,6 +16,10 @@ import { createMockDb, extractSqlText } from './_helpers/mockDb.js';
 vi.mock('../../src/infra/db.js', () => ({
   getDb: vi.fn(),
   getPool: vi.fn(() => ({
+    query: vi.fn(async (_sql: string, params?: unknown[]) => ({
+      rows: [{ owner_id: params?.[1] ?? 'o' }],
+      rowCount: 1,
+    })),
     connect: vi.fn().mockResolvedValue({
       query: vi.fn().mockResolvedValue({ rows: [{ locked: true, unlocked: true }] }),
       release: vi.fn(),
@@ -231,6 +236,135 @@ describe('WalletService', () => {
       });
       getDbMock.mockReturnValue(rejectDb.db as never);
       await expect(service.rejectTopup('rec_2', 1)).resolves.toEqual({ telegramId: 888 });
+    });
+
+    it('enforces Race A & Race B anti-2x-credit locks on submitTopupReceiptDetailed and approveTopup', async () => {
+      const service = new WalletService(
+        mockRebeccaService as unknown as RebeccaService,
+        mockTranslationService,
+        mockReferralService,
+        mockPromoService
+      );
+
+      // 1. Race A: pending payment_order is locked FOR UPDATE, linked via paymentOrderId, and cancelled with supersededByReceiptId
+      const pendingOrderDb = createMockDb({
+        selectResults: [
+          [
+            {
+              id: 'po_race_1',
+              telegramId: 1001,
+              status: 'pending',
+              creditedAmount: null,
+              payableAmount: 100_321,
+              metadata: JSON.stringify({ offset: 321 }),
+            },
+          ],
+          [], // no prior approved receipt for po_race_1
+          [{ telegramId: 1001 }], // user FOR UPDATE
+          [], // no pending receipt
+        ],
+      });
+      getDbMock.mockReturnValue(pendingOrderDb.db as never);
+      const submitted = await service.submitTopupReceiptDetailed({
+        telegramId: 1001,
+        amount: 100_321,
+        photoFileId: 'photo_race_1',
+        paymentOrderId: 'po_race_1',
+      });
+      expect(submitted.paymentOrderId).toBe('po_race_1');
+      expect(pendingOrderDb.state.selectCalls[0]?.lock).toBe('update');
+      expect(pendingOrderDb.state.insertCalls[0]?.values).toMatchObject({
+        paymentOrderId: 'po_race_1',
+        status: 'pending',
+      });
+      const cancelledOrderUpdate = pendingOrderDb.state.updateCalls[0]?.set;
+      expect(cancelledOrderUpdate?.status).toBe('cancelled');
+      expect(JSON.parse(String(cancelledOrderUpdate?.metadata))).toMatchObject({
+        offset: 321,
+        supersededByReceiptId: submitted.receiptId,
+      });
+
+      // 2. Race A: already completed payment_order aborts receipt creation with PaymentOrderAlreadyCompletedError
+      const completedOrderDb = createMockDb({
+        selectResults: [
+          [
+            {
+              id: 'po_done_1',
+              telegramId: 1001,
+              status: 'completed',
+              creditedAmount: 100_321,
+              payableAmount: 100_321,
+              metadata: null,
+            },
+          ],
+        ],
+      });
+      getDbMock.mockReturnValue(completedOrderDb.db as never);
+      await expect(
+        service.submitTopupReceiptDetailed({
+          telegramId: 1001,
+          amount: 100_321,
+          photoFileId: 'photo_late',
+          paymentOrderId: 'po_done_1',
+        })
+      ).rejects.toSatisfy((err: unknown) => {
+        return (
+          err instanceof PaymentOrderAlreadyCompletedError &&
+          err.code === 'ORDER_ALREADY_COMPLETED' &&
+          err.paymentOrderId === 'po_done_1' &&
+          err.creditedAmount === 100_321
+        );
+      });
+      expect(completedOrderDb.state.insertCalls).toHaveLength(0);
+
+      // 3. IDOR guard: rejects paymentOrderId owned by another user
+      const foreignOrderDb = createMockDb({
+        selectResults: [
+          [
+            {
+              id: 'po_foreign',
+              telegramId: 9999,
+              status: 'pending',
+              creditedAmount: null,
+              payableAmount: 50_111,
+              metadata: null,
+            },
+          ],
+        ],
+      });
+      getDbMock.mockReturnValue(foreignOrderDb.db as never);
+      await expect(
+        service.submitTopupReceiptDetailed({
+          telegramId: 1001,
+          amount: 50_111,
+          photoFileId: 'photo_idor',
+          paymentOrderId: 'po_foreign',
+        })
+      ).rejects.toThrow('PAYMENT_ORDER_NOT_FOUND');
+
+      // 4. Race B: approveTopup auto-rejects receipt without crediting if linked order is already completed
+      const raceBApproveDb = createMockDb({
+        selectResults: [[{ id: 'po_settled_1', status: 'completed', metadata: null }]],
+        returningResults: [
+          [{ id: 'rec_race_b', telegramId: 1001, amount: 100_321, paymentOrderId: 'po_settled_1' }],
+        ],
+      });
+      getDbMock.mockReturnValue(raceBApproveDb.db as never);
+      await expect(service.approveTopup('rec_race_b', 1)).resolves.toBeNull();
+      expect(raceBApproveDb.state.selectCalls[0]?.lock).toBe('update');
+      expect(raceBApproveDb.state.updateCalls[1]?.set).toMatchObject({ status: 'rejected' });
+      expect(
+        raceBApproveDb.state.insertCalls.some(
+          (c) =>
+            (c.values as { action?: string })?.action ===
+            'topup_receipt_auto_rejected_order_completed'
+        )
+      ).toBe(true);
+      expect(
+        raceBApproveDb.state.insertCalls.some(
+          (c) => (c.values as { type?: string })?.type === 'topup'
+        )
+      ).toBe(false);
     });
 
     it('escapes LIKE wildcards, filters numeric vs text search safely, and clamps page bounds in listTopupsPage', async () => {

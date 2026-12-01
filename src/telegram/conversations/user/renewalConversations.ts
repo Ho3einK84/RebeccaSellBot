@@ -22,6 +22,7 @@ import {
   formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
 } from '../../../domain/services/UserGroupService.js';
+import { computePurchaseShortfall } from '../../../domain/services/WalletSupport.js';
 import { renewalRolloverEnabled } from '../../../domain/services/FeatureSettings.js';
 import {
   PurchaseCheckoutUnavailableError,
@@ -124,15 +125,15 @@ export async function renewConfigConversation(
   const balance = await conversation.external((outsideCtx) =>
     outsideCtx.services!.walletService.getAvailableBalance(targetTelegramId)
   );
-  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
-  if (purchasingPower < displayedCost) {
+  const deficitAmount = computePurchaseShortfall(displayedCost, balance, userPolicy.creditLimit);
+  if (deficitAmount > 0) {
     const createdAt = await conversation.now();
     await conversation.external((outsideCtx) => {
       outsideCtx.session.pendingTopupIntent = {
         kind: 'renew_config',
         configId: config.id,
         configUsername: config.configUsername,
-        deficitAmount: Math.max(0, displayedCost - purchasingPower),
+        deficitAmount,
         createdAt,
       };
     });

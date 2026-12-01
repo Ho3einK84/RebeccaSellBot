@@ -14,7 +14,7 @@ import type { Config } from '../../infra/config.js';
 import type { BotServices } from '../../telegram/types.js';
 import { getDb, isDatabaseInitialized } from '../../infra/db.js';
 import { CredentialCipher } from '../../infra/CredentialCipher.js';
-import { metrics } from '../../infra/metrics.js';
+import { metrics, type HttpRequestScope } from '../../infra/metrics.js';
 import { DomainRegistryService } from '../../domain/services/DomainRegistryService.js';
 import { PackageCategoryService } from '../../domain/services/PackageCategoryService.js';
 import { PricingService } from '../../domain/services/PricingService.js';
@@ -24,6 +24,10 @@ import { AutomatedPaymentService } from '../../domain/services/AutomatedPaymentS
 import { BulkGiftService } from '../../domain/services/BulkGiftService.js';
 import { ForcedJoinService } from '../../domain/services/ForcedJoinService.js';
 import { PaymentService } from '../../domain/services/PaymentService.js';
+import {
+  RebeccaWebhookService,
+  type RebeccaWebhookPayload,
+} from '../../domain/services/RebeccaWebhookService.js';
 import { logger } from '../../infra/logger.js';
 import { getAppVersionInfo } from '../../infra/appVersion.js';
 import { registerAuthRoutes } from './routes/authRoutes.js';
@@ -267,13 +271,64 @@ export function resolveRateLimitKey(req: FastifyRequest): string {
   return `${route}:${identity}`;
 }
 
+export const WEBAPP_CSRF_HEADER = 'x-requested-with';
+export const WEBAPP_CSRF_HEADER_VALUE = 'RebeccaWebApp';
+
+const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const STATIC_ASSET_EXT_REGEX =
+  /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|json|webmanifest|txt|xml|wasm|pdf|mp4|webm)$/iu;
+const REBECCA_WEBHOOK_MAX_BYTES = 1_048_576; // 1 MiB
+const HEALTH_DB_CACHE_TTL_MS = 5_000;
+
+/**
+ * Classifies an HTTP request URL into a Prometheus metric scope so internal
+ * liveness/TLS/scrape probes never distort customer-facing API error rates.
+ */
+export function resolveHttpMetricsScope(rawUrl: string | undefined): HttpRequestScope {
+  const pathname = (rawUrl?.split('?')[0] ?? '/').replace(/\/+$/, '') || '/';
+  if (pathname === '/api/health' || pathname === '/api/caddy-check' || pathname === '/metrics') {
+    return 'probe';
+  }
+  if (pathname.startsWith('/api/')) {
+    return 'api';
+  }
+  return 'static';
+}
+
+/**
+ * Returns true when a request path targets a bundled asset or static file
+ * extension that MUST return HTTP 404 when missing instead of the SPA HTML shell.
+ */
+export function isStaticAssetPath(rawUrl: string): boolean {
+  const pathname = rawUrl.split('?')[0] ?? '';
+  if (pathname === '/assets' || pathname.startsWith('/assets/')) {
+    return true;
+  }
+  return STATIC_ASSET_EXT_REGEX.test(pathname);
+}
+
+function isLocalDevOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
 export interface CreateWebAppServerOptions {
   /** Whether to register @fastify/static for dist/webapp assets. Defaults to true. */
   serveStatic?: boolean;
+  /** Optional static asset root override (primarily for tests). */
+  staticRoot?: string;
   /** Optional custom @fastify/rate-limit store constructor (e.g. resettable store in tests). */
   rateLimitStore?: FastifyRateLimitStoreCtor;
   /** Optional DB readiness probe override for `/api/health` (primarily for tests). */
   probeDatabase?: () => Promise<void>;
+  /** Optional Rebecca webhook processor override (primarily for tests). */
+  rebeccaWebhookService?: Pick<RebeccaWebhookService, 'handleWebhook'>;
 }
 
 /**
@@ -344,9 +399,10 @@ export async function createWebAppServer(
     });
   }
 
-  // Record HTTP response status classes for Prometheus `/metrics`
-  app.addHook('onResponse', (_req, reply, done) => {
-    metrics.incHttpRequest(reply.statusCode);
+  // Record HTTP response status classes separated by scope (`api` | `probe` | `static`)
+  // so internal Caddy/Prometheus probes never distort customer API error rates.
+  app.addHook('onResponse', (req, reply, done) => {
+    metrics.incHttpRequest(reply.statusCode, resolveHttpMetricsScope(req.raw.url ?? req.url));
     done();
   });
 
@@ -420,13 +476,17 @@ export async function createWebAppServer(
     'upgrade',
   ]);
 
+  const rebeccaWebhookPath =
+    (config.REBECCA_WEBHOOK_PATH || '/api/rebecca-webhook').replace(/\/+$/, '') || '/';
+  const csrfExemptPaths = new Set(['/api/auth/telegram-validate', rebeccaWebhookPath]);
+
   // Multi-instance mesh reverse proxy dispatcher
   // When Caddy's catch-all reverse proxies traffic to this primary container,
   // transparently stream and dispatch requests intended for peer instances.
   app.addHook('onRequest', async (req, reply) => {
-    // Caddy TLS verification endpoint is always handled locally
-    const requestPath = req.raw.url?.split('?')[0] ?? '';
-    if (requestPath === '/api/caddy-check') {
+    // Caddy TLS verification and internal Prometheus scrape endpoints are always handled locally
+    const requestPath = (req.raw.url?.split('?')[0] ?? '').replace(/\/+$/, '') || '/';
+    if (requestPath === '/api/caddy-check' || requestPath === '/metrics') {
       return;
     }
 
@@ -596,15 +656,111 @@ export async function createWebAppServer(
     req.raw.pipe(proxyReq);
   });
 
-  // Health check / readiness endpoint on webapp port
-  app.get('/api/health', async (_req, reply) => {
-    const appVersion = getAppVersionInfo();
-    const shouldProbeDb =
-      typeof options?.probeDatabase === 'function' ||
-      isDatabaseInitialized() ||
-      !process.env.VITEST;
+  // Cookie CSRF Protection for SameSite=None session cookies.
+  // Runs in `onRequest` (after @fastify/cookie parses cookies and after mesh proxy
+  // hijacking) so even bodiless POSTs (e.g. /delete, /rotate-key, /revoke, /toggle-status)
+  // are rejected with 403 before body parsing or route handlers execute.
+  app.addHook('onRequest', async (req, reply) => {
+    if (reply.sent) return;
 
-    if (shouldProbeDb) {
+    const method = req.method.toUpperCase();
+    if (SAFE_HTTP_METHODS.has(method)) return;
+
+    const hasSessionCookie =
+      typeof req.cookies?.session === 'string' && req.cookies.session.length > 0;
+    if (!hasSessionCookie) return;
+
+    const requestPath =
+      (req.raw.url?.split('?')[0] ?? req.url.split('?')[0] ?? '').replace(/\/+$/, '') || '/';
+    if (csrfExemptPaths.has(requestPath) || requestPath.startsWith('/api/webhooks/')) {
+      return;
+    }
+
+    // 1. Require custom non-simple header (`X-Requested-With: RebeccaWebApp`)
+    const rawXrw = req.headers[WEBAPP_CSRF_HEADER];
+    const xrw = (Array.isArray(rawXrw) ? rawXrw[0] : rawXrw)?.trim();
+    if (xrw !== WEBAPP_CSRF_HEADER_VALUE) {
+      return reply.code(403).send({
+        error: 'Forbidden: missing or invalid CSRF header',
+        code: 'CSRF_FORBIDDEN',
+      });
+    }
+
+    // 2. Validate Origin (or Referer fallback strictly when Origin is absent)
+    const rawOrigin = req.headers.origin;
+    const originHeader = (Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin)?.trim();
+    let candidateOrigin: string | null = null;
+
+    if (originHeader !== undefined && originHeader !== '') {
+      if (originHeader.toLowerCase() === 'null') {
+        return reply.code(403).send({
+          error: 'Forbidden: untrusted origin',
+          code: 'CSRF_FORBIDDEN',
+        });
+      }
+      try {
+        candidateOrigin = new URL(originHeader).origin;
+      } catch {
+        return reply.code(403).send({
+          error: 'Forbidden: invalid origin',
+          code: 'CSRF_FORBIDDEN',
+        });
+      }
+    } else {
+      const rawReferer = req.headers.referer;
+      const refererHeader = (Array.isArray(rawReferer) ? rawReferer[0] : rawReferer)?.trim();
+      if (refererHeader) {
+        try {
+          candidateOrigin = new URL(refererHeader).origin;
+        } catch {
+          return reply.code(403).send({
+            error: 'Forbidden: invalid referer',
+            code: 'CSRF_FORBIDDEN',
+          });
+        }
+      }
+    }
+
+    if (!candidateOrigin) {
+      return reply.code(403).send({
+        error: 'Forbidden: missing origin',
+        code: 'CSRF_FORBIDDEN',
+      });
+    }
+
+    const allowedOrigins = resolveLiveCorsAllowlist(config, services);
+    const isOriginAllowed =
+      allowedOrigins.includes(candidateOrigin) ||
+      (config.NODE_ENV !== 'production' &&
+        allowedOrigins.length === 0 &&
+        isLocalDevOrigin(candidateOrigin));
+
+    if (!isOriginAllowed) {
+      return reply.code(403).send({
+        error: 'Forbidden: origin not allowed',
+        code: 'CSRF_FORBIDDEN',
+      });
+    }
+  });
+
+  // 5-second in-memory DB readiness probe cache (with singleflight dedupe)
+  // so frequent Caddy/LB health checks never hammer PostgreSQL with SELECT 1.
+  let cachedHealthDbProbe: { ok: boolean; dbLatencyMs: number; checkedAt: number } | null = null;
+  let healthDbProbeInFlight: Promise<{ ok: boolean; dbLatencyMs: number }> | null = null;
+
+  const runCachedHealthDbProbe = async (): Promise<{ ok: boolean; dbLatencyMs: number }> => {
+    const now = Date.now();
+    if (cachedHealthDbProbe && now - cachedHealthDbProbe.checkedAt < HEALTH_DB_CACHE_TTL_MS) {
+      return {
+        ok: cachedHealthDbProbe.ok,
+        dbLatencyMs: cachedHealthDbProbe.dbLatencyMs,
+      };
+    }
+    if (healthDbProbeInFlight) {
+      return healthDbProbeInFlight;
+    }
+
+    healthDbProbeInFlight = (async () => {
       const startedAt = Date.now();
       try {
         const probePromise =
@@ -614,24 +770,49 @@ export async function createWebAppServer(
                 .execute(sql`SELECT 1`)
                 .then(() => undefined);
         await withProbeTimeout(probePromise, 2_000, 'Database health probe timed out');
+        const result = { ok: true, dbLatencyMs: Date.now() - startedAt };
+        cachedHealthDbProbe = { ...result, checkedAt: Date.now() };
+        return result;
+      } catch (err) {
+        logger.warn({ err }, 'WebApp /api/health database readiness probe failed');
+        const result = { ok: false, dbLatencyMs: Date.now() - startedAt };
+        cachedHealthDbProbe = { ...result, checkedAt: Date.now() };
+        return result;
+      } finally {
+        healthDbProbeInFlight = null;
+      }
+    })();
+
+    return healthDbProbeInFlight;
+  };
+
+  // Health check / readiness endpoint on webapp port
+  app.get('/api/health', { config: { rateLimit: false } }, async (_req, reply) => {
+    const appVersion = getAppVersionInfo();
+    const shouldProbeDb =
+      typeof options?.probeDatabase === 'function' ||
+      isDatabaseInitialized() ||
+      !process.env.VITEST;
+
+    if (shouldProbeDb) {
+      const probe = await runCachedHealthDbProbe();
+      if (probe.ok) {
         return reply.send({
           status: 'ok',
           component: 'webapp',
           database: 'ok',
-          dbLatencyMs: Date.now() - startedAt,
-          version: appVersion.displayVersion,
-          channel: appVersion.channel,
-        });
-      } catch (err) {
-        logger.warn({ err }, 'WebApp /api/health database readiness probe failed');
-        return reply.code(503).send({
-          status: 'degraded',
-          component: 'webapp',
-          database: 'unavailable',
+          dbLatencyMs: probe.dbLatencyMs,
           version: appVersion.displayVersion,
           channel: appVersion.channel,
         });
       }
+      return reply.code(503).send({
+        status: 'degraded',
+        component: 'webapp',
+        database: 'unavailable',
+        version: appVersion.displayVersion,
+        channel: appVersion.channel,
+      });
     }
 
     return reply.send({
@@ -640,6 +821,96 @@ export async function createWebAppServer(
       version: appVersion.displayVersion,
       channel: appVersion.channel,
     });
+  });
+
+  // Internal Prometheus `/metrics` endpoint on Fastify (loopback / private mesh sockets only).
+  // Mirrors the internal health server while keeping external/proxied traffic strictly blocked.
+  app.get('/metrics', { config: { rateLimit: false } }, async (req, reply) => {
+    const rawRemote = req.raw.socket?.remoteAddress;
+    const isProxied = Boolean(
+      req.headers['x-forwarded-for'] ||
+      req.headers['x-forwarded-host'] ||
+      req.headers['x-forwarded-proto']
+    );
+    if (!isInternalMeshOrLoopbackAddress(rawRemote) || isProxied) {
+      return reply.code(403).send({ error: 'Forbidden' });
+    }
+
+    const payload = metrics.renderPrometheus();
+    return reply
+      .code(200)
+      .header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+      .header('Cache-Control', 'no-store')
+      .send(payload);
+  });
+
+  // Rebecca Panel Webhook mounted directly on Fastify (:3002) so panel webhooks
+  // work behind Caddy in default polling mode as well as webhook mode.
+  const resolvedRebeccaWebhookService: Pick<RebeccaWebhookService, 'handleWebhook'> | undefined =
+    options?.rebeccaWebhookService ??
+    (services.panelRegistry && services.translationService
+      ? new RebeccaWebhookService({
+          panels: services.panelRegistry,
+          translationService: services.translationService,
+          telegramApi: {
+            sendMessage: (chatId, text, sendOpts) => {
+              if (!services.botApi) return Promise.resolve(undefined);
+              const parseMode =
+                sendOpts?.parse_mode === 'HTML' ||
+                sendOpts?.parse_mode === 'MarkdownV2' ||
+                sendOpts?.parse_mode === 'Markdown'
+                  ? sendOpts.parse_mode
+                  : undefined;
+              return services.botApi.sendMessage(chatId, text, {
+                ...(parseMode ? { parse_mode: parseMode } : {}),
+                ...(sendOpts?.reply_markup ? { reply_markup: sendOpts.reply_markup } : {}),
+              });
+            },
+          },
+          walletService: services.walletService,
+          pricingService: services.pricingService,
+          configReconciliationService: services.configReconciliationService,
+          secret: config.REBECCA_WEBHOOK_SECRET,
+        })
+      : undefined);
+
+  app.post(
+    rebeccaWebhookPath,
+    {
+      bodyLimit: REBECCA_WEBHOOK_MAX_BYTES,
+      config: {
+        rateLimit: {
+          max: 120,
+          timeWindow: '1 minute',
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!resolvedRebeccaWebhookService) {
+        return reply.code(503).send({ error: 'Rebecca webhook service unavailable' });
+      }
+      let payload: unknown = request.body;
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          return reply.code(400).send({ error: 'Invalid JSON payload' });
+        }
+      }
+      const result = await resolvedRebeccaWebhookService.handleWebhook(
+        payload as RebeccaWebhookPayload | RebeccaWebhookPayload[],
+        request.headers['x-webhook-secret']
+      );
+      return reply.code(result.statusCode).send(result);
+    }
+  );
+
+  app.route({
+    method: ['GET', 'PUT', 'PATCH', 'DELETE'],
+    url: rebeccaWebhookPath,
+    handler: async (_request, reply) => {
+      return reply.code(405).send({ error: 'Method Not Allowed' });
+    },
   });
 
   // Caddy On-Demand TLS verification endpoint
@@ -873,7 +1144,7 @@ export async function createWebAppServer(
   });
 
   // Static files & SPA fallback
-  const staticRoot = path.resolve(process.cwd(), 'dist/webapp');
+  const staticRoot = options?.staticRoot ?? path.resolve(process.cwd(), 'dist/webapp');
   if (options?.serveStatic !== false && fs.existsSync(staticRoot)) {
     await app.register(fastifyStatic, {
       root: staticRoot,
@@ -883,10 +1154,25 @@ export async function createWebAppServer(
         // Prevent accidental leaking of server artifacts
         return !pathname.startsWith('/server') && !pathname.endsWith('.ts');
       },
+      setHeaders: (reply, filePath) => {
+        const fileName = path.basename(filePath).toLowerCase();
+        if (fileName === 'index.html' || fileName.endsWith('.html')) {
+          reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
     });
 
     app.setNotFoundHandler(async (request, reply) => {
-      if (request.method === 'GET' && !request.url.startsWith('/api/')) {
+      const requestPath = request.url.split('?')[0] ?? '';
+      if (
+        request.method === 'GET' &&
+        !requestPath.startsWith('/api/') &&
+        requestPath !== '/api' &&
+        !isStaticAssetPath(requestPath)
+      ) {
+        reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
         return reply.sendFile('index.html');
       }
       return reply.code(404).send({ error: 'Not Found' });
@@ -894,9 +1180,16 @@ export async function createWebAppServer(
   } else {
     // If static files have not been built yet (e.g. testing)
     app.setNotFoundHandler(async (request, reply) => {
-      if (request.method === 'GET' && !request.url.startsWith('/api/')) {
+      const requestPath = request.url.split('?')[0] ?? '';
+      if (
+        request.method === 'GET' &&
+        !requestPath.startsWith('/api/') &&
+        requestPath !== '/api' &&
+        !isStaticAssetPath(requestPath)
+      ) {
         return reply
           .code(200)
+          .header('Cache-Control', 'no-cache, no-store, must-revalidate')
           .type('text/html')
           .send('<!DOCTYPE html><html><body>WebApp building...</body></html>');
       }

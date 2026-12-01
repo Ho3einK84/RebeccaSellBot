@@ -9,10 +9,12 @@ import {
   buildBreadcrumb,
   dismissKeyboard,
   promptInConversation,
+  registerDurablePushMessage,
   rememberUiMessage,
   replyInAdminConversation,
   waitForAdminCallbackInput,
   waitForAdminTextInput,
+  withUiMessageRole,
   type AdminScreenNotice,
 } from '../../ui.js';
 import { promptAndResolveAdminTargetUser, requireAdmin } from './shared.js';
@@ -229,12 +231,15 @@ export async function adminBroadcastConversation(
           const messageToSend = broadcastText;
           await conversation.external(async (outsideCtx) => {
             const api = outsideCtx?.api ?? ctx.api;
-            const sent = await api.sendMessage(adminId, messageToSend, {
-              reply_markup: dismissKeyboard(outsideCtx ?? ctx),
-            });
+            const sent = await withUiMessageRole('artifact', () =>
+              api.sendMessage(adminId, messageToSend, {
+                reply_markup: dismissKeyboard(outsideCtx ?? ctx),
+              })
+            );
             if (outsideCtx?.session && sent?.message_id !== undefined) {
               rememberUiMessage(outsideCtx.session, sent.message_id, 'artifact');
             }
+            registerDurablePushMessage(adminId, sent?.message_id);
           });
           testNotice = { tone: 'success', text: t(ctx, 'admin_broadcast_test_sent') };
         } catch (err) {
@@ -406,7 +411,10 @@ export async function adminDirectMessageConversation(
     // Operator-authored broadcasts and direct messages intentionally retain their
     // exact plaintext; wrapping or forcing a parse mode would change their meaning.
     await conversation.external(async (outsideCtx) => {
-      await ctx.api.sendMessage(telegramId, directMessage);
+      const sent = await withUiMessageRole('notification', () =>
+        ctx.api.sendMessage(telegramId, directMessage)
+      );
+      registerDurablePushMessage(telegramId, sent?.message_id);
       await outsideCtx.services!.userService.recordAdminAction({
         actorTelegramId: adminId,
         action: 'direct_message_sent',

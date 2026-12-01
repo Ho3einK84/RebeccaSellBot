@@ -34,7 +34,12 @@ import type { InventoryService } from './InventoryService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import { purchaseOwnershipMarker, remoteFingerprint } from './RebeccaOwnership.js';
 import { verifyOrEstablishConfigIncarnation } from './ConfigIncarnation.js';
-import { withConfigLock } from './ConfigLock.js';
+import {
+  ConfigLeaseLostError,
+  ConfigMutationBusyError,
+  withConfigLock,
+  type ConfigLockLease,
+} from './ConfigLock.js';
 import {
   PARTIAL_RENEWAL_REVIEW_MESSAGE,
   PurchaseInProgressError,
@@ -354,7 +359,9 @@ export class WalletPurchaseSaga {
     const dataLimitBytes = final.gbAmount * 1024 * 1024 * 1024;
     const expireTimestamp = Math.floor(Date.now() / 1000) + params.durationDays * 86400;
 
-    const executeMutationAndCommit = async (): Promise<PurchaseSagaResult> => {
+    const executeMutationAndCommit = async (
+      lease: ConfigLockLease
+    ): Promise<PurchaseSagaResult> => {
       let subUrl: string | undefined;
       let confirmedRemote: RebeccaUserDetail | undefined;
       let localConfig: typeof userConfigs.$inferSelect | undefined;
@@ -368,6 +375,7 @@ export class WalletPurchaseSaga {
       let remoteMutationAttempted = false;
       let renewalTrafficReset = false;
       const invokeRemoteMutation = async <T>(mutation: () => Promise<T>): Promise<T> => {
+        lease.assertLeaseHeld();
         await db
           .update(purchaseIntents)
           .set({
@@ -377,6 +385,7 @@ export class WalletPurchaseSaga {
           .where(
             sql`${purchaseIntents.id} = ${intentId} AND ${purchaseIntents.status} = 'pending'`
           );
+        lease.assertLeaseHeld();
         try {
           const result = await mutation();
           remoteMutationAttempted = true;
@@ -600,7 +609,7 @@ export class WalletPurchaseSaga {
         }
 
         await releaseReservation(errMsg);
-        if (err instanceof RebeccaOriginDownError) throw err;
+        if (err instanceof RebeccaOriginDownError || err instanceof ConfigLeaseLostError) throw err;
         throw new Error(`VPN Panel operation failed: ${errMsg}`, { cause: err });
       }
 
@@ -794,6 +803,7 @@ export class WalletPurchaseSaga {
         let compensationConfirmed = false;
         try {
           if (params.type === 'new_config') {
+            lease.assertLeaseHeld();
             await rebeccaService.deleteUser(params.configUsername);
             compensationConfirmed = true;
           } else {
@@ -843,9 +853,18 @@ export class WalletPurchaseSaga {
       };
     };
 
-    if (params.type === 'renew_config') {
-      return withConfigLock(panelId, params.configUsername, executeMutationAndCommit);
+    try {
+      return await withConfigLock(panelId, params.configUsername, executeMutationAndCommit);
+    } catch (err: unknown) {
+      if (err instanceof ConfigMutationBusyError) {
+        await releaseReservation(errorMessage(err)).catch((releaseErr) => {
+          logger.warn(
+            { err: releaseErr, intentId },
+            'Failed to release purchase reservation after config lock contention'
+          );
+        });
+      }
+      throw err;
     }
-    return executeMutationAndCommit();
   }
 }

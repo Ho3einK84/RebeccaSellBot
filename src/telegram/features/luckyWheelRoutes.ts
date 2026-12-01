@@ -6,9 +6,13 @@ import { InlineKeyboard } from 'grammy';
 import type { Bot } from 'grammy';
 import type { BotServices, MenuContext } from '../types.js';
 import { localizedNumber, t } from '../locale.js';
-import { buildUserScreen, renderScreen } from '../ui.js';
+import { buildUserScreen, isChatScreenRevisionCurrent, renderScreen } from '../ui.js';
 import { acquireUserActionCooldown } from '../middleware/actionCooldown.js';
-import { deliverDetachedScreen, launchDetachedTelegramTask } from '../detachedTasks.js';
+import {
+  createDetachedTaskSnapshot,
+  deliverDetachedScreen,
+  launchDetachedTelegramTask,
+} from '../detachedTasks.js';
 import { logger } from '../../infra/logger.js';
 
 export function formatRemainingTime(seconds: number, ctx: MenuContext): string {
@@ -144,8 +148,8 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
 
     // Step 2: Build frames & final win screen upfront, then run the slot
     // animation detached so the per-chat update loop returns immediately.
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision } = snapshot;
     const api = ctx.api;
     const wheelTitle = t(ctx, 'wheel_title');
 
@@ -204,6 +208,9 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
 
     launchDetachedTelegramTask(`wheel_anim:${telegramId}:${messageId}`, async () => {
       for (const frame of slotFrames) {
+        if (!isChatScreenRevisionCurrent(chatId, expectedRevision)) {
+          break;
+        }
         try {
           await api.editMessageText(chatId, messageId, frame.screen, {
             parse_mode: 'Markdown',
@@ -213,7 +220,9 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
           // If an intermediate frame edit fails (e.g. rate limit), proceed to next/final frame
         }
       }
-      await deliverDetachedScreen(api, chatId, messageId, winScreen, keyboard);
+      await deliverDetachedScreen(api, chatId, messageId, winScreen, keyboard, {
+        expectedRevision,
+      });
     });
   });
 }

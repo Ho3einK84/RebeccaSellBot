@@ -160,7 +160,7 @@ export async function adminBulkPromoConversation(
     ctx,
     t(ctx, 'admin_promo_value_prompt'),
     t(ctx, 'admin_invalid_promo_value'),
-    type === 'discount_percent' ? 100 : undefined
+    type === 'discount_percent' ? 100 : type === 'gift_gb' ? 10_000 : undefined
   );
   if (value === undefined) return;
   const maxUses = await promptPromoPositiveNumber(
@@ -343,7 +343,7 @@ async function runPromoEditor(
     ctx,
     t(ctx, 'admin_promo_value_prompt'),
     t(ctx, 'admin_invalid_promo_value'),
-    type === 'discount_percent' ? 100 : undefined
+    type === 'discount_percent' ? 100 : type === 'gift_gb' ? 10_000 : undefined
   );
   if (value === undefined) return;
   const maxUses = await promptPromoPositiveNumber(

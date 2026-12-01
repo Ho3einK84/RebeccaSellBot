@@ -15,14 +15,18 @@ import {
   renderScreen,
   type AdminScreenNotice,
 } from '../../ui.js';
-import type { MenuContext } from '../../types.js';
+import type { ConversationContext, MenuContext } from '../../types.js';
 import { appendAdminFooterNav, buildAdminConfirmKeyboard, markAdminContext } from '../adminNav.js';
 import { registerAdminRoute } from '../adminRouter.js';
 import { registerAdminInputHandler, startAdminInput } from '../adminInput.js';
-import { deliverDetachedScreen, launchDetachedTelegramTask } from '../../detachedTasks.js';
+import {
+  createDetachedTaskSnapshot,
+  deliverDetachedScreen,
+  launchDetachedTelegramTask,
+} from '../../detachedTasks.js';
 
 async function buildWebAppScreenPayload(
-  ctx: MenuContext,
+  ctx: ConversationContext,
   notice?: AdminScreenNotice
 ): Promise<{ text: string; kb: InlineKeyboard }> {
   const ts = ctx.services!.translationService;
@@ -122,7 +126,7 @@ export async function renderWebAppScreen(
 // ── 5. Auto Backup (`adm:cfg:bak`) ───────────────────────────────────────────
 
 function buildBackupScreenPayload(
-  ctx: MenuContext,
+  ctx: ConversationContext,
   notice?: AdminScreenNotice
 ): { text: string; kb: InlineKeyboard } {
   const ts = ctx.services!.translationService;
@@ -256,27 +260,29 @@ export function registerWebAppAndBackupRoutes(): void {
     }
     const services = ctx.services;
     const api = ctx.api;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
     const started = launchDetachedTelegramTask('adm:cfg:web:enable', async () => {
       const res = await services.enableWebApp?.(webAppUrl);
       const notice: AdminScreenNotice = !res?.success
         ? {
             tone: 'error',
-            text: escapeTelegramMarkdown(res?.error || t(ctx, 'operation_failed')),
+            text: escapeTelegramMarkdown(res?.error || t(renderCtx, 'operation_failed')),
           }
         : {
             tone: 'success',
             text: res.sslActive
-              ? t(ctx, 'admin_webapp_enabled_success', {
+              ? t(renderCtx, 'admin_webapp_enabled_success', {
                   url: sanitizeTelegramInlineCode(res.normalizedUrl || webAppUrl),
                 })
-              : t(ctx, 'admin_webapp_enabled_pending_ssl', {
+              : t(renderCtx, 'admin_webapp_enabled_pending_ssl', {
                   url: sanitizeTelegramInlineCode(res.normalizedUrl || webAppUrl),
                 }),
           };
-      const screen = await buildWebAppScreenPayload(ctx, notice);
-      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb);
+      const screen = await buildWebAppScreenPayload(renderCtx, notice);
+      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb, {
+        expectedRevision,
+      });
     });
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => {});
     if (!started) return;
@@ -380,27 +386,29 @@ export function registerWebAppAndBackupRoutes(): void {
     }
     const services = ctx.services;
     const api = ctx.api;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
     launchDetachedTelegramTask('adm:cfg:web:enable', async () => {
       const res = await services.enableWebApp?.(url);
       const notice: AdminScreenNotice = !res?.success
         ? {
             tone: 'error',
-            text: escapeTelegramMarkdown(res?.error || t(ctx, 'operation_failed')),
+            text: escapeTelegramMarkdown(res?.error || t(renderCtx, 'operation_failed')),
           }
         : {
             tone: 'success',
             text: res.sslActive
-              ? t(ctx, 'admin_webapp_enabled_success', {
+              ? t(renderCtx, 'admin_webapp_enabled_success', {
                   url: sanitizeTelegramInlineCode(res.normalizedUrl || url),
                 })
-              : t(ctx, 'admin_webapp_enabled_pending_ssl', {
+              : t(renderCtx, 'admin_webapp_enabled_pending_ssl', {
                   url: sanitizeTelegramInlineCode(res.normalizedUrl || url),
                 }),
           };
-      const screen = await buildWebAppScreenPayload(ctx, notice);
-      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb);
+      const screen = await buildWebAppScreenPayload(renderCtx, notice);
+      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb, {
+        expectedRevision,
+      });
     });
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => {});
   });
@@ -417,8 +425,8 @@ export function registerWebAppAndBackupRoutes(): void {
       return;
     }
     const api = ctx.api;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => {});
     launchDetachedTelegramTask('adm:cfg:web:dns', async () => {
       const serverIp = (await getServerPublicIp().catch(() => '')) || '';
@@ -427,31 +435,31 @@ export function registerWebAppAndBackupRoutes(): void {
         verifyDomainSslAndReachability(normalized.url, 6000),
       ]);
       const dnsStatus = !dnsResult.resolved
-        ? t(ctx, 'admin_webapp_dns_unresolved')
+        ? t(renderCtx, 'admin_webapp_dns_unresolved')
         : dnsResult.matchesServer || !serverIp
-          ? t(ctx, 'admin_webapp_dns_match_ok')
-          : t(ctx, 'admin_webapp_dns_match_mismatch');
+          ? t(renderCtx, 'admin_webapp_dns_match_ok')
+          : t(renderCtx, 'admin_webapp_dns_match_mismatch');
 
       const text = buildAdminScreen({
         emoji: sslProbe.ok ? '✅' : '⚠️',
-        title: t(ctx, 'admin_webapp_dns_check_title'),
+        title: t(renderCtx, 'admin_webapp_dns_check_title'),
         breadcrumb: buildBreadcrumb(
-          t(ctx, 'admin_menu_settings'),
-          t(ctx, 'admin_webapp_title'),
-          t(ctx, 'admin_webapp_dns_check_title')
+          t(renderCtx, 'admin_menu_settings'),
+          t(renderCtx, 'admin_webapp_title'),
+          t(renderCtx, 'admin_webapp_dns_check_title')
         ),
         sections: [
           {
             fields: [
               {
-                label: t(ctx, 'admin_webapp_url_label'),
+                label: t(renderCtx, 'admin_webapp_url_label'),
                 value: `\`${sanitizeTelegramInlineCode(normalized.url)}\``,
               },
-              { label: t(ctx, 'admin_webapp_dns_status_label'), value: dnsStatus },
+              { label: t(renderCtx, 'admin_webapp_dns_status_label'), value: dnsStatus },
               ...(dnsResult.ips.length > 0
                 ? [
                     {
-                      label: t(ctx, 'admin_webapp_dns_ips_label'),
+                      label: t(renderCtx, 'admin_webapp_dns_ips_label'),
                       value: `\`${sanitizeTelegramInlineCode(dnsResult.ips.join(', '))}\``,
                     },
                   ]
@@ -459,21 +467,21 @@ export function registerWebAppAndBackupRoutes(): void {
               ...(serverIp
                 ? [
                     {
-                      label: t(ctx, 'admin_webapp_server_ip_label'),
+                      label: t(renderCtx, 'admin_webapp_server_ip_label'),
                       value: `\`${sanitizeTelegramInlineCode(serverIp)}\``,
                     },
                   ]
                 : []),
               {
-                label: t(ctx, 'admin_webapp_ssl_status_label'),
+                label: t(renderCtx, 'admin_webapp_ssl_status_label'),
                 value: sslProbe.ok
-                  ? t(ctx, 'admin_webapp_ssl_reachable')
-                  : t(ctx, 'admin_webapp_ssl_unreachable'),
+                  ? t(renderCtx, 'admin_webapp_ssl_reachable')
+                  : t(renderCtx, 'admin_webapp_ssl_unreachable'),
               },
               ...(!sslProbe.ok && sslProbe.error
                 ? [
                     {
-                      label: t(ctx, 'admin_webapp_ssl_error_note'),
+                      label: t(renderCtx, 'admin_webapp_ssl_error_note'),
                       value: escapeTelegramMarkdown(sslProbe.error),
                     },
                   ]
@@ -483,14 +491,14 @@ export function registerWebAppAndBackupRoutes(): void {
         ],
       });
       const kb = new InlineKeyboard()
-        .text(t(ctx, 'admin_broadcast_refresh_button'), 'adm:cfg:web:dns')
+        .text(t(renderCtx, 'admin_broadcast_refresh_button'), 'adm:cfg:web:dns')
         .row();
-      appendAdminFooterNav(kb, ctx, {
+      appendAdminFooterNav(kb, renderCtx, {
         backCallback: 'adm:cfg:web',
-        backLabel: `‹ ${t(ctx, 'admin_webapp_title')}`,
+        backLabel: `‹ ${t(renderCtx, 'admin_webapp_title')}`,
         showHome: true,
       });
-      await deliverDetachedScreen(api, chatId, messageId, text, kb);
+      await deliverDetachedScreen(api, chatId, messageId, text, kb, { expectedRevision });
     });
   });
 
@@ -509,23 +517,24 @@ export function registerWebAppAndBackupRoutes(): void {
     }
     const services = ctx.services;
     const api = ctx.api;
-    const chatId = ctx.chat?.id;
-    const messageId = ctx.callbackQuery?.message?.message_id;
-    const locale = ctx.userLocale ?? 'fa';
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, locale, expectedRevision, renderCtx } = snapshot;
     const started = launchDetachedTelegramTask('adm:cfg:bak:send', async () => {
       const result = await services.backupService.sendBackupToChat(api, targetChatId, {
         label: 'manual_backup',
         locale,
       });
-      const screen = buildBackupScreenPayload(ctx, {
+      const screen = buildBackupScreenPayload(renderCtx, {
         tone: result.success ? 'success' : 'error',
         text: result.success
-          ? t(ctx, 'admin_backup_send_success')
-          : t(ctx, 'admin_backup_send_failed', {
+          ? t(renderCtx, 'admin_backup_send_success')
+          : t(renderCtx, 'admin_backup_send_failed', {
               error: escapeTelegramMarkdown(result.error ?? 'Unknown error'),
             }),
       });
-      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb);
+      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb, {
+        expectedRevision,
+      });
     });
     await ctx
       .answerCallbackQuery({

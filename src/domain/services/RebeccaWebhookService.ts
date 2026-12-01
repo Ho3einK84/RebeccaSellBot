@@ -297,7 +297,7 @@ export class RebeccaWebhookService {
             [
               {
                 text: this.translationService.get('webhook_renew_button', locale),
-                callback_data: `sub:detail:${cfg.configId}`,
+                callback_data: `renew:open:${cfg.configId}`,
               },
             ],
           ],

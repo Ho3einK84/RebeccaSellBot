@@ -43,6 +43,43 @@ interface AutoRenewModalProps {
 
 const CUSTOM_PRESETS = [10, 20, 30, 50, 100];
 
+/**
+ * Computes the standing recurring auto-renew price for a package:
+ * preserves the user's VIP group discount while excluding temporary flash/catalog discounts.
+ */
+export function resolveAutoRenewCyclePrice(pkg: UserPackageItem): number {
+  const basePrice = pkg.originalPrice ?? pkg.price;
+  const groupDiscountAmount = pkg.groupDiscountAmount ?? 0;
+  if (groupDiscountAmount > 0) {
+    return Math.max(0, basePrice - groupDiscountAmount);
+  }
+  if ((pkg.catalogDiscountAmount ?? 0) > 0) {
+    return basePrice;
+  }
+  return pkg.price;
+}
+
+/**
+ * Computes the standing recurring auto-renew price for a custom-volume quote:
+ * preserves VIP group custom pricing/discount while excluding temporary catalog discounts.
+ */
+export function resolveAutoRenewCustomPrice(
+  quote: CustomVolumeQuoteResponse | null,
+  fallbackPrice: number
+): number {
+  if (!quote) return fallbackPrice;
+  if (typeof quote.originalPrice === 'number') {
+    const groupDiscountAmount = quote.groupDiscountAmount ?? 0;
+    if (groupDiscountAmount > 0) {
+      return Math.max(0, quote.originalPrice - groupDiscountAmount);
+    }
+    if ((quote.catalogDiscountAmount ?? 0) > 0) {
+      return quote.originalPrice;
+    }
+  }
+  return quote.totalPrice + (quote.catalogDiscountAmount ?? 0);
+}
+
 export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
   isOpen,
   onClose,
@@ -148,7 +185,13 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
 
   const selectedPkg = packages.find((p) => p.id === selectedPackageId) ?? null;
   const fallbackCustomPrice = Math.max(0, customGb * basePricePerGb + defaultDays * pricePerDay);
-  const customPrice = customQuote?.totalPrice ?? fallbackCustomPrice;
+  const customPrice = resolveAutoRenewCustomPrice(customQuote, fallbackCustomPrice);
+  const customHasGroupDiscount = Boolean(
+    customQuote &&
+    (customQuote.groupDiscountAmount ?? 0) > 0 &&
+    typeof customQuote.originalPrice === 'number' &&
+    customQuote.originalPrice > customPrice
+  );
   const canConfirm =
     mode === 'custom' ? customVolumeAllowed && customGb >= minGb : Boolean(selectedPkg);
 
@@ -173,7 +216,7 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
               config.id,
               true,
               selectedPkg!.id,
-              selectedPkg!.originalPrice ?? selectedPkg!.price
+              resolveAutoRenewCyclePrice(selectedPkg!)
             );
       await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
       triggerHaptic('success');
@@ -279,7 +322,10 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
                 <div className="flex flex-col gap-2 max-h-64 overflow-y-auto pe-0.5">
                   {packages.map((pkg) => {
                     const isSelected = pkg.id === selectedPackageId;
-                    const cyclePrice = pkg.originalPrice ?? pkg.price;
+                    const basePrice = pkg.originalPrice ?? pkg.price;
+                    const cyclePrice = resolveAutoRenewCyclePrice(pkg);
+                    const hasGroupDiscount =
+                      (pkg.groupDiscountAmount ?? 0) > 0 && basePrice > cyclePrice;
                     return (
                       <button
                         key={pkg.id}
@@ -314,9 +360,19 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
                                 formatNumber(pkg.durationDays)
                               )}
                             </Badge>
+                            {hasGroupDiscount && (pkg.groupDiscountPercent ?? 0) > 0 && (
+                              <Badge variant="success" size="xs">
+                                <bdi dir="ltr">-{formatNumber(pkg.groupDiscountPercent ?? 0)}%</bdi>
+                              </Badge>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-col items-end shrink-0">
+                          {hasGroupDiscount && (
+                            <span className="text-[10px] tnum text-ink-muted line-through">
+                              <bdi dir="ltr">{formatToman(basePrice)}</bdi>
+                            </span>
+                          )}
                           <span className="text-xs sm:text-sm font-semibold tnum text-ink">
                             <bdi dir="ltr">{formatToman(cyclePrice)}</bdi>
                           </span>
@@ -396,9 +452,14 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
                   <span className="text-ink-muted">
                     {t('user.shop.daysUnit').replace('{days}', formatNumber(defaultDays))}
                   </span>
-                  <div className="flex items-baseline gap-1 tnum">
+                  <div className="flex items-baseline gap-1.5 tnum">
                     {isFetchingQuote && (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-muted self-center" />
+                    )}
+                    {customHasGroupDiscount && customQuote?.originalPrice !== undefined && (
+                      <bdi dir="ltr" className="text-xs text-ink-muted line-through">
+                        {formatToman(customQuote.originalPrice)}
+                      </bdi>
                     )}
                     <bdi dir="ltr" className="text-base font-semibold text-ink">
                       {formatToman(customPrice)}

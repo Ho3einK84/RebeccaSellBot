@@ -9,7 +9,9 @@ import {
   buildStatusBadge,
   guardAdminCallbacks,
   normalizeInputDigits,
+  registerDurablePushMessage,
   renderScreen,
+  withUiMessageRole,
   type AdminScreenNotice,
 } from '../../ui.js';
 import { callbackData } from '../../callbackData.js';
@@ -485,11 +487,7 @@ async function renderBalanceConfirmation(
   amount: number
 ): Promise<void> {
   const projected =
-    op === 'add'
-      ? currentBalance + amount
-      : op === 'deduct'
-        ? Math.max(0, currentBalance - amount)
-        : amount;
+    op === 'add' ? currentBalance + amount : op === 'deduct' ? currentBalance - amount : amount;
   const opLabel =
     op === 'add'
       ? t(ctx, 'admin_balance_add')
@@ -791,7 +789,10 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
       return;
     }
     try {
-      await ctx.api.sendMessage(targetId, draftText);
+      const sent = await withUiMessageRole('notification', () =>
+        ctx.api.sendMessage(targetId, draftText)
+      );
+      registerDurablePushMessage(targetId, sent?.message_id);
       if (ctx.from) {
         await ctx.services?.userService
           ?.recordAdminAction?.({

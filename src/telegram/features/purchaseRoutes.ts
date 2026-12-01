@@ -14,6 +14,7 @@ import {
   formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
 } from '../../domain/services/UserGroupService.js';
+import { computePurchaseShortfall } from '../../domain/services/WalletSupport.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../promoSelection.js';
 import { purchaseFailureMessage } from '../purchaseFeedback.js';
 import {
@@ -98,13 +99,13 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
     typeof services.walletService.getAvailableBalance === 'function'
       ? await services.walletService.getAvailableBalance(telegramId)
       : await services.walletService.getBalance(telegramId);
-  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
+  const deficitAmount = computePurchaseShortfall(displayedPrice, balance, userPolicy.creditLimit);
 
-  if (purchasingPower < displayedPrice) {
+  if (deficitAmount > 0) {
     ctx.session.pendingTopupIntent = {
       kind: 'new_config',
       packageId: pkg.id,
-      deficitAmount: displayedPrice - purchasingPower,
+      deficitAmount,
       createdAt: Date.now(),
     };
     await renderScreen(
@@ -218,13 +219,17 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
       services.walletService.getAvailableBalance(telegramId),
       safeGetEffectiveUserPolicy(services.userGroupService, telegramId),
     ]);
-    const purchasingPower = Math.max(0, availableBalance + userPolicy.creditLimit);
-    if (purchasingPower < checkout.quotedAmount) {
+    const deficitAmount = computePurchaseShortfall(
+      checkout.quotedAmount,
+      availableBalance,
+      userPolicy.creditLimit
+    );
+    if (deficitAmount > 0) {
       await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
       ctx.session.pendingTopupIntent = {
         kind: 'new_config',
         packageId: checkout.packageId,
-        deficitAmount: checkout.quotedAmount - purchasingPower,
+        deficitAmount,
         createdAt: Date.now(),
       };
       await ctx.answerCallbackQuery({ text: t(ctx, 'insufficient_balance'), show_alert: true });

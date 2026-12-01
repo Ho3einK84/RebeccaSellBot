@@ -169,14 +169,17 @@ export async function runDataPruningSweep(
     {
       table: 'forapp_deposits',
       deleteBatch: async (limit) => {
-        const cutoff = daysAgo(now, cfg.forAppDepositsDays);
+        const resolvedCutoff = daysAgo(now, cfg.forAppDepositsDays);
+        const unmatchedCutoff = daysAgo(now, Math.max(cfg.forAppDepositsDays, 90));
         return extractDeletedRowCount(
           await db.execute(sql`
             DELETE FROM "forapp_deposits"
             WHERE ctid IN (
               SELECT ctid FROM "forapp_deposits"
-              WHERE "status" IN ('matched', 'manual_matched', 'ignored', 'dismissed')
-                AND "created_at" < ${cutoff}
+              WHERE (
+                ("status" IN ('matched', 'manual_matched', 'ignored', 'dismissed') AND "created_at" < ${resolvedCutoff})
+                OR ("status" = 'unmatched' AND "created_at" < ${unmatchedCutoff})
+              )
               LIMIT ${limit}
             )
           `)
@@ -275,6 +278,9 @@ export async function runDataPruningSweep(
   const deletedByTable: Record<string, number> = {};
   let totalDeleted = 0;
   let aborted = false;
+  let attemptedTables = 0;
+  let failedTables = 0;
+  let firstTableError: unknown;
 
   for (const rule of rules) {
     if (signal?.aborted) {
@@ -282,6 +288,7 @@ export async function runDataPruningSweep(
       break;
     }
 
+    attemptedTables += 1;
     let tableDeleted = 0;
     try {
       for (let batch = 0; batch < cfg.maxBatchesPerTable; batch += 1) {
@@ -297,10 +304,20 @@ export async function runDataPruningSweep(
         }
       }
     } catch (err) {
+      failedTables += 1;
+      if (firstTableError === undefined) firstTableError = err;
       logger.warn({ err, table: rule.table }, 'Data pruning batch failed for table; continuing');
     }
 
     deletedByTable[rule.table] = tableDeleted;
+  }
+
+  if (attemptedTables > 0 && failedTables === attemptedTables) {
+    logger.error(
+      { err: firstTableError, failedTables },
+      'Data pruning sweep failed across all tables'
+    );
+    throw firstTableError;
   }
 
   if (totalDeleted > 0) {
@@ -320,9 +337,13 @@ export function startDataPruningWorker(): void {
   pruningTask = cron.schedule(
     '30 3 * * *',
     () => {
-      void jobRunner.run('data-pruning', async (signal) => {
-        await runDataPruningSweep(new Date(), {}, signal);
-      });
+      void jobRunner
+        .run('data-pruning', async (signal) => {
+          await runDataPruningSweep(new Date(), {}, signal);
+        })
+        .catch((err) => {
+          logger.error({ err }, 'Data pruning cron worker failed');
+        });
     },
     { timezone: 'UTC' }
   );

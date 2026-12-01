@@ -92,6 +92,72 @@ describe('dataPruning worker — retention config, batched sweep, error isolatio
     startDataPruningWorker(); // idempotent
     stopDataPruningWorker();
   });
+
+  it('rethrows when all tables fail (total DB outage) and includes >90d unmatched forapp_deposits in pruning SQL', async () => {
+    const capturedSql: string[] = [];
+    const extractSqlText = (chunk: unknown): string => {
+      if (typeof chunk === 'string') return chunk;
+      if (Array.isArray(chunk)) return chunk.map(extractSqlText).join('');
+      if (chunk && typeof chunk === 'object') {
+        const rec = chunk as { queryChunks?: unknown; value?: unknown };
+        if (rec.value !== undefined) return extractSqlText(rec.value);
+        if (rec.queryChunks !== undefined) return extractSqlText(rec.queryChunks);
+      }
+      return '';
+    };
+
+    hoistedDb.getDb.mockReturnValue({
+      execute: vi.fn(async (query: unknown) => {
+        capturedSql.push(extractSqlText(query));
+        return { rowCount: 1 };
+      }),
+    });
+
+    await runDataPruningSweep(new Date('2026-11-29T03:30:00Z'), {
+      forAppDepositsDays: 14,
+      batchSize: 100,
+    });
+    const forAppQuery = capturedSql.find((q) => q.includes('forapp_deposits')) ?? '';
+    expect(forAppQuery).toContain("'unmatched'");
+    expect(forAppQuery).toContain("'matched'");
+
+    // Total DB failure across all tables rethrows so JobRunner records status="error"
+    hoistedDb.getDb.mockReturnValue({
+      execute: vi.fn(async () => {
+        throw new Error('pg connection terminated');
+      }),
+    });
+    await expect(
+      runDataPruningSweep(new Date('2026-11-29T03:30:00Z'), { batchSize: 100 })
+    ).rejects.toThrow('pg connection terminated');
+
+    // Cron wrapper attaches .catch(...) to jobRunner.run so rejections are never unhandled
+    const { default: cronMod } = await import('node-cron');
+    const { jobRunner } = await import('../../src/jobs/workerRuntime.js');
+    const scheduleSpy = vi
+      .spyOn(cronMod, 'schedule')
+      .mockReturnValue({ stop: vi.fn() } as unknown as ReturnType<typeof cronMod.schedule>);
+    const runSpy = vi.spyOn(jobRunner, 'run').mockRejectedValueOnce(new Error('advisory lock err'));
+    let unhandled: unknown = null;
+    const onUnhandled = (reason: unknown) => {
+      unhandled = reason;
+    };
+    process.once('unhandledRejection', onUnhandled);
+    try {
+      startDataPruningWorker();
+      const cb = scheduleSpy.mock.calls[0]?.[1] as (() => void) | undefined;
+      expect(cb).toBeTypeOf('function');
+      cb?.();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(runSpy).toHaveBeenCalledWith('data-pruning', expect.any(Function));
+      expect(unhandled).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      stopDataPruningWorker();
+      runSpy.mockRestore();
+      scheduleSpy.mockRestore();
+    }
+  });
 });
 
 describe('telegramErrors — permanent delivery error classification, retry_after & AbortSignal sleep', () => {

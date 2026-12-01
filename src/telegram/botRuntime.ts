@@ -46,6 +46,7 @@ import {
   extractStartReferralCode,
 } from '../domain/services/RegistrationPolicy.js';
 import { renderRegistrationBlockedReply } from './registrationGuard.js';
+import { registerAdminAlertDeliveryWrapper } from '../domain/services/AdminAlertService.js';
 import { registerAdminAlertHook } from '../domain/services/RebeccaService.js';
 import { logger } from '../infra/logger.js';
 import { resolveServiceLocale, t, tForLocale } from './locale.js';
@@ -54,8 +55,10 @@ import {
   buildUserScreen,
   cleanChatUiMiddleware,
   forgetUiMessage,
+  registerDurablePushMessage,
   safelyDeleteMessage,
   uiMessageTrackingTransformer,
+  withUiMessageRole,
 } from './ui.js';
 import { registerAdminInputMiddleware } from './admin/adminInput.js';
 import { dispatchAdminRoute } from './admin/adminRouter.js';
@@ -101,6 +104,10 @@ export function configureBotRuntime(
   bot.api.config.use(safeFormattingTransformer());
   bot.api.config.use(uiMessageTrackingTransformer());
 
+  // Protect operational alerts dispatched by AdminAlertService from Clean-Chat deletion
+  // (uiMessageTrackingTransformer also registers durable push IDs automatically).
+  registerAdminAlertDeliveryWrapper((_adminId, fn) => withUiMessageRole('notification', fn));
+
   // Register admin alert hook — RebeccaService fires this on origin-down and 401 auth failure
   registerAdminAlertHook(async (alert) => {
     for (const adminId of services.adminIds) {
@@ -115,11 +122,13 @@ export function configureBotRuntime(
           )
           .text(tForLocale(services.translationService, locale, 'menu_close'), 'ui:dismiss');
         const panelLabel = alert.panelName ?? alert.panelId ?? '—';
+        const safePanelCode = sanitizeTelegramInlineCode(panelLabel);
+        const safeEndpointCode = sanitizeTelegramInlineCode(alert.endpoint);
         const messageText =
           alert.kind === 'rebecca_auth_failed'
             ? locale === 'fa'
-              ? `🔐 *خطای احراز هویت پنل ربکا (HTTP ${alert.status})*\n\nپنل: \`${panelLabel}\`\nمسیر: \`${alert.endpoint}\`\n\nکلید API یا رمز عبور ادمین پنل رد شده است. لطفاً اطلاعات اتصال پنل را بررسی و به‌روزرسانی کنید.`
-              : `🔐 *Rebecca Panel Auth Failure (HTTP ${alert.status})*\n\nPanel: \`${panelLabel}\`\nEndpoint: \`${alert.endpoint}\`\n\nPanel API key or admin credentials were rejected. Please inspect and update panel credentials.`
+              ? `🔐 *خطای احراز هویت پنل ربکا (HTTP ${alert.status})*\n\nپنل: \`${safePanelCode}\`\nمسیر: \`${safeEndpointCode}\`\n\nکلید API یا رمز عبور ادمین پنل رد شده است. لطفاً اطلاعات اتصال پنل را بررسی و به‌روزرسانی کنید.`
+              : `🔐 *Rebecca Panel Auth Failure (HTTP ${alert.status})*\n\nPanel: \`${safePanelCode}\`\nEndpoint: \`${safeEndpointCode}\`\n\nPanel API key or admin credentials were rejected. Please inspect and update panel credentials.`
             : buildAdminPanelOutageScreen(
                 services,
                 locale,
@@ -127,10 +136,13 @@ export function configureBotRuntime(
                 alert.endpoint,
                 alert.attempts
               );
-        await bot.api.sendMessage(adminId, messageText, {
-          parse_mode: 'Markdown',
-          reply_markup: keyboard,
-        });
+        const sent = await withUiMessageRole('notification', () =>
+          bot.api.sendMessage(adminId, messageText, {
+            parse_mode: 'Markdown',
+            reply_markup: keyboard,
+          })
+        );
+        registerDurablePushMessage(adminId, sent?.message_id);
       } catch (err) {
         logger.warn({ err, adminId }, 'Failed to send admin alert');
       }

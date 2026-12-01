@@ -198,4 +198,198 @@ describe('ExchangeRateClient', () => {
     const client = new ExchangeRateClient();
     expect(await client.fetchUsdTomanRate()).toBeNull();
   });
+
+  it('coalesces concurrent fetches via singleflight deduplication', async () => {
+    let resolveFetch!: (res: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new ExchangeRateClient();
+    const pending = Promise.all([
+      client.fetchUsdTomanRate(),
+      client.fetchUsdTomanRate(),
+      client.fetchUsdTomanRate(),
+      client.fetchUsdTomanRate(),
+      client.fetchUsdTomanRate(),
+    ]);
+
+    // Only a single upstream HTTP call must be dispatched for all 5 concurrent callers
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFetch(
+      new Response(JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '1100000' } } }), {
+        status: 200,
+      })
+    );
+
+    const results = await pending;
+    expect(results).toHaveLength(5);
+    for (const r of results) {
+      expect(r).toMatchObject({ rateToman: 110_000, provider: 'nobitex' });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies 2-minute failure/stale backoff after upstream timeouts and allows forceRefresh override', async () => {
+    vi.useFakeTimers();
+    try {
+      const startTime = new Date('2026-12-01T10:00:00Z');
+      vi.setSystemTime(startTime);
+
+      const fetchMock = vi
+        .fn()
+        // Initial warm fetch succeeds
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '1000000' } } }),
+            { status: 200 }
+          )
+        )
+        // After 5m TTL expires, all 3 providers fail
+        .mockRejectedValueOnce(new Error('nobitex timeout'))
+        .mockRejectedValueOnce(new Error('wallex timeout'))
+        .mockRejectedValueOnce(new Error('tgju timeout'))
+        // Explicit forceRefresh recovers
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '1020000' } } }),
+            { status: 200 }
+          )
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const client = new ExchangeRateClient({
+        cacheTtlMs: 5 * 60_000,
+        failureBackoffMs: 2 * 60_000,
+      });
+
+      const warm = await client.fetchUsdTomanRate();
+      expect(warm?.rateToman).toBe(100_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Advance past 5m TTL -> attempts all 3 providers, falls back to stale cache, engages 2m backoff
+      vi.advanceTimersByTime(6 * 60_000);
+      const staleAfterFailure = await client.fetchUsdTomanRate();
+      expect(staleAfterFailure?.rateToman).toBe(100_000);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+
+      // Subsequent calls within 2m backoff return stale cache IMMEDIATELY with 0 upstream HTTP calls
+      vi.advanceTimersByTime(60_000);
+      const backedOff = await client.fetchUsdTomanRate();
+      expect(backedOff?.rateToman).toBe(100_000);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+
+      // forceRefresh bypasses negative backoff and fetches fresh live rate
+      const forced = await client.fetchUsdTomanRate({ forceRefresh: true });
+      expect(forced?.rateToman).toBe(102_000);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+
+      // Cold-cache failure also engages 2m negative backoff returning null with 0 retries
+      client.clearCache();
+      fetchMock
+        .mockRejectedValueOnce(new Error('down'))
+        .mockRejectedValueOnce(new Error('down'))
+        .mockRejectedValueOnce(new Error('down'))
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '1030000' } } }),
+            { status: 200 }
+          )
+        );
+      expect(await client.fetchUsdTomanRate()).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(8);
+      // 30s later: still in backoff -> returns null without calling fetch
+      vi.advanceTimersByTime(30_000);
+      expect(await client.fetchUsdTomanRate()).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(8);
+      // After 2m backoff elapses -> retries upstream and succeeds
+      vi.advanceTimersByTime(2 * 60_000);
+      const recovered = await client.fetchUsdTomanRate();
+      expect(recovered?.rateToman).toBe(103_000);
+      expect(fetchMock).toHaveBeenCalledTimes(9);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects providers exceeding ±35% deviation circuit breaker against last valid rate or anchor', async () => {
+    const fetchMock = vi
+      .fn()
+      // 1. Cold start with anchor 100,000: Nobitex spikes +50% (150,000) -> rejected; Wallex 110,000 (+10%) -> accepted
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '1500000' } } }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: { symbols: { USDTTMN: { stats: { lastPrice: '110000' } } } },
+          }),
+          { status: 200 }
+        )
+      )
+      // 2. Refresh against warm lastValidRate (110,000): Nobitex crashes -50% (55,000) -> rejected; Wallex spikes +80% (198,000) -> rejected; TGJU 115,000 (+4.5%) -> accepted
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '550000' } } }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: { symbols: { USDTTMN: { stats: { lastPrice: '198000' } } } },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            current: { 'crypto-tether-irr': { p: '1,150,000' } },
+          }),
+          { status: 200 }
+        )
+      )
+      // 3. All providers wildly deviate (>35%) from 115,000 -> rejected, falls back to stale cache (115,000)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ status: 'ok', stats: { 'usdt-rls': { latest: '3000000' } } }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: { symbols: { USDTTMN: { stats: { lastPrice: '40000' } } } },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            current: { 'crypto-tether-irr': { p: '2,500,000' } },
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new ExchangeRateClient({ anchorRateToman: 100_000 });
+    const first = await client.fetchUsdTomanRate();
+    expect(first).toMatchObject({ rateToman: 110_000, provider: 'wallex' });
+
+    const second = await client.fetchUsdTomanRate({ forceRefresh: true });
+    expect(second).toMatchObject({ rateToman: 115_000, provider: 'tgju' });
+
+    const third = await client.fetchUsdTomanRate({ forceRefresh: true });
+    expect(third).toMatchObject({ rateToman: 115_000, provider: 'tgju' });
+  });
 });

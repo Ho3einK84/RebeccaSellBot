@@ -403,7 +403,14 @@ export function registerServiceNamingRoutes(): void {
               }),
             },
           }
-        : {}),
+        : appended.duplicateToken
+          ? {
+              notice: {
+                tone: 'warning' as const,
+                text: t(ctx, 'admin_naming_err_duplicate_token'),
+              },
+            }
+          : {}),
     });
   });
 

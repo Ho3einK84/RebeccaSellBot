@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.5.0`
+> **Last synced with version:** `v0.5.1`
 
 RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interaction layer**. Handlers, conversations, and keyboards under [`src/telegram/`](../src/telegram/) never query PostgreSQL directly or instantiate panel HTTP clients; every operation flows through typed domain services injected on `ctx.services`.
 
@@ -70,7 +70,8 @@ To prevent chat clutter while guaranteeing zero loss of payment or subscription 
 - **Single-Tap Popover Dismiss (`ui:dismiss`):** Mounted ahead of `conversations()` and `adminInput` so temporary overlays (QR popovers, outage alerts, test broadcasts) always close in one tap without disturbing the active screen or prompt.
 - **Digit Normalization (`normalizeInputDigits`):** All numeric inputs (amounts, GB, days, card numbers, phone numbers, expiry dates, warn days) automatically normalize Persian (`۰–۹`) and Arabic (`٠–٩`) numerals to ASCII (`0–9`).
 - **Zero Duplicate Status Emojis:** Status formatters and empty-state builders strip duplicate leading emojis and emit a single canonical badge per state (`active`, `on_hold`, `limited`, `expired`, `disabled`, `healthy`, `warning`, `error`).
-- **White-Label Customer Surface & Minimal Admin Version Telemetry (`src/telegram/versionBadge.ts`):** Regular customers see zero version text or `RebeccaSellBot` branding anywhere in Telegram. Administrators see concise single-line SemVer tags (`🏷️ v0.4.0` on `main`, `🧪 v0.4.0-dev.N · <sha>` on `dev`) on Admin Home (`adm:home`), Settings (`adm:cfg`), Stats (`adm:stats`), and the admin-only `/version` screen.
+- **Detached Task Isolation & Stateless Push Preservation (`detachedTasks.ts`, `ui.ts`, `sessionAdapter.ts`):** `launchDetachedTelegramTask` breaks parent `AsyncLocalStorage` contexts (`runOutsideTelegramContexts` / `runOutsideSessionContext`), passes frozen immutable snapshots with a `screenRevision` guard so late completions never overwrite an active menu, and `renderScreen` never edits untracked post-restart push messages/receipts in place. `PostgresSessionAdapter` refreshes `grammy_sessions.updated_at` every 12h during write-elision so read-only users are never pruned.
+- **White-Label Customer Surface & Minimal Admin Version Telemetry (`src/telegram/versionBadge.ts`):** Regular customers see zero version text or `RebeccaSellBot` branding anywhere in Telegram. Administrators see concise single-line SemVer tags (`🏷️ v0.5.1` on `main`, `🧪 v0.5.1-dev.N · <sha>` on `dev`) on Admin Home (`adm:home`), Settings (`adm:cfg`), Stats (`adm:stats`), and the admin-only `/version` screen.
 
 ---
 

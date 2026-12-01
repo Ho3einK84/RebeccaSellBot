@@ -8,16 +8,55 @@ import { logger } from './logger.js';
 interface L1CacheEntry {
   readonly rawJson: string;
   readonly expiresAt: number;
+  readonly lastDbTouchAt: number;
 }
 
-const sessionSnapshotStorage = new AsyncLocalStorage<Map<string, string | undefined>>();
+interface ReadSnapshot {
+  readonly rawJson: string | undefined;
+  readonly lastDbTouchAt?: number;
+}
+
+export const DEFAULT_SESSION_TOUCH_INTERVAL_MS = 12 * 60 * 60 * 1000;
+
+export interface PostgresSessionAdapterOptions {
+  ttlMs?: number;
+  maxCapacity?: number;
+  /**
+   * Minimum interval between lightweight `updated_at` touches during write-elision
+   * so active read-only users are never pruned by `dataPruning`. Default: 12 hours.
+   */
+  touchIntervalMs?: number;
+  now?: () => number;
+}
+
+const sessionSnapshotStorage = new AsyncLocalStorage<Map<string, ReadSnapshot>>();
 
 /**
  * Execute an async Telegram update inside an isolated read-snapshot scope so
  * concurrent updates never overwrite or clobber each other's write-elision state.
  */
 export function runWithSessionContext<R>(fn: () => R): R {
-  return sessionSnapshotStorage.run(new Map<string, string | undefined>(), fn);
+  return sessionSnapshotStorage.run(new Map<string, ReadSnapshot>(), fn);
+}
+
+/**
+ * Break `AsyncLocalStorage` inheritance for detached background tasks so they
+ * never hold references to or mutate an already-completed update's snapshot map.
+ */
+export function runOutsideSessionContext<R>(fn: () => R): R {
+  return sessionSnapshotStorage.exit(fn);
+}
+
+function parseTimestampMs(raw: unknown, fallbackMs: number): number {
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? ms : fallbackMs;
+  }
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const ms = new Date(raw).getTime();
+    return Number.isFinite(ms) ? ms : fallbackMs;
+  }
+  return fallbackMs;
 }
 
 export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
@@ -33,29 +72,33 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
    * `runWithSessionContext` (e.g., direct unit tests). In production bot
    * runtime, every update executes inside its own `AsyncLocalStorage` map.
    */
-  private readonly fallbackReadSnapshots = new Map<string, string | undefined>();
+  private readonly fallbackReadSnapshots = new Map<string, ReadSnapshot>();
 
   private readonly ttlMs: number;
   private readonly maxCapacity: number;
+  private readonly touchIntervalMs: number;
+  private readonly now: () => number;
 
-  constructor(options: { ttlMs?: number; maxCapacity?: number } = {}) {
+  constructor(options: PostgresSessionAdapterOptions = {}) {
     this.ttlMs = options.ttlMs ?? 5 * 60 * 1000; // 5 minutes default
     this.maxCapacity = options.maxCapacity ?? 5_000;
+    this.touchIntervalMs = options.touchIntervalMs ?? DEFAULT_SESSION_TOUCH_INTERVAL_MS;
+    this.now = options.now ?? (() => Date.now());
   }
 
-  private getSnapshotMap(): Map<string, string | undefined> {
+  private getSnapshotMap(): Map<string, ReadSnapshot> {
     return sessionSnapshotStorage.getStore() ?? this.fallbackReadSnapshots;
   }
 
   async read(key: string): Promise<T | undefined> {
     try {
-      const now = Date.now();
+      const now = this.now();
       const cached = this.l1Cache.get(key);
       if (cached && now < cached.expiresAt) {
         // Move to most recently used
         this.l1Cache.delete(key);
         this.l1Cache.set(key, cached);
-        this.rememberReadSnapshot(key, cached.rawJson);
+        this.rememberReadSnapshot(key, cached.rawJson, cached.lastDbTouchAt);
         return JSON.parse(cached.rawJson) as T;
       }
 
@@ -67,13 +110,18 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
         .limit(1);
       if (rows.length === 0) {
         this.l1Cache.delete(key);
-        this.rememberReadSnapshot(key, undefined);
+        this.rememberReadSnapshot(key, undefined, undefined);
         return undefined;
       }
-      const value = rows[0].value;
+      const row = rows[0]!;
+      const value = row.value;
+      const dbUpdatedAtMs = parseTimestampMs(
+        (row as { updatedAt?: Date | string | number | null }).updatedAt,
+        now
+      );
       const parsed = JSON.parse(value) as T;
-      this.setL1Cache(key, value);
-      this.rememberReadSnapshot(key, value);
+      this.setL1Cache(key, value, dbUpdatedAtMs);
+      this.rememberReadSnapshot(key, value, dbUpdatedAtMs);
       return parsed;
     } catch (err) {
       logger.error({ err, key }, 'Failed to read session from DB');
@@ -85,28 +133,64 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
     try {
       const strVal = JSON.stringify(value);
       const snapshots = this.getSnapshotMap();
-      const hadReadSnapshot = snapshots.has(key);
-      const readSnapshot = snapshots.get(key);
+      const snapshot = snapshots.get(key);
+      const hadReadSnapshot = snapshot !== undefined;
       snapshots.delete(key);
+      const now = this.now();
 
-      if (hadReadSnapshot && readSnapshot === strVal) {
-        // Unchanged session: refresh L1 TTL without issuing a redundant DB UPSERT.
-        this.setL1Cache(key, strVal);
+      if (hadReadSnapshot && snapshot.rawJson === strVal) {
+        const lastTouch = snapshot.lastDbTouchAt ?? this.l1Cache.get(key)?.lastDbTouchAt;
+        const needsTouch =
+          this.touchIntervalMs > 0 &&
+          lastTouch !== undefined &&
+          now - lastTouch >= this.touchIntervalMs;
+
+        if (needsTouch) {
+          try {
+            const db = getDb();
+            const touchDate = new Date(now);
+            if (typeof db.update === 'function') {
+              await db
+                .update(grammySessions)
+                .set({ updatedAt: touchDate })
+                .where(eq(grammySessions.key, key));
+            } else {
+              await db
+                .insert(grammySessions)
+                .values({ key, value: strVal, updatedAt: touchDate })
+                .onConflictDoUpdate({
+                  target: grammySessions.key,
+                  set: { value: strVal, updatedAt: touchDate },
+                });
+            }
+            this.setL1Cache(key, strVal, now);
+          } catch (touchErr) {
+            logger.warn(
+              { err: touchErr, key },
+              'Failed to refresh session updated_at during write-elision'
+            );
+            this.setL1Cache(key, strVal, lastTouch);
+          }
+          return;
+        }
+
+        // Unchanged session within touch interval: refresh L1 TTL without a DB round-trip.
+        this.setL1Cache(key, strVal, lastTouch ?? now);
         return;
       }
 
-      const now = new Date();
+      const nowDate = new Date(now);
       const db = getDb();
       await db
         .insert(grammySessions)
-        .values({ key, value: strVal, updatedAt: now })
+        .values({ key, value: strVal, updatedAt: nowDate })
         .onConflictDoUpdate({
           target: grammySessions.key,
-          set: { value: strVal, updatedAt: now },
+          set: { value: strVal, updatedAt: nowDate },
         });
 
       // Populate L1 strictly AFTER PostgreSQL commits the write.
-      this.setL1Cache(key, strVal);
+      this.setL1Cache(key, strVal, now);
     } catch (err) {
       logger.error({ err, key }, 'Failed to write session to DB');
       throw new Error('SESSION_WRITE_FAILED', { cause: err });
@@ -126,13 +210,14 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
     }
   }
 
-  private setL1Cache(key: string, rawJson: string): void {
+  private setL1Cache(key: string, rawJson: string, lastDbTouchAt: number): void {
     if (this.ttlMs <= 0 || this.maxCapacity <= 0) return;
     // Delete first so overwriting an existing key moves it to MRU position.
     this.l1Cache.delete(key);
     this.l1Cache.set(key, {
       rawJson,
-      expiresAt: Date.now() + this.ttlMs,
+      expiresAt: this.now() + this.ttlMs,
+      lastDbTouchAt,
     });
     if (this.l1Cache.size > this.maxCapacity) {
       const oldest = this.l1Cache.keys().next().value as string | undefined;
@@ -140,9 +225,13 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
     }
   }
 
-  private rememberReadSnapshot(key: string, value: string | undefined): void {
+  private rememberReadSnapshot(
+    key: string,
+    value: string | undefined,
+    lastDbTouchAt: number | undefined
+  ): void {
     const snapshots = this.getSnapshotMap();
-    snapshots.set(key, value);
+    snapshots.set(key, { rawJson: value, lastDbTouchAt });
     // Defensive bound for interrupted updates when running outside AsyncLocalStorage.
     if (snapshots === this.fallbackReadSnapshots && snapshots.size > 10_000) {
       const oldest = snapshots.keys().next().value as string | undefined;

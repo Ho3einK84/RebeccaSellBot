@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState } from 'react';
 import '@/styles/app.css';
 import { Providers } from './providers.js';
+import { queryClient } from './queryClient.js';
 import { useAuth } from '@/features/auth/hooks/useAuth.js';
 import { AuthLoadingScreen } from '@/features/auth/components/AuthLoadingScreen.js';
 import { AuthErrorScreen } from '@/features/auth/components/AuthErrorScreen.js';
@@ -33,7 +34,10 @@ export const App: React.FC = () => {
                 user={authData.user}
                 botUsername={authData.botUsername}
                 appVersion={authData.appVersion}
-                onSwitchToUserPortal={() => setAdminViewMode('user')}
+                onSwitchToUserPortal={() => {
+                  void queryClient.invalidateQueries({ queryKey: ['user'] });
+                  setAdminViewMode('user');
+                }}
               />
             ) : (
               <UserPortal
@@ -41,7 +45,10 @@ export const App: React.FC = () => {
                 startParam={authData.startParam}
                 appVersion={authData.appVersion}
                 isAdminView={true}
-                onSwitchToAdmin={() => setAdminViewMode('admin')}
+                onSwitchToAdmin={() => {
+                  void queryClient.invalidateQueries({ queryKey: ['admin'] });
+                  setAdminViewMode('admin');
+                }}
               />
             )
           ) : (

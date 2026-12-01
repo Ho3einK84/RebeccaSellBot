@@ -205,7 +205,10 @@ describe('Telegram paymentOrderRoutes UX lifecycle', () => {
       automatedPaymentService,
     } as unknown as BotServices;
 
-    const settingsCase = createCallbackContext(services, { messageId: 960, session: {} });
+    const settingsCase = createCallbackContext(services, {
+      messageId: 960,
+      session: { uiMessageIds: [960] },
+    });
     await renderForAppSettingsScreen(settingsCase.ctx);
     const settingsCall = (settingsCase.ctx.editMessageText as ReturnType<typeof vi.fn>).mock
       .calls[0];
@@ -219,7 +222,10 @@ describe('Telegram paymentOrderRoutes UX lifecycle', () => {
       settingsButtons.some((b: { url?: string }) => b.url === 'https://github.com/erfjab/forapp')
     ).toBe(true);
 
-    const guideCase = createCallbackContext(services, { messageId: 961, session: {} });
+    const guideCase = createCallbackContext(services, {
+      messageId: 961,
+      session: { uiMessageIds: [961] },
+    });
     await renderForAppGuideScreen(guideCase.ctx);
     const guideCall = (guideCase.ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(guideCall?.[0]).toContain('erfjab/forapp');

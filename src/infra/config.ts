@@ -187,6 +187,88 @@ const configSchema = z
     WEBAPP_HOST_PORT: portRange('WEBAPP_HOST_PORT'),
     WEBAPP_HOST: optionalStringWithDefault('0.0.0.0'),
     ADMIN_SESSION_SECRET: optionalSecretSchema,
+    BACKUP_ENCRYPTION_PASSPHRASE: optionalSecretSchema,
+    TRUST_PROXY: z
+      .string()
+      .optional()
+      .transform((val) => {
+        const trimmed = val?.trim();
+        if (!trimmed) return undefined;
+        const lower = trimmed.toLowerCase();
+        if (lower === 'true') return true;
+        if (lower === 'false') return false;
+        return trimmed;
+      }),
+    CORS_ALLOW_ALL: z
+      .string()
+      .optional()
+      .transform((val) => {
+        const lower = val?.trim().toLowerCase();
+        return lower === 'true' || lower === '1';
+      }),
+    ADMIN_ALERT_COOLDOWN_MINUTES: positiveIntegerSchema('ADMIN_ALERT_COOLDOWN_MINUTES', 15).pipe(
+      z.number().max(1440, 'ADMIN_ALERT_COOLDOWN_MINUTES is out of range')
+    ),
+    PRUNE_AUDIT_LOGS_DAYS: positiveIntegerSchema('PRUNE_AUDIT_LOGS_DAYS', 180).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_AUDIT_LOGS_DAYS is out of range')
+        .max(3650, 'PRUNE_AUDIT_LOGS_DAYS is out of range')
+    ),
+    PRUNE_SESSIONS_DAYS: positiveIntegerSchema('PRUNE_SESSIONS_DAYS', 30).pipe(
+      z
+        .number()
+        .min(1, 'PRUNE_SESSIONS_DAYS is out of range')
+        .max(3650, 'PRUNE_SESSIONS_DAYS is out of range')
+    ),
+    PRUNE_CHECKOUTS_DAYS: positiveIntegerSchema('PRUNE_CHECKOUTS_DAYS', 7).pipe(
+      z
+        .number()
+        .min(1, 'PRUNE_CHECKOUTS_DAYS is out of range')
+        .max(3650, 'PRUNE_CHECKOUTS_DAYS is out of range')
+    ),
+    PRUNE_FORAPP_DEPOSITS_DAYS: positiveIntegerSchema('PRUNE_FORAPP_DEPOSITS_DAYS', 90).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_FORAPP_DEPOSITS_DAYS is out of range')
+        .max(3650, 'PRUNE_FORAPP_DEPOSITS_DAYS is out of range')
+    ),
+    PRUNE_BROADCASTS_DAYS: positiveIntegerSchema('PRUNE_BROADCASTS_DAYS', 60).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_BROADCASTS_DAYS is out of range')
+        .max(3650, 'PRUNE_BROADCASTS_DAYS is out of range')
+    ),
+    PRUNE_BULK_GIFTS_DAYS: positiveIntegerSchema('PRUNE_BULK_GIFTS_DAYS', 60).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_BULK_GIFTS_DAYS is out of range')
+        .max(3650, 'PRUNE_BULK_GIFTS_DAYS is out of range')
+    ),
+    PRUNE_SCHEDULED_DELETIONS_DAYS: positiveIntegerSchema('PRUNE_SCHEDULED_DELETIONS_DAYS', 7).pipe(
+      z
+        .number()
+        .min(1, 'PRUNE_SCHEDULED_DELETIONS_DAYS is out of range')
+        .max(3650, 'PRUNE_SCHEDULED_DELETIONS_DAYS is out of range')
+    ),
+    PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS: positiveIntegerSchema(
+      'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS',
+      90
+    ).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS is out of range')
+        .max(3650, 'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS is out of range')
+    ),
+    PRUNE_NOTIFICATION_DELIVERIES_DAYS: positiveIntegerSchema(
+      'PRUNE_NOTIFICATION_DELIVERIES_DAYS',
+      90
+    ).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_NOTIFICATION_DELIVERIES_DAYS is out of range')
+        .max(3650, 'PRUNE_NOTIFICATION_DELIVERIES_DAYS is out of range')
+    ),
     REGISTRY_DIR: optionalStringWithDefault(
       process.env.REGISTRY_DIR?.trim() || '/app/data/registry'
     ),

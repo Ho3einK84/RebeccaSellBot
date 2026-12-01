@@ -208,12 +208,18 @@ function createRequestSignal(
   };
 }
 
+export const WEBAPP_CSRF_HEADER = 'X-Requested-With';
+export const WEBAPP_CSRF_HEADER_VALUE = 'RebeccaWebApp';
+
 async function fetchWithAuth(
   url: string,
   options: RequestInit = {},
   isRetry = false
 ): Promise<Response> {
   const headers = new Headers(options.headers || {});
+  if (!headers.has(WEBAPP_CSRF_HEADER)) {
+    headers.set(WEBAPP_CSRF_HEADER, WEBAPP_CSRF_HEADER_VALUE);
+  }
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
@@ -1083,6 +1089,7 @@ export const api = {
     amount: number;
     cardId?: string;
     cardNumber?: string;
+    paymentOrderId?: string;
     fileBase64: string;
     fileName?: string;
   }): Promise<SubmitTopupReceiptResponse> =>

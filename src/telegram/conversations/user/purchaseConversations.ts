@@ -31,6 +31,7 @@ import {
   formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
 } from '../../../domain/services/UserGroupService.js';
+import { computePurchaseShortfall } from '../../../domain/services/WalletSupport.js';
 import { ContactVerificationService } from '../../../domain/services/ContactVerificationService.js';
 import { buildForcedJoinGateScreen } from '../../middleware/forcedJoin.js';
 import {
@@ -169,14 +170,14 @@ async function executePurchaseFlow(
   const balance = await conversation.external((outsideCtx) =>
     outsideCtx.services!.walletService.getAvailableBalance(telegramId)
   );
-  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
-  if (purchasingPower < displayedCost) {
+  const deficitAmount = computePurchaseShortfall(displayedCost, balance, userPolicy.creditLimit);
+  if (deficitAmount > 0) {
     const createdAt = await conversation.now();
     await conversation.external((outsideCtx) => {
       outsideCtx.session.pendingTopupIntent = {
         kind: 'new_config',
         packageId: customPkgId,
-        deficitAmount: Math.max(0, displayedCost - purchasingPower),
+        deficitAmount,
         createdAt,
       };
     });
@@ -561,15 +562,15 @@ export async function buyPackageCustomNameConversation(
   const balance = await conversation.external((outsideCtx) =>
     outsideCtx.services!.walletService.getAvailableBalance(telegramId)
   );
-  const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
-  if (purchasingPower < displayedPrice) {
+  const deficitAmount = computePurchaseShortfall(displayedPrice, balance, userPolicy.creditLimit);
+  if (deficitAmount > 0) {
     const createdAt = await conversation.now();
     await conversation.external((outsideCtx) => {
       outsideCtx.session.promoCheckoutContext = { kind: 'new_config', packageId: pkg.id };
       outsideCtx.session.pendingTopupIntent = {
         kind: 'new_config',
         packageId: pkg.id,
-        deficitAmount: Math.max(0, displayedPrice - purchasingPower),
+        deficitAmount,
         createdAt,
       };
     });

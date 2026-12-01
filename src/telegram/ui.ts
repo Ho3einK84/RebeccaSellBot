@@ -51,12 +51,50 @@ const TRACKED_SEND_METHODS = new Set([
 ]);
 
 type UiTrackingStore = {
-  chatId: number | string;
-  session: SessionData;
+  chatId?: number | string;
+  session?: SessionData;
   role?: UiMessageRole;
 };
 
 const uiTracking = new AsyncLocalStorage<UiTrackingStore>();
+
+const MAX_SCREEN_REVISION_CHATS = 10_000;
+const chatScreenRevisions = new Map<string, number>();
+
+/** Read the monotonic screen navigation revision for a chat. */
+export function getChatScreenRevision(chatId: number | string | undefined): number {
+  if (chatId === undefined) return 0;
+  return chatScreenRevisions.get(String(chatId)) ?? 0;
+}
+
+/** Advance the screen navigation revision for a chat when a user navigates or renders a screen. */
+export function bumpChatScreenRevision(chatId: number | string | undefined): number {
+  if (chatId === undefined) return 0;
+  const key = String(chatId);
+  const next = (chatScreenRevisions.get(key) ?? 0) + 1;
+  chatScreenRevisions.delete(key);
+  chatScreenRevisions.set(key, next);
+  while (chatScreenRevisions.size > MAX_SCREEN_REVISION_CHATS) {
+    const oldest = chatScreenRevisions.keys().next().value;
+    if (oldest === undefined) break;
+    chatScreenRevisions.delete(oldest);
+  }
+  return next;
+}
+
+/** Check whether a chat is still on the expected screen revision captured earlier. */
+export function isChatScreenRevisionCurrent(
+  chatId: number | string | undefined,
+  expectedRevision: number | undefined
+): boolean {
+  if (expectedRevision === undefined || chatId === undefined) return true;
+  return getChatScreenRevision(chatId) === expectedRevision;
+}
+
+/** Execute a callback outside any inherited `uiTracking` AsyncLocalStorage context. */
+export function runOutsideUiTracking<R>(fn: () => R): R {
+  return uiTracking.exit(fn);
+}
 
 const MAX_DURABLE_PUSH_REGISTRY_SIZE = 5_000;
 const durablePushMessageKeys = new Set<string>();
@@ -92,11 +130,12 @@ export function isRegisteredDurablePushMessage(
 /**
  * Run an async block whose Telegram send calls are tracked under an explicit
  * role (such as `'artifact'` or `'notification'`) instead of `'screen'`.
- * Push notifications MUST use this so same-chat sends never enter `uiMessageIds`.
+ * Push notifications MUST use this so same-chat sends never enter `uiMessageIds`
+ * and are automatically registered in the durable push registry.
  */
 export function withUiMessageRole<T>(role: UiMessageRole, fn: () => Promise<T>): Promise<T> {
   const current = uiTracking.getStore();
-  if (!current) return fn();
+  if (!current) return uiTracking.run({ role }, fn);
   return uiTracking.run({ ...current, role }, fn);
 }
 
@@ -108,10 +147,18 @@ export function uiMessageTrackingTransformer(): Transformer {
     if (!store || !TRACKED_SEND_METHODS.has(method)) return response;
 
     const targetChatId = (payload as { chat_id?: number | string }).chat_id;
-    if (String(targetChatId) !== String(store.chatId)) return response;
-
     const result = (response as { result?: unknown }).result;
-    if (isMessageResult(result)) {
+    if (!isMessageResult(result)) return response;
+
+    if (store.role === 'artifact' || store.role === 'notification') {
+      registerDurablePushMessage(targetChatId, result.message_id);
+    }
+
+    if (
+      store.session &&
+      store.chatId !== undefined &&
+      String(targetChatId) === String(store.chatId)
+    ) {
       rememberUiMessage(store.session, result.message_id, store.role ?? 'screen');
     }
     return response;
@@ -241,11 +288,23 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
       return;
     }
 
+    if (ctx.callbackQuery?.data !== 'ui:noop') {
+      bumpChatScreenRevision(ctx.chat.id);
+    }
+
     const callbackMessageId = ctx.callbackQuery?.message?.message_id;
     const previousUiIds = [...new Set(ctx.session.uiMessageIds ?? [])];
     const promptIds = [...new Set(ctx.session.promptMessageIds ?? [])];
+    const callbackIsTrackedUi =
+      callbackMessageId !== undefined && previousUiIds.includes(callbackMessageId);
+    const callbackIsPrompt =
+      callbackMessageId !== undefined && promptIds.includes(callbackMessageId);
 
-    // Never adopt push notifications or media receipt cards as editable/deletable screens.
+    // Protect registered durable push notifications, media receipt cards, and
+    // explicit push alerts in `artifactMessageIds`. Any other untracked callback
+    // message (outside `uiMessageIds` and `promptMessageIds`, e.g. after restart)
+    // is also never adopted into `uiMessageIds`, never edited in place, and
+    // never deleted by Clean-Chat without polluting `artifactMessageIds`.
     if (
       callbackMessageId !== undefined &&
       isUntrackedDurablePushCallbackMessage(ctx, callbackMessageId, previousUiIds, promptIds)
@@ -263,13 +322,14 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
 
     const callbackIsArtifact =
       callbackMessageId !== undefined && artifactIdsBefore.has(callbackMessageId);
-    const callbackIsPrompt =
-      callbackMessageId !== undefined && promptIds.includes(callbackMessageId);
     const callbackIsScreen =
+      callbackMessageId !== undefined && !callbackIsArtifact && callbackIsTrackedUi;
+    const preservedIds =
       callbackMessageId !== undefined &&
       !callbackIsArtifact &&
-      (previousUiIds.includes(callbackMessageId) || !callbackIsPrompt);
-    const preservedIds = callbackMessageId && !callbackIsArtifact ? [callbackMessageId] : [];
+      (callbackIsTrackedUi || callbackIsPrompt)
+        ? [callbackMessageId]
+        : [];
 
     // Prepare clean working lists for the route handler, while deferring actual
     // deletions until AFTER `next()` so clicking a disallowed button during an
@@ -347,7 +407,13 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
 
     // Re-read artifacts after the handler: a purchase/revoke handler may have
     // promoted the callback message to an artifact during this update.
-    if (callbackMessageId && sentNewScreen && !artifactIdsAfter.has(callbackMessageId)) {
+    // Never delete an untracked push/receipt message (only tracked screens/prompts).
+    if (
+      callbackMessageId &&
+      sentNewScreen &&
+      (callbackIsTrackedUi || callbackIsPrompt) &&
+      !artifactIdsAfter.has(callbackMessageId)
+    ) {
       if (await safelyDeleteMessage(ctx, callbackMessageId)) {
         forgetUiMessage(ctx.session, callbackMessageId);
       }
@@ -367,15 +433,24 @@ export async function renderUiScreen(
 ): Promise<RenderUiScreenResult> {
   const { preferEdit = true, role = 'screen', ...apiOptions } = options;
   const callbackMessageId = ctx.callbackQuery?.message?.message_id;
+  const isTrackedInUiSession =
+    ctx.session === undefined
+      ? true
+      : callbackMessageId !== undefined &&
+        ((ctx.session.uiMessageIds ?? []).includes(callbackMessageId) ||
+          (ctx.session.promptMessageIds ?? []).includes(callbackMessageId));
 
   if (
     preferEdit &&
     callbackMessageId !== undefined &&
-    !isArtifactMessage(ctx.session, callbackMessageId)
+    isTrackedInUiSession &&
+    !isArtifactMessage(ctx.session, callbackMessageId) &&
+    !isRegisteredDurablePushMessage(ctx.chat?.id, callbackMessageId)
   ) {
     try {
       await ctx.editMessageText(text, apiOptions);
       if (ctx.session) rememberUiMessage(ctx.session, callbackMessageId, role);
+      if (role === 'screen') bumpChatScreenRevision(ctx.chat?.id);
       return 'edited';
     } catch (error) {
       if (isMessageNotModifiedError(error)) {
@@ -392,6 +467,7 @@ export async function renderUiScreen(
     apiOptions as NonNullable<Parameters<MenuContext['reply']>[1]>
   );
   if (ctx.session) rememberUiMessage(ctx.session, message.message_id, role);
+  if (role === 'screen') bumpChatScreenRevision(ctx.chat?.id);
   return 'replied';
 }
 
@@ -559,10 +635,18 @@ export async function replyInConversationWithRole(
     callbackMessageId !== undefined &&
     role !== 'artifact'
   ) {
-    const isArtifact = await conversation.external((outsideCtx) =>
-      isArtifactMessage(outsideCtx.session, callbackMessageId)
-    );
-    if (!isArtifact) {
+    const canEdit = await conversation.external((outsideCtx) => {
+      if (isArtifactMessage(outsideCtx.session, callbackMessageId)) return false;
+      if (isRegisteredDurablePushMessage(outsideCtx.chat?.id ?? ctx.chat?.id, callbackMessageId)) {
+        return false;
+      }
+      if (!outsideCtx.session) return true;
+      return (
+        (outsideCtx.session.uiMessageIds ?? []).includes(callbackMessageId) ||
+        (outsideCtx.session.promptMessageIds ?? []).includes(callbackMessageId)
+      );
+    });
+    if (canEdit) {
       try {
         const replyMarkup = apiOptions.reply_markup ?? backKeyboard(ctx);
         const edited = await ctx.editMessageText(text, {
@@ -924,6 +1008,10 @@ export async function forwardConversationNavigation(
     /^nav:(?:home|main|admin|admin:sales|wallet|shop)$/u.test(callbackData) ||
     /^adm:/u.test(callbackData) ||
     /^(?:receipt|rcpt):/u.test(callbackData) ||
+    /^subs:page:\d+$/u.test(callbackData) ||
+    /^(?:config:(?:view|refresh|qr)|sub:detail|renew:open):/u.test(callbackData) ||
+    /^porder:(?:check|cancel|manual):/u.test(callbackData) ||
+    callbackData === 'topup:direct' ||
     callbackData === 'admin:panels:open' ||
     callbackData === 'ui:dismiss';
   const isBotCommand = /^\/[a-z][a-z0-9_]*(?:@[a-z0-9_]+)?(?:\s|$)/iu.test(messageText ?? '');

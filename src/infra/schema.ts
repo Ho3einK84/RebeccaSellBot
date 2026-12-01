@@ -189,6 +189,7 @@ export const users = pgTable(
     phoneVerifiedAt: timestamp('phone_verified_at'),
     groupId: text('group_id').references(() => userGroups.id, { onDelete: 'set null' }),
     groupExpiresAt: timestamp('group_expires_at'),
+    pendingCheckoutJson: text('pending_checkout_json'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
@@ -443,6 +444,9 @@ export const purchaseIntents = pgTable(
   ]
 );
 
+export const CONFIG_DISABLED_REASONS = ['user', 'admin', 'void_receipt'] as const;
+export type ConfigDisabledReason = (typeof CONFIG_DISABLED_REASONS)[number];
+
 // User Configs (claimed or purchased configs bound to user)
 export const userConfigs = pgTable(
   'user_configs',
@@ -465,6 +469,7 @@ export const userConfigs = pgTable(
     // truth; these fields power lifecycle reporting without a live request in
     // every Telegram interaction.
     panelStatus: text('panel_status'),
+    disabledReason: text('disabled_reason'),
     panelDataLimit: bigint('panel_data_limit', { mode: 'number' }),
     panelUsedTraffic: bigint('panel_used_traffic', { mode: 'number' }),
     panelExpire: bigint('panel_expire', { mode: 'number' }),
@@ -487,6 +492,10 @@ export const userConfigs = pgTable(
     check(
       'user_configs_panel_status_supported',
       sql`${table.panelStatus} IS NULL OR ${table.panelStatus} IN ('active', 'disabled', 'limited', 'expired', 'on_hold', 'deleted')`
+    ),
+    check(
+      'user_configs_disabled_reason_supported',
+      sql`${table.disabledReason} IS NULL OR ${table.disabledReason} IN ('user', 'admin', 'void_receipt')`
     ),
     check(
       'user_configs_panel_data_limit_safe',
@@ -1007,6 +1016,9 @@ export const topupReceipts = pgTable(
     duplicateOfReceiptId: text('duplicate_of_receipt_id'),
     cardId: text('card_id'),
     cardNumber: text('card_number'),
+    paymentOrderId: text('payment_order_id').references(() => paymentOrders.id, {
+      onDelete: 'set null',
+    }),
     status: text('status').notNull().default('pending'), // 'pending', 'approved', 'rejected', 'voided'
     reviewedBy: bigint('reviewed_by', { mode: 'number' }),
     voidedAt: timestamp('voided_at'),
@@ -1038,6 +1050,11 @@ export const topupReceipts = pgTable(
     index('topup_receipts_file_unique_id_idx').on(table.fileUniqueId),
     index('topup_receipts_file_sha256_idx').on(table.fileSha256),
     index('topup_receipts_card_created_idx').on(table.cardId, table.createdAt),
+    uniqueIndex('topup_receipts_active_payment_order_unique')
+      .on(table.paymentOrderId)
+      .where(
+        sql`${table.paymentOrderId} IS NOT NULL AND ${table.status} IN ('pending', 'approved')`
+      ),
   ]
 );
 
@@ -1325,6 +1342,8 @@ export const forappDeposits = pgTable(
     index('forapp_deposits_matched_order_idx')
       .on(table.matchedOrderId)
       .where(sql`${table.matchedOrderId} IS NOT NULL`),
+    index('forapp_deposits_created_at_idx').on(table.createdAt.desc()),
+    index('forapp_deposits_amount_status_idx').on(table.amountRial, table.status),
   ]
 );
 

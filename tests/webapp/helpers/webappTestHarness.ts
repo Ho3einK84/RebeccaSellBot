@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
 import type { FastifyRateLimitStore, FastifyRateLimitStoreCtor } from '@fastify/rate-limit';
 import { vi } from 'vitest';
 import type { Config } from '../../../src/infra/config.js';
@@ -7,6 +8,57 @@ import { PurchaseCheckoutUnavailableError } from '../../../src/domain/services/P
 
 export const TEST_BOT_TOKEN = '123456:test_token';
 export const TEST_ADMIN_SESSION_SECRET = 'test_session_secret_at_least_32_characters_long!!';
+export const CSRF_TEST_HEADERS = {
+  'x-requested-with': 'RebeccaWebApp',
+  origin: 'https://app.example.com',
+} as const;
+
+/**
+ * Wraps `app.inject` on a test Fastify instance to send the same CSRF headers
+ * (`X-Requested-With: RebeccaWebApp` + `Origin`) that `webapp/src/shared/lib/api.ts`
+ * attaches on every browser request when testing functional route behavior.
+ * Security/CSRF test suites should call raw `app.inject` without this helper.
+ */
+export function withWebAppClientHeaders<T extends FastifyInstance>(
+  app: T,
+  origin = 'https://app.example.com'
+): T {
+  const originalInject = app.inject.bind(app);
+  app.inject = ((opts: unknown, cb?: unknown) => {
+    if (opts && typeof opts === 'object') {
+      const injectOpts = opts as {
+        method?: string;
+        cookies?: Record<string, string>;
+        headers?: Record<string, string | string[] | undefined>;
+      };
+      const method = (injectOpts.method ?? 'GET').toUpperCase();
+      if (
+        injectOpts.cookies?.session &&
+        method !== 'GET' &&
+        method !== 'HEAD' &&
+        method !== 'OPTIONS'
+      ) {
+        const existingHeaders = injectOpts.headers ?? {};
+        const lowerKeys = new Set(Object.keys(existingHeaders).map((k) => k.toLowerCase()));
+        const mergedHeaders: Record<string, string | string[] | undefined> = {
+          ...existingHeaders,
+        };
+        if (!lowerKeys.has('x-requested-with')) {
+          mergedHeaders['x-requested-with'] = 'RebeccaWebApp';
+        }
+        if (!lowerKeys.has('origin') && !lowerKeys.has('referer')) {
+          mergedHeaders.origin = origin;
+        }
+        return (originalInject as (...args: unknown[]) => unknown)(
+          { ...injectOpts, headers: mergedHeaders },
+          cb
+        );
+      }
+    }
+    return (originalInject as (...args: unknown[]) => unknown)(opts, cb);
+  }) as T['inject'];
+  return app;
+}
 
 export interface SignedInitDataOptions {
   userId?: number;
@@ -517,6 +569,14 @@ export function createMockAdminServices() {
       data_limit: 50 * 1024 * 1024 * 1024,
       used_traffic: 10 * 1024 * 1024 * 1024,
       expire: Math.floor(Date.now() / 1000) + 86400 * 30,
+    })),
+    refreshConfig: vi.fn(async () => ({
+      panelStatus: 'active',
+      panelDataLimit: 50 * 1024 * 1024 * 1024,
+      panelUsedTraffic: 10 * 1024 * 1024 * 1024,
+      panelExpire: Math.floor(Date.now() / 1000) + 86400 * 30,
+      panelOnHoldExpireDuration: null,
+      lastSyncedAt: new Date(),
     })),
   };
 

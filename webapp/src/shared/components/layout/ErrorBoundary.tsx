@@ -14,16 +14,13 @@ interface State {
 
 const CHUNK_RELOAD_GUARD_KEY = 'rsbot_chunk_reloaded';
 
-function isChunkLoadError(error: Error | null): boolean {
+const CHUNK_LOAD_ERROR_REGEX =
+  /chunkloaderror|loading (?:css )?chunk|failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|unable to preload css|failed to load module script|not a valid javascript mime type|strict mime type checking|disallowed mime type|expected a javascript(?:-or-wasm)? module script|mime type.*text\/html|dynamically imported module/iu;
+
+export function isChunkLoadError(error: Error | null): boolean {
   if (!error) return false;
-  const text = `${error.name} ${error.message}`.toLowerCase();
-  return (
-    text.includes('chunkloaderror') ||
-    text.includes('loading chunk') ||
-    text.includes('failed to fetch dynamically imported module') ||
-    text.includes('importing a module script failed') ||
-    text.includes('error loading dynamically imported module')
-  );
+  const text = `${error.name ?? ''} ${error.message ?? ''}`;
+  return CHUNK_LOAD_ERROR_REGEX.test(text);
 }
 
 export class ErrorBoundary extends Component<Props, State> {

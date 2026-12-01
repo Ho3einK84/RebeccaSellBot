@@ -14,9 +14,11 @@ import {
   buildUserPromptScreen,
   buildUserScreen,
   promptInConversation,
+  registerDurablePushMessage,
   replyInConversation,
   waitForCallbackInput,
   waitForTextInput,
+  withUiMessageRole,
 } from '../../ui.js';
 import {
   walletTransferEnabled,
@@ -321,62 +323,65 @@ export async function transferBalanceConversation(
             target.telegramId
           )) ?? resolveContextLocale(ctx)
       );
-      await conversation.external(() =>
-        ctx.api.sendMessage(
-          target.telegramId,
-          buildUserScreen({
-            emoji: '🎁',
-            title: tForLocale(
-              ctx.services!.translationService,
-              recipientLocale,
-              'wallet_transfer_recipient_notice_title'
-            ),
-            subtitle: tForLocale(
-              ctx.services!.translationService,
-              recipientLocale,
-              'wallet_transfer_recipient_notice_subtitle'
-            ),
-            primary: {
-              label: tForLocale(
+      await conversation.external(async () => {
+        const sent = await withUiMessageRole('notification', () =>
+          ctx.api.sendMessage(
+            target.telegramId,
+            buildUserScreen({
+              emoji: '🎁',
+              title: tForLocale(
                 ctx.services!.translationService,
                 recipientLocale,
-                'wallet_transfer_amount_label'
+                'wallet_transfer_recipient_notice_title'
               ),
-              value: `${localizedNumberForLocale(result.amount, recipientLocale)} ${tForLocale(ctx.services!.translationService, recipientLocale, 'currency_toman')}`,
-              emphasizeValue: true,
-            },
-            sections: [
-              {
-                fields: [
-                  {
-                    label: tForLocale(
-                      ctx.services!.translationService,
-                      recipientLocale,
-                      'wallet_transfer_sender_label'
-                    ),
-                    value: `\`${senderTelegramId}\``,
-                  },
-                  {
-                    label: tForLocale(
-                      ctx.services!.translationService,
-                      recipientLocale,
-                      'wallet_available_balance'
-                    ),
-                    value: `${localizedNumberForLocale(result.toBalanceAfter, recipientLocale)} ${tForLocale(ctx.services!.translationService, recipientLocale, 'currency_toman')}`,
-                  },
-                ],
+              subtitle: tForLocale(
+                ctx.services!.translationService,
+                recipientLocale,
+                'wallet_transfer_recipient_notice_subtitle'
+              ),
+              primary: {
+                label: tForLocale(
+                  ctx.services!.translationService,
+                  recipientLocale,
+                  'wallet_transfer_amount_label'
+                ),
+                value: `${localizedNumberForLocale(result.amount, recipientLocale)} ${tForLocale(ctx.services!.translationService, recipientLocale, 'currency_toman')}`,
+                emphasizeValue: true,
               },
-            ],
-          }),
-          {
-            parse_mode: 'Markdown',
-            reply_markup: new InlineKeyboard().text(
-              tForLocale(ctx.services!.translationService, recipientLocale, 'menu_wallet'),
-              'nav:wallet'
-            ),
-          }
-        )
-      );
+              sections: [
+                {
+                  fields: [
+                    {
+                      label: tForLocale(
+                        ctx.services!.translationService,
+                        recipientLocale,
+                        'wallet_transfer_sender_label'
+                      ),
+                      value: `\`${senderTelegramId}\``,
+                    },
+                    {
+                      label: tForLocale(
+                        ctx.services!.translationService,
+                        recipientLocale,
+                        'wallet_available_balance'
+                      ),
+                      value: `${localizedNumberForLocale(result.toBalanceAfter, recipientLocale)} ${tForLocale(ctx.services!.translationService, recipientLocale, 'currency_toman')}`,
+                    },
+                  ],
+                },
+              ],
+            }),
+            {
+              parse_mode: 'Markdown',
+              reply_markup: new InlineKeyboard().text(
+                tForLocale(ctx.services!.translationService, recipientLocale, 'menu_wallet'),
+                'nav:wallet'
+              ),
+            }
+          )
+        );
+        registerDurablePushMessage(target.telegramId, sent?.message_id);
+      });
     } catch {
       // Transfer is authoritative even if Telegram notification fails (e.g. user blocked bot)
     }

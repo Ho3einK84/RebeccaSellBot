@@ -3,9 +3,20 @@ import type { AdminScreenNotice } from '../designSystem.js';
 import type { MenuContext } from '../types.js';
 import { t } from '../locale.js';
 import { clearAdminInput } from './adminInput.js';
-import { markAdminContext, popAdminNav } from './adminNav.js';
+import { markAdminContext, popAdminNav, resetAdminNav } from './adminNav.js';
 import { requireAdminCallback, renderScreen } from '../ui.js';
 import { buildAdminEmptyState } from '../designSystem.js';
+
+const ADMIN_ROOT_ROUTE_PATTERNS: readonly RegExp[] = [
+  /^adm:(?:home|stats|sales|cfg|msg)$/u,
+  /^adm:rcpt:(?:q|h):\d+$/u,
+  /^adm:usr:p:\d+(?::[aswnb])?$/u,
+  /^adm:pnl:p:\d+$/u,
+];
+
+function isAdminRootRoute(route: string): boolean {
+  return ADMIN_ROOT_ROUTE_PATTERNS.some((pattern) => pattern.test(route));
+}
 
 export type AdminRouteHandler = (
   ctx: MenuContext,
@@ -58,6 +69,9 @@ export async function dispatchAdminRoute(
     delete ctx.session.adminPanelDraft;
   }
   const target = route === 'adm:back' ? popAdminNav(ctx.session, 'adm:home') : route;
+  if (ctx.session && isAdminRootRoute(target)) {
+    resetAdminNav(ctx.session);
+  }
 
   for (const entry of routes) {
     if (typeof entry.pattern === 'string') {

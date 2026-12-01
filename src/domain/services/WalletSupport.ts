@@ -120,6 +120,22 @@ export function sanitizeRegistrationSource(value: string): string {
   return /^[a-z0-9_-]{1,64}$/u.test(source) ? source : 'telegram';
 }
 
+/**
+ * Compute the exact top-up shortfall required so `availableBalance + creditLimit >= price`.
+ * Preserves negative effective balances (e.g. after VIP credit reduction or receipt voiding)
+ * instead of clamping `availableBalance + creditLimit` to zero.
+ */
+export function computePurchaseShortfall(
+  price: number,
+  availableBalance: number,
+  creditLimit = 0
+): number {
+  const safePrice = Number.isFinite(price) ? Math.max(0, price) : 0;
+  const safeAvailable = Number.isFinite(availableBalance) ? availableBalance : 0;
+  const safeCredit = Number.isFinite(creditLimit) ? Math.max(0, creditLimit) : 0;
+  return Math.max(0, safePrice - (safeAvailable + safeCredit));
+}
+
 export interface PanelPurchaseVerificationOptions {
   expectedStatus?: 'active' | 'on_hold';
   expectedOnHoldDuration?: number;

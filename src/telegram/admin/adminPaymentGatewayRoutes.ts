@@ -33,7 +33,10 @@ import {
   startAdminInput,
 } from './adminInput.js';
 import { truncateButtonLabel } from './settings/presentation.js';
-import { sendAutomatedTopupSuccessNotification } from '../features/admin/adminNotifications.js';
+import {
+  deleteOrderTelegramMessages,
+  sendAutomatedTopupSuccessNotification,
+} from '../features/admin/adminNotifications.js';
 
 const DEPOSITS_PAGE_SIZE = 5;
 const FORAPP_GITHUB_URL = 'https://github.com/erfjab/forapp';
@@ -46,6 +49,34 @@ function parseBoundedInt(raw: string, min: number, max: number): number | null {
   const num = Number(cleaned);
   if (!Number.isSafeInteger(num) || num < min || num > max) return null;
   return num;
+}
+
+export function localizeAutomatedPaymentError(ctx: MenuContext, code: string): string {
+  switch (code) {
+    case 'DEPOSIT_NOT_FOUND':
+      return t(ctx, 'admin_forapp_deposit_not_found');
+    case 'DEPOSIT_NOT_UNMATCHED':
+      return t(ctx, 'admin_forapp_err_deposit_not_unmatched');
+    case 'DEPOSIT_IGNORED':
+    case 'DEPOSIT_IS_IGNORED':
+      return t(ctx, 'admin_forapp_err_deposit_ignored');
+    case 'DEPOSIT_ALREADY_MATCHED':
+      return t(ctx, 'admin_forapp_err_deposit_already_matched');
+    case 'ORDER_ALREADY_COMPLETED':
+    case 'ORDER_ALREADY_CREDITED':
+    case 'RECEIPT_ALREADY_APPROVED':
+      return t(ctx, 'admin_forapp_err_already_credited');
+    case 'INVALID_DEPOSIT_AMOUNT':
+    case 'INVALID_CREDIT_AMOUNT':
+      return t(ctx, 'admin_forapp_err_invalid_amount');
+    case 'INVALID_TARGET_USER':
+    case 'USER_NOT_FOUND':
+      return t(ctx, 'admin_user_not_found');
+    case 'INVALID_ADMIN':
+      return t(ctx, 'access_denied');
+    default:
+      return t(ctx, 'operation_failed');
+  }
 }
 
 // ── 1. ForApp Automated Card-to-Card (`adm:pg:fa`) ───────────────────────────
@@ -213,7 +244,15 @@ export async function renderForAppUnmatchedListScreen(
       buildAdminEmptyState(
         '📥',
         t(ctx, 'admin_forapp_unmatched_title'),
-        t(ctx, 'admin_forapp_unmatched_empty')
+        t(ctx, 'admin_forapp_unmatched_empty'),
+        {
+          breadcrumb: buildBreadcrumb(
+            t(ctx, 'admin_cfg_payment_button'),
+            t(ctx, 'admin_forapp_title'),
+            t(ctx, 'admin_forapp_unmatched_title')
+          ),
+          notice,
+        }
       ),
       { parse_mode: 'Markdown', reply_markup: kb }
     );
@@ -694,7 +733,9 @@ export function registerAdminPaymentGatewayRoutes(): void {
         ? t(ctx, 'admin_nowpayments_test_ok', {
             rate: `${localizedNumber(res.rateToman, ctx)} ${t(ctx, 'currency_toman')}`,
           })
-        : t(ctx, 'admin_nowpayments_test_failed', { reason: res.message }),
+        : t(ctx, 'admin_nowpayments_test_failed', {
+            reason: escapeTelegramMarkdown(res.message || t(ctx, 'operation_failed')),
+          }),
     });
   });
 
@@ -750,12 +791,22 @@ export function registerAdminPaymentGatewayRoutes(): void {
         adminId,
       });
       if (ctx.services?.botApi) {
+        if (matched.relatedOrder?.metadata || (matched.invoiceMessageIds?.length ?? 0) > 0) {
+          await deleteOrderTelegramMessages(
+            ctx.services.botApi,
+            matched.telegramId,
+            matched.relatedOrder?.metadata,
+            matched.invoiceMessageIds ?? [],
+            ctx.services.scheduledMessageDeletionService
+          );
+        }
         await sendAutomatedTopupSuccessNotification(ctx.services.botApi, ctx.services, {
           telegramId: matched.telegramId,
           amount: matched.creditedAmount,
           balanceAfter: matched.balanceAfter,
           provider: 'forapp_card',
-          orderId: matched.deposit.id,
+          orderId: matched.relatedOrderId ?? matched.deposit.id,
+          orderMetadata: matched.relatedOrder?.metadata,
         });
       }
       return {
@@ -771,7 +822,10 @@ export function registerAdminPaymentGatewayRoutes(): void {
         },
       };
     } catch (err) {
-      const msg = err instanceof AutomatedPaymentError ? err.code : t(ctx, 'operation_failed');
+      const msg =
+        err instanceof AutomatedPaymentError
+          ? localizeAutomatedPaymentError(ctx, err.code)
+          : t(ctx, 'operation_failed');
       return {
         status: 'done',
         redirectRoute: 'adm:pg:fad:1',
