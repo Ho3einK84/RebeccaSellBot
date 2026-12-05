@@ -25,6 +25,10 @@ Telegram Clean-Chat UI single-screen overhaul — eliminates leftover messages, 
   - Deleted stale progress messages on edit fallback in `purchaseConversations.ts` / `renewalConversations.ts`, edited Trial Preview in place into the durable buttonless artifact on `trial:claim`, and tracked `session.activeQrPopoverMessageId` so double-tapping `config:qr:<id>` replaces the previous QR photo without disturbing Subscription Detail.
 - **Single-Message Stateless Phone Verification (`phoneVerification.ts`):** Replaced dual-message `{ remove_keyboard: true }` + continuation flows across all contact, cancel, and escape exit paths (`handleStatelessPhoneContact`, `handlePhoneVerificationCancel`, `dismissPendingPhoneKeyboardIfActive`) with a temporary `{ remove_keyboard: true }` carrier deleted immediately before rendering one unified screen with full status text and inline navigation buttons.
 
+### Changed
+
+- **Dependencies:** Upgraded `@fastify/static` (`10.1.11` → `11.0.0`), `vitest` & `@vitest/coverage-v8` (`5.1.1` → `5.1.2`), `vite` (`8.3.8` → `8.4.1`), `eslint` (`10.15.0` → `10.16.0`), `lucide-react` (`1.80.0` → `1.86.0`), `daisyui` (`5.8.2` → `5.8.3`), `@types/node` (`26.6.7` → `26.6.11`), and `@types/react` (`19.3.1` → `19.3.3`).
+
 ## [0.5.1] - 2026-12-01
 
 Stability, security, payment isolation, Telegram concurrency, and encrypted backup lifecycle hotfix release (Migration `0022`).
