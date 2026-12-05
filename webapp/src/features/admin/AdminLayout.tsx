@@ -69,6 +69,15 @@ const BulkGiftModal = lazy(() =>
 const UserGroupsModal = lazy(() =>
   import('./userGroups/UserGroupsModal.js').then((m) => ({ default: m.UserGroupsModal }))
 );
+const BroadcastModal = lazy(() =>
+  import('./broadcast/BroadcastModal.js').then((m) => ({ default: m.BroadcastModal }))
+);
+const ChannelsModal = lazy(() =>
+  import('./channels/ChannelsModal.js').then((m) => ({ default: m.ChannelsModal }))
+);
+const CleanupModal = lazy(() =>
+  import('./cleanup/CleanupModal.js').then((m) => ({ default: m.CleanupModal }))
+);
 
 interface AdminLayoutProps {
   user: TelegramWebAppUser;
@@ -96,6 +105,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isForcedJoinModalOpen, setIsForcedJoinModalOpen] = useState(false);
   const [isBulkGiftModalOpen, setIsBulkGiftModalOpen] = useState(false);
   const [isUserGroupsModalOpen, setIsUserGroupsModalOpen] = useState(false);
+  const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
+  const [isChannelsModalOpen, setIsChannelsModalOpen] = useState(false);
+  const [isCleanupModalOpen, setIsCleanupModalOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   useEffect(() => {
@@ -329,6 +341,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
             onOpenForcedJoin={() => setIsForcedJoinModalOpen(true)}
             onOpenBulkGift={() => setIsBulkGiftModalOpen(true)}
+            onOpenBroadcast={() => setIsBroadcastModalOpen(true)}
+            onOpenChannels={() => setIsChannelsModalOpen(true)}
+            onOpenCleanup={() => setIsCleanupModalOpen(true)}
           />
         )}
       </Suspense>
@@ -372,6 +387,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <ReceiptSettingsModal
             isOpen={isReceiptSettingsModalOpen}
             onClose={() => setIsReceiptSettingsModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isBroadcastModalOpen && (
+          <BroadcastModal
+            isOpen={isBroadcastModalOpen}
+            onClose={() => setIsBroadcastModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isChannelsModalOpen && (
+          <ChannelsModal
+            isOpen={isChannelsModalOpen}
+            onClose={() => setIsChannelsModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isCleanupModalOpen && (
+          <CleanupModal
+            isOpen={isCleanupModalOpen}
+            onClose={() => setIsCleanupModalOpen(false)}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}

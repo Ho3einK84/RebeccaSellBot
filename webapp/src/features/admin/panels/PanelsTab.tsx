@@ -18,6 +18,7 @@ import { AddPanelModal } from './components/AddPanelModal.js';
 import { EditPanelModal } from './components/EditPanelModal.js';
 import { ManageServicesModal } from './components/ManageServicesModal.js';
 import { DeletePanelModal } from './components/DeletePanelModal.js';
+import { PanelLimitsModal } from './components/PanelLimitsModal.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
@@ -82,6 +83,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
   const [servicesPanel, setServicesPanel] = useState<PanelSummary | null>(null);
   const [deletingPanel, setDeletingPanel] = useState<PanelSummary | null>(null);
   const [disablingPanel, setDisablingPanel] = useState<PanelSummary | null>(null);
+  const [limitsPanel, setLimitsPanel] = useState<PanelSummary | null>(null);
 
   // Filter state
   const [filter, setFilter] = useState<PanelFilter>('all');
@@ -510,6 +512,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
               onTest={(id) => void handleTestPanel(id)}
               onEdit={(target) => setEditingPanel(target)}
               onManageServices={(target) => setServicesPanel(target)}
+              onViewLimits={(target) => setLimitsPanel(target)}
               onToggle={(id, enabled) => {
                 if (!enabled) {
                   setDisablingPanel(p);
@@ -561,6 +564,12 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
         onClose={() => setDeletingPanel(null)}
         onConfirm={handleDeletePanel}
         loading={isDeleting}
+      />
+
+      <PanelLimitsModal
+        panel={limitsPanel}
+        isOpen={Boolean(limitsPanel)}
+        onClose={() => setLimitsPanel(null)}
       />
 
       <Modal

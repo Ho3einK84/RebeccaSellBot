@@ -15,6 +15,7 @@ import {
 import {
   backKeyboard,
   backToKeyboard,
+  buildRichHtmlScreen,
   buildStatusBadge,
   buildUserEmptyState,
   buildUserScreen,
@@ -27,6 +28,7 @@ import {
   withUiMessageRole,
   type StatusType,
 } from '../../ui.js';
+import { escapeTelegramHtml } from '../../richHtml.js';
 import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
 import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
@@ -124,12 +126,13 @@ export function buildRenewalSelectionKeyboard(
   serviceId?: number,
   activeDiscounts: readonly CatalogDiscountRow[] = [],
   userPolicy?: EffectiveUserGroupPolicy | null,
-  availabilityMap?: Map<string, PackageAvailabilitySnapshot>
+  availabilityMap?: Map<string, PackageAvailabilitySnapshot>,
+  isAdminActingForOther = false
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   const packages = ctx.services!.pricingService.getPackages(panelId, serviceId);
   const catalogToken = packageCatalogToken(packages);
-  const allowPromo = userPolicy?.allowPromoCodes ?? true;
+  const allowPromo = (userPolicy?.allowPromoCodes ?? true) && !isAdminActingForOther;
   const pendingPromo = allowPromo ? ctx.session?.pendingPromo : undefined;
   for (const [index, pkg] of packages.entries()) {
     const avail = availabilityMap?.get(pkg.id);
@@ -289,6 +292,7 @@ export async function renderRenewalSelection(
   config: UserConfigRecord
 ): Promise<void> {
   const targetTelegramId = config.telegramId;
+  const isAdminActingForOther = Boolean(ctx.from?.id && targetTelegramId !== ctx.from.id);
   const userPolicy = await safeGetEffectiveUserPolicy(
     ctx.services!.userGroupService,
     targetTelegramId
@@ -311,7 +315,8 @@ export async function renderRenewalSelection(
     config.serviceId,
     activeDiscounts,
     userPolicy,
-    availabilityMap
+    availabilityMap,
+    isAdminActingForOther
   );
   const hasChoices = packages.length > 0 || isCustom;
 
@@ -402,7 +407,7 @@ export async function renderRenewalSelection(
       }),
     });
   }
-  const pendingPromo = ctx.session?.pendingPromo;
+  const pendingPromo = isAdminActingForOther ? undefined : ctx.session?.pendingPromo;
   if (pendingPromo) {
     currentFields.push({
       emoji: '🎟️',
@@ -465,6 +470,7 @@ async function renderRenewalCheckoutForResolvedPackage(
   pkg: PackageOption
 ): Promise<void> {
   const targetTelegramId = config.telegramId;
+  const isAdminActingForOther = Boolean(ctx.from?.id && targetTelegramId !== ctx.from.id);
   const userPolicy = await safeGetEffectiveUserPolicy(
     ctx.services!.userGroupService,
     targetTelegramId
@@ -479,12 +485,13 @@ async function renderRenewalCheckoutForResolvedPackage(
       ? { ...pkg, price: catalogDiscount.effectivePrice }
       : pkg;
 
-  if (!userPolicy.allowPromoCodes && ctx.session?.pendingPromo) {
+  if (!isAdminActingForOther && !userPolicy.allowPromoCodes && ctx.session?.pendingPromo) {
     delete ctx.session.pendingPromo;
   }
-  const pendingPromo = userPolicy.allowPromoCodes
-    ? await getPendingPromoPricing(ctx, targetTelegramId, effectivePkg.price, pkg.gbAmount)
-    : {};
+  const pendingPromo =
+    !isAdminActingForOther && userPolicy.allowPromoCodes
+      ? await getPendingPromoPricing(ctx, targetTelegramId, effectivePkg.price, pkg.gbAmount)
+      : {};
   if (pendingPromo.messageKey) {
     if (ctx.callbackQuery) {
       await ctx.answerCallbackQuery({ text: t(ctx, 'promo_no_longer_usable'), show_alert: true });
@@ -504,7 +511,7 @@ async function renderRenewalCheckoutForResolvedPackage(
   const balance = await ctx.services!.walletService.getAvailableBalance(targetTelegramId);
   const deficitAmount = computePurchaseShortfall(price, balance, userPolicy.creditLimit);
 
-  if (ctx.session) {
+  if (ctx.session && !isAdminActingForOther) {
     ctx.session.promoCheckoutContext = {
       kind: 'renew_config',
       configId: config.id,
@@ -513,7 +520,7 @@ async function renderRenewalCheckoutForResolvedPackage(
   }
 
   if (deficitAmount > 0) {
-    if (ctx.session) {
+    if (ctx.session && !isAdminActingForOther) {
       ctx.session.pendingTopupIntent = {
         kind: 'renew_config',
         packageId: pkg.id,
@@ -532,12 +539,16 @@ async function renderRenewalCheckoutForResolvedPackage(
         packagePrice: price,
         balance,
         creditLimit: userPolicy.creditLimit,
-        includePromoHint: userPolicy.allowPromoCodes,
+        includePromoHint: !isAdminActingForOther && userPolicy.allowPromoCodes,
       }),
       buildInsufficientBalanceKeyboard(ctx, {
         backLabelKey: 'menu_back',
-        backCallback: callbackData('renew', 'open', config.id),
-        ...(userPolicy.allowPromoCodes ? { promoCallback: 'shop:apply_promo' } : {}),
+        backCallback: isAdminActingForOther
+          ? `admin:user:subscriptions:${targetTelegramId}:1`
+          : callbackData('renew', 'open', config.id),
+        ...(!isAdminActingForOther && userPolicy.allowPromoCodes
+          ? { promoCallback: 'shop:apply_promo' }
+          : {}),
       })
     );
     return;
@@ -784,7 +795,11 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         ? await ctx.services.configService.getConfigById(checkout.configId)
         : await ctx.services.configService.getOwnedConfigById(ctx.from.id, checkout.configId)
       : undefined;
-    if (!config || config.panelId !== checkout.panelId) {
+    if (
+      !config ||
+      config.panelId !== checkout.panelId ||
+      config.telegramId !== checkout.telegramId
+    ) {
       await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
       await ctx.answerCallbackQuery({ text: t(ctx, 'config_not_owned'), show_alert: true });
       return;
@@ -821,6 +836,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         panelId: checkout.panelId,
         serviceId: checkout.serviceId,
         packageId: checkout.packageId,
+        packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
         ...(resolvedPkg?.rolloverQuota !== undefined
@@ -829,19 +845,25 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         allowAdminOverride: isAdmin,
       });
     } catch (err) {
-      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
-      if (checkout.promoCode) clearPendingPromo(ctx);
-      const failureMarkup =
-        isAdmin && config.telegramId !== ctx.from.id
-          ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)
-          : new InlineKeyboard()
-              .text(t(ctx, 'menu_back'), callbackData('renew', 'open', config.id))
-              .row()
-              .text(t(ctx, 'menu_back_main'), 'nav:main');
+      const isOutcomePending =
+        err instanceof Error &&
+        (err.name === 'PurchaseOutcomePendingError' ||
+          (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+      const isAdminActingForOther = isAdmin && config.telegramId !== ctx.from.id;
+      if (!isOutcomePending) {
+        await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+        if (checkout.promoCode && !isAdminActingForOther) clearPendingPromo(ctx);
+      }
+      const failureMarkup = isAdminActingForOther
+        ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)
+        : new InlineKeyboard()
+            .text(t(ctx, 'menu_back'), callbackData('renew', 'open', config.id))
+            .row()
+            .text(t(ctx, 'menu_back_main'), 'nav:main');
       await renderScreen(
         ctx,
         buildUserEmptyState(
-          '⚠️',
+          isOutcomePending ? '⏳' : '⚠️',
           t(ctx, 'renewal_failed_title'),
           purchaseFailureMessage(ctx.services!.translationService, err, resolveContextLocale(ctx))
         ),
@@ -851,10 +873,13 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     }
 
     await recordCheckoutCompleted(ctx.services.purchaseCheckoutService, checkout.id);
-    if (checkout.promoCode) clearPendingPromo(ctx);
-    if (ctx.session) {
-      delete ctx.session.promoCheckoutContext;
-      delete ctx.session.pendingTopupIntent;
+    const isAdminActingForOtherSuccess = isAdmin && config.telegramId !== ctx.from.id;
+    if (!isAdminActingForOtherSuccess) {
+      if (checkout.promoCode) clearPendingPromo(ctx);
+      if (ctx.session) {
+        delete ctx.session.promoCheckoutContext;
+        delete ctx.session.pendingTopupIntent;
+      }
     }
 
     let updatedRemote: RebeccaUserDetail | undefined;
@@ -1302,21 +1327,30 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
           new InlineKeyboard(),
           'artifact'
         );
+        const isAdminActingForOther = config.telegramId !== ctx.from.id;
         await ctx.reply(t(ctx, 'navigation_continue_hint'), {
-          reply_markup: new InlineKeyboard()
-            .text(t(ctx, 'menu_my_configs'), `subs:page:${ctx.session.subscriptionListPage ?? 1}`)
-            .row()
-            .text(t(ctx, 'menu_back_main'), 'nav:main'),
+          reply_markup: isAdminActingForOther
+            ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)
+            : new InlineKeyboard()
+                .text(
+                  t(ctx, 'menu_my_configs'),
+                  `subs:page:${ctx.session.subscriptionListPage ?? 1}`
+                )
+                .row()
+                .text(t(ctx, 'menu_back_main'), 'nav:main'),
         });
       } catch (err) {
         const message =
           err instanceof RebeccaOriginDownError
             ? t(ctx, 'config_action_panel_down')
             : t(ctx, 'config_action_failed');
+        const isAdminActingForOther = config.telegramId !== ctx.from.id;
         await renderSubscriptionScreen(
           ctx,
           buildUserEmptyState('⚠️', t(ctx, 'subscription_revoke_title'), message),
-          backKeyboard(ctx)
+          isAdminActingForOther
+            ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)
+            : backKeyboard(ctx)
         );
       }
     }
@@ -1359,6 +1393,10 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         return;
       }
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+      const refundBackMarkup =
+        config.telegramId !== ctx.from.id
+          ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)
+          : backKeyboard(ctx, 'main');
       try {
         const result = await ctx.services!.refundService.executeDeleteWithRefund(
           config.telegramId,
@@ -1377,7 +1415,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
                 value: t(ctx, `refund_reason_${result.reason}`),
               },
             }),
-            backKeyboard(ctx, 'main')
+            refundBackMarkup
           );
           return;
         }
@@ -1390,7 +1428,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
             true,
             config.userLabel
           ),
-          backKeyboard(ctx, 'main')
+          refundBackMarkup
         );
       } catch (err) {
         await renderSubscriptionScreen(
@@ -1405,7 +1443,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
                 : 'config_refund_failed'
             )
           ),
-          backKeyboard(ctx, 'main')
+          refundBackMarkup
         );
       }
     }
@@ -1421,6 +1459,10 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         return;
       }
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+      const deleteBackMarkup =
+        config.telegramId !== ctx.from.id
+          ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)
+          : backKeyboard(ctx, 'main');
       try {
         const deleted = await ctx.services!.configService.deleteConfigCompletely(
           config.configUsername,
@@ -1441,7 +1483,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
                 t(ctx, 'config_delete_review_title'),
                 tm(ctx, 'config_delete_not_found', { username: config.configUsername })
               ),
-          backKeyboard(ctx, 'main')
+          deleteBackMarkup
         );
       } catch {
         await renderSubscriptionScreen(
@@ -1451,7 +1493,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
             t(ctx, 'config_delete_review_title'),
             t(ctx, 'config_action_failed')
           ),
-          backKeyboard(ctx, 'main')
+          deleteBackMarkup
         );
       }
     }
@@ -1472,6 +1514,114 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     ctx.session.labelConfigId = config.id;
     await ctx.answerCallbackQuery();
     await ctx.conversation.enter('editConfigLabelConversation');
+  });
+
+  bot.callbackQuery(new RegExp(`^config:links:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const config = await ownedConfig(ctx, ctx.match[1]!);
+    if (!config) return;
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    try {
+      const [remote, ipsRes] = await Promise.all([
+        ctx.services!.configService.getRemoteConfigDetail(config),
+        typeof ctx.services!.configService.getRemoteConfigOnlineIps === 'function'
+          ? ctx.services!.configService.getRemoteConfigOnlineIps(config).catch(() => ({ ips: [] }))
+          : Promise.resolve({ ips: [] as string[] }),
+      ]);
+      const onlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
+      const links = Array.isArray(remote.links)
+        ? remote.links.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+        : [];
+      const linksPreview = links
+        .slice(0, 12)
+        .map((link, idx) => {
+          const proto = link.split('://')[0]?.toUpperCase() || 'LINK';
+          return `${idx + 1}. <b>${escapeTelegramHtml(proto)}</b>\n<code>${escapeTelegramHtml(link)}</code>`;
+        })
+        .join('\n\n');
+
+      const htmlScreen = buildRichHtmlScreen({
+        emoji: '🔗',
+        title: isFa ? 'لینک‌های مستقیم و اتصالات زنده' : 'Direct Links & Live Connections',
+        subtitle: config.configUsername,
+        primary: {
+          emoji: '🌐',
+          label: isFa ? 'آی‌پی‌های آنلاین متصل' : 'Online Connected IPs',
+          value:
+            onlineIps.length > 0
+              ? onlineIps.map((ip) => `<code>${escapeTelegramHtml(ip)}</code>`).join(' · ')
+              : isFa
+                ? 'در حال حاضر هیچ اتصال فعالی ثبت نشده'
+                : 'No active connections right now',
+          rawHtmlValue: true,
+        },
+        sections: [
+          ...(links.length > 0
+            ? [
+                {
+                  emoji: '📡',
+                  title: isFa
+                    ? `لینک‌های تفکیکی پروتکل (${localizedNumber(links.length, ctx)})`
+                    : `Protocol Direct Links (${links.length})`,
+                  expandable: true,
+                  bodyHtml:
+                    linksPreview +
+                    (links.length > 12
+                      ? `\n\n<i>${escapeTelegramHtml(isFa ? `+ ${links.length - 12} لینک دیگر در فایل .txt` : `+ ${links.length - 12} more in .txt file`)}</i>`
+                      : ''),
+                },
+              ]
+            : []),
+        ],
+        footer: isFa
+          ? 'برای دریافت کامل لینک‌ها در یک فایل متنی، دکمه دانلود فایل را بزنید.'
+          : 'Tap Download .txt to receive all direct links as a text file.',
+      });
+
+      const kb = new InlineKeyboard();
+      if (links.length > 0 || remote.subscription_url) {
+        kb.text(
+          isFa ? '📄 دانلود فایل کانفیگ (.txt)' : '📄 Download Configs (.txt)',
+          callbackData('config', 'links_txt', config.id)
+        ).row();
+      }
+      kb.text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id));
+      await renderScreen(ctx, htmlScreen, { parse_mode: 'HTML', reply_markup: kb });
+    } catch {
+      await renderSubscriptionScreen(
+        ctx,
+        buildUserEmptyState('⚠️', t(ctx, 'menu_my_subscriptions'), t(ctx, 'config_action_failed')),
+        backToKeyboard(ctx, callbackData('config', 'view', config.id))
+      );
+    }
+  });
+
+  bot.callbackQuery(new RegExp(`^config:links_txt:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const config = await ownedConfig(ctx, ctx.match[1]!);
+    if (!config) return;
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    try {
+      const remote = await ctx.services!.configService.getRemoteConfigDetail(config);
+      const links = Array.isArray(remote.links)
+        ? remote.links.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+        : [];
+      const content = [
+        ...(remote.subscription_url ? [`# Subscription: ${remote.subscription_url}`, ''] : []),
+        ...links,
+      ].join('\n');
+      const buf = Buffer.from(content || '# No links available', 'utf8');
+      await withUiMessageRole('artifact', () =>
+        ctx.replyWithDocument(new InputFile(buf, `${config.configUsername}_configs.txt`), {
+          caption: `<code>${escapeTelegramHtml(config.configUsername)}</code>`,
+          parse_mode: 'HTML',
+          reply_markup: dismissKeyboard(ctx),
+        })
+      );
+    } catch {
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'config_action_failed'), show_alert: true })
+        .catch(() => {});
+    }
   });
 
   bot.callbackQuery(new RegExp(`^config:qr:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
@@ -1808,8 +1958,13 @@ export function buildSubscriptionActionKeyboard(
     .text(t(ctx, 'subscription_revoke_button'), callbackData('config', 'revoke_prompt', configId))
     .row();
 
-  // Row 4: Ownership, label & danger zone actions
+  // Row 4: Ownership, direct links/IPs, label & danger zone actions
+  const isFaLang = resolveContextLocale(ctx) === 'fa';
   keyboard
+    .text(
+      isFaLang ? '🔗 لینک‌ها و آی‌پی آنلاین' : '🔗 Direct Links & IPs',
+      callbackData('config', 'links', configId)
+    )
     .text(t(ctx, 'subscription_label_button'), callbackData('config', 'label', configId))
     .row();
 

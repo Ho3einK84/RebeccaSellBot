@@ -15,6 +15,7 @@ import type {
 } from '../../../domain/services/TranslationService.js';
 import { authGuard } from '../middleware/adminGuard.js';
 import { getAppVersionInfo, toPublicAppVersion } from '../../../infra/appVersion.js';
+import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
 
 interface ValidateRequestBody {
   initData: string;
@@ -211,6 +212,7 @@ export function registerAuthRoutes(
       const locale = userLocale ?? defaultLocale;
 
       const appVersion = getAppVersionInfo();
+      trackFunnelEvent('webapp_open');
       return reply.code(200).send({
         token,
         role,

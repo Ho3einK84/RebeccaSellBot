@@ -45,7 +45,7 @@ export function BottomNav<T extends string>({
   return (
     <nav
       aria-label={ariaLabel}
-      className={`fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-line bg-surface/94 dark:bg-[#0d0f15]/92 rs-backdrop-blur shadow-[var(--shadow-nav)] safe-bottom ${className}`}
+      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-line bg-surface/94 dark:bg-[#0d0f15]/92 rs-backdrop-blur shadow-[var(--shadow-nav)] safe-bottom ${className}`}
     >
       <div className="mx-auto grid h-[66px] max-w-xl grid-flow-col auto-cols-fr items-stretch px-1.5">
         {items.map((item) => {

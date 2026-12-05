@@ -6,6 +6,7 @@ import {
   broadcastJobs,
   broadcastRecipients,
   purchaseIntents,
+  trialClaims,
   userConfigs,
   userGroups,
   users,
@@ -17,9 +18,61 @@ export const BROADCAST_AUDIENCES = [
   'no_subscription',
   'no_purchase_30d',
   'no_active_subscription',
+  'expiring_soon',
+  'trial_unconverted',
+  'has_balance',
 ] as const;
 export type BroadcastAudience = (typeof BROADCAST_AUDIENCES)[number];
+export type BroadcastParseMode = 'HTML' | 'Markdown' | 'plain';
+export type BroadcastMediaType = 'none' | 'photo' | 'video';
 export type BroadcastJob = typeof broadcastJobs.$inferSelect;
+
+export interface RichBroadcastButton {
+  text: string;
+  kind: 'url' | 'shop' | 'trial' | 'webapp' | 'wallet';
+  url?: string;
+}
+
+export interface BroadcastAudienceFilterOptions {
+  groupId?: string | null;
+  panelId?: string | null;
+  localeFilter?: 'fa' | 'en' | null;
+}
+
+export function serializeRichButtons(rows?: RichBroadcastButton[][] | null): string | null {
+  if (!rows || rows.length === 0) return null;
+  const cleaned: RichBroadcastButton[][] = [];
+  for (const row of rows.slice(0, 6)) {
+    if (!Array.isArray(row)) continue;
+    const validRow: RichBroadcastButton[] = [];
+    for (const btn of row.slice(0, 4)) {
+      if (!btn || typeof btn.text !== 'string' || !btn.text.trim()) continue;
+      const kind = btn.kind;
+      if (!['url', 'shop', 'trial', 'webapp', 'wallet'].includes(kind)) continue;
+      if (kind === 'url') {
+        const u = typeof btn.url === 'string' ? btn.url.trim() : '';
+        if (!/^https?:\/\/|^tg:\/\//iu.test(u)) continue;
+        validRow.push({ text: btn.text.trim().slice(0, 64), kind: 'url', url: u });
+      } else {
+        validRow.push({ text: btn.text.trim().slice(0, 64), kind });
+      }
+    }
+    if (validRow.length > 0) cleaned.push(validRow);
+  }
+  return cleaned.length > 0 ? JSON.stringify(cleaned) : null;
+}
+
+export function parseRichButtons(raw?: string | null): RichBroadcastButton[][] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const serialized = serializeRichButtons(parsed as RichBroadcastButton[][]);
+    return serialized ? (JSON.parse(serialized) as RichBroadcastButton[][]) : [];
+  } catch {
+    return [];
+  }
+}
 
 const RUNNABLE_STATUSES = ['queued', 'running', 'cancel_requested'] as const;
 const STALE_CLAIM_MS = 10 * 60 * 1000;
@@ -41,17 +94,19 @@ export class BroadcastService {
       }
     }
   }
-  async countAudience(audience: BroadcastAudience, groupId?: string | null): Promise<number> {
-    const cleanGroupId = normalizeGroupFilterId(groupId);
-    const groupCondition = groupFilterCondition(cleanGroupId);
+  async countAudience(
+    audience: BroadcastAudience,
+    groupIdOrFilters?: string | null | BroadcastAudienceFilterOptions
+  ): Promise<number> {
+    const filters: BroadcastAudienceFilterOptions =
+      typeof groupIdOrFilters === 'object' && groupIdOrFilters !== null
+        ? groupIdOrFilters
+        : { groupId: groupIdOrFilters };
+    const combined = buildCombinedAudienceSql(audience, filters);
     const [row] = await getDb()
       .select({ value: count() })
       .from(users)
-      .where(
-        groupCondition
-          ? and(eq(users.isBanned, false), audienceCondition(audience), groupCondition)
-          : and(eq(users.isBanned, false), audienceCondition(audience))
-      );
+      .where(and(eq(users.isBanned, false), combined));
     return row?.value ?? 0;
   }
 
@@ -60,9 +115,39 @@ export class BroadcastService {
     audience: BroadcastAudience;
     message: string;
     groupId?: string | null;
+    panelId?: string | null;
+    localeFilter?: 'fa' | 'en' | null;
+    parseMode?: BroadcastParseMode;
+    mediaType?: BroadcastMediaType;
+    mediaFileId?: string | null;
+    buttons?: RichBroadcastButton[][] | null;
+    buttonsJson?: string | null;
+    disableNotification?: boolean;
+    pinMessage?: boolean;
+    scheduledAt?: Date | null;
   }): Promise<BroadcastJob> {
     assertMessage(params.message);
     const cleanGroupId = normalizeGroupFilterId(params.groupId);
+    const cleanPanelId = normalizeGroupFilterId(params.panelId);
+    const cleanLocale: 'fa' | 'en' | null =
+      params.localeFilter === 'fa' || params.localeFilter === 'en' ? params.localeFilter : null;
+    const parseMode: BroadcastParseMode =
+      params.parseMode === 'Markdown' || params.parseMode === 'plain' ? params.parseMode : 'HTML';
+    const mediaType: BroadcastMediaType =
+      params.mediaType === 'photo' || params.mediaType === 'video' ? params.mediaType : 'none';
+    const mediaFileId =
+      mediaType !== 'none' && params.mediaFileId?.trim() ? params.mediaFileId.trim() : null;
+    const buttonsJson =
+      params.buttons !== undefined
+        ? serializeRichButtons(params.buttons)
+        : params.buttonsJson
+          ? serializeRichButtons(parseRichButtons(params.buttonsJson))
+          : null;
+    const scheduledAt =
+      params.scheduledAt instanceof Date && !Number.isNaN(params.scheduledAt.getTime())
+        ? params.scheduledAt
+        : null;
+
     const db = getDb();
     const jobId = crypto.randomUUID();
     return db
@@ -72,15 +157,24 @@ export class BroadcastService {
           actorTelegramId: params.actorTelegramId,
           audience: params.audience,
           groupId: cleanGroupId,
+          panelId: cleanPanelId,
+          localeFilter: cleanLocale,
+          parseMode,
+          mediaType: mediaFileId ? mediaType : 'none',
+          mediaFileId,
+          buttonsJson,
+          disableNotification: Boolean(params.disableNotification),
+          pinMessage: Boolean(params.pinMessage),
+          scheduledAt,
           message: params.message,
           status: 'queued',
         });
 
-        const condition = audienceCondition(params.audience);
-        const groupCondition = groupFilterCondition(cleanGroupId);
-        const combinedCondition = groupCondition
-          ? sql`${condition} AND ${groupCondition}`
-          : condition;
+        const combinedCondition = buildCombinedAudienceSql(params.audience, {
+          groupId: cleanGroupId,
+          panelId: cleanPanelId,
+          localeFilter: cleanLocale,
+        });
         await tx.execute(sql`
         INSERT INTO ${broadcastRecipients} (
           "job_id",
@@ -127,6 +221,10 @@ export class BroadcastService {
           metadata: JSON.stringify({
             audience: params.audience,
             groupId: cleanGroupId,
+            panelId: cleanPanelId,
+            localeFilter: cleanLocale,
+            mediaType: mediaFileId ? mediaType : 'none',
+            scheduledAt: scheduledAt ? scheduledAt.toISOString() : null,
             recipientCount,
             messageLength: params.message.length,
           }),
@@ -134,7 +232,7 @@ export class BroadcastService {
         return job;
       })
       .then((job) => {
-        if (job.status === 'queued') {
+        if (job.status === 'queued' && (!job.scheduledAt || job.scheduledAt <= new Date())) {
           this.notifyJobQueued(job.id);
         }
         return job;
@@ -188,10 +286,16 @@ export class BroadcastService {
   }
 
   async nextRunnableJob(): Promise<BroadcastJob | undefined> {
+    const now = new Date();
     const [job] = await getDb()
       .select()
       .from(broadcastJobs)
-      .where(inArray(broadcastJobs.status, RUNNABLE_STATUSES))
+      .where(
+        and(
+          inArray(broadcastJobs.status, RUNNABLE_STATUSES),
+          sql`(${broadcastJobs.scheduledAt} IS NULL OR ${broadcastJobs.scheduledAt} <= ${now} OR ${broadcastJobs.status} != 'queued')`
+        )
+      )
       .orderBy(asc(broadcastJobs.createdAt))
       .limit(1);
     return job;
@@ -466,9 +570,58 @@ function audienceCondition(audience: BroadcastAudience) {
           WHERE ${userConfigs.telegramId} = ${users.telegramId}
             AND ${userConfigs.panelStatus} = 'active'
         )`;
+    case 'expiring_soon': {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const inThreeDaysSec = nowSec + 3 * 86_400;
+      return sql`EXISTS (
+        SELECT 1 FROM ${userConfigs}
+        WHERE ${userConfigs.telegramId} = ${users.telegramId}
+          AND ${userConfigs.panelStatus} = 'active'
+          AND ${userConfigs.panelExpire} IS NOT NULL
+          AND ${userConfigs.panelExpire} > ${nowSec}
+          AND ${userConfigs.panelExpire} <= ${inThreeDaysSec}
+      )`;
+    }
+    case 'trial_unconverted':
+      return sql`EXISTS (
+        SELECT 1 FROM ${trialClaims}
+        WHERE ${trialClaims.telegramId} = ${users.telegramId}
+          AND ${trialClaims.status} = 'completed'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM ${purchaseIntents}
+        WHERE ${purchaseIntents.telegramId} = ${users.telegramId}
+          AND ${purchaseIntents.status} = 'completed'
+      )`;
+    case 'has_balance':
+      return sql`${users.balance} > 0`;
   }
   const exhaustive: never = audience;
   throw new Error(`Unsupported broadcast audience: ${String(exhaustive)}`);
+}
+
+function buildCombinedAudienceSql(
+  audience: BroadcastAudience,
+  filters: BroadcastAudienceFilterOptions
+) {
+  const clauses = [audienceCondition(audience)];
+  const cleanGroupId = normalizeGroupFilterId(filters.groupId);
+  const groupCond = groupFilterCondition(cleanGroupId);
+  if (groupCond) clauses.push(groupCond);
+
+  const cleanPanelId = normalizeGroupFilterId(filters.panelId);
+  if (cleanPanelId) {
+    clauses.push(sql`EXISTS (
+      SELECT 1 FROM ${userConfigs}
+      WHERE ${userConfigs.telegramId} = ${users.telegramId}
+        AND ${userConfigs.panelId} = ${cleanPanelId}
+    )`);
+  }
+
+  if (filters.localeFilter === 'fa' || filters.localeFilter === 'en') {
+    clauses.push(sql`${users.locale} = ${filters.localeFilter}`);
+  }
+
+  return clauses.length === 1 ? clauses[0]! : sql.join(clauses, sql` AND `);
 }
 
 function normalizeGroupFilterId(groupId?: string | null): string | null {

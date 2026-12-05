@@ -84,6 +84,19 @@ import type {
   UpdateAdminUserGroupPayload,
   AssignUserGroupPayload,
   DeleteAdminUserGroupResponse,
+  PanelLimitsResponse,
+  PendingUsernameGrantDto,
+  CreateOrGrantUserPayload,
+  AdminCreateConfigPayload,
+  AdminUpdateConfigPayload,
+  AdminBroadcastJobDto,
+  ManagedChannelDto,
+  ChannelPostDto,
+  AdminAnalyticsResponse,
+  CleanupExpiredCandidateDto,
+  ManualReviewIntentDto,
+  OrphanIssueDto,
+  RichInlineButtonDto,
 } from '@/shared/types/admin.js';
 import type {
   UserProfileResponse,
@@ -758,6 +771,252 @@ export const api = {
     ),
 
   getAdminPanels: (): Promise<PanelsResponse> => request<PanelsResponse>('/api/admin/panels'),
+
+  getAdminPanelLimits: (panelId: string, forceRefresh = false): Promise<PanelLimitsResponse> =>
+    request<PanelLimitsResponse>(
+      `/api/admin/panels/${encodeURIComponent(panelId)}/limits${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  adminCreateUserConfig: (
+    telegramId: number,
+    payload: AdminCreateConfigPayload
+  ): Promise<{ success: boolean; config: unknown }> =>
+    request<{ success: boolean; config: unknown }>(`/api/admin/users/${telegramId}/configs`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateUserConfig: (
+    telegramId: number,
+    configUsername: string,
+    payload: AdminUpdateConfigPayload
+  ): Promise<{ success: boolean; remote: unknown }> =>
+    request<{ success: boolean; remote: unknown }>(
+      `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getPendingUsernameGrants: (
+    includeClaimed = false
+  ): Promise<{ grants: PendingUsernameGrantDto[] }> =>
+    request<{ grants: PendingUsernameGrantDto[] }>(
+      `/api/admin/users/pending-grants${includeClaimed ? '?includeClaimed=1' : ''}`
+    ),
+
+  createOrGrantUser: (
+    payload: CreateOrGrantUserPayload
+  ): Promise<{
+    mode: 'existing_user' | 'created_by_id' | 'pending_username_grant';
+    user?: { telegramId: number; username?: string | null; firstName?: string | null };
+    grant?: PendingUsernameGrantDto;
+  }> =>
+    request('/api/admin/users/pending-grants', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deletePendingUsernameGrant: (id: string): Promise<{ success: boolean; deletedId: string }> =>
+    request<{ success: boolean; deletedId: string }>(
+      `/api/admin/users/pending-grants/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  // ── Broadcast v2 ──
+  getAdminBroadcastJobs: (): Promise<{ jobs: AdminBroadcastJobDto[] }> =>
+    request<{ jobs: AdminBroadcastJobDto[] }>('/api/admin/broadcasts'),
+
+  previewAdminBroadcastAudience: (payload: {
+    audience: string;
+    groupId?: string | null;
+    panelId?: string | null;
+    localeFilter?: string | null;
+  }): Promise<{ count: number }> =>
+    request<{ count: number }>('/api/admin/broadcasts/preview-audience', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  testAdminBroadcast: (payload: {
+    message: string;
+    parseMode?: 'HTML' | 'Markdown' | 'plain';
+    mediaType?: 'none' | 'photo' | 'video';
+    mediaFileId?: string | null;
+    buttons?: RichInlineButtonDto[][];
+  }): Promise<{ success: boolean }> =>
+    request<{ success: boolean }>('/api/admin/broadcasts/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createAdminBroadcast: (payload: {
+    audience: string;
+    groupId?: string | null;
+    panelId?: string | null;
+    localeFilter?: string | null;
+    message: string;
+    parseMode?: 'HTML' | 'Markdown' | 'plain';
+    mediaType?: 'none' | 'photo' | 'video';
+    mediaFileId?: string | null;
+    buttons?: RichInlineButtonDto[][];
+    disableNotification?: boolean;
+    pinMessage?: boolean;
+    scheduledAt?: string | null;
+  }): Promise<{ job: AdminBroadcastJobDto }> =>
+    request<{ job: AdminBroadcastJobDto }>('/api/admin/broadcasts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelAdminBroadcast: (id: string): Promise<{ success: boolean }> =>
+    request<{ success: boolean }>(`/api/admin/broadcasts/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+
+  // ── Managed Channels & Posts ──
+  getAdminChannels: (): Promise<{ channels: ManagedChannelDto[] }> =>
+    request<{ channels: ManagedChannelDto[] }>('/api/admin/channels'),
+
+  addAdminChannel: (payload: {
+    chatId: string;
+    title?: string;
+    inviteLink?: string;
+  }): Promise<{ channel: ManagedChannelDto }> =>
+    request<{ channel: ManagedChannelDto }>('/api/admin/channels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  importForcedJoinChannels: (): Promise<{ imported: number; channels: ManagedChannelDto[] }> =>
+    request<{ imported: number; channels: ManagedChannelDto[] }>(
+      '/api/admin/channels/import-forced-join',
+      { method: 'POST' }
+    ),
+
+  testAdminChannel: (
+    id: string
+  ): Promise<{ ok: boolean; canPost: boolean; title?: string; error?: string }> =>
+    request(`/api/admin/channels/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+
+  deleteAdminChannel: (id: string): Promise<{ success: boolean }> =>
+    request(`/api/admin/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getAdminChannelPosts: (channelId?: string): Promise<{ posts: ChannelPostDto[] }> =>
+    request<{ posts: ChannelPostDto[] }>(
+      `/api/admin/channel-posts${channelId ? `?channelId=${encodeURIComponent(channelId)}` : ''}`
+    ),
+
+  createAdminChannelPost: (payload: {
+    channelId: string;
+    title?: string;
+    text: string;
+    parseMode?: 'HTML' | 'Markdown' | 'plain';
+    mediaType?: 'none' | 'photo' | 'video';
+    mediaFileId?: string | null;
+    buttons?: RichInlineButtonDto[][];
+    disableNotification?: boolean;
+    pinMessage?: boolean;
+    publishNow?: boolean;
+    scheduledAt?: string | null;
+  }): Promise<{ post: ChannelPostDto }> =>
+    request<{ post: ChannelPostDto }>('/api/admin/channel-posts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  publishAdminChannelPost: (id: string): Promise<{ post: ChannelPostDto }> =>
+    request<{ post: ChannelPostDto }>(
+      `/api/admin/channel-posts/${encodeURIComponent(id)}/publish`,
+      { method: 'POST' }
+    ),
+
+  editAdminChannelPost: (
+    id: string,
+    payload: { text: string; buttons?: RichInlineButtonDto[][] }
+  ): Promise<{ post: ChannelPostDto }> =>
+    request<{ post: ChannelPostDto }>(`/api/admin/channel-posts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAdminChannelPost: (id: string, deleteFromTelegram = true): Promise<{ success: boolean }> =>
+    request<{ success: boolean }>(
+      `/api/admin/channel-posts/${encodeURIComponent(id)}?deleteFromTelegram=${deleteFromTelegram ? '1' : '0'}`,
+      { method: 'DELETE' }
+    ),
+
+  // ── Analytics ──
+  getAdminAnalytics: (range: '7d' | '30d' | '90d' = '30d'): Promise<AdminAnalyticsResponse> =>
+    request<AdminAnalyticsResponse>(`/api/admin/analytics?range=${range}`),
+
+  // ── Cleanup Center ──
+  getCleanupPreview: (params: {
+    statuses?: string;
+    minDaysExpired?: number;
+    panelId?: string;
+    excludeVipGroups?: boolean;
+  }): Promise<{
+    candidates: CleanupExpiredCandidateDto[];
+    totalBytesFreed: number;
+    settings: Record<string, string>;
+  }> => {
+    const qs = new URLSearchParams();
+    if (params.statuses) qs.set('statuses', params.statuses);
+    if (params.minDaysExpired !== undefined)
+      qs.set('minDaysExpired', String(params.minDaysExpired));
+    if (params.panelId) qs.set('panelId', params.panelId);
+    if (params.excludeVipGroups) qs.set('excludeVipGroups', '1');
+    return request(`/api/admin/cleanup/expired-preview?${qs.toString()}`);
+  },
+
+  executeCleanupExpired: (payload: {
+    configIds: string[];
+    verifyLivePanel?: boolean;
+  }): Promise<{ deleted: number; skipped: number; failed: number }> =>
+    request('/api/admin/cleanup/expired-execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCleanupSettings: (payload: Record<string, string>): Promise<{ success: boolean }> =>
+    request('/api/admin/cleanup/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getCleanupOrphans: (status = 'open'): Promise<{ issues: OrphanIssueDto[] }> =>
+    request(`/api/admin/cleanup/orphans?status=${encodeURIComponent(status)}`),
+
+  scanCleanupOrphans: (): Promise<{ scanned: number; issues: OrphanIssueDto[] }> =>
+    request('/api/admin/cleanup/orphans/scan', { method: 'POST' }),
+
+  resolveCleanupOrphan: (
+    id: string,
+    payload: { action: 'bind' | 'ignore' | 'delete'; targetTelegramId?: number }
+  ): Promise<{ success: boolean }> =>
+    request(`/api/admin/cleanup/orphans/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getCleanupManualReview: (): Promise<{ intents: ManualReviewIntentDto[] }> =>
+    request('/api/admin/cleanup/manual-review'),
+
+  resolveCleanupManualReview: (
+    intentId: string,
+    payload: { resolution: 'complete' | 'refund_release'; note?: string }
+  ): Promise<{ success: boolean }> =>
+    request(`/api/admin/cleanup/manual-review/${encodeURIComponent(intentId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runCleanupDataPrune: (): Promise<{
+    success: boolean;
+    summary: Record<string, number>;
+  }> => request('/api/admin/cleanup/prune', { method: 'POST' }),
 
   createAdminPanel: (payload: CreatePanelPayload): Promise<CreatePanelResponse> =>
     request<CreatePanelResponse>('/api/admin/panels', {

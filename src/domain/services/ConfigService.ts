@@ -6,6 +6,7 @@
  */
 import { getDb } from '../../infra/db.js';
 import {
+  auditLogs,
   configCounters,
   configReconciliationIssues,
   notificationDeliveries,
@@ -20,7 +21,9 @@ import { resolveEffectivePolicyFromRows } from './UserGroupService.js';
 import {
   RebeccaApiError,
   type RebeccaService,
+  type RebeccaUpdateUserPayload,
   type RebeccaUserDetail,
+  type RebeccaUserIpsResponse,
   type RebeccaUserUsageQueryOptions,
   type RebeccaUserUsageResponse,
 } from './RebeccaService.js';
@@ -810,6 +813,245 @@ export class ConfigService {
     options?: RebeccaUserUsageQueryOptions
   ): Promise<RebeccaUserUsageResponse> {
     return this.panels.getService(config.panelId).getUserUsage(config.configUsername, options);
+  }
+
+  /**
+   * Read currently connected live client IPs from Rebecca (`GET /api/user/:username/ips`).
+   */
+  async getRemoteConfigOnlineIps(config: ConfigRemoteReference): Promise<RebeccaUserIpsResponse> {
+    return this.panels.getService(config.panelId).getUserOnlineIps(config.configUsername);
+  }
+
+  /**
+   * Directly provision a new Rebecca panel user and bind it to an existing bot
+   * user (used by admins from the User Dossier dashboard or bot).
+   */
+  async adminCreateConfig(params: {
+    telegramId: number;
+    panelId?: string;
+    serviceId?: number;
+    configUsername?: string | null;
+    gbAmount: number | null;
+    durationDays: number | null;
+    ipLimit?: number | null;
+    status?: 'active' | 'on_hold';
+    note?: string | null;
+    actorTelegramId: number;
+  }): Promise<{
+    config: typeof userConfigs.$inferSelect;
+    remote: RebeccaUserDetail;
+  }> {
+    const target = await this.panels.resolveTarget(params.panelId, params.serviceId);
+    const panelId = target.panelId;
+    const serviceId = target.serviceId;
+    const username = params.configUsername?.trim()
+      ? await this.resolveCustomConfigName(params.configUsername.trim(), panelId)
+      : await this.generateConfigName(params.telegramId, panelId);
+
+    const status = params.status === 'on_hold' ? 'on_hold' : 'active';
+    const dataLimitBytes =
+      params.gbAmount !== null && params.gbAmount > 0
+        ? Math.round(params.gbAmount * 1024 * 1024 * 1024)
+        : 0;
+    const durationSec =
+      params.durationDays !== null && params.durationDays > 0
+        ? Math.round(params.durationDays * 86_400)
+        : 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expire = status === 'on_hold' ? null : durationSec > 0 ? nowSec + durationSec : null;
+    const onHoldDuration = status === 'on_hold' && durationSec > 0 ? durationSec : null;
+    const ipLimit =
+      typeof params.ipLimit === 'number' &&
+      Number.isSafeInteger(params.ipLimit) &&
+      params.ipLimit >= 0
+        ? params.ipLimit
+        : undefined;
+    const note = params.note?.trim() ? params.note.trim().slice(0, 300) : undefined;
+
+    return withConfigLock(panelId, username, async (lease: ConfigLockLease) => {
+      lease.assertLeaseHeld();
+      const service = this.panels.getService(panelId);
+      const remote = await service.createUser({
+        username,
+        service_id: serviceId,
+        status,
+        data_limit: dataLimitBytes,
+        expire,
+        ...(onHoldDuration !== null ? { on_hold_expire_duration: onHoldDuration } : {}),
+        ...(ipLimit !== undefined ? { ip_limit: ipLimit } : {}),
+        ...(note ? { note } : {}),
+      });
+
+      const observedAt = new Date();
+      const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
+      const db = getDb();
+      const config = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(userConfigs)
+          .values({
+            id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            telegramId: params.telegramId,
+            panelId,
+            serviceId: remote.service_id ?? serviceId,
+            configUsername: remote.username,
+            subUrl,
+            isClaimed: true,
+            claimedAt: observedAt,
+            remoteCreatedAt: remoteFingerprint(remote),
+            ...observedConfigLifecycle(remote, observedAt),
+          })
+          .returning();
+        if (!inserted) throw new Error('ADMIN_CONFIG_INSERT_FAILED');
+
+        await tx
+          .update(users)
+          .set({
+            activeSubscriptionCount: activeConfigCountSql(params.telegramId),
+            updatedAt: observedAt,
+          })
+          .where(eq(users.telegramId, params.telegramId));
+
+        await tx.insert(auditLogs).values({
+          id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: params.actorTelegramId,
+          action: 'admin_create_user_config',
+          entityType: 'user_config',
+          entityId: remote.username,
+          targetTelegramId: params.telegramId,
+          metadata: JSON.stringify({
+            panelId,
+            serviceId: remote.service_id ?? serviceId,
+            gbAmount: params.gbAmount,
+            durationDays: params.durationDays,
+            ipLimit: ipLimit ?? 0,
+            status,
+          }),
+        });
+
+        return inserted;
+      });
+
+      return { config, remote };
+    });
+  }
+
+  /**
+   * Directly edit an existing Rebecca panel config (`data_limit`, `expire`,
+   * `ip_limit`, `status`, `note`) under `withConfigLock` and sync local cache.
+   */
+  async adminUpdateConfig(params: {
+    telegramId: number;
+    configUsername: string;
+    panelId?: string;
+    dataLimitGb?: number | null;
+    expireTimestamp?: number | null;
+    extendDays?: number | null;
+    ipLimit?: number | null;
+    status?: 'active' | 'disabled' | 'on_hold';
+    note?: string | null;
+    actorTelegramId: number;
+  }): Promise<RebeccaUserDetail> {
+    const db = getDb();
+    const existingRows = await db
+      .select()
+      .from(userConfigs)
+      .where(
+        and(
+          eq(userConfigs.telegramId, params.telegramId),
+          eq(userConfigs.configUsername, params.configUsername),
+          ...(params.panelId ? [eq(userConfigs.panelId, params.panelId)] : [])
+        )
+      )
+      .limit(1);
+    const localConfig = existingRows[0];
+    if (!localConfig) {
+      throw new Error('CONFIG_NOT_FOUND');
+    }
+
+    const panelId = localConfig.panelId;
+    return withConfigLock(panelId, localConfig.configUsername, async (lease: ConfigLockLease) => {
+      lease.assertLeaseHeld();
+      const service = this.panels.getService(panelId);
+
+      const payload: RebeccaUpdateUserPayload = {};
+      if (params.dataLimitGb !== undefined) {
+        payload.data_limit =
+          params.dataLimitGb === null || params.dataLimitGb <= 0
+            ? 0
+            : Math.round(params.dataLimitGb * 1024 * 1024 * 1024);
+      }
+      if (
+        params.extendDays !== undefined &&
+        params.extendDays !== null &&
+        params.extendDays !== 0
+      ) {
+        const current = await service.getUser(localConfig.configUsername);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const baseExpire = current.expire && current.expire > nowSec ? current.expire : nowSec;
+        payload.expire = Math.max(nowSec + 60, baseExpire + Math.round(params.extendDays * 86_400));
+      } else if (params.expireTimestamp !== undefined) {
+        payload.expire =
+          params.expireTimestamp === null || params.expireTimestamp <= 0
+            ? 0
+            : Math.trunc(params.expireTimestamp);
+      }
+      if (params.ipLimit !== undefined && params.ipLimit !== null) {
+        payload.ip_limit = Math.max(0, Math.trunc(params.ipLimit));
+      }
+      if (params.status !== undefined) {
+        payload.status = params.status;
+      }
+      if (params.note !== undefined) {
+        payload.note = params.note === null ? '' : params.note.slice(0, 300);
+      }
+
+      const updated = await service.updateUser(localConfig.configUsername, payload);
+      const observedAt = new Date();
+      const subUrl = updated.subscription_url || Object.values(updated.subscription_urls ?? {})[0];
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(userConfigs)
+          .set({
+            ...(subUrl ? { subUrl } : {}),
+            ...(updated.service_id ? { serviceId: updated.service_id } : {}),
+            ...observedConfigLifecycle(updated, observedAt),
+            ...(params.status === 'disabled'
+              ? { disabledReason: 'admin' as ConfigDisabledReason }
+              : params.status === 'active'
+                ? { disabledReason: null }
+                : {}),
+          })
+          .where(eq(userConfigs.id, localConfig.id));
+
+        await tx
+          .update(users)
+          .set({
+            activeSubscriptionCount: activeConfigCountSql(params.telegramId),
+            updatedAt: observedAt,
+          })
+          .where(eq(users.telegramId, params.telegramId));
+
+        await tx.insert(auditLogs).values({
+          id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: params.actorTelegramId,
+          action: 'admin_edit_user_config',
+          entityType: 'user_config',
+          entityId: localConfig.configUsername,
+          targetTelegramId: params.telegramId,
+          metadata: JSON.stringify({
+            panelId,
+            fields: Object.keys(payload),
+            dataLimitGb: params.dataLimitGb,
+            extendDays: params.extendDays,
+            ipLimit: params.ipLimit,
+            status: params.status,
+          }),
+        });
+      });
+
+      return updated;
+    });
   }
 
   /**

@@ -28,6 +28,11 @@ import {
   invalidatePanelHealthCache,
 } from '../../../domain/services/PanelHealthCache.js';
 import { RebeccaOriginDownError } from '../../../domain/services/RebeccaService.js';
+import {
+  isValidTelegramUsername,
+  normalizeTelegramUsername,
+  PendingUsernameGrantService,
+} from '../../../domain/services/PendingUsernameGrantService.js';
 import type { AdminService } from '../../../domain/services/AdminService.js';
 import type { TranslationService } from '../../../domain/services/TranslationService.js';
 import {
@@ -83,8 +88,11 @@ export function registerAdminRoutes(
     botApi?: Api;
     translationService?: TranslationService;
     userGroupService?: UserGroupService;
+    pendingUsernameGrantService?: PendingUsernameGrantService;
   }
 ): void {
+  const resolvePendingGrantService = () =>
+    services.pendingUsernameGrantService ?? new PendingUsernameGrantService(services.panelRegistry);
   app.register(async (adminScope) => {
     // Re-validate the admin registry on every request: a JWT signed before
     // an admin was removed must stop working immediately, not after 12h.
@@ -2284,6 +2292,367 @@ export function registerAdminRoutes(
       });
 
       return reply.code(200).send({ deletedId: target.id, ...(await buildBankCardsPayload(ps)) });
+    });
+
+    // ── v0.5.5 Rebecca Panel Role Limits, Direct Config Create/Edit, & Username Grants ──
+
+    // GET /api/admin/panels/:id/limits — Rebecca /api/admin + /api/myaccount limits + package warnings
+    adminScope.get<{
+      Params: { id: string };
+      Querystring: { refresh?: string };
+    }>('/api/admin/panels/:id/limits', async (request, reply) => {
+      const panel = services.panelRegistry.getPanel(request.params.id);
+      if (!panel) {
+        return reply.code(404).send({ error: 'Panel not found' });
+      }
+      const forceRefresh = request.query?.refresh === '1' || request.query?.refresh === 'true';
+      try {
+        const rebeccaService = services.panelRegistry.getService(panel.id);
+        const limits = await rebeccaService.getAdminLimitsSnapshot({ forceRefresh });
+
+        // Compute smart compatibility warnings against packages bound to this panel
+        const warnings: Array<{
+          packageId: string;
+          packageName: string;
+          reason: string;
+        }> = [];
+        const panelPackages = services.pricingService
+          ? services.pricingService.getPackages(panel.id, undefined, true)
+          : [];
+        const perms = limits.userPermissions;
+        const allowedServiceSet = new Set(limits.allowedServices);
+
+        for (const pkg of panelPackages) {
+          const pkgBytes = pkg.gbAmount * 1024 * 1024 * 1024;
+          if (
+            pkg.serviceId &&
+            allowedServiceSet.size > 0 &&
+            !allowedServiceSet.has(pkg.serviceId)
+          ) {
+            warnings.push({
+              packageId: pkg.id,
+              packageName: pkg.name,
+              reason: `service_not_allowed:${pkg.serviceId}`,
+            });
+          } else if (
+            perms?.max_data_limit_per_user &&
+            perms.max_data_limit_per_user > 0 &&
+            pkgBytes > perms.max_data_limit_per_user
+          ) {
+            warnings.push({
+              packageId: pkg.id,
+              packageName: pkg.name,
+              reason: `exceeds_max_per_user_gb:${Math.round(perms.max_data_limit_per_user / 1024 ** 3)}`,
+            });
+          } else if (
+            perms?.min_data_limit_per_user &&
+            perms.min_data_limit_per_user > 0 &&
+            pkgBytes < perms.min_data_limit_per_user
+          ) {
+            warnings.push({
+              packageId: pkg.id,
+              packageName: pkg.name,
+              reason: `below_min_per_user_gb:${Math.round(perms.min_data_limit_per_user / 1024 ** 3)}`,
+            });
+          }
+        }
+
+        return reply.code(200).send({
+          panelId: panel.id,
+          panelName: panel.name,
+          limits,
+          warnings,
+        });
+      } catch (err: unknown) {
+        if (err instanceof RebeccaOriginDownError) {
+          return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        const message = err instanceof Error ? err.message : 'Failed to load panel limits';
+        return reply.code(502).send({ error: message, code: 'PANEL_LIMITS_FAILED' });
+      }
+    });
+
+    // POST /api/admin/users/:id/configs — create a Rebecca config directly and attach to user
+    adminScope.post<{
+      Params: { id: string };
+      Body: {
+        panelId?: string;
+        serviceId?: number;
+        configUsername?: string;
+        gbAmount?: number | null;
+        durationDays?: number | null;
+        ipLimit?: number | null;
+        status?: 'active' | 'on_hold';
+        note?: string;
+      };
+    }>('/api/admin/users/:id/configs', async (request, reply) => {
+      const telegramId = Number(request.params.id);
+      if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+        return reply.code(400).send({ error: 'Invalid user ID' });
+      }
+      if (!services.configService) {
+        return reply.code(501).send({ error: 'Config service unavailable' });
+      }
+
+      const summary = await services.userService.getUserReportSummary(telegramId);
+      if (!summary) {
+        return reply.code(404).send({ error: 'User not found' });
+      }
+
+      const body = request.body || {};
+      const gbAmount =
+        body.gbAmount === null || body.gbAmount === undefined
+          ? null
+          : Number.isFinite(Number(body.gbAmount)) && Number(body.gbAmount) >= 0
+            ? Number(body.gbAmount)
+            : Number.NaN;
+      const durationDays =
+        body.durationDays === null || body.durationDays === undefined
+          ? null
+          : Number.isFinite(Number(body.durationDays)) && Number(body.durationDays) >= 0
+            ? Number(body.durationDays)
+            : Number.NaN;
+      if (Number.isNaN(gbAmount) || Number.isNaN(durationDays)) {
+        return reply.code(400).send({ error: 'Invalid traffic or duration values' });
+      }
+
+      try {
+        const created = await services.configService.adminCreateConfig({
+          telegramId,
+          panelId: body.panelId,
+          serviceId: body.serviceId,
+          configUsername: body.configUsername,
+          gbAmount,
+          durationDays,
+          ipLimit: body.ipLimit ?? undefined,
+          status: body.status === 'on_hold' ? 'on_hold' : 'active',
+          note: body.note,
+          actorTelegramId: request.userSession!.telegramId,
+        });
+        return reply.code(201).send({
+          success: true,
+          config: created.config,
+          remote: {
+            username: created.remote.username,
+            status: created.remote.status,
+            subscriptionUrl: created.remote.subscription_url,
+          },
+        });
+      } catch (err: unknown) {
+        if (err instanceof RebeccaOriginDownError) {
+          return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        const message = err instanceof Error ? err.message : 'Failed to create config';
+        return reply.code(400).send({ error: message });
+      }
+    });
+
+    // PATCH /api/admin/users/:id/configs/:configUsername — directly edit config on Rebecca
+    adminScope.patch<{
+      Params: { id: string; configUsername: string };
+      Body: {
+        panelId?: string;
+        dataLimitGb?: number | null;
+        expireTimestamp?: number | null;
+        extendDays?: number | null;
+        ipLimit?: number | null;
+        status?: 'active' | 'disabled' | 'on_hold';
+        note?: string | null;
+      };
+    }>('/api/admin/users/:id/configs/:configUsername', async (request, reply) => {
+      const telegramId = Number(request.params.id);
+      if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+        return reply.code(400).send({ error: 'Invalid user ID' });
+      }
+      if (!services.configService) {
+        return reply.code(501).send({ error: 'Config service unavailable' });
+      }
+
+      const body = request.body || {};
+      try {
+        const updated = await services.configService.adminUpdateConfig({
+          telegramId,
+          configUsername: request.params.configUsername,
+          panelId: body.panelId,
+          dataLimitGb: body.dataLimitGb,
+          expireTimestamp: body.expireTimestamp,
+          extendDays: body.extendDays,
+          ipLimit: body.ipLimit,
+          status: body.status,
+          note: body.note,
+          actorTelegramId: request.userSession!.telegramId,
+        });
+        return reply.code(200).send({
+          success: true,
+          remote: {
+            username: updated.username,
+            status: updated.status,
+            dataLimit: updated.data_limit,
+            usedTraffic: updated.used_traffic,
+            expire: updated.expire,
+            ipLimit: updated.ip_limit,
+            note: updated.note,
+          },
+        });
+      } catch (err: unknown) {
+        if (err instanceof RebeccaOriginDownError) {
+          return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        const message = err instanceof Error ? err.message : 'Failed to update config';
+        const status = message === 'CONFIG_NOT_FOUND' ? 404 : 400;
+        return reply.code(status).send({ error: message });
+      }
+    });
+
+    // GET /api/admin/users/pending-grants
+    adminScope.get<{
+      Querystring: { includeClaimed?: string };
+    }>('/api/admin/users/pending-grants', async (request, reply) => {
+      const includeClaimed = request.query?.includeClaimed === '1';
+      const grants = await resolvePendingGrantService().listGrants({ includeClaimed });
+      return reply.code(200).send({ grants });
+    });
+
+    // POST /api/admin/users/pending-grants (or smart resolve-or-grant by @username / Telegram ID)
+    adminScope.post<{
+      Body: {
+        identifier?: string;
+        username?: string;
+        initialBalance?: number;
+        groupId?: string | null;
+        groupDurationDays?: number | null;
+        assignedConfigPanelId?: string | null;
+        assignedConfigUsername?: string | null;
+        note?: string | null;
+      };
+    }>('/api/admin/users/pending-grants', async (request, reply) => {
+      const body = request.body || {};
+      const rawIdentifier = (body.identifier ?? body.username ?? '').trim();
+      if (!rawIdentifier) {
+        return reply.code(400).send({ error: 'Username or Telegram ID is required' });
+      }
+
+      const actorId = request.userSession!.telegramId;
+      const numericId = /^\d{4,16}$/u.test(rawIdentifier) ? Number(rawIdentifier) : null;
+
+      // 1. Check if user already exists in DB (by numeric ID or exact @username)
+      const existingProfile = await services.userService.findProfile(rawIdentifier);
+      if (existingProfile) {
+        const applied: { balanceAdded?: number; groupAssigned?: string } = {};
+        if (
+          body.initialBalance &&
+          Number.isSafeInteger(body.initialBalance) &&
+          body.initialBalance > 0
+        ) {
+          await services.walletService.adjustBalanceAdmin({
+            telegramId: existingProfile.telegramId,
+            operation: 'add',
+            amount: body.initialBalance,
+            adminId: actorId,
+            description: body.note?.trim() || 'Admin quick user grant',
+          });
+          applied.balanceAdded = body.initialBalance;
+        }
+        if (body.groupId && services.userGroupService) {
+          const expiresAt =
+            body.groupDurationDays && body.groupDurationDays > 0
+              ? new Date(Date.now() + body.groupDurationDays * 86_400_000)
+              : null;
+          await services.userGroupService.assignUserGroup({
+            telegramId: existingProfile.telegramId,
+            groupId: body.groupId,
+            expiresAt,
+            actorAdminId: actorId,
+          });
+          applied.groupAssigned = body.groupId;
+        }
+        return reply.code(200).send({
+          mode: 'existing_user',
+          user: existingProfile,
+          applied,
+        });
+      }
+
+      // 2. If numeric Telegram ID was passed and not in DB, pre-create user row cleanly
+      if (numericId !== null && Number.isSafeInteger(numericId) && numericId > 0) {
+        const createdUser = await services.walletService.getOrCreateUser(
+          numericId,
+          null,
+          null,
+          null,
+          undefined,
+          undefined,
+          'admin_webapp'
+        );
+        if (
+          body.initialBalance &&
+          Number.isSafeInteger(body.initialBalance) &&
+          body.initialBalance > 0
+        ) {
+          await services.walletService.adjustBalanceAdmin({
+            telegramId: createdUser.telegramId,
+            operation: 'add',
+            amount: body.initialBalance,
+            adminId: actorId,
+            description: body.note?.trim() || 'Admin initial balance',
+          });
+        }
+        if (body.groupId && services.userGroupService) {
+          const expiresAt =
+            body.groupDurationDays && body.groupDurationDays > 0
+              ? new Date(Date.now() + body.groupDurationDays * 86_400_000)
+              : null;
+          await services.userGroupService.assignUserGroup({
+            telegramId: createdUser.telegramId,
+            groupId: body.groupId,
+            expiresAt,
+            actorAdminId: actorId,
+          });
+        }
+        return reply.code(201).send({
+          mode: 'created_by_id',
+          user: createdUser,
+        });
+      }
+
+      // 3. Otherwise, pre-register a pending @username grant to be auto-claimed on /start
+      const normalizedUsername = normalizeTelegramUsername(rawIdentifier);
+      if (!isValidTelegramUsername(normalizedUsername)) {
+        return reply.code(400).send({
+          error: 'Invalid Telegram @username or numeric Telegram ID',
+          code: 'INVALID_TELEGRAM_USERNAME',
+        });
+      }
+
+      const grant = await resolvePendingGrantService().upsertGrant({
+        username: normalizedUsername,
+        initialBalance: body.initialBalance ?? 0,
+        groupId: body.groupId ?? null,
+        groupDurationDays: body.groupDurationDays ?? null,
+        assignedConfigPanelId: body.assignedConfigPanelId ?? null,
+        assignedConfigUsername: body.assignedConfigUsername ?? null,
+        note: body.note ?? null,
+        actorTelegramId: actorId,
+      });
+
+      return reply.code(201).send({
+        mode: 'pending_username_grant',
+        grant,
+      });
+    });
+
+    // DELETE /api/admin/users/pending-grants/:id
+    adminScope.delete<{
+      Params: { id: string };
+    }>('/api/admin/users/pending-grants/:id', async (request, reply) => {
+      const deleted = await resolvePendingGrantService().deleteGrant(
+        request.params.id,
+        request.userSession!.telegramId
+      );
+      if (!deleted) {
+        return reply.code(404).send({ error: 'Pending grant not found' });
+      }
+      return reply.code(200).send({ success: true, deletedId: request.params.id });
     });
   });
 }

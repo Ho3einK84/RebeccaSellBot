@@ -18,6 +18,7 @@ import { registerAdminGroupRoutes } from './admin/groupRoutes.js';
 import { registerReceiptAdminRoutes } from './admin/receiptRoutes.js';
 import { registerAdminMaintenanceRoutes } from './admin/maintenanceRoutes.js';
 import { registerAdminBroadcastRoutes } from './admin/broadcastRoutes.js';
+import { registerAdminChannelBotRoutes } from './admin/channelRoutes.js';
 import { registerAdminBulkGiftRoutes } from './admin/bulkGiftRoutes.js';
 import { registerAdminPanelRoutes } from './admin/panelRoutes.js';
 import { attachAdminRouter } from '../admin/adminRouter.js';
@@ -58,6 +59,7 @@ export function registerCoreRoutes(bot: Bot<MenuContext>, services: BotServices)
   registerReceiptAdminRoutes(bot);
   registerAdminMaintenanceRoutes(bot);
   registerAdminBroadcastRoutes(bot);
+  registerAdminChannelBotRoutes();
   registerAdminPanelRoutes(bot);
   registerSubscriptionRoutes(bot);
 

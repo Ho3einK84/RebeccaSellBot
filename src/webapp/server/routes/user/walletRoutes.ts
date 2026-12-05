@@ -40,6 +40,26 @@ import {
 } from './shared.js';
 
 const ALLOWED_TX_FILTERS = new Set(['all', 'topup', 'purchase', 'rewards', 'transfer']);
+const MAX_UNIQUE_TOPUP_OFFSET = 2_999;
+
+function parseApiTopupAmount(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : Number.NaN;
+  }
+  if (typeof raw !== 'string') return Number.NaN;
+  const cleaned = raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '')
+    .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660))
+    .trim()
+    .replace(/[,_،٬\s]+/gu, '')
+    .replace(/٫/gu, '.');
+  if (!cleaned || cleaned.startsWith('-')) return Number.NaN;
+  const match = /^(\d+)(?:\.0+)?$/u.exec(cleaned);
+  if (!match) return Number.NaN;
+  const parsed = Number.parseInt(match[1]!, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
+}
 
 export function registerUserWalletRoutes(
   userScope: FastifyInstance,
@@ -141,7 +161,7 @@ export function registerUserWalletRoutes(
 
   // POST /api/user/topup/prepare — select bank card respecting daily caps + allocate unique amount
   userScope.post<{
-    Body?: { amount?: number };
+    Body?: { amount?: number | string };
   }>(
     '/api/user/topup/prepare',
     {
@@ -183,7 +203,7 @@ export function registerUserWalletRoutes(
           ? ts.getSettingNum('topup_max_amount', 10_000_000)
           : 10_000_000;
 
-      const requestedAmount = Number(request.body?.amount);
+      const requestedAmount = parseApiTopupAmount(request.body?.amount);
       if (
         !Number.isSafeInteger(requestedAmount) ||
         requestedAmount < minAmount ||
@@ -293,7 +313,7 @@ export function registerUserWalletRoutes(
   // POST /api/user/topup/receipt — native WebApp receipt image/PDF submission
   userScope.post<{
     Body?: {
-      amount?: number;
+      amount?: number | string;
       cardId?: string;
       cardNumber?: string;
       paymentOrderId?: string;
@@ -337,10 +357,15 @@ export function registerUserWalletRoutes(
         typeof ts.getSettingNum === 'function'
           ? ts.getSettingNum('topup_max_amount', 10_000_000)
           : 10_000_000;
-      const amount = Number(request.body?.amount);
-      // Allow slight unique-amount offset below minAmount (up to 999 Toman)
-      const effectiveMin = uniqueTopupAmountEnabled(ts) ? Math.max(1, minAmount - 999) : minAmount;
-      if (!Number.isSafeInteger(amount) || amount < effectiveMin || amount > maxAmount + 999) {
+      const amount = parseApiTopupAmount(request.body?.amount);
+      // Unique payable amounts add a small upward offset (+1..+2999 Toman, or +1..+899 for ForApp)
+      // and never go below minAmount.
+      const allowUniqueOffset =
+        uniqueTopupAmountEnabled(ts) ||
+        Boolean(options.automatedPaymentService?.isForAppEnabled?.());
+      const effectiveMin = minAmount;
+      const effectiveMax = allowUniqueOffset ? maxAmount + MAX_UNIQUE_TOPUP_OFFSET : maxAmount;
+      if (!Number.isSafeInteger(amount) || amount < effectiveMin || amount > effectiveMax) {
         return reply.code(400).send({
           error: `Amount must be between ${minAmount} and ${maxAmount}`,
           code: 'INVALID_TOPUP_AMOUNT',
@@ -372,7 +397,7 @@ export function registerUserWalletRoutes(
       const safeFileName = `receipt_${telegramId}_${Date.now()}.${decoded.file.extension}`;
       const adminIds = options.adminIds ?? options.adminService?.adminIds ?? [];
 
-      let uploaded: { fileId: string; fileUniqueId?: string };
+      let uploaded: { fileId: string; fileUniqueId?: string; chatId?: number; messageId?: number };
       try {
         uploaded = await uploadReceiptMediaToTelegram(
           options.botApi,
@@ -464,6 +489,15 @@ export function registerUserWalletRoutes(
           duplicateWarning: Boolean(submitted.duplicateOfReceiptId),
         });
       } catch (err: unknown) {
+        if (
+          uploaded.chatId &&
+          uploaded.messageId &&
+          typeof options.botApi?.deleteMessage === 'function'
+        ) {
+          await options.botApi
+            .deleteMessage(uploaded.chatId, uploaded.messageId)
+            .catch(() => undefined);
+        }
         if (
           err instanceof PaymentOrderAlreadyCompletedError ||
           (err instanceof Error && (err as { code?: unknown }).code === 'ORDER_ALREADY_COMPLETED')
@@ -722,7 +756,7 @@ export function registerUserWalletRoutes(
 
   // POST /api/user/topup/forapp-order — create automated ForApp card-to-card order
   userScope.post<{
-    Body?: { amount?: number };
+    Body?: { amount?: number | string };
   }>(
     '/api/user/topup/forapp-order',
     {
@@ -748,7 +782,7 @@ export function registerUserWalletRoutes(
       try {
         const order = await options.automatedPaymentService.createForAppOrder({
           telegramId,
-          requestedAmount: Number(request.body?.amount),
+          requestedAmount: parseApiTopupAmount(request.body?.amount),
           locale,
         });
         return reply.code(201).send({
@@ -775,7 +809,7 @@ export function registerUserWalletRoutes(
 
   // POST /api/user/topup/nowpayments-order — create NOWPayments crypto invoice
   userScope.post<{
-    Body?: { amount?: number };
+    Body?: { amount?: number | string };
   }>(
     '/api/user/topup/nowpayments-order',
     {
@@ -800,7 +834,7 @@ export function registerUserWalletRoutes(
       try {
         const order = await options.automatedPaymentService.createNowPaymentsOrder({
           telegramId,
-          amountToman: Number(request.body?.amount),
+          amountToman: parseApiTopupAmount(request.body?.amount),
         });
         return reply.code(201).send({ order: serializePaymentOrder(order) });
       } catch (err) {

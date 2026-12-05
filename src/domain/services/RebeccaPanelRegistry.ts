@@ -20,7 +20,7 @@ import {
   settings,
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
-import { RebeccaService } from './RebeccaService.js';
+import { RebeccaService, type RebeccaAdminLimitsSnapshot } from './RebeccaService.js';
 import type { TranslationService } from './TranslationService.js';
 
 export const LEGACY_PANEL_ID = 'legacy';
@@ -985,6 +985,18 @@ export class RebeccaPanelRegistry {
       // Invalid package JSON is ignored by PricingService too.
     }
     return count;
+  }
+
+  /**
+   * Domain-level accessor for Rebecca `/api/admin` + `/api/myaccount` role limits
+   * so Telegram handlers never need to call `panelRegistry.getService(...)`.
+   */
+  async getPanelAdminLimits(
+    panelId: string,
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<RebeccaAdminLimitsSnapshot> {
+    const service = this.getService(panelId);
+    return service.getAdminLimitsSnapshot(options);
   }
 }
 

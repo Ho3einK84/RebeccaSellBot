@@ -1,4 +1,4 @@
-import React, { useEffect, useId, type ReactNode } from 'react';
+import React, { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useThemeTokens } from '@/shared/theme/useThemeTokens.js';
@@ -7,6 +7,27 @@ import { useTelegramBackButton } from '@/shared/hooks/useTelegramBackButton.js';
 
 let activeModalScrollLocks = 0;
 let savedBodyOverflow = '';
+
+interface EscapeStackEntry {
+  onEscape: () => void;
+}
+const modalEscapeStack: EscapeStackEntry[] = [];
+let escapeListenerAttached = false;
+
+function handleGlobalModalEscape(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  const top = modalEscapeStack[modalEscapeStack.length - 1];
+  if (top) {
+    e.stopPropagation();
+    top.onEscape();
+  }
+}
+
+function ensureEscapeListener() {
+  if (escapeListenerAttached || typeof window === 'undefined') return;
+  window.addEventListener('keydown', handleGlobalModalEscape);
+  escapeListenerAttached = true;
+}
 
 function lockBodyScroll() {
   if (typeof document === 'undefined') return;
@@ -72,23 +93,31 @@ export const Modal: React.FC<ModalProps> = ({
   // top BackButton slot with a no-op handler so presses never leak through to underlying tabs.
   useTelegramBackButton(closeOnBackdrop ? onClose : () => undefined, isOpen);
 
+  const escapeStateRef = useRef({ closeOnBackdrop, onClose });
+  escapeStateRef.current = { closeOnBackdrop, onClose };
+
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && closeOnBackdrop) {
-        onClose();
-      }
+    ensureEscapeListener();
+    const entry: EscapeStackEntry = {
+      onEscape: () => {
+        if (escapeStateRef.current.closeOnBackdrop) {
+          escapeStateRef.current.onClose();
+        }
+      },
     };
-
+    modalEscapeStack.push(entry);
     lockBodyScroll();
-    window.addEventListener('keydown', handleKeyDown);
 
     return () => {
       unlockBodyScroll();
-      window.removeEventListener('keydown', handleKeyDown);
+      const idx = modalEscapeStack.indexOf(entry);
+      if (idx !== -1) {
+        modalEscapeStack.splice(idx, 1);
+      }
     };
-  }, [isOpen, closeOnBackdrop, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -99,11 +128,12 @@ export const Modal: React.FC<ModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby={title && !customHeader ? titleId : undefined}
+      style={{ paddingBottom: 'var(--rs-kb-offset, 0px)' }}
       className="fixed inset-0 z-[1000] flex items-end sm:items-center justify-center sm:p-4"
     >
       {/* Frosted backdrop */}
       <div
-        className="fixed inset-0 bg-black/45 dark:bg-black/68 rs-backdrop-blur anim-fade"
+        className="fixed inset-0 bg-black/45 dark:bg-black/68 rs-backdrop-blur anim-fade touch-none"
         onClick={() => {
           if (closeOnBackdrop) onClose();
         }}
@@ -112,7 +142,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       {/* Elevated modal / bottom-sheet surface */}
       <div
-        className={`relative z-10 w-full ${maxWidthClasses[maxWidth]} max-h-[calc(var(--rs-vh)*0.92)] sm:max-h-[calc(var(--rs-vh)*0.88)] flex flex-col overflow-hidden border-t sm:border rounded-t-sheet sm:rounded-card anim-sheet sm:anim-modal safe-bottom shadow-[0_-16px_48px_rgba(0,0,0,0.42)] sm:shadow-[var(--shadow-popover)] ${modalBoxClass}`}
+        className={`relative z-10 w-full ${maxWidthClasses[maxWidth]} max-h-[calc(var(--rs-vvh,var(--rs-vh))-var(--rs-safe-top)-16px)] sm:max-h-[calc(var(--rs-vvh,var(--rs-vh))-var(--rs-safe-top)-32px)] flex flex-col overflow-hidden border-t sm:border rounded-t-sheet sm:rounded-card anim-sheet sm:anim-modal shadow-[0_-16px_48px_rgba(0,0,0,0.42)] sm:shadow-[var(--shadow-popover)] ${modalBoxClass}`}
       >
         {/* Mobile sheet grab handle */}
         <div className="flex sm:hidden justify-center pt-2.5 pb-1 shrink-0" aria-hidden="true">
@@ -157,14 +187,16 @@ export const Modal: React.FC<ModalProps> = ({
         )}
 
         {/* Scrollable Modal Body */}
-        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 text-start">
+        <div
+          className={`flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 text-start ${footer ? '' : 'rs-modal-safe-bottom'}`}
+        >
           {children}
         </div>
 
         {/* Sticky Modal Footer */}
         {footer ? (
-          <div className="px-4 sm:px-5 py-3 border-t border-line bg-surface-2/75 rs-backdrop-blur shrink-0">
-            {footer}
+          <div className="border-t border-line bg-surface-2/75 rs-backdrop-blur shrink-0 rs-modal-safe-bottom">
+            <div className="px-4 sm:px-5 py-3">{footer}</div>
           </div>
         ) : null}
       </div>

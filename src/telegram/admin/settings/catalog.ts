@@ -25,6 +25,8 @@ export const SETTING_KEYS = [
   'payment_message_auto_delete_hours',
   'wallet_transfer_enabled',
   'wallet_transfer_min_amount',
+  'topup_min_amount',
+  'topup_max_amount',
   'receipt_notify_enabled',
   'receipt_notify_mode',
   'receipt_notify_admins',
@@ -242,6 +244,18 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     group: 'payment',
     labelKey: 'admin_setting_wallet_transfer_min_amount',
     editor: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+  },
+  {
+    key: 'topup_min_amount',
+    group: 'payment',
+    labelKey: 'admin_setting_topup_min_amount',
+    editor: { type: 'integer', minimum: 1_000, maximum: 500_000_000 },
+  },
+  {
+    key: 'topup_max_amount',
+    group: 'payment',
+    labelKey: 'admin_setting_topup_max_amount',
+    editor: { type: 'integer', minimum: 10_000, maximum: 500_000_000 },
   },
   {
     key: 'receipt_notify_enabled',

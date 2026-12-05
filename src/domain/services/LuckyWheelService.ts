@@ -11,6 +11,7 @@ import { luckyWheelSpins, users, walletTransactions } from '../../infra/schema.j
 import type { TranslationService } from './TranslationService.js';
 import type { UserGroupService } from './UserGroupService.js';
 import { logger } from '../../infra/logger.js';
+import { trackFunnelEvent } from './FunnelTelemetry.js';
 
 export interface LuckyWheelStatus {
   enabled: boolean;
@@ -404,6 +405,7 @@ export class LuckyWheelService {
     });
 
     this.invalidationHook?.(telegramId);
+    trackFunnelEvent('wheel_spin');
     return result;
   }
 

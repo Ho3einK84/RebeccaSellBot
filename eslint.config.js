@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
+import reactHooks from 'eslint-plugin-react-hooks';
 
 export default tseslint.config(
   // Base JS recommended
@@ -18,6 +19,18 @@ export default tseslint.config(
       'drizzle/**',
       'postinstall.cjs',
     ],
+  },
+
+  // React Hooks rules for the Mini App frontend
+  {
+    files: ['webapp/src/**/*.{ts,tsx}'],
+    plugins: {
+      'react-hooks': reactHooks,
+    },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+    },
   },
 
   // Project overrides

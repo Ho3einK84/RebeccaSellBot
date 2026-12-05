@@ -1,5 +1,10 @@
 import type { Transformer } from 'grammy';
 import { logger } from '../infra/logger.js';
+import {
+  stripTelegramHtmlTags,
+  upgradeMarkdownScreenToRichHtml,
+  validateTelegramHtml,
+} from './richHtml.js';
 
 /**
  * Escape values interpolated into Telegram's legacy Markdown templates.
@@ -47,20 +52,78 @@ export function isEntityParseError(error: unknown): boolean {
   return message.includes("can't parse entities") || message.includes('parse entities');
 }
 
+export interface SafeFormattingTransformerOptions {
+  /**
+   * When true (enabled in production bot runtime), outgoing `parse_mode: 'Markdown'`
+   * payloads are automatically upgraded to Telegram Rich HTML (`<blockquote>`, `<b>`,
+   * `<code>`, `<a>`) so underscore/asterisk edge cases and custom DB overrides render
+   * reliably without Markdown v1 parse failures.
+   */
+  upgradeMarkdownToHtml?: boolean;
+}
+
+function applyHtmlUpgradeToPayload(
+  payload: Record<string, unknown>
+): Record<string, unknown> | null {
+  if (payload.parse_mode !== 'Markdown') return null;
+
+  const field =
+    typeof payload.text === 'string'
+      ? 'text'
+      : typeof payload.caption === 'string'
+        ? 'caption'
+        : null;
+  if (!field) return null;
+
+  const rawText = payload[field] as string;
+  const html = upgradeMarkdownScreenToRichHtml(rawText);
+  if (!validateTelegramHtml(html).valid) return null;
+
+  return {
+    ...payload,
+    [field]: html,
+    parse_mode: 'HTML',
+  };
+}
+
+function buildPlainFallbackPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const plainPayload: Record<string, unknown> = { ...payload };
+  const wasHtml = plainPayload.parse_mode === 'HTML';
+  delete plainPayload.parse_mode;
+
+  if (wasHtml) {
+    if (typeof plainPayload.text === 'string') {
+      plainPayload.text = stripTelegramHtmlTags(plainPayload.text);
+    }
+    if (typeof plainPayload.caption === 'string') {
+      plainPayload.caption = stripTelegramHtmlTags(plainPayload.caption);
+    }
+  }
+  return plainPayload;
+}
+
 /**
  * Last-resort delivery guard. Valid templates retain their formatting; a
  * malformed database override is retried as plain text instead of leaving a
  * dead button or a blank screen.
  */
-export function safeFormattingTransformer(): Transformer {
+export function safeFormattingTransformer(
+  options: SafeFormattingTransformerOptions = {}
+): Transformer {
+  const upgradeMarkdownToHtml = options.upgradeMarkdownToHtml === true;
+
   return async (prev, method, payload, signal) => {
+    const rawCandidate = payload as Record<string, unknown>;
+    const effectivePayload = upgradeMarkdownToHtml
+      ? ((applyHtmlUpgradeToPayload(rawCandidate) ?? payload) as typeof payload)
+      : payload;
+
     try {
-      const res = await prev(method, payload, signal);
+      const res = await prev(method, effectivePayload, signal);
       if (!res.ok && res.description && isEntityParseError(new Error(res.description))) {
-        const candidate = payload as { parse_mode?: string };
+        const candidate = effectivePayload as Record<string, unknown>;
         if (candidate.parse_mode) {
-          const plainPayload = { ...candidate };
-          delete plainPayload.parse_mode;
+          const plainPayload = buildPlainFallbackPayload(candidate);
           logger.warn(
             { method, parseMode: candidate.parse_mode, description: res.description },
             'Telegram template markup was invalid; retrying safely as plain text'
@@ -70,11 +133,10 @@ export function safeFormattingTransformer(): Transformer {
       }
       return res;
     } catch (error) {
-      const candidate = payload as { parse_mode?: string };
+      const candidate = effectivePayload as Record<string, unknown>;
       if (!candidate.parse_mode || !isEntityParseError(error)) throw error;
 
-      const plainPayload = { ...candidate };
-      delete plainPayload.parse_mode;
+      const plainPayload = buildPlainFallbackPayload(candidate);
       logger.warn(
         { method, parseMode: candidate.parse_mode, error },
         'Telegram template markup was invalid; retrying safely as plain text'

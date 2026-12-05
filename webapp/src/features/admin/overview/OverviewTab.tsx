@@ -3,6 +3,7 @@ import { Clock, Users, TrendingUp, Wallet, Receipt, Package, Settings2 } from 'l
 import { useAdminStats } from './hooks/useAdminStats.js';
 import { HealthBanner } from './components/HealthBanner.js';
 import { OverviewAnalytics } from './components/OverviewAnalytics.js';
+import { DetailedAnalyticsPanel } from './components/DetailedAnalyticsPanel.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { StatCard } from '@/shared/components/ui/StatCard.js';
@@ -155,6 +156,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
 
       {/* Live Visual Analytics (non-duplicated revenue horizons + subscription share + rewards) */}
       <OverviewAnalytics stats={stats} />
+
+      {/* Daily Trend Chart, Conversion Funnel, Top Packages & Payment Breakdown */}
+      <DetailedAnalyticsPanel />
 
       {/* 1-Tap Command Center Shortcuts (aligned with Telegram adm:home) */}
       <div className="space-y-2.5">

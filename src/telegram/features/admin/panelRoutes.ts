@@ -12,8 +12,9 @@ import {
 import { validateRebeccaBaseUrl } from '../../../infra/rebeccaBaseUrl.js';
 import type { MenuContext } from '../../types.js';
 import { callbackData } from '../../callbackData.js';
-import { localizedNumber, t } from '../../locale.js';
+import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
 import {
+  backToKeyboard,
   buildAdminEmptyState,
   buildAdminPromptScreen,
   buildAdminScreen,
@@ -27,6 +28,7 @@ import {
   type UserScreenField,
 } from '../../ui.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
+import { escapeTelegramHtml } from '../../richHtml.js';
 import {
   appendAdminFooterNav,
   appendAdminPagination,
@@ -244,6 +246,15 @@ export function buildPanelDetailKeyboard(
 
   if (!panel.isDefault && panel.enabled) {
     keyboard.text(t(ctx, 'admin_panel_make_default_button'), panelCallback('d', panel.id)).row();
+  }
+  if (panel.enabled) {
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    keyboard
+      .text(
+        isFa ? '🛡️ سهمیه و محدودیت نقش پنل' : '🛡️ Role Limits & Quotas',
+        panelCallback('lim', panel.id)
+      )
+      .row();
   }
 
   keyboard
@@ -1080,6 +1091,60 @@ export function registerAdminPanelRoutes(bot: Bot<MenuContext>): void {
   adminCallback(new RegExp(`^a:p:t:${PANEL_ID_CAPTURE}$`, 'u'), async (ctx) => {
     await testPanelConnection(ctx, ctx.match[1]!);
   });
+  adminCallback(new RegExp(`^a:p:lim:${PANEL_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const panelId = ctx.match[1]!;
+    const panel = ctx.services?.panelRegistry.getPanel(panelId);
+    if (!panel || !ctx.services) {
+      await ctx.answerCallbackQuery({ text: t(ctx, 'admin_panel_not_found'), show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    try {
+      const limits = await ctx.services.panelRegistry.getPanelAdminLimits(panelId, {
+        forceRefresh: true,
+      });
+      const formatGb = (bytes: number | null) =>
+        bytes === null || bytes <= 0
+          ? isFa
+            ? 'نامحدود'
+            : 'Unlimited'
+          : `${localizedNumber(Number((bytes / 1024 ** 3).toFixed(1)), ctx)} GB`;
+      const lines = [
+        `🛡️ <b>${isFa ? 'محدودیت نقش پنل Rebecca' : 'Rebecca Panel Role & Quotas'}</b>`,
+        `<i>${escapeTelegramHtml(panel.name)}</i>`,
+        '',
+        `<blockquote>• <b>${isFa ? 'ادمین پنل' : 'Admin'}:</b> <code>${escapeTelegramHtml(limits.username)}</code> (${escapeTelegramHtml(limits.role)})`,
+        `• <b>${isFa ? 'ترافیک مصرفی / سقف' : 'Traffic'}:</b> ${formatGb(limits.usedTraffic)} / ${formatGb(limits.dataLimit)}`,
+        `• <b>${isFa ? 'کاربران / سقف' : 'Users'}:</b> ${localizedNumber(limits.currentUsersCount, ctx)} / ${limits.usersLimit !== null ? localizedNumber(limits.usersLimit, ctx) : isFa ? 'نامحدود' : 'Unlimited'}</blockquote>`,
+      ];
+      if (limits.serviceLimits.length > 0) {
+        const svcLines = limits.serviceLimits.map(
+          (sl) =>
+            `• #${sl.serviceId} ${escapeTelegramHtml(sl.serviceName ?? '')}: ${formatGb(sl.usedTraffic)} / ${formatGb(sl.dataLimit)}`
+        );
+        lines.push(
+          `<blockquote expandable><b>${isFa ? 'سهمیه سرویس‌ها' : 'Service Limits'}</b>\n${svcLines.join('\n')}</blockquote>`
+        );
+      }
+      const kb = new InlineKeyboard()
+        .text(isFa ? '🔄 بروزرسانی' : '🔄 Refresh', panelCallback('lim', panelId))
+        .row()
+        .text(t(ctx, 'menu_back'), panelCallback('v', panelId));
+      await renderPanelScreen(ctx, lines.join('\n'), kb, 'HTML');
+    } catch {
+      await renderPanelScreen(
+        ctx,
+        buildAdminEmptyState(
+          '⚠️',
+          panel.name,
+          isFa ? 'دریافت محدودیت‌های نقش از پنل ناموفق بود.' : 'Failed to fetch panel role limits.'
+        ),
+        backToKeyboard(ctx, panelCallback('v', panelId)),
+        'Markdown'
+      );
+    }
+  });
   adminCallback(new RegExp(`^a:p:g:${PANEL_ID_CAPTURE}:([01])$`, 'u'), async (ctx) => {
     const panelId = ctx.match[1]!;
     const enable = ctx.match[2] === '1';
@@ -1757,7 +1822,7 @@ async function renderPanelScreen(
   ctx: MenuContext,
   text: string,
   keyboard: InlineKeyboard,
-  parseMode: 'Markdown' | undefined = 'Markdown'
+  parseMode: 'Markdown' | 'HTML' | undefined = 'Markdown'
 ): Promise<void> {
   await renderScreen(ctx, text, {
     parse_mode: parseMode,

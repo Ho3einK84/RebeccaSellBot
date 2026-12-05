@@ -101,7 +101,7 @@ export function configureBotRuntime(
   );
   const throttler = apiThrottler();
   bot.api.config.use(throttler);
-  bot.api.config.use(safeFormattingTransformer());
+  bot.api.config.use(safeFormattingTransformer({ upgradeMarkdownToHtml: true }));
   bot.api.config.use(uiMessageTrackingTransformer());
 
   // Protect operational alerts dispatched by AdminAlertService from Clean-Chat deletion

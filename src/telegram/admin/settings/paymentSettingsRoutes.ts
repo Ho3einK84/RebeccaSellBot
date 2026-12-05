@@ -36,6 +36,8 @@ export async function renderPaymentSettingsScreen(
   const autoDeleteHours = paymentMessageAutoDeleteHours(ts, 0);
   const transferOn = ts.getSettingBool('wallet_transfer_enabled', true);
   const transferMin = ts.getSettingNum('wallet_transfer_min_amount', 5000);
+  const topupMin = ts.getSettingNum('topup_min_amount', 10_000);
+  const topupMax = ts.getSettingNum('topup_max_amount', 10_000_000);
   const notifyOn = ts.getSettingBool('receipt_notify_enabled', true);
   const notifyMode = ts.getSetting('receipt_notify_mode', 'full') === 'simple' ? 'simple' : 'full';
   const dupPolicy =
@@ -110,6 +112,14 @@ export async function renderPaymentSettingsScreen(
             label: t(ctx, 'admin_setting_wallet_transfer_min_amount'),
             value: `${localizedNumber(transferMin, ctx)} ${t(ctx, 'currency_toman')}`,
           },
+          {
+            label: t(ctx, 'admin_setting_topup_min_amount'),
+            value: `${localizedNumber(topupMin, ctx)} ${t(ctx, 'currency_toman')}`,
+          },
+          {
+            label: t(ctx, 'admin_setting_topup_max_amount'),
+            value: `${localizedNumber(topupMax, ctx)} ${t(ctx, 'currency_toman')}`,
+          },
         ],
       },
       {
@@ -182,6 +192,9 @@ export async function renderPaymentSettingsScreen(
       t(ctx, 'admin_setting_wallet_transfer_min_amount'),
       'adm:cfg:ed:wallet_transfer_min_amount:pay'
     )
+    .row()
+    .text(t(ctx, 'admin_setting_topup_min_amount'), 'adm:cfg:ed:topup_min_amount:pay')
+    .text(t(ctx, 'admin_setting_topup_max_amount'), 'adm:cfg:ed:topup_max_amount:pay')
     .row()
     .text(
       `${t(ctx, 'admin_setting_receipt_notify_enabled')}: ${notifyOn ? '🟢' : '⚪'}`,

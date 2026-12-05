@@ -316,6 +316,7 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
         panelId: checkout.panelId,
         serviceId: checkout.serviceId,
         packageId: checkout.packageId,
+        packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
         ...(resolvedPkg?.startOnFirstUse !== undefined
@@ -323,13 +324,19 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
           : {}),
       });
     } catch (error) {
-      trackFunnelEvent('purchase_failed');
-      await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
-      if (checkout.promoCode) clearPendingPromo(ctx);
+      const isOutcomePending =
+        error instanceof Error &&
+        (error.name === 'PurchaseOutcomePendingError' ||
+          (error as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+      if (!isOutcomePending) {
+        trackFunnelEvent('purchase_failed');
+        await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
+        if (checkout.promoCode) clearPendingPromo(ctx);
+      }
       await renderScreen(
         ctx,
         buildUserEmptyState(
-          '⚠️',
+          isOutcomePending ? '⏳' : '⚠️',
           t(ctx, 'purchase_failed_title'),
           purchaseFailureMessage(services.translationService, error, resolveContextLocale(ctx))
         ),

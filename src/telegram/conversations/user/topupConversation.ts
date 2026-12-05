@@ -54,6 +54,7 @@ import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../render
 
 export interface TopupReceiptMediaInput extends ReceiptMediaInput {
   fileUniqueId?: string;
+  mediaGroupId?: string;
 }
 
 export async function computeReceiptFileSha256(
@@ -89,23 +90,37 @@ async function waitForTopupReceiptMedia(
     }
     const photos = input.message && 'photo' in input.message ? input.message.photo : undefined;
     if (photos && photos.length > 0) {
+      const mediaGroupId =
+        input.message &&
+        'media_group_id' in input.message &&
+        typeof input.message.media_group_id === 'string'
+          ? input.message.media_group_id
+          : undefined;
       await deleteConsumedInputMessage(input);
       const largest = photos[photos.length - 1]!;
       return {
         fileId: largest.file_id,
         fileUniqueId: largest.file_unique_id,
         type: 'photo',
+        ...(mediaGroupId ? { mediaGroupId } : {}),
       };
     }
     const document =
       input.message && 'document' in input.message ? input.message.document : undefined;
     if (document) {
+      const mediaGroupId =
+        input.message &&
+        'media_group_id' in input.message &&
+        typeof input.message.media_group_id === 'string'
+          ? input.message.media_group_id
+          : undefined;
       await deleteConsumedInputMessage(input);
       return {
         fileId: document.file_id,
         fileUniqueId: document.file_unique_id,
         type: 'document',
         mimeType: document.mime_type,
+        ...(mediaGroupId ? { mediaGroupId } : {}),
       };
     }
     await deleteConsumedInputMessage(input);
@@ -318,11 +333,12 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
           ? await ps.selectCardForTopupWithDailyCaps()
           : ps.selectCardForTopup();
 
+      const activeCards =
+        typeof ps.getActiveBankCards === 'function' ? ps.getActiveBankCards() : [];
       if (!selectedCard) {
-        const activeCards =
-          typeof ps.getActiveBankCards === 'function' ? ps.getActiveBankCards() : [];
         return {
           status: activeCards.length > 0 ? ('all_capped' as const) : ('no_card' as const),
+          activeCardsCount: activeCards.length,
           cardId: undefined as string | undefined,
           cardNumber: '',
           cardHolder: '',
@@ -344,6 +360,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         selectedCard.bankName || detectIranianBankName(selectedCard.cardNumber, locale);
       return {
         status: 'ok' as const,
+        activeCardsCount: Math.max(1, activeCards.length),
         cardId: selectedCard.id,
         cardNumber: selectedCard.cardNumber,
         cardHolder: selectedCard.cardHolder || ts.getSetting('card_holder', '—'),
@@ -365,6 +382,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     const resolvedBank = detectIranianBankName(fallbackNumber, locale);
     return {
       status: 'ok' as const,
+      activeCardsCount: 1,
       cardId: undefined as string | undefined,
       cardNumber: fallbackNumber,
       cardHolder: ts.getSetting('card_holder', '—'),
@@ -689,6 +707,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     }
     presetKeyboard.text(t(ctx, 'menu_cancel'), 'conversation:cancel');
 
+    const hasMultipleCards = (initialState.activeCardsCount ?? 1) > 1;
     const buildStepOneAmountPrompt = (footerText: string): string =>
       forappAutoEnabled
         ? buildUserScreen({
@@ -697,10 +716,17 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
             subtitle: t(ctx, 'topup_subtitle'),
             footer: footerText,
           })
-        : buildPaymentInfoCard(ctx, cardNumber, cardHolder, undefined, {
-            bankName,
-            footer: footerText,
-          });
+        : hasMultipleCards
+          ? buildUserScreen({
+              emoji: '💳',
+              title: t(ctx, 'topup_title'),
+              subtitle: t(ctx, 'topup_subtitle'),
+              footer: footerText,
+            })
+          : buildPaymentInfoCard(ctx, cardNumber, cardHolder, undefined, {
+              bankName,
+              footer: footerText,
+            });
 
     const step1Msg = await promptInConversation(
       conversation,
@@ -846,40 +872,6 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
           let nextCardHolder = cardHolder;
           let nextBankName = bankName;
 
-          if (hasCardSelection && ps) {
-            const usageMap =
-              typeof ps.getTodayCardUsageMap === 'function'
-                ? await ps.getTodayCardUsageMap()
-                : undefined;
-            const activeCards =
-              typeof ps.getActiveBankCards === 'function' ? ps.getActiveBankCards() : [];
-            const currentCard = nextCardId
-              ? activeCards.find((card) => card.id === nextCardId)
-              : undefined;
-            const currentFits =
-              currentCard && typeof ps.canCardAcceptAmount === 'function'
-                ? ps.canCardAcceptAmount(currentCard, candidateAmount, usageMap)
-                : false;
-
-            if (!currentFits) {
-              const replacement =
-                typeof ps.selectCardForTopup === 'function'
-                  ? ps.selectCardForTopup({
-                      amountToman: candidateAmount,
-                      ...(usageMap ? { dailyUsageByCardId: usageMap } : {}),
-                    })
-                  : null;
-              if (!replacement) {
-                return { status: 'cap_exceeded' as const };
-              }
-              nextCardId = replacement.id;
-              nextCardNumber = replacement.cardNumber;
-              nextCardHolder = replacement.cardHolder || ts.getSetting('card_holder', '—');
-              nextBankName =
-                replacement.bankName || detectIranianBankName(replacement.cardNumber, locale);
-            }
-          }
-
           let finalAmount = candidateAmount;
           let uniqueFlag = false;
           if (uniqueEnabled && typeof ps?.allocateUniquePayableAmount === 'function') {
@@ -894,6 +886,40 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
                 { err },
                 'Unique payable amount allocation failed; using requested amount'
               );
+            }
+          }
+
+          if (hasCardSelection && ps) {
+            const usageMap =
+              typeof ps.getTodayCardUsageMap === 'function'
+                ? await ps.getTodayCardUsageMap()
+                : undefined;
+            const activeCards =
+              typeof ps.getActiveBankCards === 'function' ? ps.getActiveBankCards() : [];
+            const currentCard = nextCardId
+              ? activeCards.find((card) => card.id === nextCardId)
+              : undefined;
+            const currentFits =
+              currentCard && typeof ps.canCardAcceptAmount === 'function'
+                ? ps.canCardAcceptAmount(currentCard, finalAmount, usageMap)
+                : false;
+
+            if (!currentFits) {
+              const replacement =
+                typeof ps.selectCardForTopup === 'function'
+                  ? ps.selectCardForTopup({
+                      amountToman: finalAmount,
+                      ...(usageMap ? { dailyUsageByCardId: usageMap } : {}),
+                    })
+                  : null;
+              if (!replacement) {
+                return { status: 'cap_exceeded' as const };
+              }
+              nextCardId = replacement.id;
+              nextCardNumber = replacement.cardNumber;
+              nextCardHolder = replacement.cardHolder || ts.getSetting('card_holder', '—');
+              nextBankName =
+                replacement.bankName || detectIranianBankName(replacement.cardNumber, locale);
             }
           }
 
@@ -987,6 +1013,9 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     mediaInput = await waitForTopupReceiptMedia(conversation);
     if (mediaInput === undefined) return;
 
+    const previewFooter = mediaInput.mediaGroupId
+      ? `${t(ctx, 'topup_album_first_photo_notice')}\n⚠️ ${t(ctx, 'topup_review_consequence')}`
+      : `⚠️ ${t(ctx, 'topup_review_consequence')}`;
     const previewMsgId = await promptReceiptPreview(
       conversation,
       ctx,
@@ -996,7 +1025,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         isUniqueAmount,
         title: t(ctx, 'topup_review_title'),
         subtitle: t(ctx, 'topup_review_subtitle'),
-        footer: `⚠️ ${t(ctx, 'topup_review_consequence')}`,
+        footer: previewFooter,
       }),
       new InlineKeyboard()
         .text(t(ctx, 'topup_confirm_button'), 'topup:confirm')
@@ -1013,10 +1042,40 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
       'payment_card'
     );
 
-    const selection = await waitForCallbackInput(conversation, [
-      'topup:confirm',
-      'topup:change_receipt',
-    ]);
+    const allowedConfirmCallbacks = new Set(['topup:confirm', 'topup:change_receipt']);
+    const ignoredMediaGroupId = mediaInput.mediaGroupId;
+    const ownerIdForConfirm = await conversationOwnerId(conversation);
+    let selection: string | undefined;
+    for (;;) {
+      const nextUpdate = await conversation.wait();
+      if (!(await acceptConversationOwner(nextUpdate, ownerIdForConfirm))) continue;
+      if (await handleConversationCancel(conversation, nextUpdate, 'home')) {
+        selection = undefined;
+        break;
+      }
+      await forwardConversationNavigation(conversation, nextUpdate);
+      if (nextUpdate.callbackQuery) {
+        const data = nextUpdate.callbackQuery.data ?? '';
+        if (allowedConfirmCallbacks.has(data)) {
+          await nextUpdate.answerCallbackQuery();
+          selection = data;
+          break;
+        }
+        await nextUpdate.answerCallbackQuery({ text: t(nextUpdate, 'button_action_failed') });
+        continue;
+      }
+      // Silently absorb trailing photos from the same multi-photo album without showing an error
+      const msgMediaGroup =
+        nextUpdate.message &&
+        'media_group_id' in nextUpdate.message &&
+        typeof nextUpdate.message.media_group_id === 'string'
+          ? nextUpdate.message.media_group_id
+          : undefined;
+      if (ignoredMediaGroupId && msgMediaGroup === ignoredMediaGroupId) {
+        continue;
+      }
+      await deleteConsumedInputMessage(nextUpdate);
+    }
     if (selection === undefined) return;
     if (selection === 'topup:change_receipt') {
       mediaInput = undefined;

@@ -1,8 +1,110 @@
-import type { Api } from 'grammy';
-import type { BroadcastService } from '../domain/services/BroadcastService.js';
+import { InlineKeyboard, type Api } from 'grammy';
+import {
+  parseRichButtons,
+  type BroadcastJob,
+  type BroadcastService,
+  type RichBroadcastButton,
+} from '../domain/services/BroadcastService.js';
 import { logger } from '../infra/logger.js';
 import { forEachConcurrent, jobRunner } from './workerRuntime.js';
 import { extractRetryAfterSeconds, sleepWithSignal } from './telegramErrors.js';
+
+export function buildBroadcastInlineKeyboard(
+  buttons: readonly (readonly RichBroadcastButton[])[],
+  webAppUrl?: string
+): InlineKeyboard | undefined {
+  if (!buttons || buttons.length === 0) return undefined;
+  const kb = new InlineKeyboard();
+  let added = 0;
+  for (const row of buttons) {
+    let rowCount = 0;
+    for (const btn of row) {
+      if (btn.kind === 'url' && btn.url) {
+        kb.url(btn.text, btn.url);
+        rowCount += 1;
+      } else if (btn.kind === 'shop') {
+        kb.text(btn.text, 'nav:shop');
+        rowCount += 1;
+      } else if (btn.kind === 'trial') {
+        kb.text(btn.text, 'trial:claim');
+        rowCount += 1;
+      } else if (btn.kind === 'wallet') {
+        kb.text(btn.text, 'nav:wallet');
+        rowCount += 1;
+      } else if (btn.kind === 'webapp' && webAppUrl) {
+        kb.webApp(btn.text, webAppUrl);
+        rowCount += 1;
+      }
+    }
+    if (rowCount > 0) {
+      kb.row();
+      added += rowCount;
+    }
+  }
+  return added > 0 ? kb : undefined;
+}
+
+export async function deliverRichTelegramMessage(
+  telegramApi: Partial<Pick<Api, 'sendMessage' | 'sendPhoto' | 'sendVideo' | 'pinChatMessage'>> &
+    Pick<Api, 'sendMessage'>,
+  chatId: number | string,
+  payload: {
+    message: string;
+    parseMode?: string | null;
+    mediaType?: string | null;
+    mediaFileId?: string | null;
+    buttonsJson?: string | null;
+    disableNotification?: boolean;
+    pinMessage?: boolean;
+  },
+  options: { webAppUrl?: string } = {}
+): Promise<{ message_id?: number }> {
+  const buttons = parseRichButtons(payload.buttonsJson);
+  const replyMarkup = buildBroadcastInlineKeyboard(buttons, options.webAppUrl);
+  const parseMode =
+    payload.parseMode === 'HTML' || payload.parseMode === 'Markdown'
+      ? payload.parseMode
+      : undefined;
+
+  const extra: Record<string, unknown> = {};
+  if (parseMode) extra.parse_mode = parseMode;
+  if (replyMarkup) extra.reply_markup = replyMarkup;
+  if (payload.disableNotification) extra.disable_notification = true;
+
+  let sent: { message_id?: number } | undefined;
+  if (
+    payload.mediaType === 'photo' &&
+    payload.mediaFileId &&
+    typeof telegramApi.sendPhoto === 'function'
+  ) {
+    sent = await telegramApi.sendPhoto(chatId, payload.mediaFileId, {
+      caption: payload.message,
+      ...extra,
+    });
+  } else if (
+    payload.mediaType === 'video' &&
+    payload.mediaFileId &&
+    typeof telegramApi.sendVideo === 'function'
+  ) {
+    sent = await telegramApi.sendVideo(chatId, payload.mediaFileId, {
+      caption: payload.message,
+      ...extra,
+    });
+  } else if (Object.keys(extra).length > 0) {
+    sent = await telegramApi.sendMessage(chatId, payload.message, extra);
+  } else {
+    sent = await telegramApi.sendMessage(chatId, payload.message);
+  }
+
+  if (payload.pinMessage && sent?.message_id && typeof telegramApi.pinChatMessage === 'function') {
+    await telegramApi
+      .pinChatMessage(chatId, sent.message_id, {
+        disable_notification: Boolean(payload.disableNotification),
+      })
+      .catch(() => undefined);
+  }
+  return sent ?? {};
+}
 
 const BROADCAST_MIN_IDLE_MS = 5_000;
 const BROADCAST_MAX_IDLE_MS = 60_000;
@@ -21,6 +123,7 @@ export interface ProcessBroadcastOptions {
   concurrency?: number;
   interBatchDelayMs?: number;
   signal?: AbortSignal;
+  webAppUrl?: string;
 }
 
 /** Wake the idle broadcast worker immediately when a new job is queued. */
@@ -28,7 +131,11 @@ export function wakeBroadcastWorker(): void {
   wakeCallback?.();
 }
 
-export function startBroadcastWorker(broadcastService: BroadcastService, telegramApi: Api): void {
+export function startBroadcastWorker(
+  broadcastService: BroadcastService,
+  telegramApi: Api,
+  options: { webAppUrl?: string } = {}
+): void {
   stopBroadcastWorker();
   stopController = new AbortController();
   const workerSignal = stopController.signal;
@@ -57,6 +164,7 @@ export function startBroadcastWorker(broadcastService: BroadcastService, telegra
             : workerSignal;
         processedWork = await processNextBroadcast(broadcastService, telegramApi, {
           signal: combinedSignal,
+          webAppUrl: options.webAppUrl,
         });
       });
     } catch (err) {
@@ -102,7 +210,8 @@ export function stopBroadcastWorker(): void {
 
 export async function processNextBroadcast(
   broadcastService: BroadcastService,
-  telegramApi: Pick<Api, 'sendMessage'>,
+  telegramApi: Pick<Api, 'sendMessage'> &
+    Partial<Pick<Api, 'sendPhoto' | 'sendVideo' | 'pinChatMessage'>>,
   options: ProcessBroadcastOptions = {}
 ): Promise<boolean> {
   const batchSize = options.batchSize ?? BROADCAST_BATCH_SIZE;
@@ -159,7 +268,21 @@ export async function processNextBroadcast(
           }
 
           try {
-            await telegramApi.sendMessage(telegramId, current.message);
+            const jobRow = current as Partial<BroadcastJob> & { message: string };
+            const hasRichOptions =
+              Boolean(jobRow.mediaFileId) ||
+              Boolean(jobRow.buttonsJson) ||
+              Boolean(jobRow.disableNotification) ||
+              Boolean(jobRow.pinMessage) ||
+              jobRow.parseMode === 'HTML' ||
+              jobRow.parseMode === 'Markdown';
+            if (hasRichOptions) {
+              await deliverRichTelegramMessage(telegramApi, telegramId, jobRow, {
+                webAppUrl: options.webAppUrl,
+              });
+            } else {
+              await telegramApi.sendMessage(telegramId, current.message);
+            }
           } catch (err) {
             const retryAfter = extractRetryAfterSeconds(err);
             if (retryAfter !== undefined && attempt < BROADCAST_MAX_RATE_LIMIT_RETRIES) {

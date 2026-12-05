@@ -19,9 +19,9 @@ import {
 } from '../../ui.js';
 import { promptAndResolveAdminTargetUser, requireAdmin } from './shared.js';
 import { escapeTelegramMarkdown } from '../../rendering.js';
-
-type BroadcastAudience =
-  'all' | 'active_subscription' | 'no_subscription' | 'no_purchase_30d' | 'no_active_subscription';
+import { extractTelegramEntitiesToHtml } from '../../richHtml.js';
+import { deliverRichTelegramMessage } from '../../../jobs/broadcast.js';
+import type { BroadcastAudience } from '../../../domain/services/BroadcastService.js';
 
 const MAX_PREVIEW_CHARACTERS = 1_200;
 
@@ -36,10 +36,17 @@ export async function adminBroadcastConversation(
     .text(t(ctx, 'admin_broadcast_audience_all'), 'broadcast:audience:all')
     .text(t(ctx, 'admin_broadcast_audience_active'), 'broadcast:audience:active_subscription')
     .row()
-    .text(t(ctx, 'admin_broadcast_audience_none'), 'broadcast:audience:no_subscription')
-    .text(t(ctx, 'admin_broadcast_audience_30d'), 'broadcast:audience:no_purchase_30d')
-    .row()
+    .text(t(ctx, 'admin_broadcast_audience_expiring_soon'), 'broadcast:audience:expiring_soon')
     .text(t(ctx, 'admin_broadcast_audience_inactive'), 'broadcast:audience:no_active_subscription')
+    .row()
+    .text(t(ctx, 'admin_broadcast_audience_none'), 'broadcast:audience:no_subscription')
+    .text(
+      t(ctx, 'admin_broadcast_audience_trial_unconverted'),
+      'broadcast:audience:trial_unconverted'
+    )
+    .row()
+    .text(t(ctx, 'admin_broadcast_audience_has_balance'), 'broadcast:audience:has_balance')
+    .text(t(ctx, 'admin_broadcast_audience_30d'), 'broadcast:audience:no_purchase_30d')
     .row()
     .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
 
@@ -130,6 +137,9 @@ export async function adminBroadcastConversation(
   }
 
   let broadcastText: string | undefined;
+  let broadcastHtml: string | undefined;
+  let mediaType: 'none' | 'photo' | 'video' = 'none';
+  let mediaFileId: string | null = null;
   let validationError: string | undefined;
 
   while (true) {
@@ -164,9 +174,37 @@ export async function adminBroadcastConversation(
       { parse_mode: 'Markdown' }
     );
 
-    broadcastText = await waitForAdminTextInput(conversation);
-    if (broadcastText === undefined) return;
+    const msgUpdate = await conversation.wait();
+    if (msgUpdate.callbackQuery?.data === 'conversation:cancel') {
+      await msgUpdate.answerCallbackQuery().catch(() => undefined);
+      return;
+    }
+    const rawMsg = msgUpdate.message;
+    if (!rawMsg) continue;
+    if (rawMsg.photo && rawMsg.photo.length > 0) {
+      const largest = rawMsg.photo[rawMsg.photo.length - 1]!;
+      mediaType = 'photo';
+      mediaFileId = largest.file_id;
+      broadcastText = rawMsg.caption?.trim() ?? '';
+      broadcastHtml = extractTelegramEntitiesToHtml(broadcastText, rawMsg.caption_entities);
+    } else if (rawMsg.video) {
+      mediaType = 'video';
+      mediaFileId = rawMsg.video.file_id;
+      broadcastText = rawMsg.caption?.trim() ?? '';
+      broadcastHtml = extractTelegramEntitiesToHtml(broadcastText, rawMsg.caption_entities);
+    } else if (typeof rawMsg.text === 'string') {
+      mediaType = 'none';
+      mediaFileId = null;
+      broadcastText = rawMsg.text;
+      broadcastHtml = extractTelegramEntitiesToHtml(broadcastText, rawMsg.entities);
+    } else {
+      continue;
+    }
 
+    if (!broadcastText.trim()) {
+      validationError = t(ctx, 'admin_broadcast_prompt_for_audience');
+      continue;
+    }
     if ([...broadcastText].length > 4_096) {
       validationError = t(ctx, 'admin_broadcast_too_long');
       continue;
@@ -228,13 +266,23 @@ export async function adminBroadcastConversation(
 
       if (action === 'broadcast:test') {
         try {
-          const messageToSend = broadcastText;
+          const messageToSend = broadcastHtml || broadcastText;
+          const mType = mediaType;
+          const mFileId = mediaFileId;
           await conversation.external(async (outsideCtx) => {
             const api = outsideCtx?.api ?? ctx.api;
             const sent = await withUiMessageRole('artifact', () =>
-              api.sendMessage(adminId, messageToSend, {
-                reply_markup: dismissKeyboard(outsideCtx ?? ctx),
-              })
+              mType !== 'none' && mFileId
+                ? deliverRichTelegramMessage(api, adminId, {
+                    message: messageToSend,
+                    parseMode: 'HTML',
+                    mediaType: mType,
+                    mediaFileId: mFileId,
+                  })
+                : api.sendMessage(adminId, messageToSend, {
+                    parse_mode: 'HTML',
+                    reply_markup: dismissKeyboard(outsideCtx ?? ctx),
+                  })
             );
             if (outsideCtx?.session && sent?.message_id !== undefined) {
               rememberUiMessage(outsideCtx.session, sent.message_id, 'artifact');
@@ -270,7 +318,10 @@ export async function adminBroadcastConversation(
       actorTelegramId: adminId,
       audience,
       groupId: selectedGroupId,
-      message: broadcastText,
+      message: broadcastHtml || broadcastText!,
+      parseMode: 'HTML',
+      mediaType,
+      mediaFileId,
     })
   );
 

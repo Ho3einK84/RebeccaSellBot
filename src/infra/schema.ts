@@ -298,6 +298,7 @@ export const purchaseIntents = pgTable(
     type: text('type').notNull(), // 'new_config', 'renew_config'
     status: text('status').notNull(), // 'pending', 'completed', 'failed'
     configUsername: text('config_username'),
+    packageName: text('package_name'),
     gbAmount: integer('gb_amount'),
     durationDays: integer('duration_days'),
     // Renewal state is persisted before the remote PUT. This lets the
@@ -784,6 +785,15 @@ export const broadcastJobs = pgTable(
     actorTelegramId: bigint('actor_telegram_id', { mode: 'number' }).notNull(),
     audience: text('audience').notNull(),
     groupId: text('group_id').references(() => userGroups.id, { onDelete: 'set null' }),
+    panelId: text('panel_id').references(() => rebeccaPanels.id, { onDelete: 'set null' }),
+    localeFilter: text('locale_filter'),
+    parseMode: text('parse_mode').notNull().default('HTML'),
+    mediaType: text('media_type').notNull().default('none'),
+    mediaFileId: text('media_file_id'),
+    buttonsJson: text('buttons_json'),
+    disableNotification: boolean('disable_notification').notNull().default(false),
+    pinMessage: boolean('pin_message').notNull().default(false),
+    scheduledAt: timestamp('scheduled_at'),
     message: text('message').notNull(),
     status: text('status').notNull().default('queued'),
     recipientCount: integer('recipient_count').notNull().default(0),
@@ -801,7 +811,19 @@ export const broadcastJobs = pgTable(
     ),
     check(
       'broadcast_jobs_audience_supported',
-      sql`${table.audience} IN ('all', 'active_subscription', 'no_subscription', 'no_purchase_30d', 'no_active_subscription')`
+      sql`${table.audience} IN ('all', 'active_subscription', 'no_subscription', 'no_purchase_30d', 'no_active_subscription', 'expiring_soon', 'trial_unconverted', 'has_balance')`
+    ),
+    check(
+      'broadcast_jobs_parse_mode_supported',
+      sql`${table.parseMode} IN ('HTML', 'Markdown', 'plain')`
+    ),
+    check(
+      'broadcast_jobs_media_type_supported',
+      sql`${table.mediaType} IN ('none', 'photo', 'video')`
+    ),
+    check(
+      'broadcast_jobs_locale_filter_supported',
+      sql`${table.localeFilter} IS NULL OR ${table.localeFilter} IN ('fa', 'en')`
     ),
     check(
       'broadcast_jobs_status_supported',
@@ -814,6 +836,9 @@ export const broadcastJobs = pgTable(
     index('broadcast_jobs_runnable_idx')
       .on(table.createdAt)
       .where(sql`${table.status} IN ('queued', 'running', 'cancel_requested')`),
+    index('broadcast_jobs_scheduled_idx')
+      .on(table.scheduledAt)
+      .where(sql`${table.status} = 'queued' AND ${table.scheduledAt} IS NOT NULL`),
   ]
 );
 
@@ -1636,3 +1661,150 @@ export const configMutationLeases = pgTable(
 
 export type ConfigMutationLeaseRow = typeof configMutationLeases.$inferSelect;
 export type NewConfigMutationLeaseRow = typeof configMutationLeases.$inferInsert;
+
+// Managed Telegram channels for rich post publishing, scheduling, and editing.
+export const managedChannels = pgTable(
+  'managed_channels',
+  {
+    id: text('id').primaryKey(), // ch_...
+    chatId: text('chat_id').notNull().unique(),
+    title: text('title').notNull(),
+    username: text('username'),
+    inviteLink: text('invite_link'),
+    canPost: boolean('can_post').notNull().default(false),
+    lastCheckedAt: timestamp('last_checked_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'managed_channels_chat_id_nonempty',
+      sql`length(btrim(${table.chatId})) BETWEEN 1 AND 128`
+    ),
+    check('managed_channels_title_nonempty', sql`length(btrim(${table.title})) BETWEEN 1 AND 200`),
+  ]
+);
+
+export type ManagedChannelRow = typeof managedChannels.$inferSelect;
+export type NewManagedChannelRow = typeof managedChannels.$inferInsert;
+
+// Channel posts (drafts, scheduled, published, failed, deleted) with live edit/delete support.
+export const channelPosts = pgTable(
+  'channel_posts',
+  {
+    id: text('id').primaryKey(), // cp_...
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => managedChannels.id, { onDelete: 'cascade' }),
+    actorTelegramId: bigint('actor_telegram_id', { mode: 'number' }).notNull(),
+    title: text('title'),
+    parseMode: text('parse_mode').notNull().default('HTML'),
+    text: text('text').notNull(),
+    mediaType: text('media_type').notNull().default('none'),
+    mediaFileId: text('media_file_id'),
+    buttonsJson: text('buttons_json'),
+    disableNotification: boolean('disable_notification').notNull().default(false),
+    pinMessage: boolean('pin_message').notNull().default(false),
+    status: text('status').notNull().default('draft'),
+    scheduledAt: timestamp('scheduled_at'),
+    publishedAt: timestamp('published_at'),
+    telegramMessageId: integer('telegram_message_id'),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'channel_posts_actor_safe',
+      sql`${table.actorTelegramId} > 0 AND ${table.actorTelegramId} <= 9007199254740991`
+    ),
+    check(
+      'channel_posts_parse_mode_supported',
+      sql`${table.parseMode} IN ('HTML', 'Markdown', 'plain')`
+    ),
+    check(
+      'channel_posts_media_type_supported',
+      sql`${table.mediaType} IN ('none', 'photo', 'video')`
+    ),
+    check(
+      'channel_posts_status_supported',
+      sql`${table.status} IN ('draft', 'scheduled', 'published', 'failed', 'deleted')`
+    ),
+    index('channel_posts_channel_created_idx').on(table.channelId, table.createdAt),
+    index('channel_posts_scheduled_due_idx')
+      .on(table.scheduledAt)
+      .where(sql`${table.status} = 'scheduled' AND ${table.scheduledAt} IS NOT NULL`),
+  ]
+);
+
+export type ChannelPostRow = typeof channelPosts.$inferSelect;
+export type NewChannelPostRow = typeof channelPosts.$inferInsert;
+
+// Aggregated daily funnel & behavioral analytics (Tehran YYYY-MM-DD buckets).
+export const analyticsDailyEvents = pgTable(
+  'analytics_daily_events',
+  {
+    eventDate: text('event_date').notNull(), // YYYY-MM-DD (Asia/Tehran)
+    eventType: text('event_type').notNull(),
+    dimension: text('dimension').notNull().default('all'),
+    count: integer('count').notNull().default(0),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.eventDate, table.eventType, table.dimension] }),
+    check('analytics_daily_events_count_nonnegative', sql`${table.count} >= 0`),
+    index('analytics_daily_events_date_idx').on(table.eventDate),
+  ]
+);
+
+export type AnalyticsDailyEventRow = typeof analyticsDailyEvents.$inferSelect;
+export type NewAnalyticsDailyEventRow = typeof analyticsDailyEvents.$inferInsert;
+
+// Pre-registered user grants by Telegram @username (auto-claimed on user's first /start).
+export const pendingUsernameGrants = pgTable(
+  'pending_username_grants',
+  {
+    id: text('id').primaryKey(), // pug_...
+    usernameLower: text('username_lower').notNull().unique(),
+    initialBalance: bigint('initial_balance', { mode: 'number' }).notNull().default(0),
+    groupId: text('group_id').references(() => userGroups.id, { onDelete: 'set null' }),
+    groupDurationDays: integer('group_duration_days'),
+    assignedConfigPanelId: text('assigned_config_panel_id').references(() => rebeccaPanels.id, {
+      onDelete: 'set null',
+    }),
+    assignedConfigUsername: text('assigned_config_username'),
+    note: text('note'),
+    createdBy: bigint('created_by', { mode: 'number' }).notNull(),
+    claimedByTelegramId: bigint('claimed_by_telegram_id', { mode: 'number' }).references(
+      () => users.telegramId,
+      { onDelete: 'set null' }
+    ),
+    claimedAt: timestamp('claimed_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'pending_username_grants_username_safe',
+      sql`length(btrim(${table.usernameLower})) BETWEEN 3 AND 64`
+    ),
+    check(
+      'pending_username_grants_balance_safe',
+      sql`${table.initialBalance} >= 0 AND ${table.initialBalance} <= 9007199254740991`
+    ),
+    check(
+      'pending_username_grants_group_days_safe',
+      sql`${table.groupDurationDays} IS NULL OR (${table.groupDurationDays} >= 1 AND ${table.groupDurationDays} <= 3650)`
+    ),
+    check(
+      'pending_username_grants_creator_safe',
+      sql`${table.createdBy} > 0 AND ${table.createdBy} <= 9007199254740991`
+    ),
+    index('pending_username_grants_unclaimed_idx')
+      .on(table.usernameLower)
+      .where(sql`${table.claimedAt} IS NULL`),
+  ]
+);
+
+export type PendingUsernameGrantRow = typeof pendingUsernameGrants.$inferSelect;
+export type NewPendingUsernameGrantRow = typeof pendingUsernameGrants.$inferInsert;

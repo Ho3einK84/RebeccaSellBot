@@ -16,6 +16,8 @@ export interface PurchaseSagaParams {
   promoCode?: string;
   /** Optional package identifier (`pkg_...` or `custom_...`) for inventory & per-user limit enforcement. */
   packageId?: string;
+  /** Optional display name of the purchased package persisted for order history. */
+  packageName?: string;
   /** Explicit immutable target selected by the checkout or owning config. */
   panelId?: string;
   serviceId?: number;

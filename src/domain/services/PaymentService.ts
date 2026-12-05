@@ -246,6 +246,8 @@ const IRANIAN_BANK_CANONICAL_ALIASES: ReadonlyArray<{ id: string; tokens: readon
   // Blu Bank is a sub-brand of Saman Bank (BIN 62198619 -> 621986); treat both as `saman`.
   { id: 'saman', tokens: ['بلوبانک', 'بلو بانک', 'بلو', 'blubank', 'blu bank', 'سامان', 'saman'] },
   { id: 'melli', tokens: ['ملی', 'melli', 'bmi'] },
+  // Export Development Bank (توسعه صادرات) must precede Saderat (صادرات) to avoid substring mismatch.
+  { id: 'edbi', tokens: ['توسعه صادرات', 'export development', 'edbi'] },
   { id: 'saderat', tokens: ['صادرات', 'saderat', 'bsi'] },
   { id: 'mellat', tokens: ['ملت', 'mellat'] },
   { id: 'pasargad', tokens: ['پاسارگاد', 'pasargad', 'bpi'] },
@@ -263,7 +265,6 @@ const IRANIAN_BANK_CANONICAL_ALIASES: ReadonlyArray<{ id: string; tokens: readon
   { id: 'shahr', tokens: ['شهر', 'shahr'] },
   { id: 'day', tokens: ['بانک دی', 'day bank'] },
   { id: 'taavon', tokens: ['توسعه تعاون', 'taavon'] },
-  { id: 'edbi', tokens: ['توسعه صادرات', 'export development', 'edbi'] },
   { id: 'bim', tokens: ['صنعت و معدن', 'industry', 'bim'] },
   { id: 'post', tokens: ['پست بانک', 'پست', 'post bank'] },
   { id: 'mehr_iran', tokens: ['مهر ایران', 'مهرایران', 'mehr iran', 'qmb'] },

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.5.2`
+> **Last synced with version:** `v0.5.5`
 
 RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interaction layer**. Handlers, conversations, and keyboards under [`src/telegram/`](../src/telegram/) never query PostgreSQL directly or instantiate panel HTTP clients; every operation flows through typed domain services injected on `ctx.services`.
 

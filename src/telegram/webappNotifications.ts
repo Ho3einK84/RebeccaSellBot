@@ -401,7 +401,7 @@ export async function uploadReceiptMediaToTelegram(
     fileName: string;
     fallbackAdminIds?: number[];
   }
-): Promise<{ fileId: string; fileUniqueId?: string }> {
+): Promise<{ fileId: string; fileUniqueId?: string; chatId: number; messageId: number }> {
   const ts = services.translationService;
   const locale = resolveSafeLocale(await services.userService.getLocale(params.telegramId), ts);
   const isFa = locale === 'fa';
@@ -426,7 +426,12 @@ export async function uploadReceiptMediaToTelegram(
       registerDurablePushMessage(chatId, msg?.message_id);
       const doc = msg.document;
       if (!doc?.file_id) throw new Error('TELEGRAM_UPLOAD_NO_FILE_ID');
-      return { fileId: doc.file_id, fileUniqueId: doc.file_unique_id };
+      return {
+        fileId: doc.file_id,
+        fileUniqueId: doc.file_unique_id,
+        chatId,
+        messageId: msg.message_id,
+      };
     }
     const msg = await withUiMessageRole('artifact', () =>
       api.sendPhoto(chatId, inputFile, {
@@ -437,7 +442,12 @@ export async function uploadReceiptMediaToTelegram(
     registerDurablePushMessage(chatId, msg?.message_id);
     const largest = msg.photo?.[msg.photo.length - 1];
     if (!largest?.file_id) throw new Error('TELEGRAM_UPLOAD_NO_FILE_ID');
-    return { fileId: largest.file_id, fileUniqueId: largest.file_unique_id };
+    return {
+      fileId: largest.file_id,
+      fileUniqueId: largest.file_unique_id,
+      chatId,
+      messageId: msg.message_id,
+    };
   };
 
   try {

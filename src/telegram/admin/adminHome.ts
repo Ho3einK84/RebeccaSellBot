@@ -2,10 +2,12 @@ import { InlineKeyboard } from 'grammy';
 import {
   buildAdminScreen,
   buildBreadcrumb,
+  buildRichHtmlScreen,
   buildStatusBadge,
   type AdminScreenNotice,
 } from '../designSystem.js';
-import { localizedNumber, t } from '../locale.js';
+import { escapeTelegramHtml } from '../richHtml.js';
+import { localizedNumber, resolveContextLocale, t } from '../locale.js';
 import type { MenuContext } from '../types.js';
 import { renderScreen } from '../ui.js';
 import { appendAdminFooterNav, markAdminContext, resetAdminNav } from './adminNav.js';
@@ -282,13 +284,146 @@ export async function renderAdminStatsScreen(
     ],
   });
 
-  const kb = new InlineKeyboard().text(t(ctx, 'admin_broadcast_refresh_button'), 'adm:stats').row();
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const kb = new InlineKeyboard()
+    .text(t(ctx, 'admin_broadcast_refresh_button'), 'adm:stats')
+    .text(isFa ? '📈 گزارش ۷/۳۰ روزه' : '📈 7d/30d Analytics', 'adm:stats:rep:30d')
+    .row();
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:home',
     backLabel: t(ctx, 'admin_menu_back_to_admin'),
   });
 
   await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+}
+
+/** Render detailed 7d / 30d / 90d Rich HTML analytics report in Telegram. */
+export async function renderAdminAnalyticsReportScreen(
+  ctx: MenuContext,
+  range: '7d' | '30d' | '90d' = '30d'
+): Promise<void> {
+  if (!ctx.services?.analyticsService) {
+    await renderAdminStatsScreen(ctx);
+    return;
+  }
+  markAdminContext(ctx);
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const report = await ctx.services.analyticsService.getReport(range);
+  const totalRev = report.dailySeries.reduce((s, d) => s + d.revenue, 0);
+  const totalUsers = report.dailySeries.reduce((s, d) => s + d.newUsers, 0);
+  const totalPurchases = report.dailySeries.reduce((s, d) => s + d.purchases, 0);
+  const trialPct =
+    report.funnel.trialClaims > 0
+      ? Math.round((report.funnel.trialConverted / report.funnel.trialClaims) * 100)
+      : 0;
+  const rangeLabel =
+    range === '7d'
+      ? isFa
+        ? '۷ روز اخیر'
+        : 'Last 7 Days'
+      : range === '90d'
+        ? isFa
+          ? '۹۰ روز اخیر'
+          : 'Last 90 Days'
+        : isFa
+          ? '۳۰ روز اخیر'
+          : 'Last 30 Days';
+
+  const topPkgsHtml =
+    report.topPackages.length > 0
+      ? report.topPackages
+          .slice(0, 6)
+          .map(
+            (p, idx) =>
+              `${idx + 1}. <b>${escapeTelegramHtml(p.packageName)}</b> — ${localizedNumber(p.count, ctx)}× (${localizedNumber(p.revenue, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))})`
+          )
+          .join('\n')
+      : isFa
+        ? 'فروشی در این بازه ثبت نشده است.'
+        : 'No sales recorded in this range.';
+
+  const paymentsHtml =
+    report.paymentBreakdown.length > 0
+      ? report.paymentBreakdown
+          .map(
+            (pm) =>
+              `• <code>${escapeTelegramHtml(pm.method)}</code>: ${localizedNumber(pm.count, ctx)}× · ${localizedNumber(pm.amount, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))}`
+          )
+          .join('\n')
+      : '—';
+
+  const html = buildRichHtmlScreen({
+    emoji: '📈',
+    title: isFa ? `گزارش تحلیلی (${rangeLabel})` : `Analytics Report (${rangeLabel})`,
+    breadcrumb: `${t(ctx, 'admin_home_title')} › ${t(ctx, 'admin_menu_stats')}`,
+    sections: [
+      {
+        emoji: '💰',
+        title: isFa ? 'خلاصه عملکرد' : 'Period Summary',
+        fields: [
+          {
+            label: isFa ? 'درآمد کل' : 'Total Revenue',
+            value: `${localizedNumber(totalRev, ctx)} ${t(ctx, 'currency_toman')}`,
+          },
+          {
+            label: isFa ? 'تعداد خریدها' : 'Purchases',
+            value: localizedNumber(totalPurchases, ctx),
+          },
+          {
+            label: isFa ? 'کاربران جدید' : 'New Users',
+            value: localizedNumber(totalUsers, ctx),
+          },
+        ],
+      },
+      {
+        emoji: '🔎',
+        title: isFa ? 'قیف تبدیل و تعامل' : 'Conversion Funnel',
+        fields: [
+          {
+            label: isFa ? 'استارت / وب‌اپ' : 'Starts / WebApp',
+            value: `${localizedNumber(report.funnel.botStarts, ctx)} / ${localizedNumber(report.funnel.webappOpens, ctx)}`,
+          },
+          {
+            label: isFa ? 'فروشگاه ← تسویه ← خرید' : 'Shop → Checkout → Paid',
+            value: `${localizedNumber(report.funnel.shopEnters, ctx)} → ${localizedNumber(report.funnel.checkoutStarts, ctx)} → ${localizedNumber(report.funnel.purchaseConfirms, ctx)}`,
+          },
+          {
+            label: isFa ? 'تست ← تبدیل به خرید' : 'Trials → Paid',
+            value: `${localizedNumber(report.funnel.trialClaims, ctx)} → ${localizedNumber(report.funnel.trialConverted, ctx)} (${localizedNumber(trialPct, ctx)}%)`,
+          },
+          {
+            label: isFa ? 'گردونه / معرفی' : 'Wheel / Referrals',
+            value: `${localizedNumber(report.funnel.wheelSpins, ctx)} / ${localizedNumber(report.funnel.referralSignups, ctx)}`,
+          },
+        ],
+      },
+      {
+        emoji: '📦',
+        title: isFa ? 'پرفروش‌ترین بسته‌ها' : 'Top Packages',
+        expandable: true,
+        bodyHtml: topPkgsHtml,
+      },
+      {
+        emoji: '💳',
+        title: isFa ? 'تفکیک روش‌های پرداخت' : 'Payment Methods',
+        expandable: true,
+        bodyHtml: paymentsHtml,
+      },
+    ],
+  });
+
+  const kb = new InlineKeyboard()
+    .text(range === '7d' ? '• ۷ روز •' : '۷ روز', 'adm:stats:rep:7d')
+    .text(range === '30d' ? '• ۳۰ روز •' : '۳۰ روز', 'adm:stats:rep:30d')
+    .text(range === '90d' ? '• ۹۰ روز •' : '۹۰ روز', 'adm:stats:rep:90d')
+    .row();
+  appendAdminFooterNav(kb, ctx, {
+    backCallback: 'adm:stats',
+    backLabel: t(ctx, 'admin_menu_stats'),
+    showHome: true,
+  });
+
+  await renderScreen(ctx, html, { parse_mode: 'HTML', reply_markup: kb });
 }
 
 /** Build the symmetric 3×2 Sales & Storefront Hub keyboard. */
@@ -372,6 +507,11 @@ export function buildAdminSettingsHubKeyboard(ctx: MenuContext): InlineKeyboard 
     .row()
     .text(t(ctx, 'admin_fj_menu_button'), 'adm:cfg:fj')
     .text(t(ctx, 'admin_cfg_admins_support_button'), 'adm:cfg:adm')
+    .row()
+    .text(
+      resolveContextLocale(ctx) === 'fa' ? '🧹 مرکز پاکسازی و نگهداری' : '🧹 Cleanup Center',
+      'adm:cln'
+    )
     .row();
   return appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:home',
@@ -485,12 +625,15 @@ export async function renderAdminMessagingHub(
     ],
   });
 
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const kb = new InlineKeyboard()
     .text(t(ctx, 'admin_menu_broadcast'), 'adm:msg:bcast')
     .text(t(ctx, 'admin_menu_direct_message'), 'adm:msg:dm')
     .row()
     .text(giftLabel, 'adm:msg:gift')
     .text(jobsLabel, 'adm:msg:jobs:1')
+    .row()
+    .text(isFa ? '📢 کانال‌ها و پست‌ها' : '📢 Channels & Posts', 'adm:ch:list')
     .row();
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:home',
@@ -507,6 +650,9 @@ export function registerAdminHomeRoutes(): void {
   });
   registerAdminRoute('adm:stats', async (ctx, _match, notice) => {
     await renderAdminStatsScreen(ctx, notice);
+  });
+  registerAdminRoute(/^adm:stats:rep:(7d|30d|90d)$/u, async (ctx, match) => {
+    await renderAdminAnalyticsReportScreen(ctx, (match?.[1] as '7d' | '30d' | '90d') ?? '30d');
   });
   registerAdminRoute('adm:sales', async (ctx, _match, notice) => {
     await renderAdminSalesHub(ctx, notice);

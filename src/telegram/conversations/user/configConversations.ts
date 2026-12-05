@@ -348,6 +348,10 @@ export async function editConfigLabelConversation(
         );
         return;
       }
+      const listBackCallback =
+        initial.isAdmin && config.telegramId !== actorTelegramId
+          ? `admin:user:subscriptions:${config.telegramId}:1`
+          : 'subs:page:1';
       await replyInConversation(
         conversation,
         ctx,
@@ -366,7 +370,7 @@ export async function editConfigLabelConversation(
           reply_markup: new InlineKeyboard()
             .text(t(ctx, 'subscription_view_detail'), callbackData('config', 'view', config.id))
             .row()
-            .text(t(ctx, 'menu_my_configs'), 'subs:page:1'),
+            .text(t(ctx, 'menu_back'), listBackCallback),
         }
       );
       return;
@@ -410,6 +414,10 @@ export async function editConfigLabelConversation(
       return;
     }
 
+    const listBackCallback =
+      initial.isAdmin && config.telegramId !== actorTelegramId
+        ? `admin:user:subscriptions:${config.telegramId}:1`
+        : 'subs:page:1';
     await replyInConversation(
       conversation,
       ctx,
@@ -432,7 +440,7 @@ export async function editConfigLabelConversation(
         reply_markup: new InlineKeyboard()
           .text(t(ctx, 'subscription_view_detail'), callbackData('config', 'view', config.id))
           .row()
-          .text(t(ctx, 'menu_my_configs'), 'subs:page:1'),
+          .text(t(ctx, 'menu_back'), listBackCallback),
       }
     );
     return;

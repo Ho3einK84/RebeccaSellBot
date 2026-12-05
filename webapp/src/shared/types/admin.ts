@@ -159,7 +159,11 @@ export interface UserReportSummary {
 
 export interface UserOrder {
   id: string;
-  packageName?: string;
+  packageName?: string | null;
+  type?: string;
+  configUsername?: string | null;
+  gbAmount?: number | null;
+  durationDays?: number | null;
   amount: number;
   status: string;
   createdAt: string;
@@ -878,4 +882,243 @@ export interface DeleteAdminUserGroupResponse {
   deleted: boolean;
   transferredCount: number;
   targetGroupId: string | null;
+}
+
+// ── v0.5.5 Panel Role Limits, Username Grants, Direct Configs, Broadcast, Channels, Analytics, Cleanup ──
+
+export interface PanelAdminUserPermissionsDto {
+  create: boolean;
+  delete: boolean;
+  reset_usage: boolean;
+  revoke: boolean;
+  create_on_hold: boolean;
+  allow_unlimited_data: boolean;
+  allow_unlimited_expire: boolean;
+  max_data_limit_per_user: number | null;
+  min_data_limit_per_user: number | null;
+  manage_ip_limit: boolean;
+  max_ip_limit_per_user: number | null;
+}
+
+export interface PanelAdminServiceLimitDto {
+  serviceId: number;
+  serviceName: string | null;
+  dataLimit: number | null;
+  usedTraffic: number;
+  remainingData: number | null;
+  usersLimit: number | null;
+  currentUsersCount: number;
+  remainingUsers: number | null;
+  trafficBasis: string | null;
+}
+
+export interface PanelLimitsResponse {
+  panelId: string;
+  panelName: string;
+  limits: {
+    fetchedAt: string;
+    username: string;
+    role: string;
+    status: string;
+    expire: number | null;
+    trafficBasis: string | null;
+    dataLimit: number | null;
+    usedTraffic: number;
+    remainingData: number | null;
+    usersLimit: number | null;
+    currentUsersCount: number;
+    remainingUsers: number | null;
+    useServiceTrafficLimits: boolean;
+    allowedServices: number[];
+    userPermissions: PanelAdminUserPermissionsDto | null;
+    serviceLimits: PanelAdminServiceLimitDto[];
+  };
+  warnings: Array<{
+    packageId: string;
+    packageName: string;
+    reason: string;
+  }>;
+}
+
+export interface PendingUsernameGrantDto {
+  id: string;
+  usernameLower: string;
+  initialBalance: number;
+  groupId: string | null;
+  groupDurationDays: number | null;
+  assignedConfigPanelId: string | null;
+  assignedConfigUsername: string | null;
+  note: string | null;
+  createdBy: number;
+  claimedByTelegramId: number | null;
+  claimedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateOrGrantUserPayload {
+  identifier: string;
+  initialBalance?: number;
+  groupId?: string | null;
+  groupDurationDays?: number | null;
+  note?: string | null;
+}
+
+export interface AdminCreateConfigPayload {
+  panelId?: string;
+  serviceId?: number;
+  configUsername?: string;
+  gbAmount?: number | null;
+  durationDays?: number | null;
+  ipLimit?: number | null;
+  status?: 'active' | 'on_hold';
+  note?: string;
+}
+
+export interface AdminUpdateConfigPayload {
+  panelId?: string;
+  dataLimitGb?: number | null;
+  expireTimestamp?: number | null;
+  extendDays?: number | null;
+  ipLimit?: number | null;
+  status?: 'active' | 'disabled' | 'on_hold';
+  note?: string | null;
+}
+
+export interface RichInlineButtonDto {
+  text: string;
+  kind: 'url' | 'shop' | 'trial' | 'webapp' | 'wallet';
+  url?: string;
+}
+
+export interface AdminBroadcastJobDto {
+  id: string;
+  actorTelegramId: number;
+  audience: string;
+  groupId: string | null;
+  panelId: string | null;
+  localeFilter: string | null;
+  parseMode: string;
+  mediaType: string;
+  mediaFileId: string | null;
+  buttonsJson: string | null;
+  disableNotification: boolean;
+  pinMessage: boolean;
+  scheduledAt: string | null;
+  message: string;
+  status: string;
+  recipientCount: number;
+  sentCount: number;
+  failedCount: number;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface ManagedChannelDto {
+  id: string;
+  chatId: string;
+  title: string;
+  username: string | null;
+  inviteLink: string | null;
+  canPost: boolean;
+  lastCheckedAt: string | null;
+  createdAt: string;
+}
+
+export interface ChannelPostDto {
+  id: string;
+  channelId: string;
+  actorTelegramId: number;
+  title: string | null;
+  parseMode: string;
+  text: string;
+  mediaType: string;
+  mediaFileId: string | null;
+  buttonsJson: string | null;
+  disableNotification: boolean;
+  pinMessage: boolean;
+  status: string;
+  scheduledAt: string | null;
+  publishedAt: string | null;
+  telegramMessageId: number | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface AdminAnalyticsResponse {
+  range: '7d' | '30d' | '90d';
+  days: number;
+  dailySeries: Array<{
+    date: string;
+    revenue: number;
+    topups: number;
+    newUsers: number;
+    purchases: number;
+    trials: number;
+  }>;
+  funnel: {
+    botStarts: number;
+    webappOpens: number;
+    shopEnters: number;
+    checkoutStarts: number;
+    purchaseConfirms: number;
+    purchaseFailed: number;
+    trialClaims: number;
+    trialConverted: number;
+    wheelSpins: number;
+    referralSignups: number;
+  };
+  topPackages: Array<{
+    packageName: string;
+    count: number;
+    revenue: number;
+  }>;
+  paymentBreakdown: Array<{
+    method: string;
+    count: number;
+    amount: number;
+  }>;
+  serviceStatuses: Record<string, number>;
+}
+
+export interface CleanupExpiredCandidateDto {
+  id: string;
+  telegramId: number;
+  panelId: string;
+  serviceId: number;
+  configUsername: string;
+  panelStatus: string | null;
+  panelExpire: number | null;
+  panelDataLimit: number | null;
+  panelUsedTraffic: number | null;
+  daysExpired: number | null;
+  userGroupId: string | null;
+}
+
+export interface ManualReviewIntentDto {
+  id: string;
+  telegramId: number;
+  panelId: string;
+  serviceId: number;
+  amount: number;
+  type: string;
+  configUsername: string | null;
+  gbAmount: number | null;
+  durationDays: number | null;
+  errorMessage: string | null;
+  retryCount: number;
+  createdAt: string;
+}
+
+export interface OrphanIssueDto {
+  id: string;
+  kind: 'local_missing_remote' | 'remote_unbound';
+  panelId: string;
+  configUsername: string;
+  localConfigId: string | null;
+  localOwnerTelegramId: number | null;
+  status: 'open' | 'ignored' | 'resolved';
+  firstSeenAt: string;
+  lastSeenAt: string;
+  suggestedOwnerTelegramId?: number | null;
 }

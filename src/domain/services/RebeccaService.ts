@@ -17,8 +17,13 @@
  */
 
 import type {
+  RebeccaAdminProfile,
+  RebeccaAdminServiceLimit,
+  RebeccaAdminUserPermissions,
   RebeccaApiClient,
+  RebeccaMyAccount,
   RebeccaUserDetail,
+  RebeccaUserIpsResponse,
   RebeccaUsersResponse,
   RebeccaUserUsagePoint,
   RebeccaUserUsageQueryOptions,
@@ -39,7 +44,12 @@ import { logger } from '../../infra/logger.js';
 // Re-export so callers don't need to reach into infra/
 export { RebeccaApiError, RebeccaContractError, RebeccaOriginDownError };
 export type {
+  RebeccaAdminProfile,
+  RebeccaAdminServiceLimit,
+  RebeccaAdminUserPermissions,
+  RebeccaMyAccount,
   RebeccaUserDetail,
+  RebeccaUserIpsResponse,
   RebeccaUsersResponse,
   RebeccaUserUsagePoint,
   RebeccaUserUsageQueryOptions,
@@ -49,6 +59,37 @@ export type {
   RebeccaDeleteResponse,
   UserStatus,
 };
+
+export interface RebeccaAdminLimitsSnapshot {
+  fetchedAt: string;
+  username: string;
+  role: string;
+  status: string;
+  expire: number | null;
+  trafficBasis: string | null;
+  dataLimit: number | null;
+  usedTraffic: number;
+  remainingData: number | null;
+  usersLimit: number | null;
+  currentUsersCount: number;
+  remainingUsers: number | null;
+  useServiceTrafficLimits: boolean;
+  allowedServices: number[];
+  userPermissions: RebeccaAdminUserPermissions | null;
+  serviceLimits: Array<{
+    serviceId: number;
+    serviceName: string | null;
+    dataLimit: number | null;
+    usedTraffic: number;
+    remainingData: number | null;
+    usersLimit: number | null;
+    currentUsersCount: number;
+    remainingUsers: number | null;
+    trafficBasis: string | null;
+  }>;
+}
+
+const ADMIN_LIMITS_CACHE_TTL_MS = 60_000;
 
 // Optional callback the bot can register to fire an admin Telegram alert
 // when the panel goes down. The domain emits structured, locale-neutral data;
@@ -124,6 +165,9 @@ function redactEndpoint(endpoint: string): string {
 }
 
 export class RebeccaService {
+  private adminLimitsCache: { snapshot: RebeccaAdminLimitsSnapshot; expiresAt: number } | null =
+    null;
+
   constructor(
     private readonly client: RebeccaApiClient,
     private readonly panel: { panelId?: string; panelName?: string } = {}
@@ -202,6 +246,147 @@ export class RebeccaService {
       }
       throw err;
     }
+  }
+
+  async getUserOnlineIps(username: string): Promise<RebeccaUserIpsResponse> {
+    try {
+      const result = await this.client.getUserOnlineIps(username);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`GET /api/user/${username}/ips`, err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getCurrentAdmin(): Promise<RebeccaAdminProfile> {
+    try {
+      const result = await this.client.getCurrentAdmin();
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/admin', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getMyAccount(): Promise<RebeccaMyAccount> {
+    try {
+      const result = await this.client.getMyAccount();
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/myaccount', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Combined, 60-second cached snapshot of the connected Rebecca admin's role,
+   * user-creation permissions, global traffic/user limits, and per-service quotas.
+   */
+  async getAdminLimitsSnapshot(
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<RebeccaAdminLimitsSnapshot> {
+    const now = Date.now();
+    if (!options.forceRefresh && this.adminLimitsCache && now < this.adminLimitsCache.expiresAt) {
+      return this.adminLimitsCache.snapshot;
+    }
+
+    const [adminProfile, myAccount] = await Promise.all([
+      this.getCurrentAdmin(),
+      this.getMyAccount().catch(() => null),
+    ]);
+
+    const myAccountServiceMap = new Map<number, RebeccaAdminServiceLimit>();
+    for (const sl of myAccount?.service_limits ?? []) {
+      myAccountServiceMap.set(sl.service_id, sl);
+    }
+
+    const combinedServiceIds = new Set<number>([
+      ...adminProfile.service_limits.map((s) => s.service_id),
+      ...(myAccount?.service_limits ?? []).map((s) => s.service_id),
+    ]);
+
+    const serviceLimits = Array.from(combinedServiceIds)
+      .sort((a, b) => a - b)
+      .map((serviceId) => {
+        const fromAdmin = adminProfile.service_limits.find((s) => s.service_id === serviceId);
+        const fromAccount = myAccountServiceMap.get(serviceId);
+        const dataLimit = fromAccount?.data_limit ?? fromAdmin?.data_limit ?? null;
+        const usedTraffic = fromAccount?.used_traffic ?? fromAdmin?.used_traffic ?? 0;
+        const remainingData =
+          fromAccount?.remaining_data ??
+          (dataLimit !== null ? Math.max(0, dataLimit - usedTraffic) : null);
+        const usersLimit = fromAccount?.users_limit ?? fromAdmin?.users_limit ?? null;
+        const currentUsersCount =
+          fromAccount?.current_users_count ?? fromAdmin?.current_users_count ?? 0;
+        const remainingUsers =
+          fromAccount?.remaining_users ??
+          (usersLimit !== null ? Math.max(0, usersLimit - currentUsersCount) : null);
+        return {
+          serviceId,
+          serviceName: fromAccount?.service_name ?? fromAdmin?.service_name ?? null,
+          dataLimit,
+          usedTraffic,
+          remainingData,
+          usersLimit,
+          currentUsersCount,
+          remainingUsers,
+          trafficBasis:
+            fromAccount?.traffic_basis ??
+            fromAdmin?.traffic_limit_mode ??
+            fromAdmin?.traffic_basis ??
+            null,
+        };
+      });
+
+    const dataLimit = myAccount?.data_limit ?? adminProfile.data_limit ?? null;
+    const usedTraffic = myAccount?.used_traffic ?? adminProfile.users_usage ?? 0;
+    const remainingData =
+      myAccount?.remaining_data ??
+      (dataLimit !== null ? Math.max(0, dataLimit - usedTraffic) : null);
+    const usersLimit = myAccount?.users_limit ?? adminProfile.users_limit ?? null;
+    const currentUsersCount = myAccount?.current_users_count ?? adminProfile.users_count ?? 0;
+    const remainingUsers =
+      myAccount?.remaining_users ??
+      (usersLimit !== null ? Math.max(0, usersLimit - currentUsersCount) : null);
+
+    const snapshot: RebeccaAdminLimitsSnapshot = {
+      fetchedAt: new Date(now).toISOString(),
+      username: adminProfile.username,
+      role: adminProfile.role,
+      status: adminProfile.status,
+      expire: myAccount?.expire ?? adminProfile.expire ?? null,
+      trafficBasis: myAccount?.traffic_basis ?? adminProfile.traffic_limit_mode ?? null,
+      dataLimit,
+      usedTraffic,
+      remainingData,
+      usersLimit,
+      currentUsersCount,
+      remainingUsers,
+      useServiceTrafficLimits:
+        myAccount?.use_service_traffic_limits ?? adminProfile.use_service_traffic_limits ?? false,
+      allowedServices: adminProfile.services ?? [],
+      userPermissions: adminProfile.permissions?.users ?? null,
+      serviceLimits,
+    };
+
+    this.adminLimitsCache = {
+      snapshot,
+      expiresAt: now + ADMIN_LIMITS_CACHE_TTL_MS,
+    };
+    return snapshot;
+  }
+
+  invalidateAdminLimitsCache(): void {
+    this.adminLimitsCache = null;
   }
 
   async getUsers(

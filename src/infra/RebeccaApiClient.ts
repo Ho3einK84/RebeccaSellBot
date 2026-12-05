@@ -35,9 +35,12 @@ import { logger } from './logger.js';
 import { validateRebeccaBaseUrl } from './rebeccaBaseUrl.js';
 import type { ZodType } from 'zod';
 import {
+  rebeccaAdminProfileSchema,
   rebeccaDeleteResponseSchema,
+  rebeccaMyAccountSchema,
   rebeccaTokenResponseSchema,
   rebeccaUserDetailSchema,
+  rebeccaUserIpsResponseSchema,
   rebeccaUserUsageResponseSchema,
   rebeccaUsersResponseSchema,
 } from './RebeccaApiSchemas.js';
@@ -224,6 +227,73 @@ export interface RebeccaUserUsageResponse {
 export interface RebeccaUserUsageQueryOptions {
   start?: string;
   end?: string;
+}
+
+export interface RebeccaAdminUserPermissions {
+  create: boolean;
+  delete: boolean;
+  reset_usage: boolean;
+  revoke: boolean;
+  create_on_hold: boolean;
+  allow_unlimited_data: boolean;
+  allow_unlimited_expire: boolean;
+  max_data_limit_per_user: number | null;
+  min_data_limit_per_user: number | null;
+  manage_ip_limit: boolean;
+  max_ip_limit_per_user: number | null;
+}
+
+export interface RebeccaAdminServiceLimit {
+  service_id: number;
+  service_name?: string | null;
+  traffic_limit_mode?: string | null;
+  traffic_basis?: string | null;
+  data_limit: number | null;
+  remaining_data: number | null;
+  used_traffic: number;
+  created_traffic: number;
+  lifetime_used_traffic: number;
+  users_limit: number | null;
+  remaining_users: number | null;
+  current_users_count: number;
+}
+
+export interface RebeccaAdminProfile {
+  id?: number;
+  username: string;
+  role: string;
+  status: string;
+  data_limit: number | null;
+  users_limit: number | null;
+  users_count: number | null;
+  users_usage: number;
+  lifetime_usage: number;
+  expire: number | null;
+  traffic_limit_mode: string | null;
+  use_service_traffic_limits: boolean;
+  services: number[];
+  service_limits: RebeccaAdminServiceLimit[];
+  permissions?: {
+    users?: RebeccaAdminUserPermissions;
+  };
+}
+
+export interface RebeccaMyAccount {
+  current_users_count: number;
+  data_limit: number | null;
+  remaining_data: number | null;
+  users_limit: number | null;
+  remaining_users: number | null;
+  used_traffic: number;
+  expire: number | null;
+  traffic_basis: string | null;
+  use_service_traffic_limits: boolean;
+  service_limits: RebeccaAdminServiceLimit[];
+}
+
+export interface RebeccaUserIpsResponse {
+  username?: string;
+  ips: string[];
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -898,6 +968,36 @@ export class RebeccaApiClient {
 
   async disableUser(username: string): Promise<RebeccaUserDetail> {
     return this.updateUser(username, { status: 'disabled' });
+  }
+
+  /** GET /api/admin — current admin profile, role, permissions & service limits. */
+  async getCurrentAdmin(): Promise<RebeccaAdminProfile> {
+    const endpoint = '/api/admin';
+    return this.parseContract<RebeccaAdminProfile>(
+      endpoint,
+      rebeccaAdminProfileSchema,
+      await this.request(endpoint)
+    );
+  }
+
+  /** GET /api/myaccount — remaining traffic/users quotas & per-service limits. */
+  async getMyAccount(): Promise<RebeccaMyAccount> {
+    const endpoint = '/api/myaccount';
+    return this.parseContract<RebeccaMyAccount>(
+      endpoint,
+      rebeccaMyAccountSchema,
+      await this.request(endpoint)
+    );
+  }
+
+  /** GET /api/user/:username/ips — live online IPs currently connected for the user. */
+  async getUserOnlineIps(username: string): Promise<RebeccaUserIpsResponse> {
+    const endpoint = `/api/user/${encodeURIComponent(username)}/ips`;
+    return this.parseContract<RebeccaUserIpsResponse>(
+      endpoint,
+      rebeccaUserIpsResponseSchema,
+      await this.request(endpoint)
+    );
   }
 
   /**

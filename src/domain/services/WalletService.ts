@@ -21,6 +21,7 @@
 
 import { and, count, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { logger } from '../../infra/logger.js';
+import { trackFunnelEvent } from './FunnelTelemetry.js';
 import { getDb } from '../../infra/db.js';
 import {
   users,
@@ -139,6 +140,9 @@ export interface WalletBalanceSummary {
 
 export class WalletService {
   private readonly purchaseSaga: WalletPurchaseSaga;
+  private pendingUsernameGrantService?: {
+    claimGrantForUser: (telegramId: number, username?: string | null) => Promise<unknown>;
+  };
   private readonly userCache = new Map<
     number,
     { user: typeof users.$inferSelect; expiresAt: number }
@@ -168,6 +172,12 @@ export class WalletService {
       userGroupService,
       inventoryService
     );
+  }
+
+  public setPendingUsernameGrantService(service: {
+    claimGrantForUser: (telegramId: number, username?: string | null) => Promise<unknown>;
+  }): void {
+    this.pendingUsernameGrantService = service;
   }
 
   public invalidateUserCache(telegramId?: number): void {
@@ -260,7 +270,27 @@ export class WalletService {
         .set(changes)
         .where(eq(users.telegramId, telegramId))
         .returning();
-      const finalUser = updated ?? current;
+      let finalUser = updated ?? current;
+      if (
+        finalUser.username &&
+        current.username !== finalUser.username &&
+        this.pendingUsernameGrantService
+      ) {
+        const claimed = await this.pendingUsernameGrantService
+          .claimGrantForUser(telegramId, finalUser.username)
+          .catch((err) => {
+            logger.warn({ err, telegramId }, 'Failed to claim pending username grant on update');
+            return null;
+          });
+        if (claimed) {
+          const [refreshed] = await db
+            .select()
+            .from(users)
+            .where(eq(users.telegramId, telegramId))
+            .limit(1);
+          if (refreshed) finalUser = refreshed;
+        }
+      }
       this.setUserCache(telegramId, finalUser);
       return finalUser;
     }
@@ -293,8 +323,28 @@ export class WalletService {
         .onConflictDoNothing()
         .returning();
       if (newUser) {
-        this.setUserCache(telegramId, newUser);
-        return newUser;
+        if (validReferrer) {
+          trackFunnelEvent('referral_signup');
+        }
+        let finalUser = newUser;
+        if (newUser.username && this.pendingUsernameGrantService) {
+          const claimed = await this.pendingUsernameGrantService
+            .claimGrantForUser(telegramId, newUser.username)
+            .catch((err) => {
+              logger.warn({ err, telegramId }, 'Failed to claim pending username grant on signup');
+              return null;
+            });
+          if (claimed) {
+            const [refreshed] = await db
+              .select()
+              .from(users)
+              .where(eq(users.telegramId, telegramId))
+              .limit(1);
+            if (refreshed) finalUser = refreshed;
+          }
+        }
+        this.setUserCache(telegramId, finalUser);
+        return finalUser;
       }
 
       const [winner] = await db
@@ -763,8 +813,7 @@ export class WalletService {
         const nonRejectedMatch = priorMatches.find(
           (row) => row.id !== receiptId && row.status !== 'rejected'
         );
-        const fallbackMatch = priorMatches.find((row) => row.id !== receiptId);
-        const matchedReceipt = nonRejectedMatch ?? fallbackMatch ?? null;
+        const matchedReceipt = nonRejectedMatch ?? null;
 
         if (matchedReceipt) {
           const policy =

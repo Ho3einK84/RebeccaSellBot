@@ -111,6 +111,8 @@
 :root {
   color-scheme: light;
   --rs-vh: var(--tg-viewport-stable-height, 100dvh);
+  --rs-vvh: var(--rs-vh);
+  --rs-kb-offset: 0px;
   --rs-canvas: #f2f2f7;
   --rs-surface: #ffffff;
   --rs-surface-2: #f4f4f8;
@@ -667,6 +669,18 @@ body {
 
 .safe-bottom {
   padding-bottom: var(--rs-safe-bottom);
+}
+
+.rs-modal-safe-bottom {
+  padding-bottom: var(--rs-safe-bottom);
+}
+
+html[data-kb-open='true'] .rs-bottom-nav {
+  display: none !important;
+}
+
+html[data-kb-open='true'] .rs-modal-safe-bottom {
+  padding-bottom: 0 !important;
 }
 
 .nav-inset {

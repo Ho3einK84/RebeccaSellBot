@@ -96,16 +96,20 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
     showOutOfStockPackages: true,
     lowStockThreshold: 5,
   };
-  const customSettings = customPricingData?.settings ?? {
-    enabled: false,
-    pricePerGb: 0,
-    pricePerDay: 0,
-    minGb: 1,
-    maxGb: 1000,
-    defaultDays: 30,
-    target: null,
-    warnings: [],
-  };
+  const customSettings = useMemo(
+    () =>
+      customPricingData?.settings ?? {
+        enabled: false,
+        pricePerGb: 0,
+        pricePerDay: 0,
+        minGb: 1,
+        maxGb: 1000,
+        defaultDays: 30,
+        target: null,
+        warnings: [],
+      },
+    [customPricingData?.settings]
+  );
   const tiers = useMemo(() => customPricingData?.tiers ?? [], [customPricingData?.tiers]);
   const overrides = useMemo(
     () => customPricingData?.overrides ?? [],

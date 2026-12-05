@@ -14,6 +14,11 @@ import {
   Server,
   Tag,
   Save,
+  Download,
+  Wifi,
+  ChevronDown,
+  ChevronUp,
+  Link2,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -81,6 +86,8 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   const [isRevoking, setIsRevoking] = useState(false);
   const [labelInput, setLabelInput] = useState('');
   const [isSavingLabel, setIsSavingLabel] = useState(false);
+  const [showDirectLinks, setShowDirectLinks] = useState(false);
+  const mutatingRef = useRef(false);
 
   // Sub-confirmation modal state: 'disable' | 'enable' | 'revoke' | null
   const [confirmAction, setConfirmAction] = useState<'disable' | 'enable' | 'revoke' | null>(null);
@@ -95,13 +102,15 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   }, [config]);
 
   useEffect(() => {
+    mutatingRef.current = false;
     if (!isOpen || !config) {
       setConfirmAction(null);
       setIsAutoRenewModalOpen(false);
       setIsTransferModalOpen(false);
       setIsDeleteModalOpen(false);
+      setShowDirectLinks(false);
     }
-  }, [isOpen, config]);
+  }, [isOpen, config?.id, config]);
 
   if (!isOpen || !config) return null;
 
@@ -150,8 +159,6 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       setIsRefreshing(false);
     }
   };
-
-  const mutatingRef = useRef(false);
 
   const handleToggleAutoRenew = async (nextValue: boolean) => {
     if (isTogglingAutoRenew || mutatingRef.current) return;
@@ -415,6 +422,153 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
             </div>
           )}
 
+          {/* Live Online Connected IPs & Direct Protocol Links (Rebecca Native) */}
+          {usageData &&
+            ((usageData.onlineIps && usageData.onlineIps.length > 0) ||
+              (usageData.links && usageData.links.length > 0)) && (
+              <div className="p-3.5 rounded-tile border flex flex-col gap-3 bg-surface-2 border-line">
+                {usageData.onlineIps && usageData.onlineIps.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                        <Wifi className="w-3.5 h-3.5 text-ok-fg shrink-0" />
+                        <span>
+                          {locale === 'fa' ? 'اتصالات زنده (آی‌پی‌های آنلاین)' : 'Live Online IPs'}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-mono text-ok-fg tnum">
+                        {usageData.onlineIps.length}
+                        {usageData.ipLimit && usageData.ipLimit > 0
+                          ? ` / ${usageData.ipLimit}`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {usageData.onlineIps.map((ip) => (
+                        <bdi
+                          key={ip}
+                          dir="ltr"
+                          className="px-2 py-0.5 rounded-md bg-surface border border-line text-[11px] font-mono text-ink-soft tnum"
+                        >
+                          {ip}
+                        </bdi>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {usageData.links && usageData.links.length > 0 && (
+                  <div
+                    className={`flex flex-col gap-2 ${
+                      usageData.onlineIps && usageData.onlineIps.length > 0
+                        ? 'pt-2.5 border-t border-line'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          setShowDirectLinks((v) => !v);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5 text-brand-fg shrink-0" />
+                        <span>
+                          {locale === 'fa'
+                            ? `لینک‌های مستقیم پروتکل (${usageData.links.length})`
+                            : `Direct Protocol Links (${usageData.links.length})`}
+                        </span>
+                        {showDirectLinks ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-ink-muted" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-ink-muted" />
+                        )}
+                      </button>
+
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          const content = [
+                            ...(config.subUrl ? [`# Subscription: ${config.subUrl}`, ''] : []),
+                            ...(usageData.links ?? []),
+                          ].join('\n');
+                          const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `${config.configUsername}_configs.txt`;
+                          document.body.appendChild(a);
+                          a.click();
+                          document.body.removeChild(a);
+                          URL.revokeObjectURL(url);
+                          onNotify(
+                            locale === 'fa' ? 'فایل کانفیگ دانلود شد' : 'Config file downloaded',
+                            'success'
+                          );
+                        }}
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>.txt</span>
+                      </Button>
+                    </div>
+
+                    {showDirectLinks && (
+                      <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
+                        {usageData.links.map((link, idx) => {
+                          const proto = link.split('://')[0]?.toUpperCase() || 'LINK';
+                          const hashIdx = link.indexOf('#');
+                          const rawTag = hashIdx !== -1 ? link.slice(hashIdx + 1) : '';
+                          let label = rawTag;
+                          try {
+                            label = decodeURIComponent(rawTag);
+                          } catch {
+                            // keep raw
+                          }
+                          const copyKey = `direct-link-${config.id}-${idx}`;
+                          const copied = isCopied(copyKey);
+                          return (
+                            <div
+                              key={`${idx}-${proto}`}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ctl bg-surface border border-line text-[11px]"
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="px-1.5 py-0.5 rounded bg-brand-soft text-brand-fg font-mono text-[10px] font-semibold shrink-0">
+                                  {proto}
+                                </span>
+                                <span className="truncate text-ink-soft">
+                                  {label || `${proto} #${idx + 1}`}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  triggerHaptic('light');
+                                  const ok = await copy(link, copyKey);
+                                  if (ok) onNotify(t('user.services.linkCopied'), 'success');
+                                }}
+                                className="h-7 px-2 rounded-md border border-line bg-surface-2 text-ink-soft hover:text-ink inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                              >
+                                {copied ? (
+                                  <Check className="w-3 h-3 text-ok-fg" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
           {/* Quick Actions: Native Renew, Copy Link, QR, Refresh Status, Smart Connect */}
           <div className="flex flex-col gap-2">
             <h4 className="text-xs font-semibold px-0.5 m-0 text-ink-soft">
@@ -513,7 +667,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   }
                 }}
                 placeholder={t('user.services.personalLabelPlaceholder')}
-                className="w-full h-10 px-3 rounded-ctl border border-line bg-surface text-xs text-ink placeholder:text-ink-muted rs-focus"
+                className="w-full h-10 px-3 rounded-ctl border border-line bg-surface text-[16px] sm:text-xs text-ink placeholder:text-ink-muted rs-focus"
               />
 
               <div className="flex items-center justify-between gap-2 flex-wrap">

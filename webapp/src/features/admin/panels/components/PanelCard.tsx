@@ -12,6 +12,7 @@ import {
   Check,
   Package,
   Users,
+  Shield,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -28,6 +29,7 @@ interface PanelCardProps {
   onTest: (id: string) => void;
   onEdit: (panel: PanelSummary) => void;
   onManageServices: (panel: PanelSummary) => void;
+  onViewLimits?: (panel: PanelSummary) => void;
   onToggle: (id: string, enabled: boolean) => void;
   onSetDefault: (id: string) => void;
   onDelete: (panel: PanelSummary) => void;
@@ -41,6 +43,7 @@ export const PanelCard: React.FC<PanelCardProps> = ({
   onTest,
   onEdit,
   onManageServices,
+  onViewLimits,
   onToggle,
   onSetDefault,
   onDelete,
@@ -403,6 +406,19 @@ export const PanelCard: React.FC<PanelCardProps> = ({
             <Power className="w-3 h-3" />
             <span>{isEnabled ? t('admin.panels.disableBtn') : t('admin.panels.enableBtn')}</span>
           </Button>
+
+          {onViewLimits && isEnabled && (
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => onViewLimits(panel)}
+              title="Role & Quotas"
+            >
+              <Shield className="w-3 h-3 text-brand-fg" />
+              <span>{t('admin.panels.limitsBtn')}</span>
+            </Button>
+          )}
 
           {!panel.isDefault && isEnabled && (
             <Button

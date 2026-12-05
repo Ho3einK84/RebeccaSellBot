@@ -395,6 +395,9 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
       services.scheduledMessageDeletionService
     );
 
+    if (ctx.session?.manualFallbackOrder?.orderId === orderId) {
+      delete ctx.session.manualFallbackOrder;
+    }
     await ctx.answerCallbackQuery({ text: t(ctx, 'auto_pay_status_cancelled') });
     await renderScreen(ctx, buildUserEmptyState('↩️', t(ctx, 'auto_pay_status_cancelled'), ''), {
       parse_mode: 'Markdown',
@@ -428,6 +431,15 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
       }
       await ctx.answerCallbackQuery({
         text: t(ctx, 'auto_pay_cancel_unavailable'),
+        show_alert: true,
+      });
+      return;
+    }
+
+    const existingPending = await services.walletService?.getPendingReceiptForUser?.(telegramId);
+    if (existingPending) {
+      await ctx.answerCallbackQuery({
+        text: t(ctx, 'topup_pending_subtitle'),
         show_alert: true,
       });
       return;

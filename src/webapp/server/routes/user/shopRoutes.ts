@@ -1051,43 +1051,44 @@ export function registerUserShopRoutes(
           : undefined;
       const isRenewal = checkout.kind === 'renew_config';
 
-      let configName: string;
-      let configUserLabel: string | null = null;
-      if (isRenewal) {
-        const targetConfig =
-          checkout.configId && options.configService
-            ? await options.configService.getOwnedConfigById(telegramId, checkout.configId)
-            : undefined;
-        if (!targetConfig || targetConfig.panelId !== checkout.panelId) {
-          await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
-          return reply.code(403).send({ error: 'Config not owned', code: 'OWNER_MISMATCH' });
-        }
-        configName = targetConfig.configUsername;
-        configUserLabel = targetConfig.userLabel ?? null;
-      } else if (
-        checkout.requestedUsername &&
-        typeof options.configService?.resolveCustomConfigName === 'function'
-      ) {
-        configName = await options.configService.resolveCustomConfigName(
-          checkout.requestedUsername,
-          checkout.panelId ?? undefined
-        );
-      } else if (typeof options.configService?.generateConfigName === 'function') {
-        configName = await options.configService.generateConfigName(
-          telegramId,
-          checkout.panelId ?? undefined
-        );
-      } else {
-        configName = `u${telegramId}_${Date.now()}`;
-      }
-
       const defaultOnHold = options.translationService
         ? onHoldDefaultEnabled(options.translationService)
         : false;
       const startOnFirstUse = !isRenewal && (resolvedPkg?.startOnFirstUse ?? defaultOnHold);
 
-      // Execute saga
+      // Resolve config username & execute saga inside one try/catch so any
+      // failure cleanly marks the checkout failed (except PurchaseOutcomePendingError).
       try {
+        let configName: string;
+        let configUserLabel: string | null = null;
+        if (isRenewal) {
+          const targetConfig =
+            checkout.configId && options.configService
+              ? await options.configService.getOwnedConfigById(telegramId, checkout.configId)
+              : undefined;
+          if (!targetConfig || targetConfig.panelId !== checkout.panelId) {
+            await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
+            return reply.code(403).send({ error: 'Config not owned', code: 'OWNER_MISMATCH' });
+          }
+          configName = targetConfig.configUsername;
+          configUserLabel = targetConfig.userLabel ?? null;
+        } else if (
+          checkout.requestedUsername &&
+          typeof options.configService?.resolveCustomConfigName === 'function'
+        ) {
+          configName = await options.configService.resolveCustomConfigName(
+            checkout.requestedUsername,
+            checkout.panelId ?? undefined
+          );
+        } else if (typeof options.configService?.generateConfigName === 'function') {
+          configName = await options.configService.generateConfigName(
+            telegramId,
+            checkout.panelId ?? undefined
+          );
+        } else {
+          configName = `u${telegramId}_${Date.now()}`;
+        }
+
         const result = await options.walletService.executePurchaseSaga({
           telegramId,
           amount: checkout.amount,
@@ -1099,6 +1100,7 @@ export function registerUserShopRoutes(
           panelId: checkout.panelId,
           serviceId: checkout.serviceId,
           packageId: checkout.packageId,
+          packageName: checkout.packageName,
           checkoutId: checkout.id,
           ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
           ...(!isRenewal && resolvedPkg?.startOnFirstUse !== undefined
@@ -1147,6 +1149,20 @@ export function registerUserShopRoutes(
           purchasingPowerAfter: Math.max(0, availableBalance + creditLimit - checkout.quotedAmount),
         });
       } catch (err: unknown) {
+        const isOutcomePending =
+          err instanceof PurchaseOutcomePendingError ||
+          (err instanceof Error &&
+            (err.name === 'PurchaseOutcomePendingError' ||
+              (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING'));
+
+        if (isOutcomePending) {
+          return reply.code(202).send({
+            error: 'being verified, funds stay reserved',
+            message: 'being verified, funds stay reserved',
+            code: 'PURCHASE_OUTCOME_PENDING',
+          });
+        }
+
         trackFunnelEvent('purchase_failed');
         await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
 
@@ -1174,19 +1190,6 @@ export function registerUserShopRoutes(
           return reply.code(409).send({
             error: 'Purchase already in progress',
             code: 'PURCHASE_IN_PROGRESS',
-          });
-        }
-
-        if (
-          err instanceof PurchaseOutcomePendingError ||
-          (err instanceof Error &&
-            (err.name === 'PurchaseOutcomePendingError' ||
-              (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING'))
-        ) {
-          return reply.code(202).send({
-            error: 'being verified, funds stay reserved',
-            message: 'being verified, funds stay reserved',
-            code: 'PURCHASE_OUTCOME_PENDING',
           });
         }
 

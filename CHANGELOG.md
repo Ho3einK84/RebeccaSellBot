@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-05
+
+Stability, mobile/iOS WebApp polish, 22 audited financial/gateway/admin fixes, Rich HTML Telegram rendering, Rebecca-native panel limits & live connection diagnostics, Broadcast v2, Managed Channels & Posts, Daily Funnel Analytics, and the Cleanup & Maintenance Center (Migration `0023`).
+
+### Fixed
+
+- **React #310 Crash & Hooks Guard (`ServiceManagementModal.tsx`, `eslint.config.js`):** Moved `useRef(false)` above the early `if (!isOpen || !config) return null` return to resolve the production `Minified React error #310` crash when opening Service Management, and enabled `eslint-plugin-react-hooks` (`rules-of-hooks: error`, `exhaustive-deps: warn`) across `webapp/src`.
+- **Mobile & iOS WebApp UX (`useVisualViewport.ts`, `Modal.tsx`, `BottomNav.tsx`, `Input.tsx`, `ServicesTab.tsx`, `app.css`):** Added `visualViewport` keyboard offset tracking (`--rs-vvh`, `--rs-kb-offset`, `data-kb-open`) to prevent modals from hiding under iOS keyboards, enforced `16px` mobile input font floors to stop iOS auto-zoom, added LIFO Escape handling for nested modals, and eliminated header/button truncation on `ServicesTab`.
+- **22 Audited Financial, Gateway, Receipt & Admin Bugs:**
+  - Released wallet reservations in `WalletPurchaseSaga` on any pre-callback lock error (including `CONFIG_MUTATION_LOCK_UNAVAILABLE`).
+  - Synced `purchase_checkouts.status` during `reconciler.ts` recovery/failure and added `listManualReviewIntents` / `resolveManualReviewIntent` (`complete` / `refund_release`).
+  - Wrapped config-name resolution in `try/catch` and avoided prematurely marking checkouts/promos failed on `PurchaseOutcomePendingError` across WebApp and Telegram purchase/renewal flows.
+  - Prevented rejected receipts from blocking resubmission as duplicates (`WalletService.ts`), cleaned up orphaned Telegram receipt media on conflict (`walletRoutes.ts`), aligned top-up bounds and ForApp `+899` offset daily-cap checks (`forAppProcessor.ts`), fixed Export Development Bank (`edbi`) vs Saderat (`saderat`) bank matching (`PaymentService.ts`), handled multi-photo top-up albums cleanly (`topupConversation.ts`), guarded ForApp manual fallback against active pending receipts (`paymentOrderRoutes.ts`), and fixed 100× decimal inflation & BiDi marks in WebApp/backend digit parsers.
+  - Isolated admin renewals from the admin's own session promo/deficit state, validated config ownership on `renew:confirm`, fixed admin return routing after service mutations, displayed real package specs & color-coded statuses in WebApp user orders, removed the `Math.max(0, ...)` balance preview clamp for negative VIP credit users, and fixed escaped trailing `\*` heading formatting in `designSystem.ts`.
+
+### Added
+
+- **Rich Telegram HTML Engine (`src/telegram/richHtml.ts`, `designSystem.ts`, `rendering.ts`, `botRuntime.ts`):** Added automatic production Markdown-to-HTML upgrade (`<blockquote>`, `<blockquote expandable>`, `validateTelegramHtml`, clean plain-text tag-strip fallback) and `buildRichHtmlScreen` / `extractTelegramEntitiesToHtml`.
+- **Rebecca Panel Role Limits, Live Online IPs & Direct Protocol Links (`RebeccaApiClient.ts`, `RebeccaService.ts`, `ConfigService.ts`, `PanelLimitsModal.tsx`, `ServiceManagementModal.tsx`, `panelRoutes.ts`, `subscriptions/routes.ts`):** Added `GET /api/admin`, `GET /api/myaccount`, and `GET /api/user/:username/ips` support; displays panel admin role/quotas/per-service limits + package compatibility warnings in WebApp & Bot, and displays live connected IPs, direct `links[]`, and `.txt` config export in user Service Management.
+- **`@username` Pre-Registration & Direct Rebecca Config Management (`PendingUsernameGrantService.ts`, `AddUserModal.tsx`, `ConfigCreateEditModal.tsx`, `userRoutes.ts`, Migration `0023`):** Admins can pre-register `@username` grants (initial balance, VIP group, assigned config) that auto-claim on `/start`, and create/edit Rebecca configs (`data_limit`, `expire`, `ip_limit`, `status`, `note`) directly from User Dossier.
+- **Broadcast v2 & Managed Channels/Posts (`BroadcastService.ts`, `ChannelPostService.ts`, `jobs/broadcast.ts`, `jobs/channelPosts.ts`, `BroadcastModal.tsx`, `ChannelsModal.tsx`, `channelRoutes.ts`, Migration `0023`):** Rich HTML, photo/video media, multi-row inline action/URL buttons, silent/pin toggles, scheduling, test-to-self preview, combined filters (`expiring_soon`, `trial_unconverted`, `has_balance` × group × panel × locale), 1-click Forced Join channel import, admin post-rights testing, and live edit/delete of published channel posts.
+- **Daily Funnel Analytics & Cleanup Center (`AnalyticsService.ts`, `FunnelTelemetry.ts`, `CleanupService.ts`, `DetailedAnalyticsPanel.tsx`, `CleanupModal.tsx`, `adminHome.ts`, `maintenanceRoutes.ts`, Migration `0023`):** Batched daily event persistence (`analytics_daily_events`) with `7d/30d/90d` SVG trends, conversion funnels, top packages, and payment breakdowns in WebApp & Bot; plus a unified Cleanup Center for live-verified expired config deletion, WebApp orphan resolution, `needs_manual_review` settlement, manual DB pruning, and Bot `topup_min_amount`/`topup_max_amount` settings parity.
+
 ## [0.5.2] - 2026-12-05
 
 Telegram Clean-Chat UI single-screen overhaul — eliminates leftover messages, stale inline keyboards, stacked Cancel buttons, and duplicate prompts across customer menus, conversations, invoices, QR popovers, and phone verification.

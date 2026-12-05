@@ -286,6 +286,9 @@ export interface UserConfigUsageResponse {
   onlineAt: string | null;
   subUpdatedAt: string | null;
   lifetimeUsedTraffic: number | null;
+  ipLimit?: number;
+  onlineIps?: string[];
+  links?: string[];
   nodes: UserConfigUsageNode[];
 }
 

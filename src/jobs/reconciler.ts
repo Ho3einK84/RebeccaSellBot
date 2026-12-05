@@ -17,7 +17,9 @@
 import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import {
+  auditLogs,
   notificationDeliveries,
+  purchaseCheckouts,
   purchaseIntents,
   trialClaims,
   users,
@@ -885,6 +887,17 @@ async function completePendingIntent(
     if (inventoryService) {
       await inventoryService.commitInTransaction(tx, intent.id);
     }
+    if (intent.checkoutId) {
+      await tx
+        .update(purchaseCheckouts)
+        .set({ status: 'completed', updatedAt: new Date() })
+        .where(
+          and(
+            eq(purchaseCheckouts.id, intent.checkoutId),
+            inArray(purchaseCheckouts.status, ['pending', 'processing'])
+          )
+        );
+    }
 
     return true;
   });
@@ -933,8 +946,308 @@ async function failAndReleaseIntent(
     if (inventoryService) {
       await inventoryService.releaseInTransaction(tx, intent.id);
     }
+    if (intent.checkoutId) {
+      await tx
+        .update(purchaseCheckouts)
+        .set({ status: 'failed', updatedAt: new Date() })
+        .where(
+          and(
+            eq(purchaseCheckouts.id, intent.checkoutId),
+            inArray(purchaseCheckouts.status, ['pending', 'processing'])
+          )
+        );
+    }
     return true;
   });
+}
+
+export interface ManualReviewResolutionResult {
+  intentId: string;
+  resolution: 'complete' | 'refund_release';
+  telegramId: number;
+  amount: number;
+  configUsername: string | null;
+}
+
+/**
+ * List purchase intents currently stuck in `needs_manual_review` so administrators
+ * can inspect and settle them cleanly via Cleanup Center.
+ */
+export async function listManualReviewIntents(limit = 50): Promise<PurchaseIntent[]> {
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(Math.trunc(limit), 200)) : 50;
+  return getDb()
+    .select()
+    .from(purchaseIntents)
+    .where(eq(purchaseIntents.status, 'needs_manual_review'))
+    .orderBy(asc(purchaseIntents.createdAt))
+    .limit(safeLimit);
+}
+
+/**
+ * Settle a `needs_manual_review` purchase intent by either completing the charge
+ * (when the remote panel already applied the service) or safely releasing the
+ * reserved wallet balance, promo reservation, and inventory lock.
+ */
+export async function resolveManualReviewIntent(params: {
+  intentId: string;
+  resolution: 'complete' | 'refund_release';
+  actorTelegramId: number;
+  note?: string;
+  panels?: RebeccaPanelRegistry;
+  promoService?: PromoService;
+  inventoryService?: Pick<InventoryService, 'commitInTransaction' | 'releaseInTransaction'>;
+  referralService?: ReferralService;
+}): Promise<ManualReviewResolutionResult> {
+  const db = getDb();
+  const [intent] = await db
+    .select()
+    .from(purchaseIntents)
+    .where(eq(purchaseIntents.id, params.intentId))
+    .limit(1);
+
+  if (!intent) {
+    throw new Error('INTENT_NOT_FOUND');
+  }
+  if (intent.status !== 'needs_manual_review') {
+    throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
+  }
+
+  let remoteUser: RebeccaUserDetail | undefined;
+  if (params.resolution === 'complete' && params.panels && intent.configUsername) {
+    try {
+      const rebeccaService = getRebeccaService(params.panels, intent.panelId);
+      remoteUser = await rebeccaService.getUser(intent.configUsername);
+    } catch {
+      remoteUser = undefined;
+    }
+  }
+
+  const now = new Date();
+  const noteSuffix = params.note?.trim() ? ` (${params.note.trim().slice(0, 200)})` : '';
+
+  if (params.resolution === 'refund_release') {
+    await db.transaction(async (tx) => {
+      const transitioned = await tx
+        .update(purchaseIntents)
+        .set({
+          status: 'failed',
+          errorMessage: `Manually released by admin #${params.actorTelegramId}${noteSuffix}`.slice(
+            0,
+            500
+          ),
+          leaseExpiresAt: null,
+          nextRetryAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(eq(purchaseIntents.id, intent.id), eq(purchaseIntents.status, 'needs_manual_review'))
+        )
+        .returning({ id: purchaseIntents.id });
+      if (transitioned.length === 0) throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
+
+      if (params.promoService) {
+        await params.promoService.releaseReservedPurchasePromoInTransaction(tx, intent.id);
+      }
+
+      const released = await tx
+        .update(users)
+        .set({
+          reservedBalance: sql`GREATEST(0, ${users.reservedBalance} - ${intent.amount})`,
+          updatedAt: now,
+        })
+        .where(eq(users.telegramId, intent.telegramId))
+        .returning({ telegramId: users.telegramId });
+      if (released.length === 0) throw new Error('USER_NOT_FOUND');
+
+      if (params.inventoryService) {
+        await params.inventoryService.releaseInTransaction(tx, intent.id);
+      }
+
+      if (intent.checkoutId) {
+        await tx
+          .update(purchaseCheckouts)
+          .set({ status: 'failed', updatedAt: now })
+          .where(
+            and(
+              eq(purchaseCheckouts.id, intent.checkoutId),
+              inArray(purchaseCheckouts.status, ['pending', 'processing'])
+            )
+          );
+      }
+
+      await tx.insert(auditLogs).values({
+        id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        actorTelegramId: params.actorTelegramId,
+        action: 'admin_resolve_manual_review_intent',
+        entityType: 'purchase_intent',
+        entityId: intent.id,
+        targetTelegramId: intent.telegramId,
+        metadata: JSON.stringify({
+          resolution: 'refund_release',
+          amount: intent.amount,
+          configUsername: intent.configUsername,
+          reason: params.note?.trim() || undefined,
+        }),
+      });
+    });
+
+    return {
+      intentId: intent.id,
+      resolution: 'refund_release',
+      telegramId: intent.telegramId,
+      amount: intent.amount,
+      configUsername: intent.configUsername ?? null,
+    };
+  }
+
+  // Resolution === 'complete'
+  await db.transaction(async (tx) => {
+    const transitioned = await tx
+      .update(purchaseIntents)
+      .set({
+        status: 'completed',
+        errorMessage: null,
+        leaseExpiresAt: null,
+        nextRetryAt: null,
+        completedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(purchaseIntents.id, intent.id), eq(purchaseIntents.status, 'needs_manual_review'))
+      )
+      .returning({ id: purchaseIntents.id });
+    if (transitioned.length === 0) throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
+
+    const effectiveCreditLimit = Math.max(0, intent.creditLimit ?? 0);
+    const updatedUsers = await tx
+      .update(users)
+      .set({
+        balance: sql`${users.balance} - ${intent.amount}`,
+        reservedBalance: sql`GREATEST(0, ${users.reservedBalance} - ${intent.amount})`,
+        totalSpend: sql`${users.totalSpend} + ${intent.amount}`,
+        updatedAt: now,
+      })
+      .where(
+        sql`${users.telegramId} = ${intent.telegramId}
+          AND ${users.balance} + ${effectiveCreditLimit} >= ${intent.amount}`
+      )
+      .returning();
+    if (updatedUsers.length === 0) throw new Error('RESERVATION_INVARIANT_VIOLATION');
+
+    await tx.insert(walletTransactions).values({
+      id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      telegramId: intent.telegramId,
+      amount: -intent.amount,
+      balanceAfter: updatedUsers[0]!.balance,
+      type: 'purchase',
+      referenceId: intent.id,
+      description: `Admin-resolved purchase ${intent.type}: ${intent.configUsername ?? 'unknown'} (${intent.gbAmount ?? 0}GB / ${intent.durationDays ?? 0}d)`,
+    });
+
+    const subUrl = remoteUser ? subscriptionUrl(remoteUser) : undefined;
+    if (intent.type === 'new_config' && intent.configUsername) {
+      await tx
+        .insert(userConfigs)
+        .values({
+          id: `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          telegramId: intent.telegramId,
+          panelId: intent.panelId,
+          serviceId: remoteUser?.service_id ?? intent.serviceId,
+          configUsername: intent.configUsername,
+          subUrl,
+          isClaimed: true,
+          claimedAt: now,
+          ...(remoteUser
+            ? {
+                remoteCreatedAt: remoteFingerprint(remoteUser),
+                ...observedConfigLifecycle(remoteUser, now),
+              }
+            : {}),
+        })
+        .onConflictDoNothing();
+    } else if (intent.type === 'renew_config' && intent.configUsername) {
+      await tx
+        .update(trialClaims)
+        .set({ status: 'converted', updatedAt: now })
+        .where(
+          and(
+            eq(trialClaims.panelId, intent.panelId),
+            eq(trialClaims.configUsername, intent.configUsername),
+            eq(trialClaims.status, 'completed')
+          )
+        );
+    }
+
+    if (intent.configUsername && remoteUser) {
+      await tx
+        .update(userConfigs)
+        .set({
+          ...(subUrl ? { subUrl } : {}),
+          serviceId: remoteUser.service_id ?? intent.serviceId,
+          ...observedConfigLifecycle(remoteUser, now),
+        })
+        .where(
+          and(
+            eq(userConfigs.panelId, intent.panelId),
+            eq(userConfigs.configUsername, intent.configUsername),
+            eq(userConfigs.telegramId, intent.telegramId)
+          )
+        );
+    }
+
+    await tx
+      .update(users)
+      .set({
+        activeSubscriptionCount: activeConfigCountSql(intent.telegramId),
+        updatedAt: now,
+      })
+      .where(eq(users.telegramId, intent.telegramId));
+
+    if (params.promoService) {
+      await params.promoService.finalizeReservedPurchasePromo(tx, intent.id);
+    }
+    if (params.inventoryService) {
+      await params.inventoryService.commitInTransaction(tx, intent.id);
+    }
+    if (intent.checkoutId) {
+      await tx
+        .update(purchaseCheckouts)
+        .set({ status: 'completed', updatedAt: now })
+        .where(
+          and(
+            eq(purchaseCheckouts.id, intent.checkoutId),
+            inArray(purchaseCheckouts.status, ['pending', 'processing'])
+          )
+        );
+    }
+
+    await tx.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId: params.actorTelegramId,
+      action: 'admin_resolve_manual_review_intent',
+      entityType: 'purchase_intent',
+      entityId: intent.id,
+      targetTelegramId: intent.telegramId,
+      metadata: JSON.stringify({
+        resolution: 'complete',
+        amount: intent.amount,
+        configUsername: intent.configUsername,
+        reason: params.note?.trim() || undefined,
+      }),
+    });
+  });
+
+  if (params.referralService) {
+    await settleRecoveredBonuses(params.referralService, intent);
+  }
+
+  return {
+    intentId: intent.id,
+    resolution: 'complete',
+    telegramId: intent.telegramId,
+    amount: intent.amount,
+    configUsername: intent.configUsername ?? null,
+  };
 }
 
 async function deferIntentRetry(

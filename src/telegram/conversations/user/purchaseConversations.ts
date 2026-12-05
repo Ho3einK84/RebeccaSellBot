@@ -357,16 +357,23 @@ async function executePurchaseFlow(
         panelId: checkout.panelId,
         serviceId: checkout.serviceId,
         packageId: checkout.packageId,
+        packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
       })
     );
   } catch (err: unknown) {
-    await conversation.external((outsideCtx) =>
-      recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
-    );
+    const isOutcomePending =
+      err instanceof Error &&
+      (err.name === 'PurchaseOutcomePendingError' ||
+        (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+    if (!isOutcomePending) {
+      await conversation.external((outsideCtx) =>
+        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+      );
+    }
     const failureText = buildUserEmptyState(
-      '⚠️',
+      isOutcomePending ? '⏳' : '⚠️',
       t(ctx, 'purchase_failed_title'),
       purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
     );

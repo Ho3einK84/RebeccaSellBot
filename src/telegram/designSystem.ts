@@ -7,6 +7,13 @@ import {
   t,
 } from './locale.js';
 import { escapeTelegramMarkdown } from './rendering.js';
+import {
+  convertLegacyMarkdownToHtml,
+  escapeTelegramHtml,
+  renderExpandableBlock,
+  renderHtmlTableCard,
+  type HtmlTableRow,
+} from './richHtml.js';
 
 export type StatusType =
   'active' | 'inactive' | 'pending' | 'expired' | 'disabled' | 'healthy' | 'warning' | 'error';
@@ -128,7 +135,15 @@ function resolveHeadingParts(
     (cleanTitle !== titleWithoutEmoji
       ? cleanTitle.slice(0, cleanTitle.length - titleWithoutEmoji.length).trim()
       : '');
-  const unstarredTitle = titleWithoutEmoji.replace(/^\*+|\*+$/g, '').trim();
+  // Strip only unescaped wrapping `*` so escaped trailing `\*` (e.g. `foo\*`) is preserved intact.
+  let unstarredTitle = titleWithoutEmoji.replace(/^\*+/u, '');
+  while (
+    unstarredTitle.endsWith('*') &&
+    !hasOddTrailingBackslashes(unstarredTitle, unstarredTitle.length - 1)
+  ) {
+    unstarredTitle = unstarredTitle.slice(0, -1);
+  }
+  unstarredTitle = unstarredTitle.trim();
   return { effectiveEmoji, unstarredTitle };
 }
 
@@ -136,11 +151,17 @@ function resolveHeadingParts(
  * Format a unified header with an emoji and title, and optional italic subtitle.
  * Prevents emoji duplication if the title string already contains a leading emoji.
  */
+function formatMarkdownBold(text: string): string {
+  // Legacy Telegram Markdown v1 terminates bold on `*` even if preceded by `\`,
+  // so any heading containing `*` must stay outside `*...*` wrappers.
+  if (!text || text.includes('*')) return text;
+  return `*${text}*`;
+}
+
 export function buildHeader(emoji: string, title: string, subtitle?: string): string {
   const { effectiveEmoji, unstarredTitle } = resolveHeadingParts(emoji, title);
-  const headerLine = effectiveEmoji
-    ? `${effectiveEmoji} *${unstarredTitle}*`
-    : `*${unstarredTitle}*`;
+  const boldTitle = formatMarkdownBold(unstarredTitle);
+  const headerLine = effectiveEmoji ? `${effectiveEmoji} ${boldTitle}` : boldTitle;
   if (!subtitle) return `${headerLine}\n`;
   const trimmedSubtitle = subtitle.trim();
   const isAlreadyItalic =
@@ -162,9 +183,8 @@ export function buildHeader(emoji: string, title: string, subtitle?: string): st
  */
 export function buildUserHeader(emoji: string, title: string, subtitle?: string): string {
   const { effectiveEmoji, unstarredTitle } = resolveHeadingParts(emoji, title);
-  const headerLine = effectiveEmoji
-    ? `${effectiveEmoji} *${unstarredTitle}*`
-    : `*${unstarredTitle}*`;
+  const boldTitle = formatMarkdownBold(unstarredTitle);
+  const headerLine = effectiveEmoji ? `${effectiveEmoji} ${boldTitle}` : boldTitle;
   const trimmedSubtitle = subtitle?.trim();
   if (!trimmedSubtitle) {
     return headerLine;
@@ -265,7 +285,8 @@ export function buildSectionCard(
     return `${prefix}*${cleanLabel}:* ${renderedValue}`;
   });
   const { effectiveEmoji, unstarredTitle } = resolveHeadingParts(sectionEmoji, title);
-  const heading = effectiveEmoji ? `${effectiveEmoji} *${unstarredTitle}*` : `*${unstarredTitle}*`;
+  const boldTitle = formatMarkdownBold(unstarredTitle);
+  const heading = effectiveEmoji ? `${effectiveEmoji} ${boldTitle}` : boldTitle;
   return `${heading}\n\n${lines.join('\n')}`;
 }
 
@@ -377,7 +398,8 @@ export function buildUserSection(section: UserScreenSection): string {
     section.emoji ?? '',
     section.title
   );
-  const heading = effectiveEmoji ? `${effectiveEmoji} *${unstarredTitle}*` : `*${unstarredTitle}*`;
+  const boldTitle = formatMarkdownBold(unstarredTitle);
+  const heading = effectiveEmoji ? `${effectiveEmoji} ${boldTitle}` : boldTitle;
   return body ? `${heading}\n${body}` : heading;
 }
 
@@ -622,3 +644,152 @@ export function buildAdminPromptScreen(
     direction: spec.direction,
   });
 }
+
+export interface RichHtmlSection {
+  title?: string;
+  emoji?: string;
+  bullet?: string;
+  boxed?: boolean;
+  expandable?: boolean;
+  fields?: Array<{
+    label?: string;
+    value: string | number;
+    emoji?: string;
+    rawHtmlValue?: boolean;
+  }>;
+  bodyHtml?: string;
+}
+
+export interface RichHtmlScreenDefinition {
+  emoji: string;
+  title: string;
+  breadcrumb?: string;
+  subtitle?: string;
+  notice?: AdminScreenNotice;
+  primary?: {
+    label: string;
+    value: string | number;
+    emoji?: string;
+    inline?: boolean;
+    rawHtmlValue?: boolean;
+  };
+  sections?: RichHtmlSection[];
+  footer?: string;
+  footerRawHtml?: boolean;
+  direction?: 'rtl' | 'ltr' | 'auto';
+}
+
+/**
+ * Native Telegram Rich HTML screen builder with first-class `<blockquote>` cards
+ * and `<blockquote expandable>` sections (standard HTML, no Premium Emoji).
+ */
+export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): string {
+  const { effectiveEmoji, unstarredTitle } = resolveHeadingParts(
+    definition.emoji,
+    definition.title
+  );
+  const titleHtml = escapeTelegramHtml(unstarredTitle);
+  const headerLines = [
+    effectiveEmoji ? `${effectiveEmoji} <b>${titleHtml}</b>` : `<b>${titleHtml}</b>`,
+  ];
+  if (definition.breadcrumb?.trim()) {
+    headerLines.push(`<i>${escapeTelegramHtml(definition.breadcrumb.trim())}</i>`);
+  }
+  if (definition.subtitle?.trim()) {
+    headerLines.push(convertLegacyMarkdownToHtml(definition.subtitle.trim()));
+  }
+
+  const blocks: string[] = [headerLines.join('\n')];
+
+  if (definition.notice) {
+    blocks.push(
+      `<blockquote>${escapeTelegramHtml(formatAdminNotice(definition.notice))}</blockquote>`
+    );
+  }
+
+  if (definition.primary) {
+    const label = escapeTelegramHtml(stripLeadingEmoji(definition.primary.label.trim()));
+    const val = definition.primary.rawHtmlValue
+      ? String(definition.primary.value)
+      : escapeTelegramHtml(definition.primary.value);
+    const prefix = definition.primary.emoji ? `${definition.primary.emoji} ` : '';
+    const inner = definition.primary.inline
+      ? `${prefix}<b>${label}:</b> ${val}`
+      : `${prefix}<b>${label}</b>\n${val}`;
+    blocks.push(`<blockquote>${inner}</blockquote>`);
+  }
+
+  for (const section of definition.sections ?? []) {
+    const boxed = section.boxed !== false;
+    if (section.bodyHtml !== undefined) {
+      if (section.expandable) {
+        blocks.push(
+          renderExpandableBlock(section.title ?? '', section.bodyHtml, {
+            emoji: section.emoji,
+            rawBody: true,
+          })
+        );
+      } else {
+        const header = section.title
+          ? section.emoji
+            ? `${section.emoji} <b>${escapeTelegramHtml(section.title.trim())}</b>\n`
+            : `<b>${escapeTelegramHtml(section.title.trim())}</b>\n`
+          : '';
+        const content = `${header}${section.bodyHtml}`;
+        blocks.push(boxed ? `<blockquote>${content}</blockquote>` : content);
+      }
+      continue;
+    }
+
+    const rows: HtmlTableRow[] = (section.fields ?? [])
+      .filter((f) => String(f.value).length > 0)
+      .map((f) => ({
+        label: f.label ?? '',
+        value: f.value,
+        emoji: f.emoji,
+        rawHtmlValue: f.rawHtmlValue,
+      }));
+    if (rows.length === 0) continue;
+
+    if (boxed) {
+      blocks.push(
+        renderHtmlTableCard(rows, {
+          title: section.title,
+          emoji: section.emoji,
+          expandable: section.expandable,
+          bullet: section.bullet ?? '•',
+        })
+      );
+    } else {
+      const lines = rows.map((row) => {
+        const val = row.rawHtmlValue ? String(row.value) : escapeTelegramHtml(row.value);
+        const prefix = row.emoji ? `${row.emoji} ` : section.bullet ? `${section.bullet} ` : '';
+        return row.label
+          ? `${prefix}<b>${escapeTelegramHtml(row.label)}:</b> ${val}`
+          : `${prefix}${val}`;
+      });
+      const head = section.title
+        ? `${section.emoji ? `${section.emoji} ` : ''}<b>${escapeTelegramHtml(section.title)}</b>\n`
+        : '';
+      blocks.push(`${head}${lines.join('\n')}`);
+    }
+  }
+
+  if (definition.footer?.trim()) {
+    blocks.push(
+      definition.footerRawHtml
+        ? definition.footer.trim()
+        : convertLegacyMarkdownToHtml(definition.footer.trim())
+    );
+  }
+
+  const content = blocks.join('\n\n');
+  const isFa =
+    definition.direction === 'rtl' ||
+    (definition.direction !== 'ltr' &&
+      (/[\u0600-\u06ff]/u.test(definition.title) ||
+        (definition.subtitle ? /[\u0600-\u06ff]/u.test(definition.subtitle) : false)));
+  return isFa ? formatPersianScreen(content) : ensureEnglishLineDirection(content);
+}
+
+export { renderHtmlTableCard, renderExpandableBlock };

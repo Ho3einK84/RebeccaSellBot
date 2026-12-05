@@ -164,8 +164,9 @@ export class ForAppProcessor {
     // orders never falsely block eligible cards with ALL_CARDS_CAP_REACHED.
     await this.deps.expireStaleOrders(now);
 
+    // Account for the upward unique amount offset (+1..+899 Toman) when checking daily card caps.
     const selectedCard = await this.deps.paymentService.selectCardForTopupWithDailyCaps({
-      amountToman: amount,
+      amountToman: amount + 899,
       now,
     });
     if (!selectedCard) {

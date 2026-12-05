@@ -74,6 +74,7 @@ export async function renewConfigConversation(
   }
 
   const targetTelegramId = config.telegramId;
+  const isAdminActingForOther = isAdmin && targetTelegramId !== actorTelegramId;
 
   // Step 1: prompt for a custom traffic quota with quick presets and configured bounds.
   const gbAmount = await promptCustomVolumeGb(conversation, ctx);
@@ -111,11 +112,12 @@ export async function renewConfigConversation(
   const pricePerGb = customQuote.pricePerGb;
   const totalCost = catalogDiscount.effectivePrice;
 
-  const pendingPromo = userPolicy.allowPromoCodes
-    ? await conversation.external((outsideCtx) =>
-        getPendingPromoPricing(outsideCtx, targetTelegramId, totalCost, gbAmount)
-      )
-    : {};
+  const pendingPromo =
+    userPolicy.allowPromoCodes && !isAdminActingForOther
+      ? await conversation.external((outsideCtx) =>
+          getPendingPromoPricing(outsideCtx, targetTelegramId, totalCost, gbAmount)
+        )
+      : {};
   if (pendingPromo.messageKey) {
     await replyInConversation(conversation, ctx, t(ctx, pendingPromo.messageKey));
     return;
@@ -129,16 +131,18 @@ export async function renewConfigConversation(
   );
   const deficitAmount = computePurchaseShortfall(displayedCost, balance, userPolicy.creditLimit);
   if (deficitAmount > 0) {
-    const createdAt = await conversation.now();
-    await conversation.external((outsideCtx) => {
-      outsideCtx.session.pendingTopupIntent = {
-        kind: 'renew_config',
-        configId: config.id,
-        configUsername: config.configUsername,
-        deficitAmount,
-        createdAt,
-      };
-    });
+    if (!isAdminActingForOther) {
+      const createdAt = await conversation.now();
+      await conversation.external((outsideCtx) => {
+        outsideCtx.session.pendingTopupIntent = {
+          kind: 'renew_config',
+          configId: config.id,
+          configUsername: config.configUsername,
+          deficitAmount,
+          createdAt,
+        };
+      });
+    }
     await replyInConversation(
       conversation,
       ctx,
@@ -151,7 +155,9 @@ export async function renewConfigConversation(
         parse_mode: 'Markdown',
         reply_markup: buildInsufficientBalanceKeyboard(ctx, {
           backLabelKey: 'menu_back',
-          backCallback: `config:view:${config.id}`,
+          backCallback: isAdminActingForOther
+            ? `admin:user:subscriptions:${targetTelegramId}:1`
+            : `config:view:${config.id}`,
         }),
       }
     );
@@ -307,17 +313,24 @@ export async function renewConfigConversation(
         panelId: checkout.panelId,
         serviceId: checkout.serviceId,
         packageId: checkout.packageId,
+        packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
         allowAdminOverride: isAdmin,
       })
     );
   } catch (err: unknown) {
-    await conversation.external((outsideCtx) =>
-      recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
-    );
+    const isOutcomePending =
+      err instanceof Error &&
+      (err.name === 'PurchaseOutcomePendingError' ||
+        (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+    if (!isOutcomePending) {
+      await conversation.external((outsideCtx) =>
+        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+      );
+    }
     const failureText = buildUserEmptyState(
-      '⚠️',
+      isOutcomePending ? '⏳' : '⚠️',
       t(ctx, 'renewal_failed_title'),
       purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
     );

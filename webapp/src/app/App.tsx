@@ -5,6 +5,7 @@ import { queryClient } from './queryClient.js';
 import { useAuth } from '@/features/auth/hooks/useAuth.js';
 import { AuthLoadingScreen } from '@/features/auth/components/AuthLoadingScreen.js';
 import { AuthErrorScreen } from '@/features/auth/components/AuthErrorScreen.js';
+import { useVisualViewport } from '@/shared/hooks/useVisualViewport.js';
 
 const AdminLayout = lazy(() =>
   import('@/features/admin/AdminLayout.js').then((m) => ({ default: m.AdminLayout }))
@@ -14,6 +15,7 @@ const UserPortal = lazy(() =>
 );
 
 export const App: React.FC = () => {
+  useVisualViewport();
   const { loading, error, errorCode, errorTitle, errorLocale, authData } = useAuth();
   const [adminViewMode, setAdminViewMode] = useState<'admin' | 'user'>('admin');
 

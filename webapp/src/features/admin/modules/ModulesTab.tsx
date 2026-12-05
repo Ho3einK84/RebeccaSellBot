@@ -47,6 +47,9 @@ interface ModulesTabProps {
   onOpenReceiptSettings?: () => void;
   onOpenForcedJoin?: () => void;
   onOpenBulkGift?: () => void;
+  onOpenBroadcast?: () => void;
+  onOpenChannels?: () => void;
+  onOpenCleanup?: () => void;
 }
 
 interface StatusPill {
@@ -83,8 +86,12 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenReceiptSettings,
   onOpenForcedJoin,
   onOpenBulkGift,
+  onOpenBroadcast,
+  onOpenChannels,
+  onOpenCleanup,
 }) => {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
+  const isFa = locale === 'fa';
   const { formatNumber } = useFormatters();
   const { triggerHaptic } = useHaptic();
 
@@ -329,6 +336,39 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       pills: receiptPills,
       onOpen: onOpenReceiptSettings,
     },
+    {
+      id: 'broadcast-v2',
+      icon: Radio,
+      tone: 'info',
+      title: isFa ? 'ارسال همگانی پیشرفته' : 'Advanced Broadcast',
+      desc: isFa
+        ? 'HTML غنی، عکس/ویدیو، دکمه شیشه‌ای، زمان‌بندی و فیلتر ترکیبی'
+        : 'Rich HTML, media, inline buttons, scheduling & combined filters',
+      pills: [],
+      onOpen: onOpenBroadcast,
+    },
+    {
+      id: 'managed-channels',
+      icon: Send,
+      tone: 'brand',
+      title: isFa ? 'مدیریت کانال‌ها و پست‌ها' : 'Channels & Posts',
+      desc: isFa
+        ? 'ثبت کانال، تست دسترسی ادمین، انتشار، زمان‌بندی و ویرایش زنده پست'
+        : 'Manage channels, publish, schedule & live-edit channel posts',
+      pills: [],
+      onOpen: onOpenChannels,
+    },
+    {
+      id: 'cleanup-center',
+      icon: Puzzle,
+      tone: 'warn',
+      title: isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup Center',
+      desc: isFa
+        ? 'پیش‌نمایش و حذف منقضی‌ها، Orphanها، سفارش‌های بررسی دستی و پاکسازی DB'
+        : 'Expired cleanup, orphans, manual review orders & DB pruning',
+      pills: [],
+      onOpen: onOpenCleanup,
+    },
   ];
 
   const comingSoonGroups: Array<{
@@ -375,31 +415,9 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       ],
     },
     {
-      id: 'messaging',
-      label: t('admin.modules.groupMessaging'),
-      items: [
-        {
-          id: 'broadcast',
-          icon: Radio,
-          tone: 'info',
-          title: t('admin.modules.broadcast'),
-          desc: t('admin.modules.broadcastSub'),
-          deepLink: 'adm_broadcast',
-        },
-      ],
-    },
-    {
       id: 'system',
       label: t('admin.modules.groupSystem'),
       items: [
-        {
-          id: 'orphans',
-          icon: Puzzle,
-          tone: 'warn',
-          title: t('admin.modules.orphans'),
-          desc: t('admin.modules.orphansSub'),
-          deepLink: 'adm_orphans',
-        },
         {
           id: 'general-settings',
           icon: Sliders,

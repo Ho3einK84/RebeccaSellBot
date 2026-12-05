@@ -24,6 +24,10 @@ import { AutomatedPaymentService } from '../../domain/services/AutomatedPaymentS
 import { BulkGiftService } from '../../domain/services/BulkGiftService.js';
 import { ForcedJoinService } from '../../domain/services/ForcedJoinService.js';
 import { PaymentService } from '../../domain/services/PaymentService.js';
+import { ChannelPostService } from '../../domain/services/ChannelPostService.js';
+import { AnalyticsService } from '../../domain/services/AnalyticsService.js';
+import { CleanupService } from '../../domain/services/CleanupService.js';
+import { PendingUsernameGrantService } from '../../domain/services/PendingUsernameGrantService.js';
 import {
   RebeccaWebhookService,
   type RebeccaWebhookPayload,
@@ -36,6 +40,10 @@ import { registerAdminGroupRoutes } from './routes/adminGroupRoutes.js';
 import { registerAdminForcedJoinAndGiftRoutes } from './routes/adminForcedJoinAndGiftRoutes.js';
 import { registerAdminPackageRoutes } from './routes/adminPackageRoutes.js';
 import { registerAdminPaymentRoutes } from './routes/adminPaymentRoutes.js';
+import { registerAdminBroadcastRoutes } from './routes/adminBroadcastRoutes.js';
+import { registerAdminChannelRoutes } from './routes/adminChannelRoutes.js';
+import { registerAdminAnalyticsRoutes } from './routes/adminAnalyticsRoutes.js';
+import { registerAdminCleanupRoutes } from './routes/adminCleanupRoutes.js';
 import { registerPaymentWebhookRoutes } from './routes/paymentWebhookRoutes.js';
 import { registerUserRoutes } from './routes/userRoutes.js';
 
@@ -1001,6 +1009,11 @@ export async function createWebAppServer(
     botApi: services.botApi,
     translationService: services.translationService,
     userGroupService: services.userGroupService,
+    pendingUsernameGrantService:
+      services.pendingUsernameGrantService ??
+      (services.panelRegistry
+        ? new PendingUsernameGrantService(services.panelRegistry)
+        : undefined),
   });
 
   registerAdminGroupRoutes(app, {
@@ -1110,6 +1123,49 @@ export async function createWebAppServer(
     bulkGiftService: resolvedBulkGiftService,
     panelRegistry: services.panelRegistry,
     userService: services.userService,
+    adminService: services.adminService,
+  });
+
+  const resolvedChannelPostService = services.channelPostService ?? new ChannelPostService();
+  const resolvedAnalyticsService = services.analyticsService ?? new AnalyticsService();
+  const resolvedCleanupService =
+    services.cleanupService ??
+    new CleanupService({
+      configService: services.configService,
+      configReconciliationService: services.configReconciliationService,
+      translationService: services.translationService,
+      panelRegistry: services.panelRegistry,
+      promoService: services.promoService,
+      inventoryService: services.inventoryService,
+      referralService: services.referralService,
+    });
+  const resolvePublicWebAppUrl = () =>
+    services.webAppUrl ||
+    services.translationService?.getSetting('webapp_url', '').trim() ||
+    config.WEBAPP_URL;
+
+  registerAdminBroadcastRoutes(app, {
+    broadcastService: services.broadcastService,
+    adminService: services.adminService,
+    botApi: services.botApi,
+    resolveWebAppUrl: resolvePublicWebAppUrl,
+  });
+
+  registerAdminChannelRoutes(app, {
+    channelPostService: resolvedChannelPostService,
+    forcedJoinService: resolvedForcedJoinService,
+    adminService: services.adminService,
+    botApi: services.botApi,
+    resolveWebAppUrl: resolvePublicWebAppUrl,
+  });
+
+  registerAdminAnalyticsRoutes(app, {
+    analyticsService: resolvedAnalyticsService,
+    adminService: services.adminService,
+  });
+
+  registerAdminCleanupRoutes(app, {
+    cleanupService: resolvedCleanupService,
     adminService: services.adminService,
   });
 

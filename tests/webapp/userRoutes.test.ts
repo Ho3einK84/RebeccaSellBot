@@ -704,7 +704,7 @@ describe('WebApp User Routes (/api/user/*)', () => {
       const body = res.json();
       expect(body.code).toBe('PURCHASE_OUTCOME_PENDING');
       expect(body.message).toContain('being verified, funds stay reserved');
-      expect(mockPurchaseCheckoutService.fail).toHaveBeenCalledWith('co_test_123');
+      expect(mockPurchaseCheckoutService.fail).not.toHaveBeenCalled();
     });
 
     it('returns 503 when Rebecca panel origin is down', async () => {

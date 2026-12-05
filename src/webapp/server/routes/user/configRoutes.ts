@@ -691,12 +691,15 @@ export function registerUserConfigRoutes(
       }
 
       try {
-        const [usageRes, detailRes] = await Promise.all([
+        const [usageRes, detailRes, ipsRes] = await Promise.all([
           typeof options.configService.getRemoteConfigUsage === 'function'
             ? options.configService.getRemoteConfigUsage(config).catch(() => null)
             : Promise.resolve(null),
           typeof options.configService.getRemoteConfigDetail === 'function'
             ? options.configService.getRemoteConfigDetail(config).catch(() => null)
+            : Promise.resolve(null),
+          typeof options.configService.getRemoteConfigOnlineIps === 'function'
+            ? options.configService.getRemoteConfigOnlineIps(config).catch(() => null)
             : Promise.resolve(null),
         ]);
 
@@ -706,11 +709,18 @@ export function registerUserConfigRoutes(
           nodeName: u.node_name || 'Master',
           usedTraffic: Number(u.used_traffic ?? 0),
         }));
+        const onlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
+        const links = Array.isArray(detailRes?.links)
+          ? detailRes.links.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+          : [];
 
         return reply.code(200).send({
           onlineAt: detailRes?.online_at ?? null,
           subUpdatedAt: detailRes?.sub_updated_at ?? null,
           lifetimeUsedTraffic: detailRes?.lifetime_used_traffic ?? null,
+          ipLimit: detailRes?.ip_limit ?? 0,
+          onlineIps,
+          links,
           nodes,
         });
       } catch (err) {

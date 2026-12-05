@@ -25,6 +25,10 @@ import {
 } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import { calculateTraffic, isConfigActive } from '../../../domain/services/ConfigLifecycle.js';
+import {
+  isValidTelegramUsername,
+  normalizeTelegramUsername,
+} from '../../../domain/services/PendingUsernameGrantService.js';
 import { sendBalanceAdjustmentNotification } from './adminNotifications.js';
 import {
   appendAdminFooterNav,
@@ -144,6 +148,11 @@ export async function renderUserListPage(
     emptyKb
       .text(t(ctx, 'admin_user_search_button'), 'adm:usr:search')
       .text(t(ctx, 'admin_groups_button'), 'adm:grp:l')
+      .row()
+      .text(
+        resolveContextLocale(ctx) === 'fa' ? '➕ افزودن با @username' : '➕ Add by @username',
+        'adm:usr:add'
+      )
       .row();
     appendAdminFooterNav(emptyKb, ctx, {
       backCallback: 'adm:home',
@@ -190,6 +199,11 @@ export async function renderUserListPage(
   keyboard
     .text(t(ctx, 'admin_user_search_button'), 'adm:usr:search')
     .text(t(ctx, 'admin_groups_button'), 'adm:grp:l')
+    .row()
+    .text(
+      resolveContextLocale(ctx) === 'fa' ? '➕ افزودن با @username' : '➕ Add by @username',
+      'adm:usr:add'
+    )
     .row();
   appendAdminFooterNav(keyboard, ctx, {
     backCallback: 'adm:home',
@@ -613,6 +627,93 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
     });
   });
 
+  registerAdminRoute('adm:usr:add', async (ctx) => {
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    await startAdminInput(ctx, {
+      kind: 'usr:add_grant',
+      returnRoute: 'adm:usr:p:1',
+      promptText: buildAdminPromptScreen(
+        '➕',
+        isFa ? 'افزودن / پیش‌ثبت کاربر با یوزرنیم' : 'Add / Pre-register User',
+        isFa
+          ? 'یوزرنیم تلگرام را ارسال کنید (مثال: `@ali` یا برای اعتبار اولیه: `@ali 50000`). اگر کاربر قبلاً عضو باشد پروفایلش باز می‌شود؛ در غیر این صورت با اولین `/start` خودکار فعال می‌شود.'
+          : 'Send `@username` (or `@username 50000` for initial balance). Existing users open immediately; new usernames auto-claim on `/start`.',
+        {
+          breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_users_list_title')),
+        }
+      ),
+    });
+  });
+
+  registerAdminInputHandler('usr:add_grant', async (ctx, rawText) => {
+    if (!ctx.services || !ctx.from) return { status: 'done', redirectRoute: 'adm:usr:p:1' };
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const parts = normalizeInputDigits(rawText.trim()).split(/\s+/u).filter(Boolean);
+    const identifier = parts[0] ?? '';
+    const rawBalance = parts[1] ? Number(parts[1].replace(/,/gu, '')) : 0;
+    const initialBalance =
+      Number.isFinite(rawBalance) && rawBalance > 0 ? Math.trunc(rawBalance) : 0;
+
+    // 1. Check existing user first
+    const existing = await ctx.services.userService.findProfile(identifier).catch(() => null);
+    if (existing) {
+      if (initialBalance > 0) {
+        await ctx.services.walletService.adjustBalanceAdmin({
+          telegramId: existing.telegramId,
+          operation: 'add',
+          amount: initialBalance,
+          adminId: ctx.from.id,
+          description: 'Admin quick grant',
+        });
+      }
+      return {
+        status: 'done',
+        redirectRoute: `adm:usr:v:${existing.telegramId}`,
+        notice: {
+          tone: 'success',
+          text: isFa ? 'کاربر یافت شد.' : 'Existing user opened.',
+        },
+      };
+    }
+
+    // 2. Pre-register @username grant
+    const normalized = normalizeTelegramUsername(identifier);
+    if (!isValidTelegramUsername(normalized)) {
+      return {
+        status: 'retry',
+        promptText: buildAdminPromptScreen(
+          '⚠️',
+          isFa ? 'فرمت یوزرنیم نامعتبر' : 'Invalid Username',
+          isFa
+            ? 'لطفاً یک یوزرنیم معتبر بفرستید (۵ تا ۳۲ کاراکتر، مثل `@username`).'
+            : 'Please send a valid Telegram username (5-32 chars, e.g. `@username`).'
+        ),
+      };
+    }
+    if (!ctx.services.pendingUsernameGrantService) {
+      return {
+        status: 'done',
+        redirectRoute: 'adm:usr:p:1',
+        notice: { tone: 'error', text: 'PendingUsernameGrantService unavailable' },
+      };
+    }
+    await ctx.services.pendingUsernameGrantService.upsertGrant({
+      username: normalized,
+      initialBalance,
+      actorTelegramId: ctx.from.id,
+    });
+    return {
+      status: 'done',
+      redirectRoute: 'adm:usr:p:1',
+      notice: {
+        tone: 'success',
+        text: isFa
+          ? `پیش‌ثبت برای @${normalized} انجام شد (اعتبار اولیه: ${localizedNumber(initialBalance, ctx)} تومان).`
+          : `Pre-registered @${normalized} (initial balance: ${initialBalance} Toman).`,
+      },
+    };
+  });
+
   registerAdminRoute(/^adm:usr:v:(\d+)$/u, async (ctx, match, notice) => {
     delete ctx.session.adminQuickTopup;
     delete ctx.session.adminBalanceConfirm;
@@ -1003,7 +1104,7 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
         newBalance,
       });
       await ctx.answerCallbackQuery({
-        text: tm(ctx, 'admin_user_quick_topup_success', {
+        text: t(ctx, 'admin_user_quick_topup_success', {
           amount: localizedNumber(pending.amount, ctx),
         }),
         show_alert: false,
@@ -1807,10 +1908,15 @@ function formatAuditActor(ctx: MenuContext, actorId?: number | null): string {
 function formatAuditMetadata(ctx: MenuContext, rawMetadata?: string | null): string | undefined {
   if (!rawMetadata) return undefined;
   try {
-    const meta = JSON.parse(rawMetadata) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(rawMetadata);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const meta = parsed as Record<string, unknown>;
     const parts: string[] = [];
-    if (meta.amount !== undefined) {
-      parts.push(`${localizedNumber(Number(meta.amount), ctx)} ${t(ctx, 'currency_toman')}`);
+    if (meta.amount !== undefined && meta.amount !== null && meta.amount !== '') {
+      const numericAmount = Number(meta.amount);
+      if (Number.isFinite(numericAmount)) {
+        parts.push(`${localizedNumber(numericAmount, ctx)} ${t(ctx, 'currency_toman')}`);
+      }
     }
     if (typeof meta.reason === 'string' && meta.reason.trim()) {
       parts.push(escapeTelegramMarkdown(meta.reason.trim()));
@@ -2117,6 +2223,9 @@ export async function renderUserReportsOrders(
       if (order.status === 'pending' || order.status === 'reconciliation_required') {
         statusEmoji = '🟡';
         statusLabel = t(ctx, 'admin_user_order_status_pending');
+      } else if (order.status === 'needs_manual_review') {
+        statusEmoji = '🟠';
+        statusLabel = t(ctx, 'admin_user_order_status_manual_review');
       } else if (order.status === 'failed') {
         statusEmoji = '🔴';
         statusLabel = t(ctx, 'admin_user_order_status_failed');

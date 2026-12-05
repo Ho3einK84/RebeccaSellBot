@@ -16,6 +16,8 @@ import {
   Send,
   History,
   Tags,
+  Pencil,
+  Plus,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -30,6 +32,7 @@ import { UserConfigQrModal } from './UserConfigQrModal.js';
 import { UserConfirmModal } from './UserConfirmModal.js';
 import { UserDirectMessageModal } from './UserDirectMessageModal.js';
 import { UserGroupAssignModal } from './UserGroupAssignModal.js';
+import { ConfigCreateEditModal } from './ConfigCreateEditModal.js';
 import { ReceiptPhotoModal } from '@/features/admin/receipts/components/ReceiptPhotoModal.js';
 import {
   getTransactionTypeLabel,
@@ -49,7 +52,11 @@ interface UserDossierModalProps {
   onNotify?: (message: string, type?: 'success' | 'error') => void;
   onBanUser?: (telegramId: number, isBanned: boolean, reason?: string) => Promise<void>;
   onSendMessage?: (telegramId: number, message: string) => Promise<void>;
-  onToggleConfig?: (telegramId: number, configUsername: string, panelId?: string) => Promise<void>;
+  onToggleConfig?: (
+    telegramId: number,
+    configUsername: string,
+    panelId?: string
+  ) => Promise<{ status?: string } | void>;
   onResetConfigUsage?: (
     telegramId: number,
     configUsername: string,
@@ -62,6 +69,7 @@ interface UserDossierModalProps {
   ) => Promise<void>;
   onSyncConfig?: (telegramId: number, configUsername: string, panelId?: string) => Promise<void>;
   onAssignGroup?: (telegramId: number, payload: AssignUserGroupPayload) => Promise<void>;
+  onRefreshDossier?: () => void;
 }
 
 export const UserDossierModal: React.FC<UserDossierModalProps> = ({
@@ -78,6 +86,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
   onRevokeConfigSubUrl,
   onSyncConfig,
   onAssignGroup,
+  onRefreshDossier,
 }) => {
   const { t, locale } = useLanguage();
   const {
@@ -100,6 +109,10 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
   } | null>(null);
   const [isDmModalOpen, setIsDmModalOpen] = useState(false);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
+  const [configEditor, setConfigEditor] = useState<{
+    mode: 'create' | 'edit';
+    config?: UserConfigItem | null;
+  } | null>(null);
 
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [photoTarget, setPhotoTarget] = useState<{ id: string; mediaType?: string } | null>(null);
@@ -228,10 +241,15 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     if (!onToggleConfig) return;
     setActionLoading(`toggle-${cfg.id}`);
     try {
-      await onToggleConfig(user.telegramId, cfg.configUsername, cfg.panelId);
-      const isCurrentlyActive = cfg.panelStatus === 'active';
+      const res = await onToggleConfig(user.telegramId, cfg.configUsername, cfg.panelId);
+      const nextStatus =
+        res && typeof res.status === 'string'
+          ? res.status
+          : cfg.panelStatus === 'active'
+            ? 'disabled'
+            : 'active';
       notifyAction(
-        isCurrentlyActive
+        nextStatus === 'disabled'
           ? t('admin.users.toggleSuccessDisabled')
           : t('admin.users.toggleSuccessActive'),
         'success'
@@ -606,6 +624,19 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
           {/* Sub-tab 2: Configs & Subscriptions */}
           {activeTab === 'configs' && (
             <div className="space-y-3">
+              <div className="flex items-center justify-end">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="primary"
+                  onClick={() => setConfigEditor({ mode: 'create', config: null })}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {locale === 'fa' ? 'ساخت سرویس جدید روی پنل' : 'Create Panel Service'}
+                  </span>
+                </Button>
+              </div>
               {configs.length === 0 ? (
                 <p className="text-xs text-center py-8 m-0 text-ink-muted">
                   {t('admin.users.noConfigs')}
@@ -774,6 +805,15 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           </button>
                         )}
 
+                        <button
+                          type="button"
+                          onClick={() => setConfigEditor({ mode: 'edit', config: cfg })}
+                          className="h-8 px-2.5 rounded-ctl border text-xs font-medium flex items-center gap-1 press rs-focus cursor-pointer bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink"
+                        >
+                          <Pencil className="w-3 h-3 opacity-70" />
+                          <span>{locale === 'fa' ? 'ویرایش' : 'Edit'}</span>
+                        </button>
+
                         {onResetConfigUsage && (
                           <button
                             type="button"
@@ -887,32 +927,93 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   {t('admin.users.noOrders')}
                 </p>
               ) : (
-                orders.map((order) => (
-                  <div
-                    key={order.id}
-                    className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="font-semibold text-xs sm:text-sm text-ink truncate">
-                        {order.packageName || t('admin.users.orderPackage')}
+                orders.map((order) => {
+                  const orderStatusBadge =
+                    order.status === 'completed'
+                      ? {
+                          variant: 'success' as const,
+                          label: t('admin.users.orderStatusCompleted'),
+                        }
+                      : order.status === 'needs_manual_review'
+                        ? {
+                            variant: 'error' as const,
+                            label: t('admin.users.orderStatusManualReview'),
+                          }
+                        : order.status === 'failed'
+                          ? { variant: 'error' as const, label: t('admin.users.orderStatusFailed') }
+                          : order.status === 'refunded'
+                            ? {
+                                variant: 'neutral' as const,
+                                label: t('admin.users.orderStatusRefunded'),
+                              }
+                            : {
+                                variant: 'warning' as const,
+                                label: t('admin.users.orderStatusPending'),
+                              };
+                  const specParts: string[] = [];
+                  if (order.gbAmount && order.gbAmount > 0) {
+                    specParts.push(`${formatNumber(order.gbAmount)} GB`);
+                  }
+                  if (order.durationDays && order.durationDays > 0) {
+                    specParts.push(`${formatNumber(order.durationDays)}d`);
+                  }
+                  const typePrefix =
+                    order.type === 'renew_config'
+                      ? t('admin.users.orderTypeRenew')
+                      : t('admin.users.orderTypeNew');
+                  const displayTitle =
+                    order.packageName?.trim() ||
+                    (specParts.length > 0
+                      ? `${typePrefix} · ${specParts.join(' / ')}`
+                      : typePrefix);
+
+                  return (
+                    <div
+                      key={order.id}
+                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-xs sm:text-sm text-ink truncate">
+                            {displayTitle}
+                          </span>
+                          <Badge variant={orderStatusBadge.variant} size="xs">
+                            {orderStatusBadge.label}
+                          </Badge>
+                        </div>
+                        <div className="text-[11px] tnum text-ink-muted flex items-center gap-1.5 flex-wrap">
+                          {order.configUsername && (
+                            <bdi dir="ltr" className="font-mono text-ink-soft">
+                              {order.configUsername}
+                            </bdi>
+                          )}
+                          <span>
+                            {t('common.idLabel')} <bdi dir="ltr">#{formatId(order.id)}</bdi>
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-[11px] tnum text-ink-muted">
-                        {t('common.idLabel')} <bdi dir="ltr">#{formatId(order.id)}</bdi>
+                      <div className="text-end space-y-0.5 shrink-0">
+                        <div
+                          className={`tnum font-semibold text-xs sm:text-sm ${
+                            order.status === 'completed'
+                              ? 'text-ok-fg'
+                              : order.status === 'failed' || order.status === 'needs_manual_review'
+                                ? 'text-danger-fg'
+                                : 'text-warn-fg'
+                          }`}
+                        >
+                          <bdi dir="ltr">{formatMoney(order.amount)}</bdi>{' '}
+                          <span className="font-normal text-[11px] text-ink-muted">
+                            {t('common.currency')}
+                          </span>
+                        </div>
+                        <bdi dir="ltr" className="block text-[11px] tnum text-ink-muted">
+                          {formatIsoDate(order.createdAt)}
+                        </bdi>
                       </div>
                     </div>
-                    <div className="text-end space-y-0.5 shrink-0">
-                      <div className="tnum font-semibold text-xs sm:text-sm text-ok-fg">
-                        <bdi dir="ltr">{formatMoney(order.amount)}</bdi>{' '}
-                        <span className="font-normal text-[11px] text-ink-muted">
-                          {t('common.currency')}
-                        </span>
-                      </div>
-                      <bdi dir="ltr" className="block text-[11px] tnum text-ink-muted">
-                        {formatIsoDate(order.createdAt)}
-                      </bdi>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -1100,6 +1201,16 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
           reasonPlaceholder={t('admin.users.banReasonPlaceholder')}
         />
       )}
+
+      <ConfigCreateEditModal
+        isOpen={Boolean(configEditor)}
+        mode={configEditor?.mode ?? 'create'}
+        telegramId={user.telegramId}
+        existingConfig={configEditor?.config ?? null}
+        onClose={() => setConfigEditor(null)}
+        onSaved={() => onRefreshDossier?.()}
+        onNotify={notifyAction}
+      />
 
       <ReceiptPhotoModal
         photoUrl={

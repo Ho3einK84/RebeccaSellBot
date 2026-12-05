@@ -7,7 +7,13 @@ import type {
 } from '../../../domain/services/ConfigReconciliationService.js';
 import type { LocalUserProfile } from '../../../domain/services/UserService.js';
 import type { ConversationContext, MenuContext } from '../../types.js';
-import { localizedDate, localizedNumber, normalizeInputDigits, t } from '../../locale.js';
+import {
+  localizedDate,
+  localizedNumber,
+  normalizeInputDigits,
+  resolveContextLocale,
+  t,
+} from '../../locale.js';
 import {
   buildAdminEmptyState,
   buildAdminPromptScreen,
@@ -454,6 +460,223 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   // Admin Registry callbacks
   registerAdminRoute('adm:adm:open', async (ctx, _m, notice) => {
     await renderAdminRegistry(ctx, notice);
+  });
+
+  // Cleanup & Maintenance Center (`adm:cln*`)
+  const renderCleanupHub = async (ctx: MenuContext, notice?: AdminScreenNotice) => {
+    if (!ctx.services?.cleanupService) return;
+    markAdminContext(ctx);
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const [expiredPreview, openOrphans, manualReview] = await Promise.all([
+      ctx.services.cleanupService
+        .previewExpiredConfigs({
+          statuses: ['expired', 'limited'],
+          minDaysExpired: 7,
+          excludeVipGroups: true,
+        })
+        .catch(() => ({ candidates: [], totalBytesFreed: 0, settings: {} })),
+      ctx.services.cleanupService.listOrphans('open').catch(() => []),
+      ctx.services.cleanupService.listManualReview().catch(() => []),
+    ]);
+
+    const title = isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup & Maintenance Center';
+    const text = buildAdminScreen({
+      emoji: '🧹',
+      title,
+      breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_menu_settings'), title),
+      notice,
+      sections: [
+        {
+          fields: [
+            {
+              label: isFa ? 'منقضی/اتمام‌حجم (+۷ روز)' : 'Expired/Limited (+7d)',
+              value: localizedNumber(expiredPreview.candidates.length, ctx),
+            },
+            {
+              label: isFa ? 'کانفیگ‌های Orphan باز' : 'Open Orphans',
+              value: localizedNumber(openOrphans.length, ctx),
+            },
+            {
+              label: isFa ? 'سفارش‌های بررسی دستی' : 'Manual Review Orders',
+              value: localizedNumber(manualReview.length, ctx),
+            },
+          ],
+        },
+      ],
+    });
+
+    const kb = new InlineKeyboard()
+      .text(
+        isFa
+          ? `🗑 پاکسازی منقضی‌ها (${localizedNumber(expiredPreview.candidates.length, ctx)})`
+          : `🗑 Expired Cleanup (${expiredPreview.candidates.length})`,
+        'adm:cln:exp'
+      )
+      .row()
+      .text(
+        isFa
+          ? `🧩 مدیریت Orphan (${localizedNumber(openOrphans.length, ctx)})`
+          : `🧩 Orphans (${openOrphans.length})`,
+        'adm:orp:open'
+      )
+      .text(
+        isFa
+          ? `⚠️ بررسی دستی (${localizedNumber(manualReview.length, ctx)})`
+          : `⚠️ Manual Review (${manualReview.length})`,
+        'adm:cln:mr'
+      )
+      .row()
+      .text(isFa ? '🗄 پاکسازی دستی دیتابیس' : '🗄 Run DB Pruning', 'adm:cln:prune')
+      .row();
+    appendAdminFooterNav(kb, ctx, {
+      backCallback: 'adm:cfg',
+      backLabel: t(ctx, 'admin_menu_settings'),
+      showHome: true,
+    });
+    await renderMaintenanceScreen(ctx, text, kb);
+  };
+
+  registerAdminRoute('adm:cln', async (ctx, _m, notice) => {
+    await renderCleanupHub(ctx, notice);
+  });
+
+  registerAdminRoute('adm:cln:exp', async (ctx) => {
+    if (!ctx.services?.cleanupService) return;
+    markAdminContext(ctx);
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const preview = await ctx.services.cleanupService.previewExpiredConfigs({
+      statuses: ['expired', 'limited'],
+      minDaysExpired: 7,
+      excludeVipGroups: true,
+      limit: 50,
+    });
+    const kb = new InlineKeyboard();
+    if (preview.candidates.length > 0) {
+      kb.text(
+        isFa
+          ? `✅ حذف تاییدشده زنده (${localizedNumber(preview.candidates.length, ctx)} مورد)`
+          : `✅ Live-Verified Delete (${preview.candidates.length})`,
+        'adm:cln:exp:run'
+      ).row();
+    }
+    appendAdminFooterNav(kb, ctx, {
+      backCallback: 'adm:cln',
+      backLabel: isFa ? 'مرکز پاکسازی' : 'Cleanup Center',
+      showHome: true,
+    });
+    const text = buildAdminScreen({
+      emoji: '🗑',
+      title: isFa ? 'پیش‌نمایش پاکسازی منقضی‌ها' : 'Expired Cleanup Preview',
+      sections: [
+        {
+          fields:
+            preview.candidates.length === 0
+              ? [{ label: '—', value: isFa ? 'مورد واجد شرایط یافت نشد.' : 'No eligible configs.' }]
+              : preview.candidates.slice(0, 10).map((c) => ({
+                  label: `\`${sanitizeTelegramInlineCode(c.configUsername)}\``,
+                  value: `${c.panelStatus ?? 'expired'} · TG \`${c.telegramId}\``,
+                })),
+        },
+      ],
+      footer: isFa
+        ? 'پیش از حذف، وضعیت زنده هر سرویس روی پنل Rebecca بررسی می‌شود.'
+        : 'Every service is live-verified on Rebecca before deletion.',
+    });
+    await renderMaintenanceScreen(ctx, text, kb);
+  });
+
+  registerAdminRoute('adm:cln:exp:run', async (ctx) => {
+    if (!ctx.services?.cleanupService || !ctx.from) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const preview = await ctx.services.cleanupService.previewExpiredConfigs({
+      statuses: ['expired', 'limited'],
+      minDaysExpired: 7,
+      excludeVipGroups: true,
+      limit: 50,
+    });
+    const res = await ctx.services.cleanupService.executeExpiredCleanup({
+      configIds: preview.candidates.map((c) => c.id),
+      verifyLivePanel: true,
+      actorTelegramId: ctx.from.id,
+    });
+    await renderCleanupHub(ctx, {
+      tone: res.failed > 0 ? 'warning' : 'success',
+      text: isFa
+        ? `حذف شد: ${localizedNumber(res.deleted, ctx)} · رد شد: ${localizedNumber(res.skipped, ctx)} · خطا: ${localizedNumber(res.failed, ctx)}`
+        : `Deleted: ${res.deleted} · Skipped: ${res.skipped} · Failed: ${res.failed}`,
+    });
+  });
+
+  registerAdminRoute('adm:cln:mr', async (ctx, _m, notice) => {
+    if (!ctx.services?.cleanupService) return;
+    markAdminContext(ctx);
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const intents = await ctx.services.cleanupService.listManualReview();
+    const kb = new InlineKeyboard();
+    for (const intent of intents.slice(0, 6)) {
+      kb.text(
+        isFa ? `✅ تکمیل #${intent.id.slice(0, 6)}` : `✅ Complete #${intent.id.slice(0, 6)}`,
+        `adm:cln:mrc:${intent.id}`
+      )
+        .text(isFa ? `↩️ بازگشت وجه` : `↩️ Refund`, `adm:cln:mrr:${intent.id}`)
+        .row();
+    }
+    appendAdminFooterNav(kb, ctx, {
+      backCallback: 'adm:cln',
+      backLabel: isFa ? 'مرکز پاکسازی' : 'Cleanup Center',
+      showHome: true,
+    });
+    const text = buildAdminScreen({
+      emoji: '⚠️',
+      title: isFa ? 'سفارش‌های نیازمند بررسی دستی' : 'Manual Review Orders',
+      notice,
+      sections: [
+        {
+          fields:
+            intents.length === 0
+              ? [{ label: '—', value: isFa ? 'مورد معلقی وجود ندارد.' : 'No stuck intents.' }]
+              : intents.slice(0, 6).map((i) => ({
+                  label: `TG \`${i.telegramId}\` · ${localizedNumber(i.amount, ctx)}`,
+                  value: `\`${sanitizeTelegramInlineCode(i.configUsername ?? i.id)}\` (${i.type})`,
+                })),
+        },
+      ],
+    });
+    await renderMaintenanceScreen(ctx, text, kb);
+  });
+
+  registerAdminRoute(/^adm:cln:mr(c|r):([a-zA-Z0-9_-]+)$/u, async (ctx, match) => {
+    if (!ctx.services?.cleanupService || !ctx.from) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const resolution = match![1] === 'c' ? 'complete' : 'refund_release';
+    try {
+      await ctx.services.cleanupService.resolveManualReview({
+        intentId: match![2]!,
+        resolution,
+        actorTelegramId: ctx.from.id,
+      });
+      await renderCleanupHub(ctx, {
+        tone: 'success',
+        text: isFa ? 'سفارش با موفقیت حل‌وفصل شد.' : 'Manual review intent resolved.',
+      });
+    } catch (err: unknown) {
+      await renderCleanupHub(ctx, {
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Resolution failed',
+      });
+    }
+  });
+
+  registerAdminRoute('adm:cln:prune', async (ctx) => {
+    if (!ctx.services?.cleanupService || !ctx.from) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const res = await ctx.services.cleanupService.runManualDataPrune(ctx.from.id);
+    await renderCleanupHub(ctx, {
+      tone: 'success',
+      text: isFa
+        ? `پاکسازی دیتابیس انجام شد (${localizedNumber(res.totalDeleted, ctx)} ردیف حذف شد).`
+        : `DB pruning complete (${res.totalDeleted} rows removed).`,
+    });
   });
   adminCallback('admin:admins:open', async (ctx) => {
     await ctx.answerCallbackQuery();

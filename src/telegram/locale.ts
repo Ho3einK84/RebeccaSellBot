@@ -37,6 +37,7 @@ type LocaleAwareContext = Pick<Context, 'from'> & {
 export function normalizeInputDigits(input: string): string {
   if (!input) return '';
   return input
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '')
     .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[,_،٬\s]/gu, '');
@@ -204,7 +205,7 @@ export function ensureEnglishLineDirection(value: string): string {
 export const APPLICATION_TIMEZONE = process.env.TIMEZONE || 'Asia/Tehran';
 
 export function localizedNumber(value: number, ctx: LocaleAwareContext): string {
-  return value.toLocaleString(resolveContextLocale(ctx) === 'fa' ? 'fa-IR' : 'en-US');
+  return localizedNumberForLocale(value, resolveContextLocale(ctx));
 }
 
 export function formatToman(value: number, ctx: LocaleAwareContext): string {
@@ -233,7 +234,9 @@ export function localizedDateTime(
 }
 
 export function localizedNumberForLocale(value: number, locale: SupportedLocale): string {
-  return value.toLocaleString(locale === 'fa' ? 'fa-IR' : 'en-US');
+  if (!Number.isFinite(value)) return '0';
+  const formatted = value.toLocaleString(locale === 'fa' ? 'fa-IR' : 'en-US');
+  return locale === 'fa' && value < 0 ? `\u200e${formatted}\u200e` : formatted;
 }
 
 export function localizedDateForLocale(

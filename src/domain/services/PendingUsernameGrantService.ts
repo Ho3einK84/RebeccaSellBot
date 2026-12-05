@@ -1,0 +1,323 @@
+import crypto from 'node:crypto';
+import { desc, eq, isNull, sql } from 'drizzle-orm';
+import { getDb } from '../../infra/db.js';
+import {
+  auditLogs,
+  pendingUsernameGrants,
+  userConfigs,
+  users,
+  walletTransactions,
+  type PendingUsernameGrantRow,
+} from '../../infra/schema.js';
+import { logger } from '../../infra/logger.js';
+import { activeConfigCountSql, observedConfigLifecycle } from './ConfigLifecycle.js';
+import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
+
+export function normalizeTelegramUsername(raw: string): string {
+  return raw.trim().replace(/^@+/u, '').toLowerCase();
+}
+
+export function isValidTelegramUsername(raw: string): boolean {
+  const normalized = normalizeTelegramUsername(raw);
+  return /^[a-z][a-z0-9_]{2,31}$/u.test(normalized);
+}
+
+export interface UpsertPendingUsernameGrantInput {
+  username: string;
+  initialBalance?: number;
+  groupId?: string | null;
+  groupDurationDays?: number | null;
+  assignedConfigPanelId?: string | null;
+  assignedConfigUsername?: string | null;
+  note?: string | null;
+  actorTelegramId: number;
+}
+
+export interface ClaimedGrantSummary {
+  grantId: string;
+  usernameLower: string;
+  creditedBalance: number;
+  assignedGroupId: string | null;
+  boundConfigUsername: string | null;
+}
+
+export class PendingUsernameGrantService {
+  constructor(private readonly panels?: RebeccaPanelRegistry) {}
+
+  async upsertGrant(input: UpsertPendingUsernameGrantInput): Promise<PendingUsernameGrantRow> {
+    const usernameLower = normalizeTelegramUsername(input.username);
+    if (!isValidTelegramUsername(usernameLower)) {
+      throw new Error('INVALID_TELEGRAM_USERNAME');
+    }
+
+    const initialBalance = Math.max(0, Math.trunc(input.initialBalance ?? 0));
+    if (!Number.isSafeInteger(initialBalance) || initialBalance > 9007199254740991) {
+      throw new Error('INVALID_INITIAL_BALANCE');
+    }
+
+    const groupDurationDays =
+      input.groupId && input.groupDurationDays && input.groupDurationDays > 0
+        ? Math.min(3650, Math.trunc(input.groupDurationDays))
+        : null;
+
+    const assignedConfigPanelId = input.assignedConfigPanelId?.trim() || null;
+    const assignedConfigUsername = input.assignedConfigUsername?.trim() || null;
+    const note = input.note?.trim().slice(0, 300) || null;
+    const now = new Date();
+    const id = `pug_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const db = getDb();
+    const [row] = await db
+      .insert(pendingUsernameGrants)
+      .values({
+        id,
+        usernameLower,
+        initialBalance,
+        groupId: input.groupId?.trim() || null,
+        groupDurationDays,
+        assignedConfigPanelId,
+        assignedConfigUsername,
+        note,
+        createdBy: input.actorTelegramId,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: pendingUsernameGrants.usernameLower,
+        set: {
+          initialBalance,
+          groupId: input.groupId?.trim() || null,
+          groupDurationDays,
+          assignedConfigPanelId,
+          assignedConfigUsername,
+          note,
+          createdBy: input.actorTelegramId,
+          claimedByTelegramId: null,
+          claimedAt: null,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    if (!row) throw new Error('PENDING_GRANT_UPSERT_FAILED');
+
+    await db.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId: input.actorTelegramId,
+      action: 'admin_upsert_pending_username_grant',
+      entityType: 'pending_username_grant',
+      entityId: row.id,
+      metadata: JSON.stringify({
+        username: usernameLower,
+        initialBalance,
+        groupId: row.groupId,
+        assignedConfigUsername: row.assignedConfigUsername,
+      }),
+    });
+
+    return row;
+  }
+
+  async listGrants(
+    options: { includeClaimed?: boolean; limit?: number } = {}
+  ): Promise<PendingUsernameGrantRow[]> {
+    const db = getDb();
+    const limit = Math.max(1, Math.min(options.limit ?? 100, 300));
+    if (options.includeClaimed) {
+      return db
+        .select()
+        .from(pendingUsernameGrants)
+        .orderBy(desc(pendingUsernameGrants.createdAt))
+        .limit(limit);
+    }
+    return db
+      .select()
+      .from(pendingUsernameGrants)
+      .where(isNull(pendingUsernameGrants.claimedAt))
+      .orderBy(desc(pendingUsernameGrants.createdAt))
+      .limit(limit);
+  }
+
+  async deleteGrant(id: string, actorTelegramId: number): Promise<boolean> {
+    const db = getDb();
+    const deleted = await db
+      .delete(pendingUsernameGrants)
+      .where(eq(pendingUsernameGrants.id, id))
+      .returning({
+        id: pendingUsernameGrants.id,
+        usernameLower: pendingUsernameGrants.usernameLower,
+      });
+    if (deleted.length === 0) return false;
+
+    await db.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId,
+      action: 'admin_delete_pending_username_grant',
+      entityType: 'pending_username_grant',
+      entityId: id,
+      metadata: JSON.stringify({ username: deleted[0]!.usernameLower }),
+    });
+    return true;
+  }
+
+  /**
+   * Atomically claim any unclaimed pre-registered grant for `@username` when
+   * that user first starts the bot (or updates their Telegram username).
+   */
+  async claimGrantForUser(
+    telegramId: number,
+    rawUsername?: string | null
+  ): Promise<ClaimedGrantSummary | null> {
+    if (!rawUsername?.trim()) return null;
+    const usernameLower = normalizeTelegramUsername(rawUsername);
+    if (!usernameLower) return null;
+
+    const db = getDb();
+    const now = new Date();
+
+    const claimed = await db.transaction(async (tx) => {
+      const [grant] = await tx
+        .update(pendingUsernameGrants)
+        .set({
+          claimedByTelegramId: telegramId,
+          claimedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          sql`${pendingUsernameGrants.usernameLower} = ${usernameLower}
+            AND ${pendingUsernameGrants.claimedAt} IS NULL`
+        )
+        .returning();
+
+      if (!grant) return null;
+
+      let creditedBalance = 0;
+      if (grant.initialBalance > 0) {
+        const [updatedUser] = await tx
+          .update(users)
+          .set({
+            balance: sql`${users.balance} + ${grant.initialBalance}`,
+            updatedAt: now,
+          })
+          .where(eq(users.telegramId, telegramId))
+          .returning({ balance: users.balance });
+        if (updatedUser) {
+          creditedBalance = grant.initialBalance;
+          await tx.insert(walletTransactions).values({
+            id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            telegramId,
+            amount: grant.initialBalance,
+            balanceAfter: updatedUser.balance,
+            type: 'admin_adjustment',
+            referenceId: `pug:${grant.id}`,
+            description: grant.note
+              ? `Pre-registered welcome credit (@${usernameLower}): ${grant.note}`
+              : `Pre-registered welcome credit (@${usernameLower})`,
+          });
+        }
+      }
+
+      let assignedGroupId: string | null = null;
+      if (grant.groupId) {
+        const expiresAt =
+          grant.groupDurationDays && grant.groupDurationDays > 0
+            ? new Date(now.getTime() + grant.groupDurationDays * 86_400_000)
+            : null;
+        await tx
+          .update(users)
+          .set({
+            groupId: grant.groupId,
+            groupExpiresAt: expiresAt,
+            updatedAt: now,
+          })
+          .where(eq(users.telegramId, telegramId));
+        assignedGroupId = grant.groupId;
+      }
+
+      let boundConfigUsername: string | null = null;
+      if (grant.assignedConfigPanelId && grant.assignedConfigUsername) {
+        const inserted = await tx
+          .insert(userConfigs)
+          .values({
+            id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            telegramId,
+            panelId: grant.assignedConfigPanelId,
+            serviceId: 1,
+            configUsername: grant.assignedConfigUsername,
+            isClaimed: true,
+            claimedAt: now,
+          })
+          .onConflictDoNothing()
+          .returning({ configUsername: userConfigs.configUsername });
+
+        if (inserted.length > 0) {
+          boundConfigUsername = inserted[0]!.configUsername;
+          await tx
+            .update(users)
+            .set({
+              activeSubscriptionCount: activeConfigCountSql(telegramId),
+              updatedAt: now,
+            })
+            .where(eq(users.telegramId, telegramId));
+        }
+      }
+
+      await tx.insert(auditLogs).values({
+        id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        actorTelegramId: grant.createdBy,
+        action: 'pending_username_grant_claimed',
+        entityType: 'pending_username_grant',
+        entityId: grant.id,
+        targetTelegramId: telegramId,
+        metadata: JSON.stringify({
+          username: usernameLower,
+          creditedBalance,
+          assignedGroupId,
+          boundConfigUsername,
+        }),
+      });
+
+      return {
+        grant,
+        summary: {
+          grantId: grant.id,
+          usernameLower,
+          creditedBalance,
+          assignedGroupId,
+          boundConfigUsername,
+        },
+      };
+    });
+
+    if (!claimed) return null;
+
+    // Best-effort remote panel metadata refresh if a config was bound
+    if (claimed.summary.boundConfigUsername && claimed.grant.assignedConfigPanelId && this.panels) {
+      try {
+        const service = this.panels.getService(claimed.grant.assignedConfigPanelId);
+        const remote = await service.getUser(claimed.summary.boundConfigUsername);
+        const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
+        const observedAt = new Date();
+        await db
+          .update(userConfigs)
+          .set({
+            ...(subUrl ? { subUrl } : {}),
+            ...(remote.service_id ? { serviceId: remote.service_id } : {}),
+            ...observedConfigLifecycle(remote, observedAt),
+          })
+          .where(
+            sql`${userConfigs.panelId} = ${claimed.grant.assignedConfigPanelId}
+              AND ${userConfigs.configUsername} = ${claimed.summary.boundConfigUsername}
+              AND ${userConfigs.telegramId} = ${telegramId}`
+          );
+      } catch (err) {
+        logger.debug(
+          { err, username: claimed.summary.boundConfigUsername },
+          'Deferred remote sync for claimed pending-username config'
+        );
+      }
+    }
+
+    return claimed.summary;
+  }
+}

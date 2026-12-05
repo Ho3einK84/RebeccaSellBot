@@ -11,6 +11,7 @@ import {
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { TranslationService } from './TranslationService.js';
 import { logger } from '../../infra/logger.js';
+import { trackFunnelEvent } from './FunnelTelemetry.js';
 import { activeConfigCountSql, observedConfigLifecycle } from './ConfigLifecycle.js';
 import {
   remoteFingerprint,
@@ -145,11 +146,15 @@ export class TrialService {
             messageKey: trialUnavailableMessageKey(reservation.reason),
             unavailableReason: reservation.reason,
           };
-        case 'reserved':
-          return this.createAndFinalizeTrial(reservation);
+        case 'reserved': {
+          const res = await this.createAndFinalizeTrial(reservation);
+          if (res.success) trackFunnelEvent('trial_claim');
+          return res;
+        }
         case 'pending': {
           const recovery = await this.recoverClaim(reservation.claim, false);
           if (recovery.result.success || !recovery.confirmedAbsent || attempt === 1) {
+            if (recovery.result.success) trackFunnelEvent('trial_claim');
             return recovery.result;
           }
           // A confirmed-absent older pending claim was changed to failed; loop

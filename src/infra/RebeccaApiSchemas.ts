@@ -111,3 +111,100 @@ export const rebeccaUserUsageResponseSchema = z
     usages: z.array(rebeccaUserUsagePointSchema),
   })
   .passthrough();
+
+const nullableInt = z.number().int().nullable().optional().default(null);
+const nullableBool = z.boolean().nullable().optional().default(null);
+
+export const rebeccaAdminUserPermissionsSchema = z
+  .object({
+    create: z.boolean().optional().default(true),
+    delete: z.boolean().optional().default(true),
+    reset_usage: z.boolean().optional().default(true),
+    revoke: z.boolean().optional().default(true),
+    create_on_hold: z.boolean().optional().default(true),
+    allow_unlimited_data: z.boolean().optional().default(true),
+    allow_unlimited_expire: z.boolean().optional().default(true),
+    max_data_limit_per_user: nullableInt,
+    min_data_limit_per_user: nullableInt,
+    manage_ip_limit: z.boolean().optional().default(false),
+    max_ip_limit_per_user: nullableInt,
+  })
+  .passthrough();
+
+export const rebeccaAdminServiceLimitSchema = z
+  .object({
+    service_id: safeInteger,
+    service_name: z.string().nullable().optional(),
+    traffic_limit_mode: z.string().nullable().optional(),
+    traffic_basis: z.string().nullable().optional(),
+    data_limit: trafficLimitSchema,
+    remaining_data: nullableInt,
+    used_traffic: safeInteger.optional().default(0),
+    created_traffic: safeInteger.optional().default(0),
+    lifetime_used_traffic: safeInteger.optional().default(0),
+    users_limit: nullableInt,
+    remaining_users: nullableInt,
+    current_users_count: safeInteger.optional().default(0),
+  })
+  .passthrough();
+
+export const rebeccaAdminProfileSchema = z
+  .object({
+    id: safeInteger.optional(),
+    username: z.string().min(1),
+    role: z.string().optional().default('standard'),
+    status: z.string().optional().default('active'),
+    data_limit: trafficLimitSchema,
+    users_limit: nullableInt,
+    users_count: nullableInt,
+    users_usage: safeInteger.optional().default(0),
+    lifetime_usage: safeInteger.optional().default(0),
+    expire: nullableInt,
+    traffic_limit_mode: z.string().nullable().optional().default(null),
+    use_service_traffic_limits: z.boolean().optional().default(false),
+    services: z.array(safeInteger).optional().default([]),
+    service_limits: z.array(rebeccaAdminServiceLimitSchema).optional().default([]),
+    permissions: z
+      .object({
+        users: rebeccaAdminUserPermissionsSchema.optional(),
+      })
+      .passthrough()
+      .optional(),
+    show_user_traffic: nullableBool,
+  })
+  .passthrough();
+
+export const rebeccaMyAccountSchema = z
+  .object({
+    current_users_count: safeInteger.optional().default(0),
+    data_limit: trafficLimitSchema,
+    remaining_data: nullableInt,
+    users_limit: nullableInt,
+    remaining_users: nullableInt,
+    used_traffic: safeInteger.optional().default(0),
+    expire: nullableInt,
+    traffic_basis: z.string().nullable().optional().default(null),
+    use_service_traffic_limits: z.boolean().optional().default(false),
+    service_limits: z.array(rebeccaAdminServiceLimitSchema).optional().default([]),
+  })
+  .passthrough();
+
+export const rebeccaUserIpsResponseSchema = z
+  .object({
+    username: z.string().min(1).optional(),
+    ips: z
+      .array(
+        z.union([
+          z.string(),
+          z
+            .object({
+              ip: z.string(),
+            })
+            .passthrough()
+            .transform((obj) => obj.ip),
+        ])
+      )
+      .optional()
+      .default([]),
+  })
+  .passthrough();

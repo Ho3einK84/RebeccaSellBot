@@ -1,0 +1,419 @@
+import crypto from 'node:crypto';
+import { and, desc, eq, lte } from 'drizzle-orm';
+import { getDb } from '../../infra/db.js';
+import {
+  auditLogs,
+  channelPosts,
+  managedChannels,
+  type ChannelPostRow,
+  type ManagedChannelRow,
+} from '../../infra/schema.js';
+import {
+  parseRichButtons,
+  serializeRichButtons,
+  type BroadcastMediaType,
+  type BroadcastParseMode,
+  type RichBroadcastButton,
+} from './BroadcastService.js';
+import type { ForcedJoinService } from './ForcedJoinService.js';
+
+/**
+ * Domain-pure Telegram delivery adapter injected by `src/index.ts` / routes so
+ * `src/domain/` never imports `grammy` directly.
+ */
+export interface ChannelTelegramTransport {
+  getChatInfo: (chatId: string) => Promise<{
+    chatId: string;
+    title: string;
+    username?: string | null;
+    inviteLink?: string | null;
+    canPost: boolean;
+  }>;
+  sendPost: (params: {
+    chatId: string;
+    text: string;
+    parseMode: BroadcastParseMode;
+    mediaType: BroadcastMediaType;
+    mediaFileId?: string | null;
+    buttons: RichBroadcastButton[][];
+    disableNotification: boolean;
+    pinMessage: boolean;
+  }) => Promise<{ messageId: number }>;
+  editPost: (params: {
+    chatId: string;
+    messageId: number;
+    text: string;
+    parseMode: BroadcastParseMode;
+    mediaType: BroadcastMediaType;
+    buttons: RichBroadcastButton[][];
+  }) => Promise<void>;
+  deletePost: (params: { chatId: string; messageId: number }) => Promise<void>;
+}
+
+export class ChannelPostService {
+  async listChannels(): Promise<ManagedChannelRow[]> {
+    return getDb().select().from(managedChannels).orderBy(desc(managedChannels.createdAt));
+  }
+
+  async getChannel(id: string): Promise<ManagedChannelRow | undefined> {
+    const [row] = await getDb()
+      .select()
+      .from(managedChannels)
+      .where(eq(managedChannels.id, id))
+      .limit(1);
+    return row;
+  }
+
+  async upsertChannel(params: {
+    chatId: string;
+    title?: string;
+    username?: string | null;
+    inviteLink?: string | null;
+    canPost?: boolean;
+    actorTelegramId: number;
+  }): Promise<ManagedChannelRow> {
+    const cleanChatId = params.chatId.trim();
+    if (!cleanChatId || cleanChatId.length > 128) {
+      throw new Error('INVALID_CHANNEL_CHAT_ID');
+    }
+    const cleanTitle = (params.title?.trim() || cleanChatId).slice(0, 200);
+    const now = new Date();
+    const id = `ch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const db = getDb();
+    const [row] = await db
+      .insert(managedChannels)
+      .values({
+        id,
+        chatId: cleanChatId,
+        title: cleanTitle,
+        username: params.username?.trim() || null,
+        inviteLink: params.inviteLink?.trim() || null,
+        canPost: Boolean(params.canPost),
+        lastCheckedAt: params.canPost !== undefined ? now : null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: managedChannels.chatId,
+        set: {
+          title: cleanTitle,
+          ...(params.username !== undefined ? { username: params.username?.trim() || null } : {}),
+          ...(params.inviteLink !== undefined
+            ? { inviteLink: params.inviteLink?.trim() || null }
+            : {}),
+          ...(params.canPost !== undefined
+            ? { canPost: Boolean(params.canPost), lastCheckedAt: now }
+            : {}),
+          updatedAt: now,
+        },
+      })
+      .returning();
+    if (!row) throw new Error('CHANNEL_UPSERT_FAILED');
+
+    await db.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId: params.actorTelegramId,
+      action: 'admin_upsert_managed_channel',
+      entityType: 'managed_channel',
+      entityId: row.id,
+      metadata: JSON.stringify({ chatId: row.chatId, title: row.title }),
+    });
+    return row;
+  }
+
+  async importFromForcedJoin(
+    forcedJoinService: Pick<ForcedJoinService, 'listChannels'>,
+    actorTelegramId: number
+  ): Promise<{ imported: number; channels: ManagedChannelRow[] }> {
+    const fjChannels = forcedJoinService.listChannels();
+    let imported = 0;
+    for (const ch of fjChannels) {
+      if (!ch.channelId) continue;
+      await this.upsertChannel({
+        chatId: ch.channelId,
+        title: ch.title || ch.channelId,
+        inviteLink: ch.inviteLink ?? null,
+        actorTelegramId,
+      });
+      imported += 1;
+    }
+    const channels = await this.listChannels();
+    return { imported, channels };
+  }
+
+  async testChannel(
+    id: string,
+    transport: ChannelTelegramTransport
+  ): Promise<{ ok: boolean; canPost: boolean; title?: string; error?: string }> {
+    const channel = await this.getChannel(id);
+    if (!channel) throw new Error('CHANNEL_NOT_FOUND');
+
+    try {
+      const info = await transport.getChatInfo(channel.chatId);
+      const now = new Date();
+      await getDb()
+        .update(managedChannels)
+        .set({
+          title: info.title || channel.title,
+          username: info.username ?? channel.username,
+          inviteLink: info.inviteLink ?? channel.inviteLink,
+          canPost: info.canPost,
+          lastCheckedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(managedChannels.id, channel.id));
+
+      return { ok: info.canPost, canPost: info.canPost, title: info.title };
+    } catch (err: unknown) {
+      const now = new Date();
+      await getDb()
+        .update(managedChannels)
+        .set({ canPost: false, lastCheckedAt: now, updatedAt: now })
+        .where(eq(managedChannels.id, channel.id));
+      return {
+        ok: false,
+        canPost: false,
+        error: err instanceof Error ? err.message : 'Channel check failed',
+      };
+    }
+  }
+
+  async deleteChannel(id: string, actorTelegramId: number): Promise<boolean> {
+    const db = getDb();
+    const deleted = await db
+      .delete(managedChannels)
+      .where(eq(managedChannels.id, id))
+      .returning({ id: managedChannels.id, chatId: managedChannels.chatId });
+    if (deleted.length === 0) return false;
+
+    await db.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId,
+      action: 'admin_delete_managed_channel',
+      entityType: 'managed_channel',
+      entityId: id,
+      metadata: JSON.stringify({ chatId: deleted[0]!.chatId }),
+    });
+    return true;
+  }
+
+  async listPosts(channelId?: string, limit = 50): Promise<ChannelPostRow[]> {
+    const db = getDb();
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    if (channelId) {
+      return db
+        .select()
+        .from(channelPosts)
+        .where(eq(channelPosts.channelId, channelId))
+        .orderBy(desc(channelPosts.createdAt))
+        .limit(safeLimit);
+    }
+    return db.select().from(channelPosts).orderBy(desc(channelPosts.createdAt)).limit(safeLimit);
+  }
+
+  async createPost(params: {
+    channelId: string;
+    actorTelegramId: number;
+    title?: string | null;
+    text: string;
+    parseMode?: BroadcastParseMode;
+    mediaType?: BroadcastMediaType;
+    mediaFileId?: string | null;
+    buttons?: RichBroadcastButton[][] | null;
+    disableNotification?: boolean;
+    pinMessage?: boolean;
+    scheduledAt?: Date | null;
+  }): Promise<ChannelPostRow> {
+    const channel = await this.getChannel(params.channelId);
+    if (!channel) throw new Error('CHANNEL_NOT_FOUND');
+
+    const cleanText = params.text.trim();
+    if (!cleanText || [...cleanText].length > 4_096) {
+      throw new Error('INVALID_POST_TEXT');
+    }
+
+    const parseMode: BroadcastParseMode =
+      params.parseMode === 'Markdown' || params.parseMode === 'plain' ? params.parseMode : 'HTML';
+    const mediaType: BroadcastMediaType =
+      params.mediaType === 'photo' || params.mediaType === 'video' ? params.mediaType : 'none';
+    const mediaFileId =
+      mediaType !== 'none' && params.mediaFileId?.trim() ? params.mediaFileId.trim() : null;
+    const buttonsJson = serializeRichButtons(params.buttons);
+    const scheduledAt =
+      params.scheduledAt instanceof Date && !Number.isNaN(params.scheduledAt.getTime())
+        ? params.scheduledAt
+        : null;
+    const status = scheduledAt ? 'scheduled' : 'draft';
+    const now = new Date();
+    const id = `cp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const [post] = await getDb()
+      .insert(channelPosts)
+      .values({
+        id,
+        channelId: channel.id,
+        actorTelegramId: params.actorTelegramId,
+        title: params.title?.trim().slice(0, 120) || null,
+        parseMode,
+        text: cleanText,
+        mediaType: mediaFileId ? mediaType : 'none',
+        mediaFileId,
+        buttonsJson,
+        disableNotification: Boolean(params.disableNotification),
+        pinMessage: Boolean(params.pinMessage),
+        status,
+        scheduledAt,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    if (!post) throw new Error('CHANNEL_POST_CREATE_FAILED');
+    return post;
+  }
+
+  async publishPost(id: string, transport: ChannelTelegramTransport): Promise<ChannelPostRow> {
+    const db = getDb();
+    const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
+    if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
+
+    const channel = await this.getChannel(post.channelId);
+    if (!channel) throw new Error('CHANNEL_NOT_FOUND');
+
+    const now = new Date();
+    try {
+      const sent = await transport.sendPost({
+        chatId: channel.chatId,
+        text: post.text,
+        parseMode: post.parseMode as BroadcastParseMode,
+        mediaType: post.mediaType as BroadcastMediaType,
+        mediaFileId: post.mediaFileId,
+        buttons: parseRichButtons(post.buttonsJson),
+        disableNotification: post.disableNotification,
+        pinMessage: post.pinMessage,
+      });
+
+      const [updated] = await db
+        .update(channelPosts)
+        .set({
+          status: 'published',
+          publishedAt: now,
+          telegramMessageId: sent.messageId,
+          lastError: null,
+          updatedAt: now,
+        })
+        .where(eq(channelPosts.id, post.id))
+        .returning();
+      return updated ?? post;
+    } catch (err: unknown) {
+      const errText = err instanceof Error ? err.message.slice(0, 500) : 'Publish failed';
+      const [failed] = await db
+        .update(channelPosts)
+        .set({
+          status: 'failed',
+          lastError: errText,
+          updatedAt: now,
+        })
+        .where(eq(channelPosts.id, post.id))
+        .returning();
+      if (failed) return failed;
+      throw err;
+    }
+  }
+
+  async editPublishedPost(
+    id: string,
+    updates: { text: string; buttons?: RichBroadcastButton[][] | null },
+    transport: ChannelTelegramTransport
+  ): Promise<ChannelPostRow> {
+    const db = getDb();
+    const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
+    if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
+
+    const cleanText = updates.text.trim();
+    if (!cleanText || [...cleanText].length > 4_096) {
+      throw new Error('INVALID_POST_TEXT');
+    }
+    const buttonsJson =
+      updates.buttons !== undefined ? serializeRichButtons(updates.buttons) : post.buttonsJson;
+
+    if (post.status === 'published' && post.telegramMessageId) {
+      const channel = await this.getChannel(post.channelId);
+      if (!channel) throw new Error('CHANNEL_NOT_FOUND');
+      await transport.editPost({
+        chatId: channel.chatId,
+        messageId: post.telegramMessageId,
+        text: cleanText,
+        parseMode: post.parseMode as BroadcastParseMode,
+        mediaType: post.mediaType as BroadcastMediaType,
+        buttons: parseRichButtons(buttonsJson),
+      });
+    }
+
+    const [updated] = await db
+      .update(channelPosts)
+      .set({
+        text: cleanText,
+        buttonsJson,
+        updatedAt: new Date(),
+      })
+      .where(eq(channelPosts.id, post.id))
+      .returning();
+    return updated ?? post;
+  }
+
+  async deletePost(
+    id: string,
+    options: { deleteFromTelegram: boolean; actorTelegramId: number },
+    transport?: ChannelTelegramTransport
+  ): Promise<boolean> {
+    const db = getDb();
+    const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
+    if (!post) return false;
+
+    if (
+      options.deleteFromTelegram &&
+      post.status === 'published' &&
+      post.telegramMessageId &&
+      transport
+    ) {
+      const channel = await this.getChannel(post.channelId);
+      if (channel) {
+        await transport
+          .deletePost({ chatId: channel.chatId, messageId: post.telegramMessageId })
+          .catch(() => undefined);
+      }
+    }
+
+    await db
+      .update(channelPosts)
+      .set({ status: 'deleted', updatedAt: new Date() })
+      .where(eq(channelPosts.id, post.id));
+
+    await db.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId: options.actorTelegramId,
+      action: 'admin_delete_channel_post',
+      entityType: 'channel_post',
+      entityId: post.id,
+      metadata: JSON.stringify({ deleteFromTelegram: options.deleteFromTelegram }),
+    });
+    return true;
+  }
+
+  async processDueScheduledPosts(transport: ChannelTelegramTransport): Promise<number> {
+    const now = new Date();
+    const due = await getDb()
+      .select()
+      .from(channelPosts)
+      .where(and(eq(channelPosts.status, 'scheduled'), lte(channelPosts.scheduledAt, now)))
+      .limit(10);
+
+    let processed = 0;
+    for (const post of due) {
+      await this.publishPost(post.id, transport);
+      processed += 1;
+    }
+    return processed;
+  }
+}

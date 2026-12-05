@@ -177,6 +177,7 @@ export class WalletPurchaseSaga {
           type: params.type,
           status: 'pending',
           configUsername: params.configUsername,
+          ...(params.packageName ? { packageName: params.packageName } : {}),
           gbAmount: params.gbAmount,
           durationDays: params.durationDays,
           creditLimit: effectiveCreditLimit,
@@ -359,9 +360,11 @@ export class WalletPurchaseSaga {
     const dataLimitBytes = final.gbAmount * 1024 * 1024 * 1024;
     const expireTimestamp = Math.floor(Date.now() / 1000) + params.durationDays * 86400;
 
+    let enteredMutationCallback = false;
     const executeMutationAndCommit = async (
       lease: ConfigLockLease
     ): Promise<PurchaseSagaResult> => {
+      enteredMutationCallback = true;
       let subUrl: string | undefined;
       let confirmedRemote: RebeccaUserDetail | undefined;
       let localConfig: typeof userConfigs.$inferSelect | undefined;
@@ -856,11 +859,11 @@ export class WalletPurchaseSaga {
     try {
       return await withConfigLock(panelId, params.configUsername, executeMutationAndCommit);
     } catch (err: unknown) {
-      if (err instanceof ConfigMutationBusyError) {
+      if (!enteredMutationCallback || err instanceof ConfigMutationBusyError) {
         await releaseReservation(errorMessage(err)).catch((releaseErr) => {
           logger.warn(
             { err: releaseErr, intentId },
-            'Failed to release purchase reservation after config lock contention'
+            'Failed to release purchase reservation after config lock failure'
           );
         });
       }

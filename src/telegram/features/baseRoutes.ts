@@ -12,6 +12,7 @@ import {
 } from '../keyboards/mainMenu.js';
 import { renderAdminHomeScreen, renderAdminSalesHub } from '../admin/adminHome.js';
 import { ensureAdminCommandsSyncedForChat } from '../admin/adminCommands.js';
+import { trackFunnelEvent } from '../../domain/services/FunnelTelemetry.js';
 import { markAdminContext, markUserContext } from '../admin/adminNav.js';
 import { dispatchAdminRoute } from '../admin/adminRouter.js';
 import { languageKeyboard } from '../keyboards/language.js';
@@ -338,6 +339,7 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
 
   // /start — with referral detection
   bot.command('start', async (ctx) => {
+    trackFunnelEvent('bot_start');
     const telegramId = ctx.from?.id;
     if (telegramId && services.isAdmin(telegramId)) {
       void ensureAdminCommandsSyncedForChat(ctx.api, telegramId);

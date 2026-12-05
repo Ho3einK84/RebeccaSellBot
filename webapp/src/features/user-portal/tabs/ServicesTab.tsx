@@ -189,15 +189,15 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
 
   return (
     <div className="w-full flex flex-col gap-4 pb-6">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <SectionHeader
           icon={<Wifi />}
           title={t('user.services.title')}
           count={formatNumber(configs.length)}
-          className="flex-1 min-w-0"
+          className="min-w-0"
         />
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center justify-end gap-1.5 flex-wrap shrink-0">
           <Button
             size="sm"
             variant="secondary"
@@ -245,7 +245,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('user.services.searchPlaceholder')}
-              className="w-full h-10 ps-10 pe-9 rounded-ctl border border-line bg-surface text-xs sm:text-[13px] text-ink placeholder:text-ink-muted shadow-[var(--shadow-xs)] rs-focus"
+              className="w-full h-10 ps-10 pe-9 rounded-ctl border border-line bg-surface text-[16px] sm:text-[13px] text-ink placeholder:text-ink-muted shadow-[var(--shadow-xs)] rs-focus"
             />
             {searchQuery && (
               <button
@@ -443,12 +443,12 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
                         size="md"
                         variant="tonal"
                         onClick={() => handleRenewClick(c)}
-                        className="flex-1"
+                        className="flex-1 min-w-0"
                         title={t('user.services.renewNow')}
                         aria-label={t('user.services.renewNow')}
                       >
                         <RefreshCw className="w-4 h-4 text-brand-fg shrink-0" />
-                        <span>{t('user.services.renewNow')}</span>
+                        <span className="truncate">{t('user.services.renewNow')}</span>
                       </Button>
                     )}
 
@@ -456,7 +456,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
                       size="md"
                       variant="outline"
                       onClick={() => handleManageClick(c.id)}
-                      className="flex-1"
+                      className="flex-1 min-w-0"
                       title={t('user.services.manage')}
                       aria-label={t('user.services.manage')}
                     >

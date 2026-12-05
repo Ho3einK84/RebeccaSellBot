@@ -19,6 +19,14 @@ export const queryKeys = {
     filters ? (['admin', 'packages', filters] as const) : (['admin', 'packages'] as const),
   categories: (includeDisabled = true) => ['admin', 'categories', { includeDisabled }] as const,
   customPricing: ['admin', 'pricing', 'custom'] as const,
+  broadcasts: ['admin', 'broadcasts'] as const,
+  channels: ['admin', 'channels'] as const,
+  channelPosts: (channelId?: string) => ['admin', 'channelPosts', channelId ?? 'all'] as const,
+  analytics: (range: '7d' | '30d' | '90d') => ['admin', 'analytics', range] as const,
+  cleanupExpired: (params: Record<string, unknown>) =>
+    ['admin', 'cleanup', 'expired', params] as const,
+  cleanupOrphans: (status: string) => ['admin', 'cleanup', 'orphans', status] as const,
+  cleanupManualReview: ['admin', 'cleanup', 'manualReview'] as const,
   user: {
     profile: ['user', 'profile'] as const,
     configs: ['user', 'configs'] as const,

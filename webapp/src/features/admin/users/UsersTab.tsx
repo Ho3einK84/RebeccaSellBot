@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Users, XCircle, Loader2 } from 'lucide-react';
+import { Users, XCircle, Loader2, UserPlus } from 'lucide-react';
 import { useAdminUsers } from './hooks/useAdminUsers.js';
 import { UserSearchBar } from './components/UserSearchBar.js';
 import { UserMobileCard } from './components/UserMobileCard.js';
 import { UserTable } from './components/UserTable.js';
 import { UserDossierModal } from './components/UserDossierModal.js';
 import { BalanceModal } from './components/BalanceModal.js';
+import { AddUserModal } from './components/AddUserModal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Pagination } from '@/shared/components/ui/Pagination.js';
@@ -90,6 +91,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
   }, [isDossierError, dossierError, inspectingId, onNotify, closeDossier, t]);
 
   const [balanceModalUser, setBalanceModalUser] = useState<UserProfile | null>(null);
+  const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
 
   const handleCopyWithToast = useCallback(
     async (text: string, key: string) => {
@@ -136,7 +138,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
     configUsername: string,
     panelId?: string
   ) => {
-    await toggleConfigMutation.mutateAsync({ telegramId, configUsername, panelId });
+    return toggleConfigMutation.mutateAsync({ telegramId, configUsername, panelId });
   };
 
   const handleResetConfigUsage = async (
@@ -165,6 +167,18 @@ export const UsersTab: React.FC<UsersTabProps> = ({
 
   return (
     <div className="space-y-4 pb-6">
+      <div className="flex items-center justify-end">
+        <Button
+          type="button"
+          size="sm"
+          variant="primary"
+          onClick={() => setIsAddUserModalOpen(true)}
+        >
+          <UserPlus className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('admin.users.addUserBtn')}</span>
+        </Button>
+      </div>
+
       <UserSearchBar
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -268,6 +282,22 @@ export const UsersTab: React.FC<UsersTabProps> = ({
         onRevokeConfigSubUrl={handleRevokeConfigSubUrl}
         onSyncConfig={handleSyncConfig}
         onAssignGroup={handleAssignUserGroup}
+        onRefreshDossier={() => {
+          if (dossier?.summary?.user?.telegramId) {
+            inspectUser(dossier.summary.user.telegramId);
+          }
+          void refetch();
+        }}
+      />
+
+      <AddUserModal
+        isOpen={isAddUserModalOpen}
+        onClose={() => setIsAddUserModalOpen(false)}
+        onUserResolved={(telegramId) => {
+          void refetch();
+          inspectUser(telegramId);
+        }}
+        onNotify={onNotify}
       />
 
       <BalanceModal

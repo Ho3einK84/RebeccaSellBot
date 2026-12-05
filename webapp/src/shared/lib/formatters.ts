@@ -7,11 +7,27 @@ export function toPersianDigits(value: string | number): string {
 export function normalizeInputDigits(input: string): string {
   const persianDigits = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
   const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-  let res = input;
+  let res = input.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '');
   for (let i = 0; i < 10; i++) {
     res = res.replaceAll(persianDigits[i]!, String(i)).replaceAll(arabicDigits[i]!, String(i));
   }
   return res;
+}
+
+/**
+ * Safely parses a user-entered currency amount (handles Persian/Arabic digits,
+ * thousands separators, BiDi marks, and trailing decimals like `50,000.00` without
+ * multiplying by 100 or accepting negative signs).
+ */
+export function parseTopupAmountInput(input: string): number {
+  const normalized = normalizeInputDigits(input).trim();
+  if (!normalized || normalized.startsWith('-')) return 0;
+  const stripped = normalized.replace(/[,٬،_\s]+/gu, '').replace(/٫/gu, '.');
+  const match = /^(\d+)(?:\.(\d*))?$/u.exec(stripped);
+  if (!match) return 0;
+  const intValue = Number.parseInt(match[1]!, 10);
+  if (!Number.isSafeInteger(intValue) || intValue <= 0) return 0;
+  return intValue;
 }
 
 export function formatMoney(amount: number, locale: string = 'fa'): string {

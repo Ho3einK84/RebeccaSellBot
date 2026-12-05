@@ -47,7 +47,7 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
     if (!user) return 0;
     const cur = user.balance;
     if (operation === 'add') return cur + numAmount;
-    if (operation === 'deduct') return Math.max(0, cur - numAmount);
+    if (operation === 'deduct') return cur - numAmount;
     return numAmount;
   }, [user, operation, numAmount]);
 
@@ -200,7 +200,11 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
             <span className="text-brand-fg font-medium">
               {t('admin.users.balancePreviewLabel')}
             </span>
-            <span className="font-semibold tnum text-sm sm:text-base text-ink">
+            <span
+              className={`font-semibold tnum text-sm sm:text-base ${
+                previewNewBalance < 0 ? 'text-danger-fg' : 'text-ink'
+              }`}
+            >
               <bdi dir="ltr">{formatMoney(previewNewBalance)}</bdi>{' '}
               <span className="text-xs font-normal text-ink-muted">{t('common.currency')}</span>
             </span>

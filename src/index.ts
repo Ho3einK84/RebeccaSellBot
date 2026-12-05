@@ -32,6 +32,14 @@ import { BulkGiftService } from './domain/services/BulkGiftService.js';
 import { ScheduledMessageDeletionService } from './domain/services/ScheduledMessageDeletionService.js';
 import { UserGroupService } from './domain/services/UserGroupService.js';
 import { InventoryService } from './domain/services/InventoryService.js';
+import { PendingUsernameGrantService } from './domain/services/PendingUsernameGrantService.js';
+import { ChannelPostService } from './domain/services/ChannelPostService.js';
+import { AnalyticsService } from './domain/services/AnalyticsService.js';
+import { CleanupService } from './domain/services/CleanupService.js';
+import {
+  flushFunnelEvents,
+  stopFunnelTelemetryFlusher,
+} from './domain/services/FunnelTelemetry.js';
 import { DomainRegistryService } from './domain/services/DomainRegistryService.js';
 import {
   normalizeDomainInput,
@@ -70,6 +78,7 @@ import {
 import { startTrialCleanupCron, stopTrialCleanupCron } from './jobs/trialCleanup.js';
 import { startAutoRenewalCron, stopAutoRenewalCron } from './jobs/autoRenewal.js';
 import { startBroadcastWorker, stopBroadcastWorker } from './jobs/broadcast.js';
+import { startChannelPostsWorker, stopChannelPostsWorker } from './jobs/channelPosts.js';
 import { startBulkGiftWorker, stopBulkGiftWorker } from './jobs/bulkGift.js';
 import { startBackupCron, stopBackupCron } from './jobs/backup.js';
 import { startFirstUseNudgeJob, stopFirstUseNudgeJob } from './jobs/firstUseNudge.js';
@@ -279,6 +288,7 @@ function stopScheduledWorkers(): void {
   stopTrialCleanupCron();
   stopAutoRenewalCron();
   stopBroadcastWorker();
+  stopChannelPostsWorker();
   stopBulkGiftWorker();
   stopBackupCron();
   stopFirstUseNudgeJob();
@@ -286,6 +296,7 @@ function stopScheduledWorkers(): void {
   stopForAppFallbackNudgeJob();
   stopScheduledMessageDeletionJob();
   stopDataPruningWorker();
+  stopFunnelTelemetryFlusher();
 }
 
 async function drainWorkers(): Promise<void> {
@@ -339,6 +350,7 @@ async function shutdown(signal: string): Promise<void> {
     exitCode = 1;
     logger.error({ err }, 'Failed to drain background workers during shutdown');
   });
+  await flushFunnelEvents().catch(() => undefined);
   await stopHealthCheckServer().catch((err) => {
     exitCode = 1;
     logger.error({ err }, 'Failed to close health check server during shutdown');
@@ -410,6 +422,8 @@ async function main() {
     userGroupService,
     inventoryService
   );
+  const pendingUsernameGrantService = new PendingUsernameGrantService(panelRegistry);
+  walletService.setPendingUsernameGrantService(pendingUsernameGrantService);
   userGroupService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
   );
@@ -448,6 +462,17 @@ async function main() {
     walletService.invalidateUserCache(telegramId)
   );
   const broadcastService = new BroadcastService();
+  const channelPostService = new ChannelPostService();
+  const analyticsService = new AnalyticsService();
+  const cleanupService = new CleanupService({
+    configService,
+    configReconciliationService,
+    translationService,
+    panelRegistry,
+    promoService,
+    inventoryService,
+    referralService,
+  });
   const packageCategoryService = new PackageCategoryService(translationService);
   const paymentService = new PaymentService(translationService, walletService);
   // Hydrate today's card daily-cap usage from PostgreSQL immediately on startup so
@@ -631,6 +656,10 @@ async function main() {
     scheduledMessageDeletionService,
     userGroupService,
     inventoryService,
+    pendingUsernameGrantService,
+    channelPostService,
+    analyticsService,
+    cleanupService,
     supportUrl: config.SUPPORT_URL,
     webAppUrl: currentWebAppUrl,
     webAppPort: config.WEBAPP_HOST_PORT ?? config.WEBAPP_PORT,
@@ -729,7 +758,8 @@ async function main() {
     userGroupService,
     catalogDiscountService,
   });
-  startBroadcastWorker(broadcastService, bot.api);
+  startBroadcastWorker(broadcastService, bot.api, { webAppUrl: currentWebAppUrl });
+  startChannelPostsWorker(channelPostService, bot.api, { webAppUrl: currentWebAppUrl });
   startBulkGiftWorker({
     bulkGiftService,
     telegramApi: bot.api,

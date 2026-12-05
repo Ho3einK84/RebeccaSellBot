@@ -36,6 +36,10 @@ import type { BulkGiftService, BulkGiftTargetStatus } from '../domain/services/B
 import type { ScheduledMessageDeletionService } from '../domain/services/ScheduledMessageDeletionService.js';
 import type { UserGroupService } from '../domain/services/UserGroupService.js';
 import type { InventoryService } from '../domain/services/InventoryService.js';
+import type { PendingUsernameGrantService } from '../domain/services/PendingUsernameGrantService.js';
+import type { ChannelPostService } from '../domain/services/ChannelPostService.js';
+import type { AnalyticsService } from '../domain/services/AnalyticsService.js';
+import type { CleanupService } from '../domain/services/CleanupService.js';
 
 export type UiMessageRole = 'screen' | 'prompt' | 'artifact' | 'notification';
 
@@ -234,6 +238,14 @@ export type BotServices = {
   userGroupService?: UserGroupService;
   /** Panel, panel-service, package, custom-volume & trial inventory engine. */
   inventoryService?: InventoryService;
+  /** Pre-registered @username grant auto-claim service. */
+  pendingUsernameGrantService?: PendingUsernameGrantService;
+  /** Managed Telegram channels & scheduled/live-editable posts service. */
+  channelPostService?: ChannelPostService;
+  /** Daily funnel, revenue, package & payment analytics service. */
+  analyticsService?: AnalyticsService;
+  /** Cleanup center (expired preview/delete, orphans, manual review, data prune). */
+  cleanupService?: CleanupService;
   /** Telegram bot username (e.g. "RebeccaSellBot") from bot.botInfo, for deep links. */
   botUsername?: string;
   /** Optional Telegram-compatible support destination rendered as a URL button. */

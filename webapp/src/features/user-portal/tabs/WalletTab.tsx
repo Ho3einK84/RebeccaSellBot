@@ -34,7 +34,7 @@ import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { TransactionItem } from '@/features/user-portal/components/TransactionItem.js';
 import { WalletTransferModal } from '@/features/user-portal/components/WalletTransferModal.js';
-import { formatCardNumberSpaced, normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { formatCardNumberSpaced, parseTopupAmountInput } from '@/shared/lib/formatters.js';
 import { useUserReceipts, useUserTransactions } from '../hooks/useUserPortalData.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -176,7 +176,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const [topupError, setTopupError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<{ name: string; base64: string } | null>(null);
   const [isSubmittingReceipt, setIsSubmittingReceipt] = useState(false);
+  const submittingReceiptRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastAppliedDeficitRef = useRef<WalletDeficitContext | null>(null);
 
   // Gift code & Transfer state
   const [giftCode, setGiftCode] = useState('');
@@ -323,13 +325,20 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     };
   }, [activeOrder, currency, formatToman, onClearDeficit, onNotify, queryClient, t, triggerHaptic]);
 
-  // Auto-fill deposit input when navigated here with a checkout shortfall
+  // Auto-fill deposit input ONLY when a new deficitContext arrives (do not overwrite
+  // a user-typed amount when switching between Card and Crypto payment methods).
   useEffect(() => {
-    if (deficitContext && deficitContext.amount > 0) {
-      const clamped = Math.min(Math.max(deficitContext.amount, minAmount), maxAmount);
-      setAmountInput(String(clamped));
-      setPreparedTopup(null);
+    if (!deficitContext || deficitContext.amount <= 0) {
+      lastAppliedDeficitRef.current = null;
+      return;
     }
+    if (lastAppliedDeficitRef.current === deficitContext) {
+      return;
+    }
+    lastAppliedDeficitRef.current = deficitContext;
+    const clamped = Math.min(Math.max(deficitContext.amount, minAmount), maxAmount);
+    setAmountInput(String(clamped));
+    setPreparedTopup(null);
   }, [deficitContext, minAmount, maxAmount]);
 
   const { data: txQueryData, isFetching: isFetchingTx } = useUserTransactions(page, 10, txFilter);
@@ -346,7 +355,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const receiptsList = receiptsQueryData?.receipts ?? [];
   const receiptsTotalPages = receiptsQueryData?.totalPages ?? 1;
 
-  const parsedAmount = parseInt(normalizeInputDigits(amountInput).replace(/[^\d]/g, ''), 10) || 0;
+  const parsedAmount = parseTopupAmountInput(amountInput);
   const isAmountValid = parsedAmount >= minAmount && parsedAmount <= maxAmount;
   const validPresets = TOPUP_PRESETS.filter((v) => v >= minAmount && v <= maxAmount);
 
@@ -579,7 +588,10 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     const targetAmount = preparedTopup?.payableAmount ?? activeOrder?.payableAmount;
     const targetCardId = preparedTopup?.card.id ?? activeOrder?.cardId ?? undefined;
     const targetCardNumber = preparedTopup?.card.cardNumber ?? activeOrder?.cardNumber ?? undefined;
-    if (!targetAmount || !selectedFile || isSubmittingReceipt) return;
+    if (!targetAmount || !selectedFile || isSubmittingReceipt || submittingReceiptRef.current) {
+      return;
+    }
+    submittingReceiptRef.current = true;
     setIsSubmittingReceipt(true);
     setTopupError(null);
     triggerHaptic('medium');
@@ -636,6 +648,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
       }
       setTopupError(msg);
     } finally {
+      submittingReceiptRef.current = false;
       setIsSubmittingReceipt(false);
     }
   };
@@ -1140,7 +1153,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     )}
 
                   {/* Optional Manual Receipt Fallback */}
-                  {settings?.nativeReceiptUploadEnabled && (
+                  {settings?.nativeReceiptUploadEnabled && !pendingReceipt && (
                     <div className="pt-2 border-t border-line space-y-2.5">
                       <button
                         type="button"
@@ -1368,7 +1381,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     }}
                     placeholder={String(npMinAmount)}
                     disabled={isPreparingTopup}
-                    className="w-full min-h-11 px-3 rounded-ctl border border-line bg-surface-2 text-sm font-mono font-semibold text-ink tnum rs-focus"
+                    className="w-full min-h-11 px-3 rounded-ctl border border-line bg-surface-2 text-[16px] sm:text-sm font-mono font-semibold text-ink tnum rs-focus"
                   />
                   {parsedAmount > 0 && npUsdRate > 0 && (
                     <span className="text-[11px] text-brand-fg font-medium tnum">
@@ -1508,7 +1521,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                       }}
                       placeholder={String(minAmount)}
                       disabled={isPreparingTopup || Boolean(pendingReceipt)}
-                      className="w-full min-h-11 px-3 rounded-ctl border border-line bg-surface-2 text-sm font-mono font-semibold text-ink tnum rs-focus"
+                      className="w-full min-h-11 px-3 rounded-ctl border border-line bg-surface-2 text-[16px] sm:text-sm font-mono font-semibold text-ink tnum rs-focus"
                     />
                   </div>
 
@@ -1740,7 +1753,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     size="sm"
                     variant="secondary"
                     block
-                    onClick={() => handleOpenBotForReceipt(`topup_${preparedTopup.payableAmount}`)}
+                    onClick={() =>
+                      handleOpenBotForReceipt(`topup_${preparedTopup.requestedAmount}`)
+                    }
                   >
                     <Send className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('user.wallet.openBotTopup')}</span>
@@ -1794,7 +1809,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                   }}
                   placeholder={t('user.wallet.giftCodePlaceholder')}
                   aria-label={t('user.wallet.giftCodeTitle')}
-                  className="flex-1 h-11 px-3.5 rounded-ctl border border-line bg-surface-2 text-xs sm:text-sm font-mono text-ink placeholder:text-ink-muted rs-focus"
+                  className="flex-1 h-11 px-3.5 rounded-ctl border border-line bg-surface-2 text-[16px] sm:text-sm font-mono text-ink placeholder:text-ink-muted rs-focus"
                 />
                 <Button
                   type="submit"
