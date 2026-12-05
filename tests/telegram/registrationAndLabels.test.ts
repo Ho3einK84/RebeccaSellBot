@@ -364,14 +364,16 @@ describe('Telegram Registration Mode, ui:dismiss Cancellation & Personal Labels'
       'subscription_label_saved'
     );
 
-    // 2. Clear flow via `label:clear` callback button
+    // 2. Clear flow via `label:clear` callback button edits the prompt cleanly in place
     setUserLabel.mockClear();
     await harness.sendText('/editlabel', { userId: 100 });
+    const sendsBeforeClear = harness.callsFor('sendMessage').length;
     await harness.sendCallback('label:clear', { userId: 100 });
     expect(setUserLabel).toHaveBeenCalledWith(100, 'cfg_1', null, {
       allowAdminOverride: false,
     });
-    expect(String(harness.callsFor('sendMessage').at(-1)?.payload.text)).toContain(
+    expect(harness.callsFor('sendMessage')).toHaveLength(sendsBeforeClear);
+    expect(String(harness.callsFor('editMessageText').at(-1)?.payload.text)).toContain(
       'subscription_label_cleared'
     );
   });

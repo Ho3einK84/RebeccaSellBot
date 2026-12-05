@@ -1,6 +1,6 @@
 # RebeccaSellBot — Deployment & Operations Guide
 
-> **Last synced with version:** `v0.5.1`
+> **Last synced with version:** `v0.5.2`
 
 This guide covers production installation, single and multi-instance lifecycle management with `rsbot`, SemVer release-channel telemetry, reverse proxy integration (Caddy On-Demand TLS mesh and static proxies), and transactional disaster recovery.
 
@@ -107,8 +107,8 @@ When `<instance>` is omitted (e.g. `rsbot update`), `rsbot` automatically target
 
 During `rsbot up` and `rsbot update`, Git build metadata (`APP_GIT_BRANCH`, `APP_GIT_SHA`, `APP_GIT_TAG`, `APP_GIT_COMMITS_AHEAD`) is baked into `dist/build-info.json` and Vite (`__APP_VERSION_INFO__`):
 
-- **`main` (`stable` channel):** Displays clean SemVer (`v0.5.1`, `fullVersion: "v0.5.1+<sha>"`).
-- **`dev` (`dev` channel):** Displays commits ahead of the latest release tag (`v0.5.1-dev.N`, `fullVersion: "v0.5.1-dev.N+<sha>"`).
+- **`main` (`stable` channel):** Displays clean SemVer (`v0.5.2`, `fullVersion: "v0.5.2+<sha>"`).
+- **`dev` (`dev` channel):** Displays commits ahead of the latest release tag (`v0.5.2-dev.N`, `fullVersion: "v0.5.2-dev.N+<sha>"`).
 - **Health & Prometheus Probes:** Internal container probes serve `GET http://127.0.0.1:3001/readyz` and Prometheus exposition at `GET http://127.0.0.1:3001/metrics` (also exposed loopback/mesh-only on Fastify `:3002/metrics`, blocked externally in Caddy, with `scope="api"|"probe"|"static"` separating Caddy health/check probes from API requests). Fastify also mounts `POST /api/rebecca-webhook` for panel webhooks behind Caddy in polling mode. The public WebApp readiness probe `GET /api/health` caches DB pings for 5s and returns `200 { status: "ok", database: "ok", ... }` or `503 { status: "degraded", database: "unavailable", ... }`.
 
 ---

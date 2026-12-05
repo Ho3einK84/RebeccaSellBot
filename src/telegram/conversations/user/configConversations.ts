@@ -58,16 +58,15 @@ export async function transferConfigConversation(
   }
 
   let target;
+  let targetError: string | undefined;
   while (!target) {
+    const promptBody = targetError
+      ? `⚠️ ${targetError}\n\n${t(ctx, 'transfer_target_hint')}`
+      : t(ctx, 'transfer_target_hint');
     await promptInConversation(
       conversation,
       ctx,
-      buildUserPromptScreen(
-        '⇄',
-        t(ctx, 'transfer_title'),
-        t(ctx, 'transfer_target_hint'),
-        t(ctx, 'transfer_subtitle')
-      ),
+      buildUserPromptScreen('⇄', t(ctx, 'transfer_title'), promptBody, t(ctx, 'transfer_subtitle')),
       { parse_mode: 'Markdown' }
     );
     const targetInput = await waitForTextInput(conversation);
@@ -76,30 +75,15 @@ export async function transferConfigConversation(
       (outsideCtx?.services ?? ctx.services)!.userService.findProfile(targetInput)
     );
     if (!found) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState('⚠️', t(ctx, 'transfer_title'), t(ctx, 'transfer_target_not_found')),
-        { parse_mode: 'Markdown' }
-      );
+      targetError = t(ctx, 'transfer_target_not_found');
       continue;
     }
     if (found.telegramId === ownerTelegramId) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState('⚠️', t(ctx, 'transfer_title'), t(ctx, 'transfer_target_same_user')),
-        { parse_mode: 'Markdown' }
-      );
+      targetError = t(ctx, 'transfer_target_same_user');
       continue;
     }
     if (found.isBanned) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState('⚠️', t(ctx, 'transfer_title'), t(ctx, 'transfer_target_banned')),
-        { parse_mode: 'Markdown' }
-      );
+      targetError = t(ctx, 'transfer_target_banned');
       continue;
     }
     target = found;
@@ -187,9 +171,10 @@ export async function transferConfigConversation(
             target.telegramId
           )) ?? resolveContextLocale(ctx)
       );
-      await conversation.external(async () => {
+      await conversation.external(async (outsideCtx) => {
+        const api = outsideCtx?.api ?? ctx.api;
         const sent = await withUiMessageRole('notification', () =>
-          ctx.api.sendMessage(
+          api.sendMessage(
             target.telegramId,
             buildUserScreen({
               emoji: '🎁',
@@ -306,32 +291,35 @@ export async function editConfigLabelConversation(
   }
   promptKeyboard.text(t(ctx, 'menu_back'), 'conversation:cancel');
 
-  const promptScreen = buildUserScreen({
-    emoji: '🏷️',
-    title: t(ctx, 'subscription_label_prompt_title'),
-    subtitle: t(ctx, 'subscription_label_prompt_subtitle'),
-    primary: {
-      label: t(ctx, 'checkout_service_label'),
-      value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-      inline: true,
-    },
-    sections: [
-      {
-        bullet: '',
-        fields: [
-          {
-            label: t(ctx, 'subscription_label_current_field'),
-            value: config.userLabel
-              ? escapeTelegramMarkdown(config.userLabel)
-              : t(ctx, 'subscription_label_none'),
-          },
-        ],
+  const buildLabelPromptScreen = (errorText?: string) =>
+    buildUserScreen({
+      emoji: '🏷️',
+      title: t(ctx, 'subscription_label_prompt_title'),
+      subtitle: t(ctx, 'subscription_label_prompt_subtitle'),
+      primary: {
+        label: t(ctx, 'checkout_service_label'),
+        value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+        inline: true,
       },
-    ],
-    footer: t(ctx, 'subscription_label_prompt_hint'),
-  });
+      sections: [
+        {
+          bullet: '',
+          fields: [
+            {
+              label: t(ctx, 'subscription_label_current_field'),
+              value: config.userLabel
+                ? escapeTelegramMarkdown(config.userLabel)
+                : t(ctx, 'subscription_label_none'),
+            },
+          ],
+        },
+      ],
+      footer: errorText
+        ? `⚠️ ${errorText}\n\n${t(ctx, 'subscription_label_prompt_hint')}`
+        : t(ctx, 'subscription_label_prompt_hint'),
+    });
 
-  await promptInConversation(conversation, ctx, promptScreen, {
+  await promptInConversation(conversation, ctx, buildLabelPromptScreen(), {
     parse_mode: 'Markdown',
     reply_markup: promptKeyboard,
   });
@@ -394,9 +382,8 @@ export async function editConfigLabelConversation(
               max: localizedNumber(MAX_CONFIG_USER_LABEL_LENGTH, ctx),
             })
           : t(ctx, 'subscription_label_invalid');
-      await promptInConversation(conversation, ctx, errorMsg, {
+      await promptInConversation(conversation, ctx, buildLabelPromptScreen(errorMsg), {
         parse_mode: 'Markdown',
-        preferEdit: false,
         reply_markup: promptKeyboard,
       });
       continue;

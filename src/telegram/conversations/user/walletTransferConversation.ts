@@ -76,14 +76,18 @@ export async function transferBalanceConversation(
 
   // Step 1: Prompt for recipient in loop
   let target;
+  let recipientError: string | undefined;
   while (!target) {
+    const targetBody = recipientError
+      ? `⚠️ ${recipientError}\n\n${t(ctx, 'wallet_transfer_target_hint')}`
+      : t(ctx, 'wallet_transfer_target_hint');
     await promptInConversation(
       conversation,
       ctx,
       buildUserPromptScreen(
         '💸',
         t(ctx, 'wallet_transfer_title'),
-        t(ctx, 'wallet_transfer_target_hint'),
+        targetBody,
         t(ctx, 'wallet_transfer_subtitle')
       ),
       { parse_mode: 'Markdown' }
@@ -96,44 +100,17 @@ export async function transferBalanceConversation(
       (outsideCtx?.services ?? ctx.services)!.userService.findProfile(targetInput)
     );
     if (!found) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'wallet_transfer_title'),
-          t(ctx, 'transfer_target_not_found')
-        ),
-        { parse_mode: 'Markdown' }
-      );
+      recipientError = t(ctx, 'transfer_target_not_found');
       continue;
     }
 
     if (found.telegramId === senderTelegramId) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'wallet_transfer_title'),
-          t(ctx, 'wallet_transfer_self_error')
-        ),
-        { parse_mode: 'Markdown' }
-      );
+      recipientError = t(ctx, 'wallet_transfer_self_error');
       continue;
     }
 
     if (found.isBanned) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'wallet_transfer_title'),
-          t(ctx, 'transfer_target_banned')
-        ),
-        { parse_mode: 'Markdown' }
-      );
+      recipientError = t(ctx, 'transfer_target_banned');
       continue;
     }
 
@@ -142,7 +119,11 @@ export async function transferBalanceConversation(
 
   // Step 2: Prompt for amount in loop
   let parsedAmount: number | undefined;
+  let amountError: string | undefined;
   while (parsedAmount === undefined) {
+    const baseFooter = t(ctx, 'wallet_transfer_min_amount_hint', {
+      min: localizedNumber(minAmount, ctx),
+    });
     await promptInConversation(
       conversation,
       ctx,
@@ -167,7 +148,7 @@ export async function transferBalanceConversation(
             ],
           },
         ],
-        footer: t(ctx, 'wallet_transfer_min_amount_hint', { min: localizedNumber(minAmount, ctx) }),
+        footer: amountError ? `⚠️ ${amountError}\n\n${baseFooter}` : baseFooter,
       }),
       { parse_mode: 'Markdown' }
     );
@@ -179,44 +160,17 @@ export async function transferBalanceConversation(
     const amountVal = /^\d+$/.test(normalized) ? Number(normalized) : Number.NaN;
 
     if (!Number.isSafeInteger(amountVal) || amountVal <= 0) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'wallet_transfer_title'),
-          t(ctx, 'wallet_transfer_invalid_amount')
-        ),
-        { parse_mode: 'Markdown' }
-      );
+      amountError = t(ctx, 'wallet_transfer_invalid_amount');
       continue;
     }
 
     if (amountVal < minAmount) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'wallet_transfer_title'),
-          t(ctx, 'wallet_transfer_below_min', { min: localizedNumber(minAmount, ctx) })
-        ),
-        { parse_mode: 'Markdown' }
-      );
+      amountError = t(ctx, 'wallet_transfer_below_min', { min: localizedNumber(minAmount, ctx) });
       continue;
     }
 
     if (amountVal > senderBalance) {
-      await promptInConversation(
-        conversation,
-        ctx,
-        buildUserEmptyState(
-          '⚠️',
-          t(ctx, 'wallet_transfer_title'),
-          t(ctx, 'wallet_transfer_insufficient_balance')
-        ),
-        { parse_mode: 'Markdown' }
-      );
+      amountError = t(ctx, 'wallet_transfer_insufficient_balance');
       continue;
     }
 
@@ -323,9 +277,10 @@ export async function transferBalanceConversation(
             target.telegramId
           )) ?? resolveContextLocale(ctx)
       );
-      await conversation.external(async () => {
+      await conversation.external(async (outsideCtx) => {
+        const api = outsideCtx?.api ?? ctx.api;
         const sent = await withUiMessageRole('notification', () =>
-          ctx.api.sendMessage(
+          api.sendMessage(
             target.telegramId,
             buildUserScreen({
               emoji: '🎁',

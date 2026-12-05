@@ -246,9 +246,11 @@ describe('Purchase settlement UI boundary', () => {
       'custom_gb_invalid_range'
     );
 
-    // Selecting preset chip advances to unified checkout review with on_hold notice
+    // Selecting preset chip edits the prompt in place to the unified checkout review with on_hold notice
+    const sendsBeforePreset = harness.callsFor('sendMessage').length;
     await harness.sendCallback('cv_preset:50', { userId: 42 });
-    const reviewText = String(harness.callsFor('sendMessage').at(-1)?.payload.text);
+    expect(harness.callsFor('sendMessage')).toHaveLength(sendsBeforePreset);
+    const reviewText = String(harness.callsFor('editMessageText').at(-1)?.payload.text);
     expect(reviewText).toContain('checkout_wallet_section');
     expect(reviewText).toContain('checkout_on_hold_notice');
 

@@ -50,13 +50,147 @@ const TRACKED_SEND_METHODS = new Set([
   'sendVoice',
 ]);
 
+type UiTurnState = {
+  /** Message ID rendered or edited during this update (supports multi-phase renders in one handler). */
+  activeMessageId?: number;
+  /** True when the handler edited or sent a screen/prompt during this update. */
+  didRenderScreen: boolean;
+  /** True when the handler sent a replacement artifact (not a `ui:dismiss` popover). */
+  sentReplacementArtifact: boolean;
+  /** True when the handler explicitly deleted a message during this update. */
+  didExplicitDelete: boolean;
+  /** True when the chat already had a tracked prompt before this update ran. */
+  hadTrackedPromptBefore: boolean;
+};
+
 type UiTrackingStore = {
   chatId?: number | string;
   session?: SessionData;
   role?: UiMessageRole;
+  turn?: UiTurnState;
 };
 
 const uiTracking = new AsyncLocalStorage<UiTrackingStore>();
+
+const MAX_EPHEMERAL_UI_REGISTRY_SIZE = 5_000;
+const ephemeralUiMessageKeys = new Set<string>();
+
+/**
+ * Record an ephemeral UI message (`chatId:messageId`) sent outside session
+ * persistence (such as `bot.catch`) so clicking its inline Back button later
+ * edits it cleanly in place instead of leaving an orphaned error screen behind.
+ */
+export function registerEphemeralUiMessage(
+  chatId: number | string | undefined,
+  messageId: number | undefined
+): void {
+  if (chatId === undefined || typeof messageId !== 'number' || messageId <= 0) return;
+  const key = `${chatId}:${messageId}`;
+  ephemeralUiMessageKeys.delete(key);
+  ephemeralUiMessageKeys.add(key);
+  while (ephemeralUiMessageKeys.size > MAX_EPHEMERAL_UI_REGISTRY_SIZE) {
+    const oldest = ephemeralUiMessageKeys.values().next().value;
+    if (oldest === undefined) break;
+    ephemeralUiMessageKeys.delete(oldest);
+  }
+}
+
+export function isRegisteredEphemeralUiMessage(
+  chatId: number | string | undefined,
+  messageId: number | undefined
+): boolean {
+  if (chatId === undefined || typeof messageId !== 'number') return false;
+  return ephemeralUiMessageKeys.has(`${chatId}:${messageId}`);
+}
+
+function forgetEphemeralUiMessage(
+  chatId: number | string | undefined,
+  messageId: number | undefined
+): void {
+  if (chatId === undefined || typeof messageId !== 'number') return;
+  ephemeralUiMessageKeys.delete(`${chatId}:${messageId}`);
+}
+
+function markupHasDismissButton(replyMarkup: unknown): boolean {
+  if (!replyMarkup || typeof replyMarkup !== 'object') return false;
+  const rows = (replyMarkup as { inline_keyboard?: unknown }).inline_keyboard;
+  if (!Array.isArray(rows)) return false;
+  return rows.some(
+    (row) =>
+      Array.isArray(row) &&
+      row.some(
+        (btn) => (btn as { callback_data?: string } | undefined)?.callback_data === 'ui:dismiss'
+      )
+  );
+}
+
+/**
+ * Callbacks that ONLY ever appear on ephemeral interactive UI screens — NEVER on
+ * durable push notifications or artifacts. Used to safely adopt an untracked
+ * normal menu/wizard screen (e.g. after bot restart or session prune) into
+ * Clean-Chat in-place editing without risking any push notification.
+ */
+const EPHEMERAL_UI_ONLY_CALLBACK_PATTERNS: readonly RegExp[] = [
+  /^(?:main|shop|wallet)-menu\//u,
+  /^locale:(?:fa|en)$/u,
+  /^trial:claim$/u,
+  /^wheel:(?:open|spin)$/u,
+  /^wallet:history:page:\d+$/u,
+  /^shop:(?:open|clear_promo|apply_promo)$/u,
+  /^checkout:(?:promo:|clear_promo:|resume$)/u,
+  /^buy:confirm:/u,
+  /^r:p:/u,
+  /^renew:(?:confirm|custom|clear_promo|package):/u,
+  /^ar:p:/u,
+  /^autorenew:/u,
+  /^config:(?:refresh|set|toggle|revoke_prompt|revoke_confirm|delete_prompt|refund_confirm|delete_confirm|transfer|label):/u,
+  /^config_(?:toggle|revoke|delete)/u,
+  /^conversation:cancel$/u,
+  /^fj:check$/u,
+  /^phone:verify:start$/u,
+  /^(?:amount|cv_preset|custom_name|topup|label|broadcast|target|balance-op):/u,
+  /^(?:buy_confirm|renew_confirm|transfer_confirm|wallet_transfer_confirm|direct-confirm|direct-edit|balance-confirm)$/u,
+  /^adm:(?:home|stats|sales|cfg|msg|pkg|cv|trl|grw|grp|prm|dsc|pnl|orp|txt|bc|pg|back|in:cancel)(?::|$)/u,
+];
+
+function isEphemeralUiCallbackMessage(
+  ctx: MenuContext,
+  callbackMessageId: number | undefined
+): boolean {
+  if (callbackMessageId === undefined || !ctx.chat) return false;
+  if (isArtifactMessage(ctx.session, callbackMessageId)) return false;
+  if (isRegisteredDurablePushMessage(ctx.chat.id, callbackMessageId)) return false;
+
+  const msg = ctx.callbackQuery?.message as
+    | {
+        photo?: unknown;
+        document?: unknown;
+        reply_markup?: {
+          inline_keyboard?: Array<Array<{ callback_data?: string; web_app?: { url?: string } }>>;
+        };
+      }
+    | undefined;
+  if (msg && ('photo' in msg || 'document' in msg)) return false;
+
+  const buttons = msg?.reply_markup?.inline_keyboard?.flat() ?? [];
+  if (
+    buttons.some(
+      (btn) =>
+        btn?.callback_data === 'ui:dismiss' ||
+        (typeof btn?.web_app?.url === 'string' && btn.web_app.url.includes('tab='))
+    )
+  ) {
+    return false;
+  }
+
+  if (isRegisteredEphemeralUiMessage(ctx.chat.id, callbackMessageId)) return true;
+
+  const data = ctx.callbackQuery?.data;
+  if (!data) return false;
+  // Never treat admin unmatched-deposit push alerts (`adm:pg:fad:v:*`) as ephemeral UI.
+  if (data.startsWith('adm:pg:fad:v:')) return false;
+  return EPHEMERAL_UI_ONLY_CALLBACK_PATTERNS.some((pattern) => pattern.test(data));
+}
 
 const MAX_SCREEN_REVISION_CHATS = 10_000;
 const chatScreenRevisions = new Map<string, number>();
@@ -154,12 +288,23 @@ export function uiMessageTrackingTransformer(): Transformer {
       registerDurablePushMessage(targetChatId, result.message_id);
     }
 
-    if (
-      store.session &&
-      store.chatId !== undefined &&
-      String(targetChatId) === String(store.chatId)
-    ) {
-      rememberUiMessage(store.session, result.message_id, store.role ?? 'screen');
+    const sameChat = store.chatId !== undefined && String(targetChatId) === String(store.chatId);
+
+    if (store.session && sameChat) {
+      const effectiveRole = store.role ?? 'screen';
+      rememberUiMessage(store.session, result.message_id, effectiveRole);
+      if (store.turn) {
+        if (effectiveRole === 'artifact') {
+          const replyMarkup = (payload as { reply_markup?: unknown }).reply_markup;
+          if (!markupHasDismissButton(replyMarkup)) {
+            store.turn.sentReplacementArtifact = true;
+          }
+          store.turn.activeMessageId = undefined;
+        } else if (effectiveRole === 'screen' || effectiveRole === 'prompt') {
+          store.turn.didRenderScreen = true;
+          store.turn.activeMessageId = result.message_id;
+        }
+      }
     }
     return response;
   };
@@ -302,9 +447,10 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
 
     // Protect registered durable push notifications, media receipt cards, and
     // explicit push alerts in `artifactMessageIds`. Any other untracked callback
-    // message (outside `uiMessageIds` and `promptMessageIds`, e.g. after restart)
-    // is also never adopted into `uiMessageIds`, never edited in place, and
-    // never deleted by Clean-Chat without polluting `artifactMessageIds`.
+    // message that could be a post-restart push notification (e.g. `nav:shop`)
+    // is never adopted, never edited in place, and never deleted. Confirmed
+    // ephemeral UI screens (e.g. grammY menu / checkout / wizard callbacks) are
+    // adopted so they edit cleanly in place instead of duplicating menus.
     if (
       callbackMessageId !== undefined &&
       isUntrackedDurablePushCallbackMessage(ctx, callbackMessageId, previousUiIds, promptIds)
@@ -322,12 +468,20 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
 
     const callbackIsArtifact =
       callbackMessageId !== undefined && artifactIdsBefore.has(callbackMessageId);
+    const callbackIsAdoptedScreen =
+      callbackMessageId !== undefined &&
+      !callbackIsArtifact &&
+      !callbackIsTrackedUi &&
+      !callbackIsPrompt &&
+      isEphemeralUiCallbackMessage(ctx, callbackMessageId);
     const callbackIsScreen =
-      callbackMessageId !== undefined && !callbackIsArtifact && callbackIsTrackedUi;
+      callbackMessageId !== undefined &&
+      !callbackIsArtifact &&
+      (callbackIsTrackedUi || callbackIsAdoptedScreen);
     const preservedIds =
       callbackMessageId !== undefined &&
       !callbackIsArtifact &&
-      (callbackIsTrackedUi || callbackIsPrompt)
+      (callbackIsTrackedUi || callbackIsPrompt || callbackIsAdoptedScreen)
         ? [callbackMessageId]
         : [];
 
@@ -342,21 +496,35 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
       ...(ctx.session.promptMessageIds ?? []),
     ]);
 
-    await uiTracking.run({ chatId: ctx.chat.id, session: ctx.session }, async () => await next());
+    const turnState: UiTurnState = {
+      didRenderScreen: false,
+      sentReplacementArtifact: false,
+      didExplicitDelete: false,
+      hadTrackedPromptBefore: promptIds.length > 0,
+    };
+
+    await uiTracking.run(
+      { chatId: ctx.chat.id, session: ctx.session, turn: turnState },
+      async () => await next()
+    );
 
     const artifactIdsAfter = new Set(ctx.session.artifactMessageIds ?? []);
     const sentNewScreen = [
       ...(ctx.session.uiMessageIds ?? []),
       ...(ctx.session.promptMessageIds ?? []),
     ].some((messageId) => messageId !== callbackMessageId && !initialIds.has(messageId));
+    const sentReplacementArtifact = turnState.sentReplacementArtifact;
+    const didRenderOrEdit = turnState.didRenderScreen || sentNewScreen || sentReplacementArtifact;
 
     // If a conversation / input flow is still active and this update did NOT render
-    // a new screen or prompt (e.g. user tapped a disallowed button while waiting for
-    // input), preserve the existing prompt(s) and screen(s) so the user keeps [Cancel].
-    if (!sentNewScreen && hasActiveConversation(ctx)) {
+    // or edit any screen/prompt (e.g. user tapped a disallowed button or typed stray
+    // text on a button-only prompt), preserve the existing prompt(s) and screen(s)
+    // so the user keeps their active buttons and [Cancel].
+    if (!didRenderOrEdit && hasActiveConversation(ctx)) {
+      const currentPromptIds = new Set(ctx.session.promptMessageIds ?? []);
       ctx.session.uiMessageIds = [
         ...new Set([
-          ...previousUiIds.filter((id) => !artifactIdsAfter.has(id)),
+          ...previousUiIds.filter((id) => !artifactIdsAfter.has(id) && !currentPromptIds.has(id)),
           ...(ctx.session.uiMessageIds ?? []),
         ]),
       ].slice(-20);
@@ -366,6 +534,22 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
           ...(ctx.session.promptMessageIds ?? []),
         ]),
       ].slice(-20);
+      return;
+    }
+
+    // If a user tapped an alert-only button on a durable push/artifact (e.g. pending
+    // invoice status check) and the handler neither rendered a screen nor deleted
+    // anything, keep the user's current active UI screen intact instead of blanking it.
+    if (
+      !didRenderOrEdit &&
+      !turnState.didExplicitDelete &&
+      callbackMessageId !== undefined &&
+      !callbackIsTrackedUi &&
+      !callbackIsPrompt &&
+      !callbackIsAdoptedScreen
+    ) {
+      ctx.session.uiMessageIds = previousUiIds.filter((id) => !artifactIdsAfter.has(id)).slice(-20);
+      ctx.session.promptMessageIds = promptIds.filter((id) => !artifactIdsAfter.has(id)).slice(-20);
       return;
     }
 
@@ -407,15 +591,18 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
 
     // Re-read artifacts after the handler: a purchase/revoke handler may have
     // promoted the callback message to an artifact during this update.
-    // Never delete an untracked push/receipt message (only tracked screens/prompts).
+    // Delete the callback screen when replaced by a new screen OR a replacement
+    // artifact (such as ForApp/NOWPayments invoice or admin receipt photo view).
+    // Never delete an untracked push/receipt message (only tracked/adopted screens/prompts).
     if (
       callbackMessageId &&
-      sentNewScreen &&
-      (callbackIsTrackedUi || callbackIsPrompt) &&
+      (sentNewScreen || sentReplacementArtifact) &&
+      (callbackIsTrackedUi || callbackIsPrompt || callbackIsAdoptedScreen) &&
       !artifactIdsAfter.has(callbackMessageId)
     ) {
       if (await safelyDeleteMessage(ctx, callbackMessageId)) {
         forgetUiMessage(ctx.session, callbackMessageId);
+        forgetEphemeralUiMessage(ctx.chat.id, callbackMessageId);
       }
     }
   };
@@ -424,7 +611,9 @@ export function cleanChatUiMiddleware(): Middleware<MenuContext> {
 /**
  * Render the current app screen. Callback-driven screens are edited in place;
  * durable artifacts and messages Telegram can no longer edit are replaced by
- * a fresh tracked screen instead.
+ * a fresh tracked screen instead. If an earlier `renderUiScreen` in the same
+ * update already sent a message (e.g. a "processing..." state), subsequent
+ * calls edit that message in place instead of stacking duplicate screens.
  */
 export async function renderUiScreen(
   ctx: MenuContext,
@@ -432,33 +621,73 @@ export async function renderUiScreen(
   options: RenderUiScreenOptions = {}
 ): Promise<RenderUiScreenResult> {
   const { preferEdit = true, role = 'screen', ...apiOptions } = options;
+  const store = uiTracking.getStore();
   const callbackMessageId = ctx.callbackQuery?.message?.message_id;
+  const turnActiveMessageId = store?.turn?.activeMessageId;
+  const canEditTurnActive =
+    turnActiveMessageId !== undefined &&
+    !isArtifactMessage(ctx.session, turnActiveMessageId) &&
+    !isRegisteredDurablePushMessage(ctx.chat?.id, turnActiveMessageId);
+  const editTargetId = canEditTurnActive
+    ? turnActiveMessageId
+    : store?.turn?.sentReplacementArtifact
+      ? undefined
+      : callbackMessageId;
+  const isEditingTurnActive = canEditTurnActive && editTargetId !== callbackMessageId;
   const isTrackedInUiSession =
-    ctx.session === undefined
-      ? true
-      : callbackMessageId !== undefined &&
-        ((ctx.session.uiMessageIds ?? []).includes(callbackMessageId) ||
-          (ctx.session.promptMessageIds ?? []).includes(callbackMessageId));
+    isEditingTurnActive ||
+    ctx.session === undefined ||
+    (editTargetId !== undefined &&
+      ((ctx.session.uiMessageIds ?? []).includes(editTargetId) ||
+        (ctx.session.promptMessageIds ?? []).includes(editTargetId)));
 
   if (
     preferEdit &&
-    callbackMessageId !== undefined &&
+    editTargetId !== undefined &&
     isTrackedInUiSession &&
-    !isArtifactMessage(ctx.session, callbackMessageId) &&
-    !isRegisteredDurablePushMessage(ctx.chat?.id, callbackMessageId)
+    !isArtifactMessage(ctx.session, editTargetId) &&
+    !isRegisteredDurablePushMessage(ctx.chat?.id, editTargetId)
   ) {
     try {
-      await ctx.editMessageText(text, apiOptions);
-      if (ctx.session) rememberUiMessage(ctx.session, callbackMessageId, role);
-      if (role === 'screen') bumpChatScreenRevision(ctx.chat?.id);
+      if (
+        isEditingTurnActive &&
+        ctx.chat?.id !== undefined &&
+        typeof ctx.api?.editMessageText === 'function'
+      ) {
+        await ctx.api.editMessageText(ctx.chat.id, editTargetId, text, apiOptions);
+      } else {
+        await ctx.editMessageText(text, apiOptions);
+      }
+      if (ctx.session) rememberUiMessage(ctx.session, editTargetId, role);
+      if (role === 'artifact') {
+        registerDurablePushMessage(ctx.chat?.id, editTargetId);
+        if (store?.turn) {
+          store.turn.activeMessageId = undefined;
+          store.turn.didRenderScreen = true;
+        }
+      } else {
+        if (store?.turn) {
+          store.turn.activeMessageId = editTargetId;
+          store.turn.didRenderScreen = true;
+        }
+        if (role === 'screen') bumpChatScreenRevision(ctx.chat?.id);
+      }
       return 'edited';
     } catch (error) {
       if (isMessageNotModifiedError(error)) {
-        if (ctx.session) rememberUiMessage(ctx.session, callbackMessageId, role);
+        if (ctx.session) rememberUiMessage(ctx.session, editTargetId, role);
+        if (store?.turn) {
+          store.turn.activeMessageId = role === 'artifact' ? undefined : editTargetId;
+          store.turn.didRenderScreen = true;
+        }
         return 'unchanged';
       }
       if (!isMessageEditUnavailableError(error)) throw error;
-      if (ctx.session) forgetUiMessage(ctx.session, callbackMessageId);
+      if (isEditingTurnActive) {
+        await safelyDeleteMessage(ctx, editTargetId);
+        if (store?.turn) store.turn.activeMessageId = undefined;
+      }
+      if (ctx.session) forgetUiMessage(ctx.session, editTargetId);
     }
   }
 
@@ -467,7 +696,21 @@ export async function renderUiScreen(
     apiOptions as NonNullable<Parameters<MenuContext['reply']>[1]>
   );
   if (ctx.session) rememberUiMessage(ctx.session, message.message_id, role);
-  if (role === 'screen') bumpChatScreenRevision(ctx.chat?.id);
+  if (role === 'artifact') {
+    registerDurablePushMessage(ctx.chat?.id, message.message_id);
+    if (store?.turn) {
+      if (!markupHasDismissButton(apiOptions.reply_markup)) {
+        store.turn.sentReplacementArtifact = true;
+      }
+      store.turn.activeMessageId = undefined;
+    }
+  } else {
+    if (store?.turn) {
+      store.turn.activeMessageId = message.message_id;
+      store.turn.didRenderScreen = true;
+    }
+    if (role === 'screen') bumpChatScreenRevision(ctx.chat?.id);
+  }
   return 'replied';
 }
 
@@ -627,56 +870,122 @@ export async function replyInConversationWithRole(
   options: ReplyOptions = {}
 ) {
   const { preferEdit = true, ...apiOptions } = options;
-  const callbackMessageId = ctx.callbackQuery?.message?.message_id;
+  const entryCallbackMessageId = ctx.callbackQuery?.message?.message_id;
 
-  if (
-    preferEdit &&
-    typeof ctx.editMessageText === 'function' &&
-    callbackMessageId !== undefined &&
-    role !== 'artifact'
-  ) {
-    const canEdit = await conversation.external((outsideCtx) => {
-      if (isArtifactMessage(outsideCtx.session, callbackMessageId)) return false;
-      if (isRegisteredDurablePushMessage(outsideCtx.chat?.id ?? ctx.chat?.id, callbackMessageId)) {
-        return false;
-      }
-      if (!outsideCtx.session) return true;
-      return (
-        (outsideCtx.session.uiMessageIds ?? []).includes(callbackMessageId) ||
-        (outsideCtx.session.promptMessageIds ?? []).includes(callbackMessageId)
-      );
-    });
-    if (canEdit) {
+  const editTarget =
+    preferEdit && role !== 'artifact'
+      ? await conversation.external((outsideCtx) => {
+          const store = uiTracking.getStore();
+          const hasOutsideUpdate = Boolean(outsideCtx?.callbackQuery || outsideCtx?.message);
+          const turnActiveMessageId = store?.turn?.activeMessageId;
+          const targetChatId = outsideCtx?.chat?.id ?? ctx.chat?.id;
+          const canEditTurnActive =
+            turnActiveMessageId !== undefined &&
+            !isArtifactMessage(outsideCtx?.session, turnActiveMessageId) &&
+            !isRegisteredDurablePushMessage(targetChatId, turnActiveMessageId);
+
+          const currentCbMsgId = canEditTurnActive
+            ? turnActiveMessageId
+            : store?.turn?.sentReplacementArtifact
+              ? undefined
+              : hasOutsideUpdate
+                ? outsideCtx?.callbackQuery?.message?.message_id
+                : entryCallbackMessageId;
+
+          if (currentCbMsgId === undefined) return { canEdit: false as const };
+          if (isArtifactMessage(outsideCtx?.session, currentCbMsgId)) {
+            return { canEdit: false as const };
+          }
+          if (isRegisteredDurablePushMessage(targetChatId, currentCbMsgId)) {
+            return { canEdit: false as const };
+          }
+          if (!canEditTurnActive) {
+            if (outsideCtx?.session) {
+              const tracked =
+                (outsideCtx.session.uiMessageIds ?? []).includes(currentCbMsgId) ||
+                (outsideCtx.session.promptMessageIds ?? []).includes(currentCbMsgId);
+              if (!tracked) return { canEdit: false as const };
+            }
+            const msg = hasOutsideUpdate
+              ? outsideCtx?.callbackQuery?.message
+              : ctx.callbackQuery?.message;
+            if (msg && ('photo' in msg || 'document' in msg)) {
+              return { canEdit: false as const };
+            }
+          }
+          return {
+            canEdit: true as const,
+            messageId: currentCbMsgId,
+            chatId: targetChatId,
+            isTurnActive: canEditTurnActive,
+          };
+        })
+      : { canEdit: false as const };
+
+  if (editTarget.canEdit) {
+    const canUseDirectEdit =
+      editTarget.messageId === entryCallbackMessageId && typeof ctx.editMessageText === 'function';
+    const canUseApiEdit =
+      editTarget.chatId !== undefined && typeof ctx.api?.editMessageText === 'function';
+
+    if (canUseDirectEdit || canUseApiEdit) {
       try {
         const replyMarkup = apiOptions.reply_markup ?? backKeyboard(ctx);
-        const edited = await ctx.editMessageText(text, {
+        const editOptions = {
           ...apiOptions,
           reply_markup: replyMarkup as InlineKeyboard,
-        });
+        };
+        const edited = canUseDirectEdit
+          ? await ctx.editMessageText(text, editOptions)
+          : await ctx.api.editMessageText(
+              editTarget.chatId!,
+              editTarget.messageId,
+              text,
+              editOptions
+            );
         const messageId =
           typeof edited === 'object' && edited && 'message_id' in edited
             ? edited.message_id
-            : callbackMessageId;
+            : editTarget.messageId;
         await conversation.external((outsideCtx) => {
           rememberUiMessage(outsideCtx.session, messageId, role);
+          const store = uiTracking.getStore();
+          if (store?.turn) {
+            store.turn.activeMessageId = messageId;
+            store.turn.didRenderScreen = true;
+          }
         });
         type ReplyResult = Awaited<ReturnType<ConversationContext['reply']>>;
         return (
           typeof edited === 'object' && edited && 'message_id' in edited
             ? edited
-            : ctx.callbackQuery!.message!
+            : { message_id: messageId }
         ) as ReplyResult;
       } catch (error) {
         if (isMessageNotModifiedError(error)) {
           await conversation.external((outsideCtx) => {
-            rememberUiMessage(outsideCtx.session, callbackMessageId, role);
+            rememberUiMessage(outsideCtx.session, editTarget.messageId, role);
+            const store = uiTracking.getStore();
+            if (store?.turn) {
+              store.turn.activeMessageId = editTarget.messageId;
+              store.turn.didRenderScreen = true;
+            }
           });
           type ReplyResult = Awaited<ReturnType<ConversationContext['reply']>>;
-          return ctx.callbackQuery!.message! as ReplyResult;
+          return (ctx.callbackQuery?.message ?? {
+            message_id: editTarget.messageId,
+          }) as ReplyResult;
         }
         if (!isMessageEditUnavailableError(error)) throw error;
-        await conversation.external((outsideCtx) => {
-          forgetUiMessage(outsideCtx.session, callbackMessageId);
+        await conversation.external(async (outsideCtx) => {
+          if (editTarget.isTurnActive && outsideCtx?.api && outsideCtx?.chat?.id !== undefined) {
+            await safelyDeleteMessage(outsideCtx, editTarget.messageId);
+          }
+          forgetUiMessage(outsideCtx.session, editTarget.messageId);
+          const store = uiTracking.getStore();
+          if (store?.turn && store.turn.activeMessageId === editTarget.messageId) {
+            store.turn.activeMessageId = undefined;
+          }
         });
       }
     }
@@ -688,6 +997,19 @@ export async function replyInConversationWithRole(
   });
   await conversation.external((outsideCtx) => {
     rememberUiMessage(outsideCtx.session, message.message_id, role);
+    const store = uiTracking.getStore();
+    if (role === 'artifact') {
+      registerDurablePushMessage(outsideCtx?.chat?.id ?? ctx.chat?.id, message.message_id);
+      if (store?.turn) {
+        if (!markupHasDismissButton(apiOptions.reply_markup)) {
+          store.turn.sentReplacementArtifact = true;
+        }
+        store.turn.activeMessageId = undefined;
+      }
+    } else if (store?.turn) {
+      store.turn.activeMessageId = message.message_id;
+      store.turn.didRenderScreen = true;
+    }
   });
   return message;
 }
@@ -837,7 +1159,14 @@ export async function waitForCallbackInput(
       continue;
     }
     await deleteConsumedInputMessage(input);
-    await promptInConversation(conversation, input, t(input, 'button_input_required'));
+    // Keep the active button prompt intact when the user sends accidental text
+    // instead of wiping the action buttons with a cancel-only error message.
+    const hadTrackedPrompt = await conversation.external(() =>
+      Boolean(uiTracking.getStore()?.turn?.hadTrackedPromptBefore)
+    );
+    if (!hadTrackedPrompt) {
+      await promptInConversation(conversation, input, t(input, 'button_input_required'));
+    }
   }
 }
 
@@ -1006,11 +1335,26 @@ export async function forwardConversationNavigation(
   const messageText = ctx.message?.text?.trim();
   const isNavigationCallback =
     /^nav:(?:home|main|admin|admin:sales|wallet|shop)$/u.test(callbackData) ||
+    /^(?:main|shop|wallet)-menu\//u.test(callbackData) ||
     /^adm:/u.test(callbackData) ||
     /^(?:receipt|rcpt):/u.test(callbackData) ||
     /^subs:page:\d+$/u.test(callbackData) ||
-    /^(?:config:(?:view|refresh|qr)|sub:detail|renew:open):/u.test(callbackData) ||
+    /^(?:config:(?:view|refresh|qr|set|toggle|revoke_prompt|revoke_confirm|delete_prompt|refund_confirm|delete_confirm|transfer|label)|sub:detail):/u.test(
+      callbackData
+    ) ||
+    /^renew:(?:open|confirm|custom|clear_promo|package):/u.test(callbackData) ||
+    /^(?:r|ar):p:/u.test(callbackData) ||
+    /^autorenew:(?:on|off|custom|confirm|off_confirm|pkg):/u.test(callbackData) ||
     /^porder:(?:check|cancel|manual):/u.test(callbackData) ||
+    /^shop:(?:open|clear_promo|apply_promo)$/u.test(callbackData) ||
+    /^checkout:(?:resume$|promo:|clear_promo:)/u.test(callbackData) ||
+    /^buy:confirm:/u.test(callbackData) ||
+    /^wallet:history:page:\d+$/u.test(callbackData) ||
+    /^locale:(?:fa|en)$/u.test(callbackData) ||
+    /^wheel:(?:open|spin)$/u.test(callbackData) ||
+    callbackData === 'trial:claim' ||
+    callbackData === 'fj:check' ||
+    callbackData === 'phone:verify:start' ||
     callbackData === 'topup:direct' ||
     callbackData === 'admin:panels:open' ||
     callbackData === 'ui:dismiss';
@@ -1042,6 +1386,13 @@ export async function safelyDeleteMessage(
 ): Promise<boolean> {
   const chatId = ctx.chat?.id;
   if (!chatId) return false;
+  const store = uiTracking.getStore();
+  if (store?.turn) {
+    store.turn.didExplicitDelete = true;
+    if (store.turn.activeMessageId === messageId) {
+      store.turn.activeMessageId = undefined;
+    }
+  }
   try {
     await ctx.api.deleteMessage(chatId, messageId);
     return true;

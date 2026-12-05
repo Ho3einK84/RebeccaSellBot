@@ -17,9 +17,12 @@ import {
   buildUserEmptyState,
   buildUserScreen,
   deleteConsumedInputMessage,
+  forgetUiMessage,
   rememberUiMessage,
   renderScreen,
+  safelyDeleteMessage,
   stripLeadingEmoji,
+  withUiMessageRole,
 } from '../ui.js';
 
 export type PhoneVerifyReturnAction = 'trial' | 'shop' | 'custom_amount' | 'main';
@@ -82,6 +85,38 @@ function buildPostVerifyKeyboard(
 }
 
 /**
+ * Telegram only removes a custom ReplyKeyboard when a message carries
+ * `{ remove_keyboard: true }`. Send a minimal temporary carrier and delete it
+ * immediately so only the single inline-keyboard result screen remains in chat.
+ */
+async function removeReplyKeyboardSilently(
+  ctx: MenuContext,
+  placeholderText: string
+): Promise<void> {
+  try {
+    const tmpMsg = await withUiMessageRole('prompt', () =>
+      ctx.reply(placeholderText, {
+        reply_markup: { remove_keyboard: true },
+      })
+    );
+    const messageId =
+      tmpMsg && typeof tmpMsg.message_id === 'number' ? tmpMsg.message_id : undefined;
+    if (messageId === undefined) return;
+    const deleted =
+      ctx.api && typeof ctx.api.deleteMessage === 'function'
+        ? await safelyDeleteMessage(ctx, messageId)
+        : false;
+    if (deleted) {
+      if (ctx.session) forgetUiMessage(ctx.session, messageId);
+    } else if (ctx.session) {
+      rememberUiMessage(ctx.session, messageId, 'prompt');
+    }
+  } catch {
+    // Best-effort keyboard dismissal
+  }
+}
+
+/**
  * Send the stateless phone-share ReplyKeyboard prompt and store ONLY the
  * non-sensitive `returnAction` + timestamp in `ctx.session`.
  */
@@ -116,10 +151,12 @@ export async function startPhoneVerificationPrompt(
     footer: t(ctx, 'onboarding_phone_verify_prompt'),
   });
 
-  const promptMsg = await ctx.reply(promptScreen, {
-    parse_mode: 'Markdown',
-    reply_markup: buildPhoneReplyKeyboard(ctx),
-  });
+  const promptMsg = await withUiMessageRole('prompt', () =>
+    ctx.reply(promptScreen, {
+      parse_mode: 'Markdown',
+      reply_markup: buildPhoneReplyKeyboard(ctx),
+    })
+  );
   if (ctx.session && promptMsg && typeof promptMsg.message_id === 'number') {
     rememberUiMessage(ctx.session, promptMsg.message_id, 'prompt');
   }
@@ -148,21 +185,19 @@ export async function handleStatelessPhoneContact(
 
   if (contact.user_id !== telegramId) {
     clearPendingPhoneVerification(ctx.session);
-    const removedMsg = await ctx.reply(
+    await removeReplyKeyboardSilently(ctx, '⏳');
+    await renderScreen(
+      ctx,
       buildUserEmptyState(
         '⚠️',
         t(ctx, 'onboarding_phone_verify_title'),
         t(ctx, 'onboarding_phone_not_owner')
       ),
-      { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
+      {
+        preferEdit: false,
+        reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
+      }
     );
-    if (ctx.session && removedMsg && typeof removedMsg.message_id === 'number') {
-      rememberUiMessage(ctx.session, removedMsg.message_id, 'prompt');
-    }
-    await renderScreen(ctx, t(ctx, 'navigation_continue_hint'), {
-      preferEdit: false,
-      reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
-    });
     return;
   }
 
@@ -190,21 +225,19 @@ export async function handleStatelessPhoneContact(
 
     if (result.ok) {
       services.walletService.invalidateUserCache?.(telegramId);
-      const verifiedMsg = await ctx.reply(
+      await removeReplyKeyboardSilently(ctx, '⏳');
+      await renderScreen(
+        ctx,
         buildUserScreen({
           emoji: '✅',
           title: t(ctx, 'onboarding_phone_verify_title'),
           footer: stripLeadingEmoji(t(ctx, 'onboarding_phone_verified_success')),
         }),
-        { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
+        {
+          preferEdit: false,
+          reply_markup: buildPostVerifyKeyboard(ctx, returnAction, false),
+        }
       );
-      if (ctx.session && verifiedMsg && typeof verifiedMsg.message_id === 'number') {
-        rememberUiMessage(ctx.session, verifiedMsg.message_id, 'prompt');
-      }
-      await renderScreen(ctx, t(ctx, 'navigation_continue_hint'), {
-        preferEdit: false,
-        reply_markup: buildPostVerifyKeyboard(ctx, returnAction, false),
-      });
       return;
     }
 
@@ -214,33 +247,29 @@ export async function handleStatelessPhoneContact(
         : result.reason === 'already_bound'
           ? 'onboarding_phone_already_bound'
           : 'onboarding_phone_invalid';
-    const errMsg = await ctx.reply(
+    await removeReplyKeyboardSilently(ctx, '⏳');
+    await renderScreen(
+      ctx,
       buildUserEmptyState('⚠️', t(ctx, 'onboarding_phone_verify_title'), t(ctx, reasonKey)),
-      { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
+      {
+        preferEdit: false,
+        reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
+      }
     );
-    if (ctx.session && errMsg && typeof errMsg.message_id === 'number') {
-      rememberUiMessage(ctx.session, errMsg.message_id, 'prompt');
-    }
-    await renderScreen(ctx, t(ctx, 'navigation_continue_hint'), {
-      preferEdit: false,
-      reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
-    });
   } catch {
-    const failMsg = await ctx.reply(
+    await removeReplyKeyboardSilently(ctx, '⏳');
+    await renderScreen(
+      ctx,
       buildUserEmptyState(
         '⚠️',
         t(ctx, 'onboarding_phone_verify_title'),
         t(ctx, 'operation_failed')
       ),
-      { parse_mode: 'Markdown', reply_markup: { remove_keyboard: true } }
+      {
+        preferEdit: false,
+        reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
+      }
     );
-    if (ctx.session && failMsg && typeof failMsg.message_id === 'number') {
-      rememberUiMessage(ctx.session, failMsg.message_id, 'prompt');
-    }
-    await renderScreen(ctx, t(ctx, 'navigation_continue_hint'), {
-      preferEdit: false,
-      reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
-    });
   }
 }
 
@@ -256,7 +285,7 @@ export function isPhoneCancelText(text: string, services: BotServices): boolean 
 
 /**
  * Cleanly exit phone verification: remove the ReplyKeyboard, clear session
- * state, and render inline navigation buttons back to shop/main.
+ * state, and render a single screen with inline navigation buttons back to shop/main.
  */
 export async function handlePhoneVerificationCancel(ctx: MenuContext): Promise<void> {
   const returnAction = resolvePendingPhoneReturnAction(ctx.session);
@@ -268,12 +297,7 @@ export async function handlePhoneVerificationCancel(ctx: MenuContext): Promise<v
     await deleteConsumedInputMessage(ctx);
   }
 
-  const removedMsg = await ctx.reply(t(ctx, 'operation_cancelled'), {
-    reply_markup: { remove_keyboard: true },
-  });
-  if (ctx.session && removedMsg && typeof removedMsg.message_id === 'number') {
-    rememberUiMessage(ctx.session, removedMsg.message_id, 'prompt');
-  }
+  await removeReplyKeyboardSilently(ctx, t(ctx, 'operation_cancelled'));
 
   const navKb = new InlineKeyboard();
   if (returnAction === 'shop' || returnAction === 'custom_amount') {
@@ -281,10 +305,18 @@ export async function handlePhoneVerificationCancel(ctx: MenuContext): Promise<v
   }
   navKb.text(t(ctx, 'menu_back_main'), 'nav:main');
 
-  await renderScreen(ctx, t(ctx, 'navigation_continue_hint'), {
-    preferEdit: false,
-    reply_markup: navKb,
-  });
+  await renderScreen(
+    ctx,
+    buildUserEmptyState(
+      '↩️',
+      t(ctx, 'onboarding_phone_verify_title'),
+      stripLeadingEmoji(t(ctx, 'operation_cancelled'))
+    ),
+    {
+      preferEdit: false,
+      reply_markup: navKb,
+    }
+  );
 }
 
 /**
@@ -294,14 +326,5 @@ export async function handlePhoneVerificationCancel(ctx: MenuContext): Promise<v
 export async function dismissPendingPhoneKeyboardIfActive(ctx: MenuContext): Promise<void> {
   if (!isPendingPhoneVerificationActive(ctx.session)) return;
   clearPendingPhoneVerification(ctx.session);
-  try {
-    const cleanupMsg = await ctx.reply(t(ctx, 'operation_cancelled'), {
-      reply_markup: { remove_keyboard: true },
-    });
-    if (ctx.session && cleanupMsg && typeof cleanupMsg.message_id === 'number') {
-      rememberUiMessage(ctx.session, cleanupMsg.message_id, 'prompt');
-    }
-  } catch {
-    // Best-effort keyboard dismissal
-  }
+  await removeReplyKeyboardSilently(ctx, t(ctx, 'operation_cancelled'));
 }

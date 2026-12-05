@@ -8,7 +8,12 @@ import type { BotServices, MenuContext } from './types.js';
 import { configureBotRuntime } from './botRuntime.js';
 import { registerCoreRoutes } from './features/coreRoutes.js';
 import { t } from './locale.js';
-import { backKeyboard, buildUserEmptyState } from './ui.js';
+import {
+  backKeyboard,
+  buildUserEmptyState,
+  registerEphemeralUiMessage,
+  safelyDeleteMessage,
+} from './ui.js';
 import { extractBotErrorDiagnostics } from './telegramLogging.js';
 import { RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
 import {
@@ -56,12 +61,24 @@ export function setupBot(config: Config, services: BotServices): Bot<MenuContext
         services.isAdmin(err.ctx.from.id) &&
         err.ctx.session?.adminLastContext === 'admin'
       );
-      await err.ctx
+      const artifacts = new Set(err.ctx.session?.artifactMessageIds ?? []);
+      const staleIds = [
+        ...new Set([
+          ...(err.ctx.session?.uiMessageIds ?? []),
+          ...(err.ctx.session?.promptMessageIds ?? []),
+        ]),
+      ].filter((id) => !artifacts.has(id));
+      await Promise.allSettled(staleIds.map((id) => safelyDeleteMessage(err.ctx, id)));
+
+      const sent = await err.ctx
         .reply(buildUserEmptyState('⚠️', t(err.ctx, 'ui_status_error'), replyMessage), {
           parse_mode: 'Markdown',
           reply_markup: backKeyboard(err.ctx, inAdminContext ? 'admin' : 'main'),
         })
         .catch(() => undefined);
+      if (sent && typeof sent.message_id === 'number') {
+        registerEphemeralUiMessage(err.ctx.chat.id, sent.message_id);
+      }
     }
   });
 

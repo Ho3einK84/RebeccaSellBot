@@ -350,6 +350,9 @@ export function configureBotRuntime(
         const messageId = ctx.callbackQuery.message.message_id;
         await safelyDeleteMessage(ctx, messageId);
         forgetUiMessage(ctx.session, messageId);
+        if (ctx.session?.activeQrPopoverMessageId === messageId) {
+          delete ctx.session.activeQrPopoverMessageId;
+        }
         if (ctx.chat?.id && services.scheduledMessageDeletionService) {
           await services.scheduledMessageDeletionService
             .cancelForMessage(ctx.chat.id, messageId)

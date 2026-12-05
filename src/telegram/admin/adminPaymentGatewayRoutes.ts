@@ -22,6 +22,7 @@ import {
   buildStatusBadge,
   rememberArtifactMessage,
   renderScreen,
+  withUiMessageRole,
   type AdminScreenNotice,
 } from '../ui.js';
 import type { MenuContext } from '../types.js';
@@ -552,21 +553,23 @@ export function registerAdminPaymentGatewayRoutes(): void {
     const svc = ctx.services?.automatedPaymentService;
     if (!svc) return;
     const rotated = await svc.rotateForAppApiKey();
-    const keyMsg = await ctx.reply(
-      buildAdminScreen({
-        emoji: '🔑',
-        title: t(ctx, 'admin_forapp_key_rotated_title'),
-        footer: t(ctx, 'admin_forapp_key_rotated_body', {
-          api_key: sanitizeTelegramInlineCode(rotated.apiKey),
-          webhook_url: sanitizeTelegramInlineCode(
-            rotated.webhookUrl ?? t(ctx, 'admin_forapp_webhook_missing_hint')
-          ),
+    const keyMsg = await withUiMessageRole('artifact', () =>
+      ctx.reply(
+        buildAdminScreen({
+          emoji: '🔑',
+          title: t(ctx, 'admin_forapp_key_rotated_title'),
+          footer: t(ctx, 'admin_forapp_key_rotated_body', {
+            api_key: sanitizeTelegramInlineCode(rotated.apiKey),
+            webhook_url: sanitizeTelegramInlineCode(
+              rotated.webhookUrl ?? t(ctx, 'admin_forapp_webhook_missing_hint')
+            ),
+          }),
         }),
-      }),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard().text(t(ctx, 'menu_close'), 'ui:dismiss'),
-      }
+        {
+          parse_mode: 'Markdown',
+          reply_markup: new InlineKeyboard().text(t(ctx, 'menu_close'), 'ui:dismiss'),
+        }
+      )
     );
     if (ctx.session) {
       rememberArtifactMessage(ctx.session, keyMsg.message_id);

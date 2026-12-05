@@ -19,9 +19,12 @@ import {
   buildUserEmptyState,
   buildUserScreen,
   dismissKeyboard,
+  forgetUiMessage,
   rememberArtifactMessage,
   renderScreen,
   renderSleekProgressBar,
+  safelyDeleteMessage,
+  withUiMessageRole,
   type StatusType,
 } from '../../ui.js';
 import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
@@ -1484,21 +1487,34 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         margin: 2,
         errorCorrectionLevel: 'M',
       });
-      const photo = await ctx.replyWithPhoto(new InputFile(image, `${config.configUsername}.png`), {
-        caption: buildUserScreen({
-          emoji: '📷',
-          title: t(ctx, 'subscription_qr_title'),
-          subtitle: t(ctx, 'subscription_qr_subtitle'),
-          primary: {
-            label: t(ctx, 'subscription_qr_service_label'),
-            value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-            inline: true,
-          },
-        }),
-        parse_mode: 'Markdown',
-        reply_markup: dismissKeyboard(ctx),
-      });
-      rememberArtifactMessage(ctx.session, photo.message_id);
+      const previousQrId = ctx.session?.activeQrPopoverMessageId;
+      if (previousQrId) {
+        await safelyDeleteMessage(ctx, previousQrId);
+        if (ctx.session) {
+          forgetUiMessage(ctx.session, previousQrId);
+          delete ctx.session.activeQrPopoverMessageId;
+        }
+      }
+      const photo = await withUiMessageRole('artifact', () =>
+        ctx.replyWithPhoto(new InputFile(image, `${config.configUsername}.png`), {
+          caption: buildUserScreen({
+            emoji: '📷',
+            title: t(ctx, 'subscription_qr_title'),
+            subtitle: t(ctx, 'subscription_qr_subtitle'),
+            primary: {
+              label: t(ctx, 'subscription_qr_service_label'),
+              value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+              inline: true,
+            },
+          }),
+          parse_mode: 'Markdown',
+          reply_markup: dismissKeyboard(ctx),
+        })
+      );
+      if (ctx.session) {
+        rememberArtifactMessage(ctx.session, photo.message_id);
+        ctx.session.activeQrPopoverMessageId = photo.message_id;
+      }
     } catch {
       await renderSubscriptionScreen(
         ctx,

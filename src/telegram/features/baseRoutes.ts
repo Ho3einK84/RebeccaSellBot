@@ -549,23 +549,25 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
       return;
     }
 
-    const trialMessage = await ctx.reply(
-      buildUserScreen({
-        emoji: '🎉',
-        title: t(ctx, 'trial_preview_heading'),
-        subtitle: t(ctx, 'trial_success'),
-        primary: {
-          emoji: '🔗',
-          label: t(ctx, 'subscription_link_label'),
-          value: result.subUrl
-            ? formatSubscriptionLink(result.subUrl, t(ctx, 'subscription_link_unavailable'))
-            : t(ctx, 'subscription_link_unavailable'),
-        },
-        footer: t(ctx, 'trial_terms'),
-      }),
-      { parse_mode: 'Markdown' }
-    );
-    rememberArtifactMessage(ctx.session, trialMessage.message_id);
+    const trialSuccessText = buildUserScreen({
+      emoji: '🎉',
+      title: t(ctx, 'trial_preview_heading'),
+      subtitle: t(ctx, 'trial_success'),
+      primary: {
+        emoji: '🔗',
+        label: t(ctx, 'subscription_link_label'),
+        value: result.subUrl
+          ? formatSubscriptionLink(result.subUrl, t(ctx, 'subscription_link_unavailable'))
+          : t(ctx, 'subscription_link_unavailable'),
+      },
+      footer: t(ctx, 'trial_terms'),
+    });
+    try {
+      await renderScreen(ctx, trialSuccessText, { parse_mode: 'Markdown', role: 'artifact' });
+    } catch {
+      const trialMessage = await ctx.reply(trialSuccessText, { parse_mode: 'Markdown' });
+      rememberArtifactMessage(ctx.session, trialMessage.message_id);
+    }
     await ctx.reply(t(ctx, 'navigation_continue_hint'), {
       reply_markup: new InlineKeyboard()
         .text(t(ctx, 'menu_my_configs'), 'subs:page:1')

@@ -13,9 +13,12 @@ import {
   backKeyboard,
   buildUserEmptyState,
   buildUserScreen,
+  forgetUiMessage,
   promptInConversation,
+  registerDurablePushMessage,
   rememberArtifactMessage,
   replyInConversation,
+  safelyDeleteMessage,
   sendArtifactInConversation,
   waitForCallbackInput,
 } from '../../ui.js';
@@ -369,15 +372,27 @@ async function executePurchaseFlow(
     );
     const failureMarkup = new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main');
     try {
-      await conversation.external(() =>
-        ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, failureText, {
-          parse_mode: 'Markdown',
-          reply_markup: failureMarkup,
-        })
+      await conversation.external((outsideCtx) =>
+        (outsideCtx?.api ?? ctx.api).editMessageText(
+          (outsideCtx?.chat ?? ctx.chat)!.id,
+          progressMessage.message_id,
+          failureText,
+          {
+            parse_mode: 'Markdown',
+            reply_markup: failureMarkup,
+          }
+        )
       );
     } catch {
+      await conversation.external(async (outsideCtx) => {
+        if (outsideCtx?.api && outsideCtx?.chat) {
+          await safelyDeleteMessage(outsideCtx, progressMessage.message_id);
+        }
+        if (outsideCtx?.session) forgetUiMessage(outsideCtx.session, progressMessage.message_id);
+      });
       await replyInConversation(conversation, ctx, failureText, {
         parse_mode: 'Markdown',
+        preferEdit: false,
         reply_markup: failureMarkup,
       });
     }
@@ -428,21 +443,35 @@ async function executePurchaseFlow(
     ...(startOnFirstUse ? { footer: t(ctx, 'purchase_success_on_hold_note') } : {}),
   });
   try {
-    const createdMsg = await conversation.external(() =>
-      ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, successText, {
-        parse_mode: 'Markdown',
-      })
+    const createdMsg = await conversation.external((outsideCtx) =>
+      (outsideCtx?.api ?? ctx.api).editMessageText(
+        (outsideCtx?.chat ?? ctx.chat)!.id,
+        progressMessage.message_id,
+        successText,
+        {
+          parse_mode: 'Markdown',
+        }
+      )
     );
-    if (typeof createdMsg === 'object' && createdMsg && 'message_id' in createdMsg) {
-      await conversation.external((outsideCtx) => {
-        rememberArtifactMessage(outsideCtx.session, createdMsg.message_id);
-      });
-    }
+    const artifactId =
+      typeof createdMsg === 'object' && createdMsg && 'message_id' in createdMsg
+        ? createdMsg.message_id
+        : progressMessage.message_id;
+    await conversation.external((outsideCtx) => {
+      if (outsideCtx?.session) rememberArtifactMessage(outsideCtx.session, artifactId);
+      registerDurablePushMessage((outsideCtx?.chat ?? ctx.chat)?.id, artifactId);
+    });
   } catch (err) {
     logger.warn(
       { errorName: err instanceof Error ? err.name : typeof err, checkoutId: checkout.id },
       'Custom purchase succeeded but its progress message could not be edited'
     );
+    await conversation.external(async (outsideCtx) => {
+      if (outsideCtx?.api && outsideCtx?.chat) {
+        await safelyDeleteMessage(outsideCtx, progressMessage.message_id);
+      }
+      if (outsideCtx?.session) forgetUiMessage(outsideCtx.session, progressMessage.message_id);
+    });
     await sendArtifactInConversation(conversation, ctx, successText, { parse_mode: 'Markdown' });
   }
 

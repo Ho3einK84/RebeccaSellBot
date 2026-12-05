@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-05
+
+Telegram Clean-Chat UI single-screen overhaul — eliminates leftover messages, stale inline keyboards, stacked Cancel buttons, and duplicate prompts across customer menus, conversations, invoices, QR popovers, and phone verification.
+
+### Fixed
+
+- **Clean-Chat Core, Replacement Artifacts & Ephemeral UI Adoption (`ui.ts`, `bot.ts`, `coreRoutes.ts`, `adminPaymentGatewayRoutes.ts`):**
+  - Added per-update `UiTurnState` tracking (`activeMessageId`, `didRenderScreen`, `sentReplacementArtifact`, `didExplicitDelete`, `hadTrackedPromptBefore`) so sending replacement artifacts without `ui:dismiss` (ForApp/NOWPayments invoices, admin receipt photo views) cleanly deletes the superseded prompt/queue screen while preserving underlying screens beneath `ui:dismiss` popovers.
+  - Added bounded `ephemeralUiMessageKeys` + `EPHEMERAL_UI_ONLY_CALLBACK_PATTERNS` so confirmed ephemeral UI screens (`main-menu/*`, `shop-menu/*`, `wallet-menu/*`, `trial:claim`, `wheel:*`, `checkout:*`, `buy:confirm:*`, `renew:*`, `autorenew:*`, `config:*`, `conversation:cancel`, etc.) edit cleanly in place even after session loss/restart, while untracked durable push notifications (`nav:shop`, `subs:page:*`, `porder:*`, media, `ui:dismiss`, `?tab=`) remain strictly protected.
+  - Tracked `turn.activeMessageId` across intra-update `renderUiScreen` and `replyInConversationWithRole` calls so two-step handlers (e.g. `"⏳ Processing..."` → result/artifact) edit the progress message in place instead of stranding it when the first render fell back to `reply`.
+  - Preserved the active user screen on alert-only callbacks against durable push/invoice messages (e.g. `porder:check` while pending), cleaned stale screens in `bot.catch` while registering error screens for in-place Back navigation, stripped dead inline keyboards on expired fallback messages in `coreRoutes.ts`, and tagged ForApp rotated-key popovers with `withUiMessageRole('artifact', ...)`.
+- **Menu Navigation & Localized Outdated Recovery (`mainMenu.ts`):** Removed all `ctx.menu.nav(...)` calls across `mainMenu`, `shopMenu`, and `walletMenu` in favor of passing the target `Menu` directly via `renderScreen(..., { reply_markup })` so edit-unavailable fallbacks never emit buttonless or duplicate menus, and added localized FA/EN `onMenuOutdated` handlers that refresh text + keyboard cleanly in place.
+- **Conversation Prompts, In-Place Button Steps & Artifact Cleanup (`ui.ts`, `walletTransferConversation.ts`, `configConversations.ts`, `purchaseConversations.ts`, `renewalConversations.ts`, `baseRoutes.ts`, `subscriptions/routes.ts`, `botRuntime.ts`, `types.ts`):**
+  - Resolved the current update's callback message via `outsideCtx` in `replyInConversationWithRole` so button steps inside multi-turn conversations edit the active prompt in place instead of sending new messages; preserved active button prompts in `waitForCallbackInput` on accidental stray text; and expanded `forwardConversationNavigation` to escape cleanly on grammY menu, storefront, wheel, trial, locale, and config callbacks.
+  - Merged validation errors into single unified prompts in `transferBalanceConversation`, `transferConfigConversation`, and `editConfigLabelConversation` (eliminating stacked double-Cancel prompts), and unified `autoRenewCustomConversation` cancel handling onto `conversation:cancel` to eliminate double cancellation messages.
+  - Deleted stale progress messages on edit fallback in `purchaseConversations.ts` / `renewalConversations.ts`, edited Trial Preview in place into the durable buttonless artifact on `trial:claim`, and tracked `session.activeQrPopoverMessageId` so double-tapping `config:qr:<id>` replaces the previous QR photo without disturbing Subscription Detail.
+- **Single-Message Stateless Phone Verification (`phoneVerification.ts`):** Replaced dual-message `{ remove_keyboard: true }` + continuation flows across all contact, cancel, and escape exit paths (`handleStatelessPhoneContact`, `handlePhoneVerificationCancel`, `dismissPendingPhoneKeyboardIfActive`) with a temporary `{ remove_keyboard: true }` carrier deleted immediately before rendering one unified screen with full status text and inline navigation buttons.
+
 ## [0.5.1] - 2026-12-01
 
 Stability, security, payment isolation, Telegram concurrency, and encrypted backup lifecycle hotfix release (Migration `0022`).
@@ -125,7 +143,8 @@ First official GitHub release of **RebeccaSellBot** — delivering unified Teleg
 - **Financial Integrity:** 64-bit safe-integer minor-unit accounting (`DbNumber`) with a 3-phase `FOR UPDATE` purchase/renewal saga and automatic failure compensation.
 - **Parallel Verification Gate:** `scripts/verify.mjs` enforcing static layer boundaries (`architecture:check`), parallel incremental TypeScript checks, ESLint 10, Prettier, Vitest unit & PostgreSQL integration/concurrency suites, and esbuild + Vite production builds.
 
-[Unreleased]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.1...dev
+[Unreleased]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.2...dev
+[0.5.2]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.4.0...v0.4.1

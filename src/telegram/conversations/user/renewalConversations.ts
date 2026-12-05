@@ -7,8 +7,10 @@ import { sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   buildUserEmptyState,
   buildUserScreen,
+  forgetUiMessage,
   promptInConversation,
   replyInConversation,
+  safelyDeleteMessage,
   waitForCallbackInput,
 } from '../../ui.js';
 import { logger } from '../../../infra/logger.js';
@@ -321,15 +323,27 @@ export async function renewConfigConversation(
     );
     const failureMarkup = new InlineKeyboard().text(t(ctx, 'menu_back'), resolvedBack);
     try {
-      await conversation.external(() =>
-        ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, failureText, {
-          parse_mode: 'Markdown',
-          reply_markup: failureMarkup,
-        })
+      await conversation.external((outsideCtx) =>
+        (outsideCtx?.api ?? ctx.api).editMessageText(
+          (outsideCtx?.chat ?? ctx.chat)!.id,
+          progressMessage.message_id,
+          failureText,
+          {
+            parse_mode: 'Markdown',
+            reply_markup: failureMarkup,
+          }
+        )
       );
     } catch {
+      await conversation.external(async (outsideCtx) => {
+        if (outsideCtx?.api && outsideCtx?.chat) {
+          await safelyDeleteMessage(outsideCtx, progressMessage.message_id);
+        }
+        if (outsideCtx?.session) forgetUiMessage(outsideCtx.session, progressMessage.message_id);
+      });
       await replyInConversation(conversation, ctx, failureText, {
         parse_mode: 'Markdown',
+        preferEdit: false,
         reply_markup: failureMarkup,
       });
     }
@@ -390,19 +404,31 @@ export async function renewConfigConversation(
     .row()
     .text(t(ctx, 'menu_back'), resolvedBack);
   try {
-    await conversation.external(() =>
-      ctx.api.editMessageText(ctx.chat!.id, progressMessage.message_id, renewalSuccessText, {
-        parse_mode: 'Markdown',
-        reply_markup: successMarkup,
-      })
+    await conversation.external((outsideCtx) =>
+      (outsideCtx?.api ?? ctx.api).editMessageText(
+        (outsideCtx?.chat ?? ctx.chat)!.id,
+        progressMessage.message_id,
+        renewalSuccessText,
+        {
+          parse_mode: 'Markdown',
+          reply_markup: successMarkup,
+        }
+      )
     );
   } catch (err) {
     logger.warn(
       { errorName: err instanceof Error ? err.name : typeof err, checkoutId: checkout.id },
       'Custom renewal succeeded but its progress message could not be edited'
     );
+    await conversation.external(async (outsideCtx) => {
+      if (outsideCtx?.api && outsideCtx?.chat) {
+        await safelyDeleteMessage(outsideCtx, progressMessage.message_id);
+      }
+      if (outsideCtx?.session) forgetUiMessage(outsideCtx.session, progressMessage.message_id);
+    });
     await replyInConversation(conversation, ctx, renewalSuccessText, {
       parse_mode: 'Markdown',
+      preferEdit: false,
       reply_markup: successMarkup,
     });
   }
@@ -486,13 +512,14 @@ export async function autoRenewCustomConversation(
       reply_markup: new InlineKeyboard()
         .text(t(ctx, 'user_confirm_button'), 'autorenew:custom_confirm')
         .row()
-        .text(t(ctx, 'menu_cancel'), 'autorenew:custom_cancel'),
+        .text(t(ctx, 'menu_cancel'), 'conversation:cancel'),
     }
   );
   const confirmation = await waitForCallbackInput(conversation, [
     'autorenew:custom_confirm',
     'autorenew:custom_cancel',
   ]);
+  if (confirmation === undefined) return;
   if (confirmation !== 'autorenew:custom_confirm') {
     await replyInConversation(conversation, ctx, t(ctx, 'operation_cancelled'));
     return;

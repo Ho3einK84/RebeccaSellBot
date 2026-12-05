@@ -598,8 +598,10 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
       services
     );
     expect(deleteMessage).toHaveBeenCalledWith(777, 201);
-    expect(replies[1]?.text).toContain('your own Telegram account');
+    // Temporary remove_keyboard carrier is sent and immediately deleted so only one screen remains.
     expect(replies[1]?.extra?.reply_markup).toEqual({ remove_keyboard: true });
+    expect(deleteMessage).toHaveBeenCalledWith(777, 102);
+    expect(replies[2]?.text).toContain('your own Telegram account');
     expect(verifyAndBindPhone).not.toHaveBeenCalled();
 
     // 3. Re-arm prompt and submit genuine owner contact -> verified, cache invalidated, keyboard removed, raw phone never in session
@@ -625,8 +627,24 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
     expect(invalidateUserCache).toHaveBeenCalledWith(777);
     expect(JSON.stringify(session)).not.toContain('9123456789');
     expect(session.pendingPhoneVerification).toBeUndefined();
+    const removeKbReplies = replies.filter(
+      (r) =>
+        (r.extra?.reply_markup as { remove_keyboard?: boolean } | undefined)?.remove_keyboard ===
+        true
+    );
+    expect(removeKbReplies).toHaveLength(2);
+    // The second temporary remove_keyboard carrier (replies[4] => id 105) is also deleted immediately.
+    expect(deleteMessage).toHaveBeenCalledWith(777, 105);
     const verifiedReply = replies.find((r) => r.text.includes('verified successfully'));
-    expect(verifiedReply?.extra?.reply_markup).toEqual({ remove_keyboard: true });
+    expect(verifiedReply).toBeDefined();
+    const verifiedMarkup = verifiedReply?.extra?.reply_markup as {
+      inline_keyboard?: Array<Array<{ callback_data?: string }>>;
+    };
+    const verifiedCallbacks = (verifiedMarkup?.inline_keyboard ?? [])
+      .flat()
+      .map((btn) => btn.callback_data);
+    expect(verifiedCallbacks).toContain('trial:claim');
+    expect(verifiedCallbacks).toContain('nav:main');
   });
 
   it('stateless phone verification removes custom keyboard and renders inline return buttons on cancel', async () => {
@@ -657,12 +675,14 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
 
     expect(session.pendingPhoneVerification).toBeUndefined();
     expect(replies[1]?.extra?.reply_markup).toEqual({ remove_keyboard: true });
+    expect(ctx.api.deleteMessage).toHaveBeenCalledWith(777, 302);
     const navMarkup = replies[2]?.extra?.reply_markup as {
       inline_keyboard?: Array<Array<{ callback_data?: string }>>;
     };
     const callbackIds = (navMarkup?.inline_keyboard ?? []).flat().map((btn) => btn.callback_data);
     expect(callbackIds).toContain('nav:shop');
     expect(callbackIds).toContain('nav:main');
+    expect(replies[2]?.text).toContain('عملیات لغو شد');
   });
 
   it('gates trial:claim statelessly (no conversation replay log) when require_phone_for_trial is enabled and user is unverified', async () => {

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.5.1`
+> **Last synced with version:** `v0.5.2`
 
 RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interaction layer**. Handlers, conversations, and keyboards under [`src/telegram/`](../src/telegram/) never query PostgreSQL directly or instantiate panel HTTP clients; every operation flows through typed domain services injected on `ctx.services`.
 
@@ -67,11 +67,12 @@ To prevent chat clutter while guaranteeing zero loss of payment or subscription 
 ### UX Invariants
 
 - **Unified Design System (`buildUserScreen` & `buildAdminScreen`):** Both user and admin screens share the same minimal RTL-safe layout (no Persian-breaking italic wrappers, Markdown-escaped `buildBreadcrumb`, inline `AdminScreenNotice` feedback banners, and vertically stacked destructive confirmation keyboards).
-- **Single-Tap Popover Dismiss (`ui:dismiss`):** Mounted ahead of `conversations()` and `adminInput` so temporary overlays (QR popovers, outage alerts, test broadcasts) always close in one tap without disturbing the active screen or prompt.
+- **Single-Tap Popover Dismiss (`ui:dismiss`) & QR Popover Deduplication:** Mounted ahead of `conversations()` and `adminInput` so temporary overlays (QR popovers, outage alerts, rotated API keys, test broadcasts) always close in one tap without disturbing the active screen or prompt. `session.activeQrPopoverMessageId` ensures repeated `config:qr:<id>` taps replace the previous QR photo rather than stacking duplicates.
+- **Single-Screen Clean-Chat Guarantees (`ui.ts`, `mainMenu.ts`, `phoneVerification.ts`):** Per-update `UiTurnState` coordinates intra-update multi-`renderScreen` edits (never stranding `"⏳ Processing..."` on fallback), deletes superseded prompts when replacement artifacts without `ui:dismiss` are sent (ForApp/NOWPayments invoices, admin receipt photo views), preserves the active UI screen on alert-only push callbacks (e.g. pending `porder:check`), adopts confirmed ephemeral UI-only callbacks (`main-menu/*`, `shop-menu/*`, `wallet-menu/*`, `trial:claim`, `wheel:*`, `checkout:*`, etc.) in place while keeping untracked push notifications immutable, routes `mainMenu`/`shopMenu`/`walletMenu` via direct `reply_markup` with localized `onMenuOutdated` recovery, edits multi-step conversation callbacks in place via `outsideCtx`, preserves active button prompts on stray text in `waitForCallbackInput`, and dismisses custom phone `ReplyKeyboard`s via an immediately deleted temporary carrier so only one inline result screen remains.
 - **Digit Normalization (`normalizeInputDigits`):** All numeric inputs (amounts, GB, days, card numbers, phone numbers, expiry dates, warn days) automatically normalize Persian (`۰–۹`) and Arabic (`٠–٩`) numerals to ASCII (`0–9`).
 - **Zero Duplicate Status Emojis:** Status formatters and empty-state builders strip duplicate leading emojis and emit a single canonical badge per state (`active`, `on_hold`, `limited`, `expired`, `disabled`, `healthy`, `warning`, `error`).
 - **Detached Task Isolation & Stateless Push Preservation (`detachedTasks.ts`, `ui.ts`, `sessionAdapter.ts`):** `launchDetachedTelegramTask` breaks parent `AsyncLocalStorage` contexts (`runOutsideTelegramContexts` / `runOutsideSessionContext`), passes frozen immutable snapshots with a `screenRevision` guard so late completions never overwrite an active menu, and `renderScreen` never edits untracked post-restart push messages/receipts in place. `PostgresSessionAdapter` refreshes `grammy_sessions.updated_at` every 12h during write-elision so read-only users are never pruned.
-- **White-Label Customer Surface & Minimal Admin Version Telemetry (`src/telegram/versionBadge.ts`):** Regular customers see zero version text or `RebeccaSellBot` branding anywhere in Telegram. Administrators see concise single-line SemVer tags (`🏷️ v0.5.1` on `main`, `🧪 v0.5.1-dev.N · <sha>` on `dev`) on Admin Home (`adm:home`), Settings (`adm:cfg`), Stats (`adm:stats`), and the admin-only `/version` screen.
+- **White-Label Customer Surface & Minimal Admin Version Telemetry (`src/telegram/versionBadge.ts`):** Regular customers see zero version text or `RebeccaSellBot` branding anywhere in Telegram. Administrators see concise single-line SemVer tags (`🏷️ v0.5.2` on `main`, `🧪 v0.5.2-dev.N · <sha>` on `dev`) on Admin Home (`adm:home`), Settings (`adm:cfg`), Stats (`adm:stats`), and the admin-only `/version` screen.
 
 ---
 
@@ -143,8 +144,8 @@ src/telegram/conversations/
 │   ├── editConfigLabelConversation      (Local 40-char personal subscription label editor)
 │   ├── promoConversation                (Promo & gift code redemption, gated by group policy)
 │   ├── transferConfigConversation       (Peer-to-peer subscription ownership transfer)
-│   ├── transferBalanceConversation      (Positive-balance-only P2P wallet transfer)
-│   └── verifyPhoneConversation          (requestContact flow with ReplyKeyboard cleanup on exit)
+│   └── transferBalanceConversation      (Positive-balance-only P2P wallet transfer)
+│                                        (Phone verification runs statelessly in `features/phoneVerification.ts`)
 │
 └── adminConversations/                  (Multi-step creation flows & legacy callback compatibility)
     ├── wallet.ts                        (topupConversation [manual/ForApp/NOWPayments] + adminSetBalance)

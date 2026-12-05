@@ -2,7 +2,14 @@
 
 import type { Bot } from 'grammy';
 import type { BotServices, MenuContext } from '../types.js';
-import { backKeyboard, buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
+import {
+  backKeyboard,
+  buildUserEmptyState,
+  buildUserScreen,
+  isArtifactMessage,
+  isRegisteredDurablePushMessage,
+  renderScreen,
+} from '../ui.js';
 import { t } from '../locale.js';
 import { mainMenu } from '../keyboards/mainMenu.js';
 import { registerPromoAdminRoutes } from './admin/promoRoutes.js';
@@ -106,10 +113,19 @@ export function registerCoreRoutes(bot: Bot<MenuContext>, services: BotServices)
     const inAdmin = Boolean(
       ctx.from?.id && services.isAdmin(ctx.from.id) && ctx.session?.adminLastContext === 'admin'
     );
-    await renderScreen(
+    const outcome = await renderScreen(
       ctx,
       buildUserEmptyState('⌛️', t(ctx, 'button_expired'), t(ctx, 'button_expired_help')),
       { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, inAdmin ? 'admin' : 'main') }
     );
+    const cbMsgId = ctx.callbackQuery?.message?.message_id;
+    if (
+      outcome === 'replied' &&
+      cbMsgId !== undefined &&
+      !isArtifactMessage(ctx.session, cbMsgId) &&
+      !isRegisteredDurablePushMessage(ctx.chat?.id, cbMsgId)
+    ) {
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+    }
   });
 }

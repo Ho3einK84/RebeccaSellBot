@@ -549,7 +549,15 @@ export function resolveSupportInfo(ctx: MenuContext): {
 
 // ── Main Menu ────────────────────────────────────────────────────────────────
 
-export const mainMenu = new Menu<MenuContext>('main-menu')
+export const mainMenu = new Menu<MenuContext>('main-menu', {
+  onMenuOutdated: async (ctx) => {
+    await ctx.answerCallbackQuery({ text: t(ctx, 'button_refreshed') }).catch(() => {});
+    await renderScreen(ctx, await renderHomeDashboard(ctx), {
+      parse_mode: 'Markdown',
+      reply_markup: mainMenu,
+    });
+  },
+})
   .dynamic(async (ctx, range) => {
     if (ctx.services?.webAppUrl) {
       range.webApp((c) => t(c, 'menu_webapp_launch'), ctx.services.webAppUrl).row();
@@ -593,8 +601,10 @@ export const mainMenu = new Menu<MenuContext>('main-menu')
     (ctx) => t(ctx, 'menu_buy_subscription'),
     async (ctx) => {
       trackFunnelEvent('shop_enter');
-      ctx.menu.nav('shop-menu');
-      await renderScreen(ctx, await renderShopMenuText(ctx), { parse_mode: 'Markdown' });
+      await renderScreen(ctx, await renderShopMenuText(ctx), {
+        parse_mode: 'Markdown',
+        reply_markup: shopMenu,
+      });
     }
   )
   .text(
@@ -607,8 +617,10 @@ export const mainMenu = new Menu<MenuContext>('main-menu')
   .text(
     (ctx) => t(ctx, 'menu_wallet'),
     async (ctx) => {
-      ctx.menu.nav('wallet-menu');
-      await renderScreen(ctx, await renderWalletDashboard(ctx), { parse_mode: 'Markdown' });
+      await renderScreen(ctx, await renderWalletDashboard(ctx), {
+        parse_mode: 'Markdown',
+        reply_markup: walletMenu,
+      });
     }
   )
   .text(
@@ -1058,7 +1070,15 @@ function renderPackageButtons(
   }
 }
 
-export const shopMenu = new Menu<MenuContext>('shop-menu')
+export const shopMenu = new Menu<MenuContext>('shop-menu', {
+  onMenuOutdated: async (ctx) => {
+    await ctx.answerCallbackQuery({ text: t(ctx, 'button_refreshed') }).catch(() => {});
+    await renderScreen(ctx, await renderShopMenuText(ctx), {
+      parse_mode: 'Markdown',
+      reply_markup: shopMenu,
+    });
+  },
+})
   .dynamic(async (ctx, range) => {
     if (!ctx.services) return;
     const userPolicy = await safeGetEffectiveUserPolicy(
@@ -1233,8 +1253,10 @@ export const shopMenu = new Menu<MenuContext>('shop-menu')
     (ctx) => t(ctx, 'menu_back_main'),
     async (ctx) => {
       ctx.session.activeShopCategory = undefined;
-      ctx.menu.nav('main-menu');
-      await renderScreen(ctx, await renderHomeDashboard(ctx), { parse_mode: 'Markdown' });
+      await renderScreen(ctx, await renderHomeDashboard(ctx), {
+        parse_mode: 'Markdown',
+        reply_markup: mainMenu,
+      });
     }
   );
 
@@ -1363,7 +1385,15 @@ export async function renderWalletStatementScreen(
 
 // ── Wallet Menu ──────────────────────────────────────────────────────────────
 
-export const walletMenu = new Menu<MenuContext>('wallet-menu')
+export const walletMenu = new Menu<MenuContext>('wallet-menu', {
+  onMenuOutdated: async (ctx) => {
+    await ctx.answerCallbackQuery({ text: t(ctx, 'button_refreshed') }).catch(() => {});
+    await renderScreen(ctx, await renderWalletDashboard(ctx), {
+      parse_mode: 'Markdown',
+      reply_markup: walletMenu,
+    });
+  },
+})
   .text(
     (ctx) => t(ctx, 'menu_top_up'),
     async (ctx) => {
@@ -1399,8 +1429,10 @@ export const walletMenu = new Menu<MenuContext>('wallet-menu')
   .text(
     (ctx) => t(ctx, 'menu_back_main'),
     async (ctx) => {
-      ctx.menu.nav('main-menu');
-      await renderScreen(ctx, await renderHomeDashboard(ctx), { parse_mode: 'Markdown' });
+      await renderScreen(ctx, await renderHomeDashboard(ctx), {
+        parse_mode: 'Markdown',
+        reply_markup: mainMenu,
+      });
     }
   );
 
