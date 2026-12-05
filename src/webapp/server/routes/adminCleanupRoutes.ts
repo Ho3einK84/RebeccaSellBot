@@ -2,6 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { adminGuardWithCheck } from '../middleware/adminGuard.js';
 import type { AdminService } from '../../../domain/services/AdminService.js';
 import type { CleanupService } from '../../../domain/services/CleanupService.js';
+import { logger } from '../../../infra/logger.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export interface AdminCleanupRoutesOptions {
   cleanupService?: CleanupService;
@@ -63,30 +66,34 @@ export function registerAdminCleanupRoutes(
     // POST /api/admin/cleanup/expired-execute
     adminScope.post<{
       Body: { configIds?: string[]; verifyLivePanel?: boolean };
-    }>('/api/admin/cleanup/expired-execute', async (request, reply) => {
-      if (!options.cleanupService) {
-        return reply
-          .code(503)
-          .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
-      }
-      const actorId = request.userSession?.telegramId;
-      if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
+    }>(
+      '/api/admin/cleanup/expired-execute',
+      { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
 
-      const configIds = Array.isArray(request.body?.configIds)
-        ? request.body.configIds.filter((id): id is string => typeof id === 'string')
-        : [];
-      if (configIds.length === 0) {
-        return reply
-          .code(400)
-          .send({ error: 'No configs selected for cleanup', code: 'EMPTY_SELECTION' });
+        const configIds = Array.isArray(request.body?.configIds)
+          ? request.body.configIds.filter((id): id is string => typeof id === 'string')
+          : [];
+        if (configIds.length === 0) {
+          return reply
+            .code(400)
+            .send({ error: 'No configs selected for cleanup', code: 'EMPTY_SELECTION' });
+        }
+        const result = await options.cleanupService.executeExpiredCleanup({
+          configIds,
+          verifyLivePanel: request.body?.verifyLivePanel !== false,
+          actorTelegramId: actorId,
+        });
+        return reply.code(200).send(result);
       }
-      const result = await options.cleanupService.executeExpiredCleanup({
-        configIds,
-        verifyLivePanel: request.body?.verifyLivePanel !== false,
-        actorTelegramId: actorId,
-      });
-      return reply.code(200).send(result);
-    });
+    );
 
     // PATCH /api/admin/cleanup/settings
     adminScope.patch<{ Body: Record<string, string> }>(
@@ -100,8 +107,22 @@ export function registerAdminCleanupRoutes(
         const actorId = request.userSession?.telegramId;
         if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
 
-        await options.cleanupService.updateCleanupSettings(request.body ?? {}, actorId);
-        return reply.code(200).send({ success: true });
+        try {
+          await options.cleanupService.updateCleanupSettings(request.body ?? {}, actorId);
+          return reply.code(200).send({ success: true });
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : '';
+          if (msg.startsWith('INVALID_CLEANUP_SETTING')) {
+            return reply.code(400).send({
+              error: 'Invalid cleanup setting value',
+              code: 'INVALID_CLEANUP_SETTING',
+            });
+          }
+          logger.warn({ err, actorId }, 'Failed to update cleanup settings');
+          return reply
+            .code(500)
+            .send({ error: 'Failed to update cleanup settings', code: 'SETTINGS_UPDATE_FAILED' });
+        }
       }
     );
 
@@ -123,20 +144,24 @@ export function registerAdminCleanupRoutes(
     );
 
     // POST /api/admin/cleanup/orphans/scan
-    adminScope.post('/api/admin/cleanup/orphans/scan', async (_request, reply) => {
-      if (!options.cleanupService) {
-        return reply
-          .code(503)
-          .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+    adminScope.post(
+      '/api/admin/cleanup/orphans/scan',
+      { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+      async (_request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        try {
+          const result = await options.cleanupService.scanOrphans();
+          return reply.code(200).send(result);
+        } catch (err: unknown) {
+          logger.error({ err }, 'Admin orphan scan failed');
+          return reply.code(500).send({ error: 'Orphan scan failed', code: 'ORPHAN_SCAN_FAILED' });
+        }
       }
-      try {
-        const result = await options.cleanupService.scanOrphans();
-        return reply.code(200).send(result);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Orphan scan failed';
-        return reply.code(500).send({ error: msg, code: 'ORPHAN_SCAN_FAILED' });
-      }
-    });
+    );
 
     // POST /api/admin/cleanup/orphans/:id/resolve
     adminScope.post<{
@@ -151,6 +176,10 @@ export function registerAdminCleanupRoutes(
       const actorId = request.userSession?.telegramId;
       if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
 
+      if (!UUID_RE.test(request.params.id)) {
+        return reply.code(400).send({ error: 'Invalid orphan issue ID', code: 'INVALID_ID' });
+      }
+
       const action = request.body?.action;
       if (action !== 'bind' && action !== 'ignore' && action !== 'delete') {
         return reply.code(400).send({ error: 'Invalid action', code: 'INVALID_ACTION' });
@@ -164,9 +193,28 @@ export function registerAdminCleanupRoutes(
         });
         return reply.code(200).send({ success: true });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to resolve orphan';
-        const status = msg === 'ORPHAN_ISSUE_NOT_FOUND' ? 404 : 400;
-        return reply.code(status).send({ error: msg, code: msg });
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'ORPHAN_ISSUE_NOT_FOUND') {
+          return reply.code(404).send({ error: 'Orphan issue not found', code: msg });
+        }
+        if (
+          msg === 'ORPHAN_ISSUE_ALREADY_RESOLVED' ||
+          msg === 'CONFIG_ALREADY_BOUND' ||
+          msg === 'CONFIG_INCARNATION_MISMATCH'
+        ) {
+          return reply.code(409).send({ error: msg, code: msg });
+        }
+        if (
+          msg === 'TARGET_TELEGRAM_ID_REQUIRED' ||
+          msg === 'ORPHAN_ACTION_NOT_APPLICABLE' ||
+          msg === 'ORPHAN_ISSUE_NOT_OPEN'
+        ) {
+          return reply.code(400).send({ error: msg, code: msg });
+        }
+        logger.warn({ err, issueId: request.params.id, action }, 'Failed to resolve orphan issue');
+        return reply
+          .code(500)
+          .send({ error: 'Failed to resolve orphan issue', code: 'ORPHAN_RESOLVE_FAILED' });
       }
     });
 
@@ -207,24 +255,59 @@ export function registerAdminCleanupRoutes(
         });
         return reply.code(200).send({ success: true, result });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to resolve manual review intent';
-        const status = msg === 'MANUAL_REVIEW_INTENT_NOT_FOUND' ? 404 : 400;
-        return reply.code(status).send({ error: msg, code: msg });
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'INTENT_NOT_FOUND' || msg === 'MANUAL_REVIEW_INTENT_NOT_FOUND') {
+          return reply.code(404).send({ error: 'Intent not found', code: 'INTENT_NOT_FOUND' });
+        }
+        if (
+          msg === 'INTENT_NOT_IN_MANUAL_REVIEW' ||
+          msg === 'CONFIG_BINDING_CONFLICT' ||
+          msg === 'RESERVATION_INVARIANT_VIOLATION'
+        ) {
+          return reply.code(409).send({ error: msg, code: msg });
+        }
+        if (msg === 'REMOTE_PANEL_VERIFICATION_FAILED') {
+          return reply.code(502).send({
+            error: 'Remote panel verification failed; cannot verify service creation',
+            code: msg,
+          });
+        }
+        logger.warn({ err, intentId: request.params.intentId }, 'Manual review resolution failed');
+        return reply
+          .code(400)
+          .send({ error: 'Failed to resolve manual review intent', code: 'MANUAL_REVIEW_FAILED' });
       }
     });
 
     // POST /api/admin/cleanup/prune
-    adminScope.post('/api/admin/cleanup/prune', async (request, reply) => {
-      if (!options.cleanupService) {
-        return reply
-          .code(503)
-          .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
-      }
-      const actorId = request.userSession?.telegramId;
-      if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
+    adminScope.post(
+      '/api/admin/cleanup/prune',
+      { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
 
-      const result = await options.cleanupService.runManualDataPrune(actorId);
-      return reply.code(200).send(result);
-    });
+        try {
+          const result = await options.cleanupService.runManualDataPrune(actorId);
+          return reply.code(200).send(result);
+        } catch (err: unknown) {
+          if (err instanceof Error && err.message === 'DATA_PRUNING_ALREADY_RUNNING') {
+            return reply.code(409).send({
+              error: 'Data pruning is already running',
+              code: 'DATA_PRUNING_ALREADY_RUNNING',
+            });
+          }
+          logger.error({ err, actorId }, 'Manual data prune failed');
+          return reply
+            .code(500)
+            .send({ error: 'Data pruning failed', code: 'DATA_PRUNING_FAILED' });
+        }
+      }
+    );
   });
 }

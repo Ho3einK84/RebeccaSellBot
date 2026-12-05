@@ -73,9 +73,21 @@ export function useVisualViewport(): void {
       }
     };
 
+    let focusTimer: number | null = null;
+    let settleTimer: number | null = null;
+
+    const handleOrientationChange = () => {
+      // Reset baseline on rotation so portrait -> landscape never sticks as keyboard-open
+      baselineHeight = window.innerHeight;
+      syncViewport();
+    };
+
     const handleFocusChange = () => {
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
       // Defer slightly so iOS/Android keyboard animation updates visualViewport first
-      window.setTimeout(syncViewport, 60);
+      focusTimer = window.setTimeout(syncViewport, 60);
+      settleTimer = window.setTimeout(syncViewport, 260);
     };
 
     syncViewport();
@@ -83,7 +95,7 @@ export function useVisualViewport(): void {
     vv?.addEventListener('resize', syncViewport);
     vv?.addEventListener('scroll', syncViewport);
     window.addEventListener('resize', syncViewport);
-    window.addEventListener('orientationchange', syncViewport);
+    window.addEventListener('orientationchange', handleOrientationChange);
     document.addEventListener('focusin', handleFocusChange);
     document.addEventListener('focusout', handleFocusChange);
 
@@ -91,10 +103,12 @@ export function useVisualViewport(): void {
     tg?.onEvent?.('viewportChanged', syncViewport);
 
     return () => {
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
       vv?.removeEventListener('resize', syncViewport);
       vv?.removeEventListener('scroll', syncViewport);
       window.removeEventListener('resize', syncViewport);
-      window.removeEventListener('orientationchange', syncViewport);
+      window.removeEventListener('orientationchange', handleOrientationChange);
       document.removeEventListener('focusin', handleFocusChange);
       document.removeEventListener('focusout', handleFocusChange);
       tg?.offEvent?.('viewportChanged', syncViewport);

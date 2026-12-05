@@ -1,14 +1,19 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
   configReconciliationIssues,
+  purchaseIntents,
+  refundIntents,
   userConfigs,
   userGroups,
   users,
 } from '../../infra/schema.js';
+import { logger } from '../../infra/logger.js';
 import type { ConfigService } from './ConfigService.js';
+import { withConfigLock } from './ConfigLock.js';
+import { remoteFingerprint } from './RebeccaOwnership.js';
 import type { ConfigReconciliationService } from './ConfigReconciliationService.js';
 import type { TranslationService } from './TranslationService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
@@ -22,6 +27,7 @@ import {
   type ManualReviewResolutionResult,
 } from '../../jobs/reconciler.js';
 import { runDataPruningSweep } from '../../jobs/dataPruning.js';
+import { jobRunner } from '../../jobs/workerRuntime.js';
 
 export interface ExpiredCleanupPreviewParams {
   statuses?: string[];
@@ -62,6 +68,7 @@ export class CleanupService {
       promoService?: PromoService;
       inventoryService?: Pick<InventoryService, 'commitInTransaction' | 'releaseInTransaction'>;
       referralService?: ReferralService;
+      invalidateUserCache?: (telegramId: number) => void;
     }
   ) {}
 
@@ -75,16 +82,58 @@ export class CleanupService {
       (s) => allowedStatuses.has(s)
     );
     const effectiveStatuses = statuses.length > 0 ? statuses : ['expired', 'limited'];
-    const minDays = Math.max(0, Math.trunc(params.minDaysExpired ?? 0));
+    const minDays = Math.max(0, Math.min(3650, Math.trunc(params.minDaysExpired ?? 0)));
     const limit = Math.max(1, Math.min(params.limit ?? 200, 500));
 
     const db = getDb();
-    const vipGroupIds = new Set<string>();
+    const now = new Date();
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const minCutoffSec = nowSec - minDays * 86_400;
+
+    const whereClauses = [
+      inArray(userConfigs.panelStatus, effectiveStatuses),
+      // Respect active cleanup holds
+      or(isNull(userConfigs.cleanupHoldUntil), lte(userConfigs.cleanupHoldUntil, now)),
+      // Never offer configs that have active pending/manual-review financial intents
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${purchaseIntents}
+        WHERE ${purchaseIntents.panelId} = ${userConfigs.panelId}
+          AND ${purchaseIntents.configUsername} = ${userConfigs.configUsername}
+          AND ${purchaseIntents.status} IN ('pending', 'needs_manual_review')
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${refundIntents}
+        WHERE ${refundIntents.panelId} = ${userConfigs.panelId}
+          AND ${refundIntents.configUsername} = ${userConfigs.configUsername}
+          AND ${refundIntents.status} IN ('pending', 'needs_manual_review')
+      )`,
+      ...(params.panelId ? [eq(userConfigs.panelId, params.panelId)] : []),
+    ];
+
     if (params.excludeVipGroups) {
-      const groups = await db.select().from(userGroups);
-      for (const g of groups) {
-        if (!g.isDefault) vipGroupIds.add(g.id);
-      }
+      whereClauses.push(
+        sql`NOT (
+          ${users.groupId} IS NOT NULL
+          AND ${userGroups.isDefault} = false
+          AND (${users.groupExpiresAt} IS NULL OR ${users.groupExpiresAt} > ${now})
+        )`
+      );
+    }
+
+    if (minDays > 0) {
+      // Apply minDays to expired (via panelExpire) AND non-expired statuses (via panelExpire when in past, otherwise updatedAt)
+      whereClauses.push(
+        sql`(
+          CASE
+            WHEN ${userConfigs.panelStatus} = 'expired' THEN
+              ${userConfigs.panelExpire} IS NOT NULL AND ${userConfigs.panelExpire} <= ${minCutoffSec}
+            WHEN ${userConfigs.panelExpire} IS NOT NULL AND ${userConfigs.panelExpire} <= ${nowSec} THEN
+              ${userConfigs.panelExpire} <= ${minCutoffSec}
+            ELSE
+              EXTRACT(EPOCH FROM ${userConfigs.updatedAt}) <= ${minCutoffSec}
+          END
+        )`
+      );
     }
 
     const rows = await db
@@ -98,34 +147,25 @@ export class CleanupService {
         panelExpire: userConfigs.panelExpire,
         panelDataLimit: userConfigs.panelDataLimit,
         panelUsedTraffic: userConfigs.panelUsedTraffic,
+        updatedAt: userConfigs.updatedAt,
         userGroupId: users.groupId,
       })
       .from(userConfigs)
       .leftJoin(users, eq(userConfigs.telegramId, users.telegramId))
-      .where(
-        and(
-          inArray(userConfigs.panelStatus, effectiveStatuses),
-          ...(params.panelId ? [eq(userConfigs.panelId, params.panelId)] : [])
-        )
-      )
-      .orderBy(desc(userConfigs.updatedAt))
+      .leftJoin(userGroups, eq(users.groupId, userGroups.id))
+      .where(and(...whereClauses))
+      .orderBy(sql`${userConfigs.panelExpire} ASC NULLS LAST`, asc(userConfigs.updatedAt))
       .limit(limit);
 
-    const nowSec = Math.floor(Date.now() / 1000);
     const candidates: ExpiredCleanupCandidate[] = [];
     let totalBytesFreed = 0;
 
     for (const r of rows) {
-      if (params.excludeVipGroups && r.userGroupId && vipGroupIds.has(r.userGroupId)) {
-        continue;
-      }
-      const daysExpired =
-        r.panelExpire && r.panelExpire > 0 && r.panelExpire < nowSec
-          ? Math.floor((nowSec - r.panelExpire) / 86_400)
-          : null;
-      if (minDays > 0 && r.panelStatus === 'expired') {
-        if (daysExpired === null || daysExpired < minDays) continue;
-      }
+      const anchorSec =
+        r.panelExpire && r.panelExpire > 0 && r.panelExpire <= nowSec
+          ? r.panelExpire
+          : Math.floor(new Date(r.updatedAt).getTime() / 1000);
+      const daysExpired = anchorSec <= nowSec ? Math.floor((nowSec - anchorSec) / 86_400) : null;
       candidates.push({
         id: r.id,
         telegramId: r.telegramId,
@@ -162,6 +202,7 @@ export class CleanupService {
     if (!this.deps.configService) throw new Error('CONFIG_SERVICE_UNAVAILABLE');
     const uniqueIds = Array.from(new Set(params.configIds.filter(Boolean))).slice(0, 100);
     const verifyLive = params.verifyLivePanel !== false;
+    const db = getDb();
 
     let deleted = 0;
     let skipped = 0;
@@ -173,38 +214,94 @@ export class CleanupService {
         skipped += 1;
         continue;
       }
+      const now = new Date();
+      const nowSec = Math.floor(now.getTime() / 1000);
+      if (cfg.cleanupHoldUntil && cfg.cleanupHoldUntil.getTime() > now.getTime()) {
+        skipped += 1;
+        continue;
+      }
+
       try {
-        if (verifyLive) {
-          const live = await this.deps.configService.getRemoteConfigDetail(cfg).catch(() => null);
-          // Safety guard: never delete a service that became active on Rebecca since last sync!
-          if (live && live.status === 'active') {
-            skipped += 1;
-            continue;
-          }
+        // Skip configs with active financial intents
+        const [activeIntent] = await db
+          .select({ id: purchaseIntents.id })
+          .from(purchaseIntents)
+          .where(
+            and(
+              eq(purchaseIntents.panelId, cfg.panelId),
+              eq(purchaseIntents.configUsername, cfg.configUsername),
+              inArray(purchaseIntents.status, ['pending', 'needs_manual_review'])
+            )
+          )
+          .limit(1);
+        if (activeIntent) {
+          skipped += 1;
+          continue;
         }
-        await this.deps.configService.deleteConfigCompletely(cfg.configUsername, cfg.panelId);
-        deleted += 1;
-      } catch {
+        const [activeRefund] = await db
+          .select({ id: refundIntents.id })
+          .from(refundIntents)
+          .where(
+            and(
+              eq(refundIntents.panelId, cfg.panelId),
+              eq(refundIntents.configUsername, cfg.configUsername),
+              inArray(refundIntents.status, ['pending', 'needs_manual_review'])
+            )
+          )
+          .limit(1);
+        if (activeRefund) {
+          skipped += 1;
+          continue;
+        }
+
+        // Fail-closed, lock-protected live guard evaluated atomically inside withConfigLock
+        const wasDeleted = await this.deps.configService.deleteConfigCompletely(
+          cfg.configUsername,
+          cfg.panelId,
+          verifyLive
+            ? {
+                abortIfRemote: (live) => {
+                  if (live.status === 'active' || live.status === 'on_hold') return true;
+                  if (
+                    cfg.panelStatus === 'expired' &&
+                    live.expire !== null &&
+                    live.expire > nowSec
+                  ) {
+                    return true;
+                  }
+                  return false;
+                },
+              }
+            : undefined
+        );
+        if (wasDeleted) {
+          deleted += 1;
+        } else {
+          skipped += 1;
+        }
+      } catch (err) {
+        logger.warn(
+          { err, configId: cfg.id, panelId: cfg.panelId, configUsername: cfg.configUsername },
+          'CleanupService: failed to delete expired config candidate'
+        );
         failed += 1;
       }
     }
 
-    await getDb()
-      .insert(auditLogs)
-      .values({
-        id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        actorTelegramId: params.actorTelegramId,
-        action: 'admin_cleanup_expired_configs',
-        entityType: 'cleanup',
-        entityId: 'expired_configs',
-        metadata: JSON.stringify({
-          requested: uniqueIds.length,
-          deleted,
-          skipped,
-          failed,
-          verifyLive,
-        }),
-      });
+    await db.insert(auditLogs).values({
+      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      actorTelegramId: params.actorTelegramId,
+      action: 'admin_cleanup_expired_configs',
+      entityType: 'cleanup',
+      entityId: 'expired_configs',
+      metadata: JSON.stringify({
+        requested: uniqueIds.length,
+        deleted,
+        skipped,
+        failed,
+        verifyLive,
+      }),
+    });
 
     return { deleted, skipped, failed };
   }
@@ -217,11 +314,45 @@ export class CleanupService {
     const allowed = new Set<string>(CLEANUP_SETTING_KEYS);
     const filtered: Record<string, string> = {};
     for (const [k, v] of Object.entries(updates)) {
-      if (allowed.has(k) && typeof v === 'string') {
-        filtered[k] = v.trim();
+      if (!allowed.has(k) || typeof v !== 'string') continue;
+      const clean = v.trim();
+      if (
+        k === 'expired_cleanup_enabled' ||
+        k === 'expired_cleanup_include_limited' ||
+        k === 'expired_cleanup_exclude_vip'
+      ) {
+        const lower = clean.toLowerCase();
+        if (lower !== 'true' && lower !== 'false') {
+          throw new Error(`INVALID_CLEANUP_SETTING:${k}`);
+        }
+        filtered[k] = lower;
+      } else if (k === 'expired_cleanup_grace_days') {
+        const normalized = clean
+          .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
+          .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660));
+        if (!/^\d+$/u.test(normalized)) {
+          throw new Error('INVALID_CLEANUP_SETTING:expired_cleanup_grace_days');
+        }
+        const days = Number(normalized);
+        if (!Number.isSafeInteger(days) || days < 1 || days > 365) {
+          throw new Error('INVALID_CLEANUP_SETTING:expired_cleanup_grace_days');
+        }
+        filtered[k] = String(days);
       }
     }
+
     if (Object.keys(filtered).length > 0) {
+      // Preserve mandatory safety floor: enabling auto-cleanup stamps expired_cleanup_enabled_at
+      // so pre-existing expired services always receive a full grace window before deletion.
+      const wasEnabled =
+        this.deps.translationService
+          .getSetting('expired_cleanup_enabled', 'false')
+          .trim()
+          .toLowerCase() === 'true';
+      if (filtered.expired_cleanup_enabled === 'true' && !wasEnabled) {
+        filtered.expired_cleanup_enabled_at = new Date().toISOString();
+      }
+
       await this.deps.translationService.updateSettings(filtered);
       await getDb()
         .insert(auditLogs)
@@ -249,7 +380,7 @@ export class CleanupService {
     const suggestedIds = new Set<number>();
     const parsedByIssue = new Map<string, number>();
     for (const row of rows) {
-      const match = /(?:^|[_-])(\d{6,14})(?:$|[_-])/u.exec(row.configUsername);
+      const match = /(?:^|[^0-9])([1-9]\d{5,14})(?:[^0-9]|$)/u.exec(row.configUsername);
       if (match) {
         const candidateId = Number(match[1]);
         if (Number.isSafeInteger(candidateId) && candidateId > 0) {
@@ -303,21 +434,36 @@ export class CleanupService {
       .where(eq(configReconciliationIssues.id, params.issueId))
       .limit(1);
     if (!issue) throw new Error('ORPHAN_ISSUE_NOT_FOUND');
+    if (issue.status === 'resolved') {
+      throw new Error('ORPHAN_ISSUE_ALREADY_RESOLVED');
+    }
 
     if (params.action === 'ignore') {
-      await this.deps.configReconciliationService.ignoreIssue(issue.id, params.actorTelegramId);
+      const ok = await this.deps.configReconciliationService.ignoreIssue(
+        issue.id,
+        params.actorTelegramId
+      );
+      if (!ok) throw new Error('ORPHAN_ISSUE_NOT_OPEN');
       return;
     }
 
     if (params.action === 'bind') {
-      if (!params.targetTelegramId || !Number.isSafeInteger(params.targetTelegramId)) {
+      if (issue.kind !== 'remote_unbound') {
+        throw new Error('ORPHAN_ACTION_NOT_APPLICABLE');
+      }
+      if (
+        !params.targetTelegramId ||
+        !Number.isSafeInteger(params.targetTelegramId) ||
+        params.targetTelegramId <= 0
+      ) {
         throw new Error('TARGET_TELEGRAM_ID_REQUIRED');
       }
-      await this.deps.configReconciliationService.assignRemoteUnbound(
+      const bound = await this.deps.configReconciliationService.assignRemoteUnbound(
         issue.id,
         params.targetTelegramId,
         params.actorTelegramId
       );
+      if (!bound) throw new Error('ORPHAN_ACTION_NOT_APPLICABLE');
       return;
     }
 
@@ -326,34 +472,72 @@ export class CleanupService {
       if (!this.deps.panelRegistry) {
         throw new Error('PANEL_REGISTRY_UNAVAILABLE');
       }
-      try {
-        await this.deps.panelRegistry.getService(issue.panelId).deleteUser(issue.configUsername);
-      } catch (err) {
-        if (!(err instanceof RebeccaApiError && err.status === 404)) {
-          throw err;
+      await withConfigLock(issue.panelId, issue.configUsername, async (lease) => {
+        // Re-check inside lock that the config wasn't bound locally since the scan
+        const [existingLocal] = await db
+          .select({ id: userConfigs.id })
+          .from(userConfigs)
+          .where(
+            and(
+              eq(userConfigs.panelId, issue.panelId),
+              eq(userConfigs.configUsername, issue.configUsername)
+            )
+          )
+          .limit(1);
+        if (existingLocal) {
+          throw new Error('CONFIG_ALREADY_BOUND');
         }
-      }
-      const now = new Date();
-      await db
-        .update(configReconciliationIssues)
-        .set({ status: 'resolved', resolvedAt: now, lastSeenAt: now })
-        .where(eq(configReconciliationIssues.id, issue.id));
-      await db.insert(auditLogs).values({
-        id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        actorTelegramId: params.actorTelegramId,
-        action: 'orphan_remote_service_deleted',
-        entityType: 'config_reconciliation_issue',
-        entityId: issue.id,
-        metadata: JSON.stringify({
-          panelId: issue.panelId,
-          configUsername: issue.configUsername,
-        }),
+
+        const service = this.deps.panelRegistry!.getService(issue.panelId);
+        let deleteRemote = true;
+        try {
+          const remote = await service.getUser(issue.configUsername);
+          const observedFp = remoteFingerprint(remote);
+          if (issue.remoteCreatedAt && observedFp && observedFp !== issue.remoteCreatedAt) {
+            throw new Error('CONFIG_INCARNATION_MISMATCH');
+          }
+        } catch (err) {
+          if (err instanceof RebeccaApiError && err.status === 404) {
+            deleteRemote = false;
+          } else {
+            throw err;
+          }
+        }
+
+        if (deleteRemote) {
+          lease.assertLeaseHeld();
+          try {
+            await service.deleteUser(issue.configUsername);
+          } catch (err) {
+            if (!(err instanceof RebeccaApiError && err.status === 404)) {
+              throw err;
+            }
+          }
+        }
+
+        const now = new Date();
+        await db
+          .update(configReconciliationIssues)
+          .set({ status: 'resolved', resolvedAt: now, lastSeenAt: now })
+          .where(eq(configReconciliationIssues.id, issue.id));
+        await db.insert(auditLogs).values({
+          id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: params.actorTelegramId,
+          action: 'orphan_remote_service_deleted',
+          entityType: 'config_reconciliation_issue',
+          entityId: issue.id,
+          metadata: JSON.stringify({
+            panelId: issue.panelId,
+            configUsername: issue.configUsername,
+          }),
+        });
       });
     } else {
-      await this.deps.configReconciliationService.removeLocalMissing(
+      const removed = await this.deps.configReconciliationService.removeLocalMissing(
         issue.id,
         params.actorTelegramId
       );
+      if (!removed) throw new Error('ORPHAN_ACTION_NOT_APPLICABLE');
     }
   }
 
@@ -376,11 +560,19 @@ export class CleanupService {
       promoService: this.deps.promoService,
       inventoryService: this.deps.inventoryService,
       referralService: this.deps.referralService,
+      invalidateUserCache: this.deps.invalidateUserCache,
     });
   }
 
   async runManualDataPrune(actorTelegramId: number) {
-    const summary = await runDataPruningSweep(new Date());
+    let summary: Awaited<ReturnType<typeof runDataPruningSweep>> | null = null;
+    const ran = await jobRunner.run('data-pruning', async () => {
+      summary = await runDataPruningSweep(new Date());
+    });
+    if (!ran || !summary) {
+      throw new Error('DATA_PRUNING_ALREADY_RUNNING');
+    }
+    const finalSummary = summary as Awaited<ReturnType<typeof runDataPruningSweep>>;
     await getDb()
       .insert(auditLogs)
       .values({
@@ -390,14 +582,14 @@ export class CleanupService {
         entityType: 'maintenance',
         entityId: 'data_pruning',
         metadata: JSON.stringify({
-          totalDeleted: summary.totalDeleted,
-          deletedByTable: summary.deletedByTable,
+          totalDeleted: finalSummary.totalDeleted,
+          deletedByTable: finalSummary.deletedByTable,
         }),
       });
     return {
       success: true,
-      summary: summary.deletedByTable,
-      totalDeleted: summary.totalDeleted,
+      summary: finalSummary.deletedByTable,
+      totalDeleted: finalSummary.totalDeleted,
     };
   }
 }

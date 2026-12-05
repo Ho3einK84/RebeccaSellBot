@@ -32,6 +32,7 @@ export function registerAdminAnalyticsRoutes(
     // GET /api/admin/analytics?range=7d|30d|90d
     adminScope.get<{ Querystring: { range?: string } }>(
       '/api/admin/analytics',
+      { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
       async (request, reply) => {
         if (!options.analyticsService) {
           return reply

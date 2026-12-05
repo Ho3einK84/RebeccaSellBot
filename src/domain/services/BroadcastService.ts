@@ -126,17 +126,20 @@ export class BroadcastService {
     pinMessage?: boolean;
     scheduledAt?: Date | null;
   }): Promise<BroadcastJob> {
-    assertMessage(params.message);
-    const cleanGroupId = normalizeGroupFilterId(params.groupId);
-    const cleanPanelId = normalizeGroupFilterId(params.panelId);
-    const cleanLocale: 'fa' | 'en' | null =
-      params.localeFilter === 'fa' || params.localeFilter === 'en' ? params.localeFilter : null;
     const parseMode: BroadcastParseMode =
       params.parseMode === 'Markdown' || params.parseMode === 'plain' ? params.parseMode : 'HTML';
     const mediaType: BroadcastMediaType =
       params.mediaType === 'photo' || params.mediaType === 'video' ? params.mediaType : 'none';
     const mediaFileId =
       mediaType !== 'none' && params.mediaFileId?.trim() ? params.mediaFileId.trim() : null;
+    if (mediaType !== 'none' && !mediaFileId) {
+      throw new Error('MISSING_MEDIA_FILE_ID');
+    }
+    assertMessage(params.message, mediaType, parseMode);
+    const cleanGroupId = normalizeGroupFilterId(params.groupId);
+    const cleanPanelId = normalizeGroupFilterId(params.panelId);
+    const cleanLocale: 'fa' | 'en' | null =
+      params.localeFilter === 'fa' || params.localeFilter === 'en' ? params.localeFilter : null;
     const buttonsJson =
       params.buttons !== undefined
         ? serializeRichButtons(params.buttons)
@@ -314,7 +317,7 @@ export class BroadcastService {
 
   async requestCancel(jobId: string, actorTelegramId: number): Promise<boolean> {
     const db = getDb();
-    return db.transaction(async (tx) => {
+    const cancelled = await db.transaction(async (tx) => {
       const [job] = await tx
         .update(broadcastJobs)
         .set({ status: 'cancel_requested', updatedAt: new Date() })
@@ -332,6 +335,10 @@ export class BroadcastService {
       });
       return true;
     });
+    if (cancelled) {
+      this.notifyJobQueued(jobId);
+    }
+    return cancelled;
   }
 
   async requeueStaleClaims(now = new Date()): Promise<number> {
@@ -539,7 +546,10 @@ export class BroadcastService {
   }
 }
 
-function audienceCondition(audience: BroadcastAudience) {
+function audienceCondition(audience: BroadcastAudience, panelId: string | null = null) {
+  const panelClause = panelId ? sql` AND ${userConfigs.panelId} = ${panelId}` : sql``;
+  const notDeletedClause = sql` AND (${userConfigs.panelStatus} IS NULL OR ${userConfigs.panelStatus} != 'deleted')`;
+
   switch (audience) {
     case 'all':
       return sql`TRUE`;
@@ -547,12 +557,12 @@ function audienceCondition(audience: BroadcastAudience) {
       return sql`EXISTS (
         SELECT 1 FROM ${userConfigs}
         WHERE ${userConfigs.telegramId} = ${users.telegramId}
-          AND ${userConfigs.panelStatus} = 'active'
+          AND ${userConfigs.panelStatus} = 'active'${panelClause}
       )`;
     case 'no_subscription':
       return sql`NOT EXISTS (
         SELECT 1 FROM ${userConfigs}
-        WHERE ${userConfigs.telegramId} = ${users.telegramId}
+        WHERE ${userConfigs.telegramId} = ${users.telegramId}${notDeletedClause}${panelClause}
       )`;
     case 'no_purchase_30d':
       return sql`NOT EXISTS (
@@ -564,11 +574,11 @@ function audienceCondition(audience: BroadcastAudience) {
     case 'no_active_subscription':
       return sql`EXISTS (
           SELECT 1 FROM ${userConfigs}
-          WHERE ${userConfigs.telegramId} = ${users.telegramId}
+          WHERE ${userConfigs.telegramId} = ${users.telegramId}${notDeletedClause}${panelClause}
         ) AND NOT EXISTS (
           SELECT 1 FROM ${userConfigs}
           WHERE ${userConfigs.telegramId} = ${users.telegramId}
-            AND ${userConfigs.panelStatus} = 'active'
+            AND ${userConfigs.panelStatus} = 'active'${panelClause}
         )`;
     case 'expiring_soon': {
       const nowSec = Math.floor(Date.now() / 1000);
@@ -579,7 +589,7 @@ function audienceCondition(audience: BroadcastAudience) {
           AND ${userConfigs.panelStatus} = 'active'
           AND ${userConfigs.panelExpire} IS NOT NULL
           AND ${userConfigs.panelExpire} > ${nowSec}
-          AND ${userConfigs.panelExpire} <= ${inThreeDaysSec}
+          AND ${userConfigs.panelExpire} <= ${inThreeDaysSec}${panelClause}
       )`;
     }
     case 'trial_unconverted':
@@ -603,17 +613,24 @@ function buildCombinedAudienceSql(
   audience: BroadcastAudience,
   filters: BroadcastAudienceFilterOptions
 ) {
-  const clauses = [audienceCondition(audience)];
+  const cleanPanelId = normalizeGroupFilterId(filters.panelId);
+  const audienceCorrelatesPanel =
+    audience === 'active_subscription' ||
+    audience === 'expiring_soon' ||
+    audience === 'no_active_subscription' ||
+    audience === 'no_subscription';
+
+  const clauses = [audienceCondition(audience, audienceCorrelatesPanel ? cleanPanelId : null)];
   const cleanGroupId = normalizeGroupFilterId(filters.groupId);
   const groupCond = groupFilterCondition(cleanGroupId);
   if (groupCond) clauses.push(groupCond);
 
-  const cleanPanelId = normalizeGroupFilterId(filters.panelId);
-  if (cleanPanelId) {
+  if (cleanPanelId && !audienceCorrelatesPanel) {
     clauses.push(sql`EXISTS (
       SELECT 1 FROM ${userConfigs}
       WHERE ${userConfigs.telegramId} = ${users.telegramId}
         AND ${userConfigs.panelId} = ${cleanPanelId}
+        AND (${userConfigs.panelStatus} IS NULL OR ${userConfigs.panelStatus} != 'deleted')
     )`);
   }
 
@@ -650,9 +667,28 @@ function groupFilterCondition(groupId: string | null) {
   )`;
 }
 
-function assertMessage(message: string): void {
-  const length = [...message].length;
-  if (length === 0 || length > 4_096) throw new Error('INVALID_BROADCAST_MESSAGE');
+function visibleMessageLength(message: string, parseMode: BroadcastParseMode): number {
+  if (parseMode !== 'HTML') return [...message].length;
+  const plain = message
+    .replace(
+      /<\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|blockquote|tg-spoiler)(?:\s+[^>]*)?>/giu,
+      ''
+    )
+    .replace(/&(?:amp|lt|gt|quot);/gu, 'x');
+  return [...plain].length;
+}
+
+function assertMessage(
+  message: string,
+  mediaType: BroadcastMediaType = 'none',
+  parseMode: BroadcastParseMode = 'HTML'
+): void {
+  const trimmed = message.trim();
+  const rawLength = [...trimmed].length;
+  if (rawLength === 0 || rawLength > 4_096) throw new Error('INVALID_BROADCAST_MESSAGE');
+  if (mediaType !== 'none' && visibleMessageLength(trimmed, parseMode) > 1_024) {
+    throw new Error('INVALID_BROADCAST_CAPTION');
+  }
 }
 
 function errorMessage(error: unknown): string {

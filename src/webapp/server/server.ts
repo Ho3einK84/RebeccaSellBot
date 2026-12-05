@@ -1138,10 +1138,11 @@ export async function createWebAppServer(
       promoService: services.promoService,
       inventoryService: services.inventoryService,
       referralService: services.referralService,
+      invalidateUserCache: (telegramId) => services.walletService.invalidateUserCache(telegramId),
     });
   const resolvePublicWebAppUrl = () =>
-    services.webAppUrl ||
     services.translationService?.getSetting('webapp_url', '').trim() ||
+    services.webAppUrl ||
     config.WEBAPP_URL;
 
   registerAdminBroadcastRoutes(app, {

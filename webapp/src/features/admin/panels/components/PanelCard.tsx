@@ -413,7 +413,7 @@ export const PanelCard: React.FC<PanelCardProps> = ({
               size="xs"
               variant="secondary"
               onClick={() => onViewLimits(panel)}
-              title="Role & Quotas"
+              title={t('admin.panels.limitsBtn')}
             >
               <Shield className="w-3 h-3 text-brand-fg" />
               <span>{t('admin.panels.limitsBtn')}</span>

@@ -11,6 +11,7 @@ import {
   configReconciliationIssues,
   notificationDeliveries,
   purchaseIntents,
+  rebeccaPanelServices,
   userConfigs,
   userGroups,
   users,
@@ -849,6 +850,28 @@ export class ConfigService {
       : await this.generateConfigName(params.telegramId, panelId);
 
     const status = params.status === 'on_hold' ? 'on_hold' : 'active';
+    if (
+      params.gbAmount !== null &&
+      (!Number.isFinite(params.gbAmount) || params.gbAmount < 0 || params.gbAmount > 1_000_000)
+    ) {
+      throw new Error('INVALID_GB_AMOUNT');
+    }
+    if (
+      params.durationDays !== null &&
+      (!Number.isFinite(params.durationDays) ||
+        params.durationDays < 0 ||
+        params.durationDays > 3_650)
+    ) {
+      throw new Error('INVALID_DURATION_DAYS');
+    }
+    if (
+      params.ipLimit !== undefined &&
+      params.ipLimit !== null &&
+      (!Number.isSafeInteger(params.ipLimit) || params.ipLimit < 0 || params.ipLimit > 1_000)
+    ) {
+      throw new Error('INVALID_IP_LIMIT');
+    }
+
     const dataLimitBytes =
       params.gbAmount !== null && params.gbAmount > 0
         ? Math.round(params.gbAmount * 1024 * 1024 * 1024)
@@ -857,15 +880,15 @@ export class ConfigService {
       params.durationDays !== null && params.durationDays > 0
         ? Math.round(params.durationDays * 86_400)
         : 0;
+    if (status === 'on_hold' && durationSec <= 0) {
+      throw new Error('INVALID_ON_HOLD_DURATION');
+    }
     const nowSec = Math.floor(Date.now() / 1000);
     const expire = status === 'on_hold' ? null : durationSec > 0 ? nowSec + durationSec : null;
     const onHoldDuration = status === 'on_hold' && durationSec > 0 ? durationSec : null;
+    // Omit ip_limit when 0/unset so standard Rebecca resellers without manage_ip_limit permission succeed.
     const ipLimit =
-      typeof params.ipLimit === 'number' &&
-      Number.isSafeInteger(params.ipLimit) &&
-      params.ipLimit >= 0
-        ? params.ipLimit
-        : undefined;
+      typeof params.ipLimit === 'number' && params.ipLimit > 0 ? params.ipLimit : undefined;
     const note = params.note?.trim() ? params.note.trim().slice(0, 300) : undefined;
 
     return withConfigLock(panelId, username, async (lease: ConfigLockLease) => {
@@ -885,6 +908,21 @@ export class ConfigService {
       const observedAt = new Date();
       const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
       const db = getDb();
+      let persistedServiceId = serviceId;
+      if (remote.service_id && remote.service_id !== serviceId) {
+        const [knownSvc] = await db
+          .select({ serviceId: rebeccaPanelServices.serviceId })
+          .from(rebeccaPanelServices)
+          .where(
+            and(
+              eq(rebeccaPanelServices.panelId, panelId),
+              eq(rebeccaPanelServices.serviceId, remote.service_id)
+            )
+          )
+          .limit(1);
+        if (knownSvc) persistedServiceId = knownSvc.serviceId;
+      }
+
       const config = await db.transaction(async (tx) => {
         const [inserted] = await tx
           .insert(userConfigs)
@@ -892,7 +930,7 @@ export class ConfigService {
             id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
             telegramId: params.telegramId,
             panelId,
-            serviceId: remote.service_id ?? serviceId,
+            serviceId: persistedServiceId,
             configUsername: remote.username,
             subUrl,
             isClaimed: true,
@@ -920,7 +958,7 @@ export class ConfigService {
           targetTelegramId: params.telegramId,
           metadata: JSON.stringify({
             panelId,
-            serviceId: remote.service_id ?? serviceId,
+            serviceId: persistedServiceId,
             gbAmount: params.gbAmount,
             durationDays: params.durationDays,
             ipLimit: ipLimit ?? 0,
@@ -931,6 +969,7 @@ export class ConfigService {
         return inserted;
       });
 
+      this.notifyInvalidation(params.telegramId);
       return { config, remote };
     });
   }
@@ -951,6 +990,47 @@ export class ConfigService {
     note?: string | null;
     actorTelegramId: number;
   }): Promise<RebeccaUserDetail> {
+    if (
+      params.dataLimitGb !== undefined &&
+      params.dataLimitGb !== null &&
+      (!Number.isFinite(params.dataLimitGb) ||
+        params.dataLimitGb < 0 ||
+        params.dataLimitGb > 1_000_000)
+    ) {
+      throw new Error('INVALID_GB_AMOUNT');
+    }
+    if (
+      params.extendDays !== undefined &&
+      params.extendDays !== null &&
+      (!Number.isFinite(params.extendDays) ||
+        Math.abs(params.extendDays) > 3_650 ||
+        !Number.isInteger(params.extendDays))
+    ) {
+      throw new Error('INVALID_EXTEND_DAYS');
+    }
+    if (
+      params.expireTimestamp !== undefined &&
+      params.expireTimestamp !== null &&
+      (!Number.isFinite(params.expireTimestamp) || params.expireTimestamp < 0)
+    ) {
+      throw new Error('INVALID_EXPIRE_TIMESTAMP');
+    }
+    if (
+      params.ipLimit !== undefined &&
+      params.ipLimit !== null &&
+      (!Number.isSafeInteger(params.ipLimit) || params.ipLimit < 0 || params.ipLimit > 1_000)
+    ) {
+      throw new Error('INVALID_IP_LIMIT');
+    }
+    if (
+      params.status !== undefined &&
+      params.status !== 'active' &&
+      params.status !== 'disabled' &&
+      params.status !== 'on_hold'
+    ) {
+      throw new Error('INVALID_STATUS');
+    }
+
     const db = getDb();
     const existingRows = await db
       .select()
@@ -962,7 +1042,10 @@ export class ConfigService {
           ...(params.panelId ? [eq(userConfigs.panelId, params.panelId)] : [])
         )
       )
-      .limit(1);
+      .limit(2);
+    if (existingRows.length > 1) {
+      throw new Error('AMBIGUOUS_CONFIG_USERNAME');
+    }
     const localConfig = existingRows[0];
     if (!localConfig) {
       throw new Error('CONFIG_NOT_FOUND');
@@ -972,49 +1055,91 @@ export class ConfigService {
     return withConfigLock(panelId, localConfig.configUsername, async (lease: ConfigLockLease) => {
       lease.assertLeaseHeld();
       const service = this.panels.getService(panelId);
+      const current = await service.getUser(localConfig.configUsername);
+      await verifyOrEstablishConfigIncarnation(localConfig, current);
 
       const payload: RebeccaUpdateUserPayload = {};
       if (params.dataLimitGb !== undefined) {
         payload.data_limit =
-          params.dataLimitGb === null || params.dataLimitGb <= 0
+          params.dataLimitGb === null || params.dataLimitGb === 0
             ? 0
             : Math.round(params.dataLimitGb * 1024 * 1024 * 1024);
       }
+
+      const targetIsOnHold =
+        params.status === 'on_hold' ||
+        (params.status === undefined && current.status === 'on_hold');
+
       if (
         params.extendDays !== undefined &&
         params.extendDays !== null &&
         params.extendDays !== 0
       ) {
-        const current = await service.getUser(localConfig.configUsername);
         const nowSec = Math.floor(Date.now() / 1000);
-        const baseExpire = current.expire && current.expire > nowSec ? current.expire : nowSec;
-        payload.expire = Math.max(nowSec + 60, baseExpire + Math.round(params.extendDays * 86_400));
+        if (targetIsOnHold) {
+          const baseDuration =
+            current.on_hold_expire_duration && current.on_hold_expire_duration > 0
+              ? current.on_hold_expire_duration
+              : 0;
+          const nextDuration = baseDuration + Math.round(params.extendDays * 86_400);
+          if (nextDuration <= 0) {
+            throw new Error('INVALID_EXTEND_DAYS');
+          }
+          payload.on_hold_expire_duration = nextDuration;
+          payload.expire = null;
+        } else {
+          if (params.extendDays < 0 && (!current.expire || current.expire <= nowSec)) {
+            throw new Error('CONFIG_ALREADY_EXPIRED');
+          }
+          const baseExpire = current.expire && current.expire > nowSec ? current.expire : nowSec;
+          payload.expire = Math.max(
+            nowSec + 60,
+            baseExpire + Math.round(params.extendDays * 86_400)
+          );
+        }
       } else if (params.expireTimestamp !== undefined) {
         payload.expire =
-          params.expireTimestamp === null || params.expireTimestamp <= 0
+          params.expireTimestamp === null || params.expireTimestamp === 0
             ? 0
             : Math.trunc(params.expireTimestamp);
       }
       if (params.ipLimit !== undefined && params.ipLimit !== null) {
-        payload.ip_limit = Math.max(0, Math.trunc(params.ipLimit));
+        payload.ip_limit = params.ipLimit;
       }
       if (params.status !== undefined) {
         payload.status = params.status;
+        if (params.status === 'on_hold' && payload.on_hold_expire_duration === undefined) {
+          payload.expire = null;
+        }
       }
       if (params.note !== undefined) {
-        payload.note = params.note === null ? '' : params.note.slice(0, 300);
+        payload.note = params.note === null ? '' : String(params.note).slice(0, 300);
       }
 
       const updated = await service.updateUser(localConfig.configUsername, payload);
       const observedAt = new Date();
       const subUrl = updated.subscription_url || Object.values(updated.subscription_urls ?? {})[0];
+      let validUpdatedServiceId: number | undefined;
+      if (updated.service_id && updated.service_id !== localConfig.serviceId) {
+        const [knownSvc] = await db
+          .select({ serviceId: rebeccaPanelServices.serviceId })
+          .from(rebeccaPanelServices)
+          .where(
+            and(
+              eq(rebeccaPanelServices.panelId, panelId),
+              eq(rebeccaPanelServices.serviceId, updated.service_id)
+            )
+          )
+          .limit(1);
+        if (knownSvc) validUpdatedServiceId = knownSvc.serviceId;
+      }
 
       await db.transaction(async (tx) => {
         await tx
           .update(userConfigs)
           .set({
             ...(subUrl ? { subUrl } : {}),
-            ...(updated.service_id ? { serviceId: updated.service_id } : {}),
+            ...(validUpdatedServiceId !== undefined ? { serviceId: validUpdatedServiceId } : {}),
             ...observedConfigLifecycle(updated, observedAt),
             ...(params.status === 'disabled'
               ? { disabledReason: 'admin' as ConfigDisabledReason }
@@ -1050,6 +1175,7 @@ export class ConfigService {
         });
       });
 
+      this.notifyInvalidation(params.telegramId);
       return updated;
     });
   }
@@ -1588,7 +1714,18 @@ export class ConfigService {
    * caller can converge on the desired end state. Returns true when a matching
    * local row was actually removed.
    */
-  async deleteConfigCompletely(configUsername: string, panelId?: string): Promise<boolean> {
+  async deleteConfigCompletely(
+    configUsername: string,
+    panelId?: string,
+    options?: {
+      /**
+       * Optional live-panel safety predicate evaluated atomically inside `withConfigLock`.
+       * When it returns `true`, the local cache is refreshed from `remote` and deletion
+       * aborts cleanly (returning `false`) without touching the remote user.
+       */
+      abortIfRemote?: (remote: RebeccaUserDetail) => boolean;
+    }
+  ): Promise<boolean> {
     const db = getDb();
     if (this.legacySinglePanel && !panelId) {
       return withConfigLock('legacy', configUsername, async (lease) => {
@@ -1605,6 +1742,13 @@ export class ConfigService {
             // deletion primitive for manually-created services.
             deleteRemote = false;
           } else {
+            if (options?.abortIfRemote?.(remote)) {
+              await db
+                .update(userConfigs)
+                .set(observedConfigLifecycle(remote, new Date()))
+                .where(eq(userConfigs.id, local.id));
+              return false;
+            }
             try {
               await verifyOrEstablishConfigIncarnation(local, remote);
             } catch (err) {
@@ -1687,6 +1831,13 @@ export class ConfigService {
       let deleteRemote = true;
       try {
         const remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
+        if (options?.abortIfRemote?.(remote)) {
+          await db
+            .update(userConfigs)
+            .set(observedConfigLifecycle(remote, new Date()))
+            .where(eq(userConfigs.id, config.id));
+          return false;
+        }
         try {
           await verifyOrEstablishConfigIncarnation(config, remote);
         } catch (err) {

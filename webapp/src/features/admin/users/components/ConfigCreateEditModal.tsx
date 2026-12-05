@@ -1,12 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { Server, Check, AlertCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Server, Check } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Input, Select } from '@/shared/components/ui/Input.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
+import { Skeleton } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
-import type { PanelSummary, UserConfigItem } from '@/shared/types/admin.js';
+import { queryKeys } from '@/shared/lib/queryKeys.js';
+import type { UserConfigItem } from '@/shared/types/admin.js';
 
 interface ConfigCreateEditModalProps {
   isOpen: boolean;
@@ -18,6 +24,10 @@ interface ConfigCreateEditModalProps {
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
+const GB_PRESETS = [0, 20, 50, 100];
+const CREATE_DAYS_PRESETS = [0, 15, 30, 90];
+const EDIT_DAYS_PRESETS = [7, 15, 30, 90];
+
 export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
   isOpen,
   mode,
@@ -28,23 +38,40 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
   onNotify,
 }) => {
   const { locale } = useLanguage();
+  const { formatNumber } = useFormatters();
   const isFa = locale === 'fa';
 
-  const [panels, setPanels] = useState<PanelSummary[]>([]);
+  const { data: panelsData, isLoading: loadingPanels } = useQuery({
+    queryKey: queryKeys.panels,
+    queryFn: () => api.getAdminPanels(),
+    enabled: isOpen && mode === 'create',
+    staleTime: 60_000,
+  });
+
+  const panels = useMemo(
+    () => (panelsData?.panels ?? []).filter((p) => p.enabled),
+    [panelsData?.panels]
+  );
+
   const [panelId, setPanelId] = useState('');
   const [serviceId, setServiceId] = useState('');
   const [configUsername, setConfigUsername] = useState('');
   const [gbStr, setGbStr] = useState('30');
+  const [gbDirty, setGbDirty] = useState(false);
   const [daysStr, setDaysStr] = useState('30');
   const [ipLimitStr, setIpLimitStr] = useState('0');
   const [status, setStatus] = useState<'active' | 'disabled' | 'on_hold'>('active');
+  const [statusDirty, setStatusDirty] = useState(false);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Initialize form state when modal opens
   useEffect(() => {
     if (!isOpen) return;
     setError(null);
+    setGbDirty(false);
+    setStatusDirty(false);
     if (mode === 'create') {
       setConfigUsername('');
       setGbStr('30');
@@ -52,19 +79,6 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       setIpLimitStr('0');
       setStatus('active');
       setNote('');
-      void api
-        .getAdminPanels()
-        .then((res) => {
-          const list = (res.panels ?? []).filter((p) => p.enabled);
-          setPanels(list);
-          const def = list.find((p) => p.isDefault) ?? list[0];
-          if (def) {
-            setPanelId(def.id);
-            const defSvc = def.services?.find((s) => s.isDefault) ?? def.services?.[0];
-            setServiceId(defSvc ? String(defSvc.serviceId) : '1');
-          }
-        })
-        .catch(() => setPanels([]));
     } else if (existingConfig) {
       setPanelId(existingConfig.panelId);
       setServiceId(String(existingConfig.serviceId));
@@ -87,26 +101,90 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     }
   }, [isOpen, mode, existingConfig]);
 
+  // Select default panel/service as soon as panels load in create mode
+  useEffect(() => {
+    if (!isOpen || mode !== 'create' || panels.length === 0) return;
+    if (panelId && panels.some((p) => p.id === panelId)) return;
+    const def = panels.find((p) => p.isDefault) ?? panels[0];
+    if (def) {
+      setPanelId(def.id);
+      const defSvc = def.services?.find((s) => s.isDefault) ?? def.services?.[0];
+      setServiceId(defSvc ? String(defSvc.serviceId) : '');
+    }
+  }, [isOpen, mode, panels, panelId]);
+
   const selectedPanel = panels.find((p) => p.id === panelId);
+
+  const parseNumericField = (raw: string): number | null | typeof Number.NaN => {
+    const clean = normalizeInputDigits(raw)
+      .trim()
+      .replace(/٫/gu, '.')
+      .replace(/[,٬،_\s]/gu, '');
+    if (clean === '') return null;
+    const n = Number(clean);
+    return Number.isFinite(n) ? n : Number.NaN;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
+
+    const parsedGb = parseNumericField(gbStr);
+    const parsedDays = parseNumericField(daysStr);
+    const parsedIp = parseNumericField(ipLimitStr);
+
+    if (Number.isNaN(parsedGb) || (parsedGb !== null && parsedGb < 0)) {
+      setError(
+        isFa
+          ? 'مقدار حجم ترافیک نامعتبر است (عدد نامنفی وارد کنید).'
+          : 'Invalid traffic limit (must be >= 0).'
+      );
+      return;
+    }
+    if (Number.isNaN(parsedDays)) {
+      setError(isFa ? 'تعداد روز نامعتبر است.' : 'Invalid duration days.');
+      return;
+    }
+    if (mode === 'create' && parsedDays !== null && parsedDays < 0) {
+      setError(isFa ? 'مدت سرویس نمی‌تواند منفی باشد.' : 'Duration cannot be negative.');
+      return;
+    }
+    if (mode === 'create' && status === 'on_hold' && (!parsedDays || parsedDays <= 0)) {
+      setError(
+        isFa
+          ? 'سرویس «شروع با اولین اتصال» نیاز به مدت روز بیشتر از صفر دارد.'
+          : 'On-Hold services require duration days > 0.'
+      );
+      return;
+    }
+    if (
+      Number.isNaN(parsedIp) ||
+      (parsedIp !== null && (!Number.isSafeInteger(parsedIp) || parsedIp < 0 || parsedIp > 1000))
+    ) {
+      setError(
+        isFa
+          ? 'محدودیت IP باید عدد صحیح بین ۰ تا ۱۰۰۰ باشد.'
+          : 'IP limit must be an integer between 0 and 1000.'
+      );
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
-      const parsedGb = gbStr.trim() === '' ? null : Number(gbStr);
-      const parsedDays = daysStr.trim() === '' ? null : Number(daysStr);
-      const parsedIp = ipLimitStr.trim() === '' ? undefined : Number(ipLimitStr);
-
       if (mode === 'create') {
+        if (!panelId) {
+          setError(isFa ? 'هیچ پنل فعالی انتخاب نشده است.' : 'No enabled panel selected.');
+          setSaving(false);
+          return;
+        }
         await api.adminCreateUserConfig(telegramId, {
-          panelId: panelId || undefined,
+          panelId,
           serviceId: serviceId ? Number(serviceId) : undefined,
           configUsername: configUsername.trim() || undefined,
           gbAmount: parsedGb && parsedGb > 0 ? parsedGb : null,
           durationDays: parsedDays && parsedDays > 0 ? parsedDays : null,
-          ipLimit: parsedIp !== undefined && Number.isFinite(parsedIp) ? parsedIp : undefined,
+          ipLimit: parsedIp !== null && parsedIp > 0 ? parsedIp : undefined,
           status: status === 'on_hold' ? 'on_hold' : 'active',
           note: note.trim() || undefined,
         });
@@ -115,16 +193,17 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           'success'
         );
       } else if (existingConfig) {
-        await api.adminUpdateUserConfig(telegramId, existingConfig.configUsername, {
+        const updatePayload: Parameters<typeof api.adminUpdateUserConfig>[2] = {
           panelId: existingConfig.panelId,
-          ...(gbStr.trim() !== '' && Number.isFinite(parsedGb) ? { dataLimitGb: parsedGb } : {}),
-          ...(parsedDays && Number.isFinite(parsedDays) && parsedDays !== 0
-            ? { extendDays: parsedDays }
+          ...(gbDirty && parsedGb !== null ? { dataLimitGb: parsedGb } : {}),
+          ...(parsedDays !== null && parsedDays !== 0
+            ? { extendDays: Math.trunc(parsedDays) }
             : {}),
-          ...(parsedIp !== undefined && Number.isFinite(parsedIp) ? { ipLimit: parsedIp } : {}),
-          status,
+          ...(parsedIp !== null ? { ipLimit: parsedIp } : {}),
+          ...(statusDirty ? { status } : {}),
           ...(note.trim() ? { note: note.trim() } : {}),
-        });
+        };
+        await api.adminUpdateUserConfig(telegramId, existingConfig.configUsername, updatePayload);
         onNotify(
           isFa ? 'تغییرات سرویس روی پنل اعمال شد' : 'Service updated on Rebecca panel',
           'success'
@@ -149,8 +228,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       title={
         mode === 'create'
           ? isFa
-            ? 'ساخت سرویس جدید روی پنل Rebecca'
-            : 'Create Service on Rebecca Panel'
+            ? 'ساخت سرویس جدید روی پنل'
+            : 'Create Panel Service'
           : isFa
             ? `ویرایش سرویس — ${existingConfig?.configUsername ?? ''}`
             : `Edit Service — ${existingConfig?.configUsername ?? ''}`
@@ -171,6 +250,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
             variant="primary"
             className="flex-1"
             loading={saving}
+            disabled={saving || (mode === 'create' && (loadingPanels || panels.length === 0))}
           >
             <Check className="w-3.5 h-3.5" />
             <span>
@@ -186,45 +266,60 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
         </div>
       }
     >
-      <form id="admin-config-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
+      <form
+        id="admin-config-form"
+        onSubmit={(e) => void handleSubmit(e)}
+        className="space-y-3.5 text-start"
+      >
         {mode === 'create' && (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-ink block">
-                  {isFa ? 'پنل Rebecca' : 'Rebecca Panel'}
-                </label>
-                <Select
-                  value={panelId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setPanelId(nextId);
-                    const p = panels.find((item) => item.id === nextId);
-                    const firstSvc = p?.services?.find((s) => s.isDefault) ?? p?.services?.[0];
-                    setServiceId(firstSvc ? String(firstSvc.serviceId) : '1');
-                  }}
-                >
-                  {panels.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </Select>
+            {loadingPanels ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Skeleton className="h-11 w-full rounded-ctl" />
+                <Skeleton className="h-11 w-full rounded-ctl" />
               </div>
+            ) : panels.length === 0 ? (
+              <AlertBanner tone="warn">
+                {isFa ? 'هیچ پنل فعالی برای ساخت سرویس یافت نشد.' : 'No enabled panels available.'}
+              </AlertBanner>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-ink block">
+                    {isFa ? 'پنل Rebecca' : 'Rebecca Panel'}
+                  </label>
+                  <Select
+                    value={panelId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setPanelId(nextId);
+                      const p = panels.find((item) => item.id === nextId);
+                      const firstSvc = p?.services?.find((s) => s.isDefault) ?? p?.services?.[0];
+                      setServiceId(firstSvc ? String(firstSvc.serviceId) : '');
+                    }}
+                  >
+                    {panels.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-ink block">
-                  {isFa ? 'سرویس پنل' : 'Panel Service'}
-                </label>
-                <Select value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
-                  {(selectedPanel?.services ?? []).map((s) => (
-                    <option key={s.serviceId} value={String(s.serviceId)}>
-                      #{s.serviceId} · {s.name}
-                    </option>
-                  ))}
-                </Select>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-ink block">
+                    {isFa ? 'سرویس پنل' : 'Panel Service'}
+                  </label>
+                  <Select value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
+                    {(selectedPanel?.services ?? []).map((s) => (
+                      <option key={s.serviceId} value={String(s.serviceId)}>
+                        {s.name} (#{s.serviceId})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="space-y-1">
               <label className="text-xs font-semibold text-ink block">
@@ -232,7 +327,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
               </label>
               <Input
                 dir="ltr"
-                placeholder="auto"
+                placeholder={isFa ? 'خودکار' : 'auto'}
                 value={configUsername}
                 onChange={(e) => setConfigUsername(e.target.value)}
               />
@@ -241,41 +336,87 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'حجم (گیگابایت · 0 = نامحدود)' : 'Traffic Limit (GB · 0 = unlimited)'}
+              {isFa ? 'حجم (گیگابایت · ۰ = نامحدود)' : 'Traffic Limit (GB · 0 = unlimited)'}
             </label>
             <Input
               dir="ltr"
               inputMode="decimal"
               value={gbStr}
-              onChange={(e) => setGbStr(e.target.value)}
+              onChange={(e) => {
+                setGbStr(e.target.value);
+                setGbDirty(true);
+              }}
             />
+            <div className="flex flex-wrap gap-1">
+              {GB_PRESETS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => {
+                    setGbStr(String(v));
+                    setGbDirty(true);
+                  }}
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-line bg-surface-2 text-ink-soft hover:border-brand/40 hover:text-brand-fg cursor-pointer transition-colors tnum"
+                >
+                  {v === 0
+                    ? isFa
+                      ? 'نامحدود'
+                      : 'Unlimited'
+                    : isFa
+                      ? `${formatNumber(v)} گیگ`
+                      : `${v} GB`}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink block">
               {mode === 'create'
                 ? isFa
-                  ? 'مدت (روز · 0 = نامحدود)'
+                  ? 'مدت (روز · ۰ = نامحدود)'
                   : 'Duration (days · 0 = unlimited)'
                 : isFa
-                  ? 'افزودن/کاهش روز (+/- روز)'
+                  ? 'افزودن یا کاهش روز (+/-)'
                   : 'Extend / Adjust Days (+/-)'}
             </label>
             <Input
               dir="ltr"
-              inputMode="numeric"
+              inputMode="text"
               value={daysStr}
               onChange={(e) => setDaysStr(e.target.value)}
             />
+            <div className="flex flex-wrap gap-1">
+              {(mode === 'create' ? CREATE_DAYS_PRESETS : EDIT_DAYS_PRESETS).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setDaysStr(String(v))}
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-line bg-surface-2 text-ink-soft hover:border-brand/40 hover:text-brand-fg cursor-pointer transition-colors tnum"
+                >
+                  {v === 0
+                    ? isFa
+                      ? 'نامحدود'
+                      : 'Unlimited'
+                    : mode === 'edit'
+                      ? isFa
+                        ? `+${formatNumber(v)} روز`
+                        : `+${v}d`
+                      : isFa
+                        ? `${formatNumber(v)} روز`
+                        : `${v}d`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'محدودیت IP (0 = نامحدود)' : 'IP Limit (0 = unlimited)'}
+              {isFa ? 'محدودیت IP (۰ = نامحدود)' : 'IP Limit (0 = unlimited)'}
             </label>
             <Input
               dir="ltr"
@@ -292,30 +433,26 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
             </label>
             <Select
               value={status}
-              onChange={(e) => setStatus(e.target.value as 'active' | 'disabled' | 'on_hold')}
+              onChange={(e) => {
+                setStatus(e.target.value as 'active' | 'disabled' | 'on_hold');
+                setStatusDirty(true);
+              }}
             >
-              <option value="active">{isFa ? 'فعال (Active)' : 'Active'}</option>
-              <option value="on_hold">{isFa ? 'شروع با اولین اتصال (On-Hold)' : 'On-Hold'}</option>
-              {mode === 'edit' && (
-                <option value="disabled">{isFa ? 'غیرفعال (Disabled)' : 'Disabled'}</option>
-              )}
+              <option value="active">{isFa ? 'فعال' : 'Active'}</option>
+              <option value="on_hold">{isFa ? 'شروع با اولین اتصال' : 'On-Hold'}</option>
+              {mode === 'edit' && <option value="disabled">{isFa ? 'غیرفعال' : 'Disabled'}</option>}
             </Select>
           </div>
         </div>
 
         <div className="space-y-1">
           <label className="text-xs font-semibold text-ink block">
-            {isFa ? 'یادداشت پنل (Note - اختیاری)' : 'Panel Note (optional)'}
+            {isFa ? 'یادداشت پنل (اختیاری)' : 'Panel Note (optional)'}
           </label>
           <Input value={note} onChange={(e) => setNote(e.target.value)} />
         </div>
 
-        {error && (
-          <div className="p-2.5 rounded-tile border border-danger/30 bg-danger-soft text-xs text-danger-fg flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error && <AlertBanner tone="danger">{error}</AlertBanner>}
       </form>
     </Modal>
   );

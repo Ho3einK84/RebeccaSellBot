@@ -108,12 +108,22 @@ export function validateTelegramHtml(html: string): { valid: boolean; error?: st
       }
     } else {
       if (tagName === 'a') {
-        if (!/^href="[^"]+"$/iu.test(attrPart)) {
-          return { valid: false, error: 'Anchor tag <a> requires a double-quoted href attribute' };
+        const hrefMatch = /^href="([^"]+)"$/iu.exec(attrPart);
+        if (!hrefMatch || !SAFE_URL_RE.test(hrefMatch[1]!)) {
+          return {
+            valid: false,
+            error: 'Anchor tag <a> requires a safe double-quoted href attribute',
+          };
+        }
+        if (stack.includes('a')) {
+          return { valid: false, error: 'Nested <a> tags are not supported by Telegram' };
         }
       } else if (tagName === 'blockquote') {
         if (attrPart && attrPart.toLowerCase() !== 'expandable') {
           return { valid: false, error: `Invalid blockquote attribute: ${attrPart}` };
+        }
+        if (stack.includes('blockquote')) {
+          return { valid: false, error: 'Nested <blockquote> tags are not supported by Telegram' };
         }
       } else if (tagName === 'code') {
         if (attrPart && !/^class="language-[a-z0-9_+-]+"$/iu.test(attrPart)) {
@@ -121,6 +131,15 @@ export function validateTelegramHtml(html: string): { valid: boolean; error?: st
         }
       } else if (attrPart) {
         return { valid: false, error: `Tag <${tagName}> does not accept attributes` };
+      }
+
+      // Telegram disallows formatting tags inside <code> or <pre> (except <pre><code class="...">)
+      const parent = stack[stack.length - 1];
+      if (parent === 'code') {
+        return { valid: false, error: `Tag <${tagName}> cannot be nested inside <code>` };
+      }
+      if (parent === 'pre' && tagName !== 'code') {
+        return { valid: false, error: `Tag <${tagName}> cannot be nested inside <pre>` };
       }
       stack.push(tagName);
     }
@@ -189,10 +208,13 @@ export function convertLegacyMarkdownToHtml(input: string): string {
     }
   );
 
-  // 1b. Inline code spans `...` (never preceded by an odd number of backslashes)
-  working = working.replace(/(^|[^\\])`([^`\n]+)`/gu, (_m, prefix: string, code: string) => {
-    return `${prefix}${hold(`<code>${escapeTelegramHtml(code)}</code>`)}`;
-  });
+  // 1b. Inline code spans `...` (ignore escaped backticks `\` only when preceded by odd backslashes)
+  working = working.replace(
+    /(^|[^\\])((?:\\\\)*)`([^`\n]+)`/gu,
+    (_m, prefix: string, slashes: string, code: string) => {
+      return `${prefix}${slashes}${hold(`<code>${escapeTelegramHtml(code)}</code>`)}`;
+    }
+  );
 
   // 1c. Preserve valid existing Telegram HTML tags ONLY if the full tag sequence is balanced
   const preservedTagCandidates: Array<{ start: number; end: number; tag: string }> = [];
@@ -207,9 +229,11 @@ export function convertLegacyMarkdownToHtml(input: string): string {
       });
     }
   }
+  let hadBalancedHtml = false;
   if (preservedTagCandidates.length > 0) {
     const onlyTags = preservedTagCandidates.map((c) => c.tag).join('');
     if (validateTelegramHtml(onlyTags).valid) {
+      hadBalancedHtml = true;
       let rebuilt = '';
       let cursor = 0;
       for (const candidate of preservedTagCandidates) {
@@ -222,13 +246,18 @@ export function convertLegacyMarkdownToHtml(input: string): string {
     }
   }
 
+  // When existing valid HTML tags were preserved, also protect existing HTML entities from double-escaping.
+  if (hadBalancedHtml) {
+    working = working.replace(/&(?:amp|lt|gt|quot);/gu, (entity) => hold(entity));
+  }
+
   // 1d. Markdown links [label](url) — handle escaped chars in label/url safely
   working = working.replace(
     /\[((?:\\.|[^\]\n])+)\]\(((?:\\.|[^)\s])+)\)/gu,
     (_m, rawLabel: string, rawUrl: string) => {
       const cleanUrl = rawUrl.replace(/\\([\\()])/gu, '$1');
       if (!SAFE_URL_RE.test(cleanUrl)) {
-        return escapeTelegramHtml(`${rawLabel} (${cleanUrl})`);
+        return hold(escapeTelegramHtml(`${rawLabel} (${cleanUrl})`));
       }
       const cleanLabel = rawLabel.replace(/\\([\\_*[\]`()])/gu, '$1');
       return hold(
@@ -251,10 +280,10 @@ export function convertLegacyMarkdownToHtml(input: string): string {
     return `<b>${inner}</b>`;
   });
 
-  // Step 4: Convert matched _italic_ spans ONLY at word/punctuation boundaries
+  // Step 4: Convert matched _italic_ spans ONLY at word/punctuation/tag boundaries
   // so snake_case identifiers like `user_123_abc` are never mangled.
   working = working.replace(
-    /(^|[\s([{"'«،.:;!?؛\u200e\u200f])_([^_\n]+?)_(?=$|[\s)\]}"'»،.:;!?؛\u200e\u200f])/gu,
+    /(^|[\s([{"'«،.:;!?؛>\u200e\u200f])_([^_\n]+?)_(?=$|[\s)\]}"'»،.:;!?؛<\u200e\u200f])/gu,
     (match, prefix: string, inner: string) => {
       if (!inner.trim()) return match;
       // Avoid matching across internal underscores when inner looks like identifier
@@ -290,7 +319,19 @@ export function upgradeMarkdownScreenToRichHtml(markdownText: string): string {
       : escapeTelegramHtml(stripTelegramHtmlTags(markdownText));
   }
 
-  const rawBlocks = markdownText.split(/\n{2,}/u);
+  // Protect fenced code blocks containing blank lines before splitting into blocks
+  const fencedBlocks: string[] = [];
+  const shielded = markdownText.replace(/```[a-z0-9_+-]*\n?[\s\S]*?```/giu, (m) => {
+    const idx = fencedBlocks.length;
+    fencedBlocks.push(m);
+    return `\uE010${idx}\uE011`;
+  });
+
+  const rawBlocks = shielded
+    .split(/\n{2,}/u)
+    .map((b) =>
+      b.replace(/\uE010(\d+)\uE011/gu, (_m, idx: string) => fencedBlocks[Number(idx)] ?? '')
+    );
   if (rawBlocks.length <= 1) {
     const converted = convertLegacyMarkdownToHtml(markdownText);
     return validateTelegramHtml(converted).valid ? converted : escapeTelegramHtml(markdownText);
@@ -347,16 +388,19 @@ export function extractTelegramEntitiesToHtml(
     return escapeTelegramHtml(text);
   }
 
-  interface TagBoundary {
-    pos: number;
-    kind: 'open' | 'close';
-    tag: string;
-    order: number;
-    entityLength: number;
+  interface EntitySpan {
+    id: number;
+    start: number;
+    end: number;
+    openTag: string;
+    closeTag: string;
+    priority: number;
+    isCode: boolean;
+    isBlockquote: boolean;
   }
 
-  const boundaries: TagBoundary[] = [];
-  let order = 0;
+  const spans: EntitySpan[] = [];
+  let nextId = 0;
 
   for (const entity of entities) {
     const start = Math.max(0, Math.min(text.length, entity.offset));
@@ -365,90 +409,160 @@ export function extractTelegramEntitiesToHtml(
 
     let openTag: string | null = null;
     let closeTag: string | null = null;
+    let priority = 50;
+    let isCode = false;
+    let isBlockquote = false;
 
     switch (entity.type) {
-      case 'bold':
-        openTag = '<b>';
-        closeTag = '</b>';
+      case 'blockquote':
+        openTag = '<blockquote>';
+        closeTag = '</blockquote>';
+        priority = 10;
+        isBlockquote = true;
         break;
-      case 'italic':
-        openTag = '<i>';
-        closeTag = '</i>';
-        break;
-      case 'underline':
-        openTag = '<u>';
-        closeTag = '</u>';
-        break;
-      case 'strikethrough':
-        openTag = '<s>';
-        closeTag = '</s>';
-        break;
-      case 'spoiler':
-        openTag = '<tg-spoiler>';
-        closeTag = '</tg-spoiler>';
-        break;
-      case 'code':
-        openTag = '<code>';
-        closeTag = '</code>';
-        break;
-      case 'pre':
-        openTag = entity.language
-          ? `<pre><code class="language-${escapeTelegramHtmlAttr(entity.language.toLowerCase())}">`
-          : '<pre>';
-        closeTag = entity.language ? '</code></pre>' : '</pre>';
+      case 'expandable_blockquote':
+        openTag = '<blockquote expandable>';
+        closeTag = '</blockquote>';
+        priority = 10;
+        isBlockquote = true;
         break;
       case 'text_link':
         if (entity.url && SAFE_URL_RE.test(entity.url)) {
           openTag = `<a href="${escapeTelegramHtmlAttr(entity.url)}">`;
           closeTag = '</a>';
+          priority = 20;
         }
         break;
-      case 'blockquote':
-        openTag = '<blockquote>';
-        closeTag = '</blockquote>';
+      case 'bold':
+        openTag = '<b>';
+        closeTag = '</b>';
+        priority = 30;
         break;
-      case 'expandable_blockquote':
-        openTag = '<blockquote expandable>';
-        closeTag = '</blockquote>';
+      case 'italic':
+        openTag = '<i>';
+        closeTag = '</i>';
+        priority = 35;
         break;
+      case 'underline':
+        openTag = '<u>';
+        closeTag = '</u>';
+        priority = 40;
+        break;
+      case 'strikethrough':
+        openTag = '<s>';
+        closeTag = '</s>';
+        priority = 45;
+        break;
+      case 'spoiler':
+        openTag = '<tg-spoiler>';
+        closeTag = '</tg-spoiler>';
+        priority = 50;
+        break;
+      case 'code':
+        openTag = '<code>';
+        closeTag = '</code>';
+        priority = 90;
+        isCode = true;
+        break;
+      case 'pre': {
+        const cleanLang = entity.language
+          ? entity.language.toLowerCase().replace(/[^a-z0-9_+-]/gu, '')
+          : '';
+        openTag = cleanLang
+          ? `<pre><code class="language-${escapeTelegramHtmlAttr(cleanLang)}">`
+          : '<pre>';
+        closeTag = cleanLang ? '</code></pre>' : '</pre>';
+        priority = 95;
+        isCode = true;
+        break;
+      }
       default:
-        // Intentionally skip custom_emoji & non-formatting entities (url, mention, etc.)
         break;
     }
 
     if (openTag && closeTag) {
-      order += 1;
-      boundaries.push({ pos: start, kind: 'open', tag: openTag, order, entityLength: end - start });
-      boundaries.push({ pos: end, kind: 'close', tag: closeTag, order, entityLength: end - start });
+      nextId += 1;
+      spans.push({ id: nextId, start, end, openTag, closeTag, priority, isCode, isBlockquote });
     }
   }
 
-  if (boundaries.length === 0) {
+  if (spans.length === 0) {
     return escapeTelegramHtml(text);
   }
 
-  // Sort boundaries: by position ascending; at same position, closes before opens;
-  // longer outer spans open first and close last.
-  boundaries.sort((a, b) => {
-    if (a.pos !== b.pos) return a.pos - b.pos;
-    if (a.kind !== b.kind) return a.kind === 'close' ? -1 : 1;
-    if (a.kind === 'open') {
-      return b.entityLength - a.entityLength || a.order - b.order;
-    }
-    return a.entityLength - b.entityLength || b.order - a.order;
-  });
+  // Stack-reopen rendering handles overlapping entities cleanly without losing formatting
+  const points = Array.from(
+    new Set<number>([0, text.length, ...spans.flatMap((s) => [s.start, s.end])])
+  ).sort((a, b) => a - b);
 
   let out = '';
-  let cursor = 0;
-  for (const b of boundaries) {
-    if (b.pos > cursor) {
-      out += escapeTelegramHtml(text.slice(cursor, b.pos));
-      cursor = b.pos;
+  let activeStack: EntitySpan[] = [];
+
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const segStart = points[i]!;
+    const segEnd = points[i + 1]!;
+    if (segEnd <= segStart) continue;
+
+    // Select active spans covering [segStart, segEnd); enforce Telegram nesting constraints:
+    // - at most one blockquote
+    // - code/pre cannot contain other formatting tags (and skips non-blockquote inner tags)
+    let covering = spans
+      .filter((s) => s.start <= segStart && s.end >= segEnd)
+      .sort(
+        (a, b) => a.priority - b.priority || b.end - b.start - (a.end - a.start) || a.id - b.id
+      );
+
+    let seenBlockquote = false;
+    let seenLink = false;
+    const hasCode = covering.some((s) => s.isCode);
+    covering = covering.filter((s) => {
+      if (s.isBlockquote) {
+        if (seenBlockquote) return false;
+        seenBlockquote = true;
+        return true;
+      }
+      if (hasCode && !s.isCode) {
+        return false;
+      }
+      if (s.openTag.startsWith('<a ')) {
+        if (seenLink) return false;
+        seenLink = true;
+      }
+      return true;
+    });
+    if (hasCode) {
+      // Keep only one code/pre span (outermost/first)
+      let keptCode = false;
+      covering = covering.filter((s) => {
+        if (!s.isCode) return true;
+        if (keptCode) return false;
+        keptCode = true;
+        return true;
+      });
     }
-    out += b.tag;
+
+    // Find longest shared prefix with activeStack to avoid redundant close/reopen
+    let common = 0;
+    while (
+      common < activeStack.length &&
+      common < covering.length &&
+      activeStack[common]!.id === covering[common]!.id
+    ) {
+      common += 1;
+    }
+
+    for (let j = activeStack.length - 1; j >= common; j -= 1) {
+      out += activeStack[j]!.closeTag;
+    }
+    for (let j = common; j < covering.length; j += 1) {
+      out += covering[j]!.openTag;
+    }
+    activeStack = covering;
+    out += escapeTelegramHtml(text.slice(segStart, segEnd));
   }
-  if (cursor < text.length) {
-    out += escapeTelegramHtml(text.slice(cursor));
+
+  for (let j = activeStack.length - 1; j >= 0; j -= 1) {
+    out += activeStack[j]!.closeTag;
   }
 
   return validateTelegramHtml(out).valid ? out : escapeTelegramHtml(text);
@@ -486,7 +600,11 @@ export function renderHtmlTableCard(
   for (const row of rows) {
     const valStr = row.rawHtmlValue ? String(row.value) : escapeTelegramHtml(row.value);
     if (!valStr) continue;
-    const prefix = row.emoji ? `${row.emoji} ` : bullet ? `${bullet} ` : '';
+    const normEmoji = row.emoji ? row.emoji.replaceAll('\uFE0F', '') : '';
+    const normVal = valStr.trimStart().replaceAll('\uFE0F', '');
+    const repeatsEmoji = normEmoji.length > 0 && normVal.startsWith(normEmoji);
+    const prefix =
+      row.emoji && !repeatsEmoji ? `${row.emoji} ` : !row.emoji && bullet ? `${bullet} ` : '';
     const cleanLabel = row.label.trim();
     if (!cleanLabel || cleanLabel === '—') {
       lines.push(`${prefix}${valStr}`);
@@ -509,11 +627,16 @@ export function renderExpandableBlock(
   bodyHtml: string,
   options: { emoji?: string; rawBody?: boolean } = {}
 ): string {
-  const heading = options.emoji
-    ? `${options.emoji} <b>${escapeTelegramHtml(title.trim())}</b>`
-    : `<b>${escapeTelegramHtml(title.trim())}</b>`;
+  const trimmedTitle = title.trim();
+  const heading = trimmedTitle
+    ? options.emoji
+      ? `${options.emoji} <b>${escapeTelegramHtml(trimmedTitle)}</b>`
+      : `<b>${escapeTelegramHtml(trimmedTitle)}</b>`
+    : '';
   const body = options.rawBody ? bodyHtml : escapeTelegramHtml(bodyHtml);
-  return `<blockquote expandable>${heading}\n${body}</blockquote>`;
+  return heading
+    ? `<blockquote expandable>${heading}\n${body}</blockquote>`
+    : `<blockquote expandable>${body}</blockquote>`;
 }
 
 /** Helper to check if a string already appears to contain Telegram HTML markup. */

@@ -65,6 +65,30 @@ export interface SafeFormattingTransformerOptions {
 function applyHtmlUpgradeToPayload(
   payload: Record<string, unknown>
 ): Record<string, unknown> | null {
+  // Handle editMessageMedia (`media: { caption, parse_mode }`) and sendMediaGroup (`media: [...]`)
+  if (payload.media && typeof payload.media === 'object') {
+    if (Array.isArray(payload.media)) {
+      let changed = false;
+      const upgradedMedia = payload.media.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const rec = item as Record<string, unknown>;
+        if (rec.parse_mode !== 'Markdown' || typeof rec.caption !== 'string') return item;
+        const html = upgradeMarkdownScreenToRichHtml(rec.caption);
+        if (!validateTelegramHtml(html).valid) return item;
+        changed = true;
+        return { ...rec, caption: html, parse_mode: 'HTML' };
+      });
+      return changed ? { ...payload, media: upgradedMedia } : null;
+    }
+    const rec = payload.media as Record<string, unknown>;
+    if (rec.parse_mode === 'Markdown' && typeof rec.caption === 'string') {
+      const html = upgradeMarkdownScreenToRichHtml(rec.caption);
+      if (validateTelegramHtml(html).valid) {
+        return { ...payload, media: { ...rec, caption: html, parse_mode: 'HTML' } };
+      }
+    }
+  }
+
   if (payload.parse_mode !== 'Markdown') return null;
 
   const field =
@@ -99,6 +123,23 @@ function buildPlainFallbackPayload(payload: Record<string, unknown>): Record<str
       plainPayload.caption = stripTelegramHtmlTags(plainPayload.caption);
     }
   }
+
+  if (plainPayload.media && typeof plainPayload.media === 'object') {
+    const stripMediaItem = (item: unknown): unknown => {
+      if (!item || typeof item !== 'object') return item;
+      const rec = { ...(item as Record<string, unknown>) };
+      const itemWasHtml = rec.parse_mode === 'HTML';
+      delete rec.parse_mode;
+      if (itemWasHtml && typeof rec.caption === 'string') {
+        rec.caption = stripTelegramHtmlTags(rec.caption);
+      }
+      return rec;
+    };
+    plainPayload.media = Array.isArray(plainPayload.media)
+      ? plainPayload.media.map(stripMediaItem)
+      : stripMediaItem(plainPayload.media);
+  }
+
   return plainPayload;
 }
 

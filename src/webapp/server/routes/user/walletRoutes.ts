@@ -219,9 +219,9 @@ export function registerUserWalletRoutes(
 
       const locale = await resolveUserLocale(telegramId, options);
       let cardId = '';
-      let cardNumber = '';
-      let cardHolder = '';
-      let bankName = '';
+      let cardNumber: string;
+      let cardHolder: string;
+      let bankName: string;
 
       if (options.paymentService) {
         const selected =
@@ -275,6 +275,11 @@ export function registerUserWalletRoutes(
             code: 'NO_BANK_CARD',
           });
         }
+      } else {
+        return reply.code(503).send({
+          error: 'No bank card is currently configured',
+          code: 'NO_BANK_CARD',
+        });
       }
 
       let payableAmount = requestedAmount;
@@ -367,7 +372,7 @@ export function registerUserWalletRoutes(
       const effectiveMax = allowUniqueOffset ? maxAmount + MAX_UNIQUE_TOPUP_OFFSET : maxAmount;
       if (!Number.isSafeInteger(amount) || amount < effectiveMin || amount > effectiveMax) {
         return reply.code(400).send({
-          error: `Amount must be between ${minAmount} and ${maxAmount}`,
+          error: `Amount must be between ${effectiveMin} and ${effectiveMax}`,
           code: 'INVALID_TOPUP_AMOUNT',
         });
       }
@@ -391,6 +396,51 @@ export function registerUserWalletRoutes(
           code: 'PENDING_RECEIPT_EXISTS',
           receiptId: existingPending.id,
         });
+      }
+
+      const rawCardNumber = request.body?.cardNumber
+        ? normalizeCardNumber(request.body.cardNumber)
+        : undefined;
+      const rawCardId =
+        typeof request.body?.cardId === 'string' && request.body.cardId.trim()
+          ? request.body.cardId.trim()
+          : undefined;
+      const paymentOrderId =
+        typeof request.body?.paymentOrderId === 'string' && request.body.paymentOrderId.trim()
+          ? request.body.paymentOrderId.trim()
+          : undefined;
+
+      // Validate client-supplied cardId/cardNumber against configured active cards BEFORE
+      // uploading media so untrusted clients cannot poison daily caps or spoof admin cards.
+      let cardId: string | undefined = rawCardId;
+      let normalizedCardNumber: string | undefined = rawCardNumber;
+      const configuredActiveCards =
+        typeof options.paymentService?.getActiveBankCards === 'function'
+          ? options.paymentService.getActiveBankCards()
+          : [];
+      if (configuredActiveCards.length > 0) {
+        if (rawCardId && rawCardId !== 'legacy_default') {
+          const matchedCard = configuredActiveCards.find((c) => c.id === rawCardId);
+          if (!matchedCard) {
+            return reply.code(400).send({
+              error: 'Selected bank card is not valid or inactive',
+              code: 'INVALID_BANK_CARD',
+            });
+          }
+          cardId = matchedCard.id;
+          normalizedCardNumber = matchedCard.cardNumber;
+        } else if (rawCardNumber) {
+          const matchedByNum = configuredActiveCards.find(
+            (c) => normalizeCardNumber(c.cardNumber) === rawCardNumber
+          );
+          if (matchedByNum) {
+            cardId = matchedByNum.id;
+            normalizedCardNumber = matchedByNum.cardNumber;
+          } else {
+            cardId = undefined;
+            normalizedCardNumber = undefined;
+          }
+        }
       }
 
       const fileSha256 = crypto.createHash('sha256').update(decoded.file.buffer).digest('hex');
@@ -417,18 +467,6 @@ export function registerUserWalletRoutes(
           code: 'TELEGRAM_UPLOAD_FAILED',
         });
       }
-
-      const normalizedCardNumber = request.body?.cardNumber
-        ? normalizeCardNumber(request.body.cardNumber)
-        : undefined;
-      const cardId =
-        typeof request.body?.cardId === 'string' && request.body.cardId.trim()
-          ? request.body.cardId.trim()
-          : undefined;
-      const paymentOrderId =
-        typeof request.body?.paymentOrderId === 'string' && request.body.paymentOrderId.trim()
-          ? request.body.paymentOrderId.trim()
-          : undefined;
 
       try {
         const submitted = await options.walletService.submitTopupReceiptDetailed({
@@ -618,7 +656,7 @@ export function registerUserWalletRoutes(
       const minAmount = options.translationService
         ? walletTransferMinAmount(options.translationService)
         : 5_000;
-      const amount = Number(request.body?.amount);
+      const amount = parseApiTopupAmount(request.body?.amount);
       if (!Number.isSafeInteger(amount) || amount < minAmount) {
         return reply.code(400).send({
           error: `Minimum transfer amount is ${minAmount}`,

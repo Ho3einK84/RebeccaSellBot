@@ -15,6 +15,8 @@ export const queryKeys = {
     ['admin', 'users', { page, search, filter, sort }] as const,
   userDossier: (telegramId: number) => ['admin', 'userDossier', telegramId] as const,
   panels: ['admin', 'panels'] as const,
+  panelLimits: (panelId: string) => ['admin', 'panelLimits', panelId] as const,
+  pendingGrants: ['admin', 'pendingGrants'] as const,
   packages: (filters?: { includeDisabled?: boolean; categoryId?: string; panelId?: string }) =>
     filters ? (['admin', 'packages', filters] as const) : (['admin', 'packages'] as const),
   categories: (includeDisabled = true) => ['admin', 'categories', { includeDisabled }] as const,

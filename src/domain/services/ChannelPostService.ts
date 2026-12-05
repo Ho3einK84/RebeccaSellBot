@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, lte } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
+import { logger } from '../../infra/logger.js';
 import {
   auditLogs,
   channelPosts,
@@ -16,6 +17,25 @@ import {
   type RichBroadcastButton,
 } from './BroadcastService.js';
 import type { ForcedJoinService } from './ForcedJoinService.js';
+
+function visiblePostTextLength(text: string, parseMode: BroadcastParseMode): number {
+  if (parseMode !== 'HTML') return [...text].length;
+  const plain = text
+    .replace(
+      /<\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|blockquote|tg-spoiler)(?:\s+[^>]*)?>/giu,
+      ''
+    )
+    .replace(/&(?:amp|lt|gt|quot);/gu, 'x');
+  return [...plain].length;
+}
+
+function normalizeChannelChatId(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('@')) {
+    return `@${trimmed.slice(1).toLowerCase()}`;
+  }
+  return trimmed;
+}
 
 /**
  * Domain-pure Telegram delivery adapter injected by `src/index.ts` / routes so
@@ -51,6 +71,8 @@ export interface ChannelTelegramTransport {
 }
 
 export class ChannelPostService {
+  private readonly publishingPostIds = new Set<string>();
+
   async listChannels(): Promise<ManagedChannelRow[]> {
     return getDb().select().from(managedChannels).orderBy(desc(managedChannels.createdAt));
   }
@@ -72,7 +94,7 @@ export class ChannelPostService {
     canPost?: boolean;
     actorTelegramId: number;
   }): Promise<ManagedChannelRow> {
-    const cleanChatId = params.chatId.trim();
+    const cleanChatId = normalizeChannelChatId(params.chatId);
     if (!cleanChatId || cleanChatId.length > 128) {
       throw new Error('INVALID_CHANNEL_CHAT_ID');
     }
@@ -126,17 +148,24 @@ export class ChannelPostService {
     forcedJoinService: Pick<ForcedJoinService, 'listChannels'>,
     actorTelegramId: number
   ): Promise<{ imported: number; channels: ManagedChannelRow[] }> {
+    const existing = await this.listChannels();
+    const existingChatIds = new Set(existing.map((c) => normalizeChannelChatId(c.chatId)));
     const fjChannels = forcedJoinService.listChannels();
     let imported = 0;
     for (const ch of fjChannels) {
       if (!ch.channelId) continue;
+      const normId = normalizeChannelChatId(ch.channelId);
+      const isNew = !existingChatIds.has(normId);
       await this.upsertChannel({
-        chatId: ch.channelId,
-        title: ch.title || ch.channelId,
+        chatId: normId,
+        title: ch.title || normId,
         inviteLink: ch.inviteLink ?? null,
         actorTelegramId,
       });
-      imported += 1;
+      if (isNew) {
+        imported += 1;
+        existingChatIds.add(normId);
+      }
     }
     const channels = await this.listChannels();
     return { imported, channels };
@@ -198,6 +227,11 @@ export class ChannelPostService {
     return true;
   }
 
+  async getPost(id: string): Promise<ChannelPostRow | undefined> {
+    const [row] = await getDb().select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
+    return row;
+  }
+
   async listPosts(channelId?: string, limit = 50): Promise<ChannelPostRow[]> {
     const db = getDb();
     const safeLimit = Math.max(1, Math.min(limit, 200));
@@ -228,17 +262,24 @@ export class ChannelPostService {
     const channel = await this.getChannel(params.channelId);
     if (!channel) throw new Error('CHANNEL_NOT_FOUND');
 
-    const cleanText = params.text.trim();
-    if (!cleanText || [...cleanText].length > 4_096) {
-      throw new Error('INVALID_POST_TEXT');
-    }
-
     const parseMode: BroadcastParseMode =
       params.parseMode === 'Markdown' || params.parseMode === 'plain' ? params.parseMode : 'HTML';
     const mediaType: BroadcastMediaType =
       params.mediaType === 'photo' || params.mediaType === 'video' ? params.mediaType : 'none';
     const mediaFileId =
       mediaType !== 'none' && params.mediaFileId?.trim() ? params.mediaFileId.trim() : null;
+    if (mediaType !== 'none' && !mediaFileId) {
+      throw new Error('MISSING_MEDIA_FILE_ID');
+    }
+
+    const cleanText = params.text.trim();
+    if (!cleanText || [...cleanText].length > 4_096) {
+      throw new Error('INVALID_POST_TEXT');
+    }
+    if (mediaType !== 'none' && visiblePostTextLength(cleanText, parseMode) > 1_024) {
+      throw new Error('INVALID_POST_CAPTION');
+    }
+
     const buttonsJson = serializeRichButtons(params.buttons);
     const scheduledAt =
       params.scheduledAt instanceof Date && !Number.isNaN(params.scheduledAt.getTime())
@@ -273,51 +314,61 @@ export class ChannelPostService {
   }
 
   async publishPost(id: string, transport: ChannelTelegramTransport): Promise<ChannelPostRow> {
-    const db = getDb();
-    const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
-    if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
-
-    const channel = await this.getChannel(post.channelId);
-    if (!channel) throw new Error('CHANNEL_NOT_FOUND');
-
-    const now = new Date();
+    if (this.publishingPostIds.has(id)) {
+      throw new Error('POST_PUBLISH_IN_PROGRESS');
+    }
+    this.publishingPostIds.add(id);
     try {
-      const sent = await transport.sendPost({
-        chatId: channel.chatId,
-        text: post.text,
-        parseMode: post.parseMode as BroadcastParseMode,
-        mediaType: post.mediaType as BroadcastMediaType,
-        mediaFileId: post.mediaFileId,
-        buttons: parseRichButtons(post.buttonsJson),
-        disableNotification: post.disableNotification,
-        pinMessage: post.pinMessage,
-      });
+      const db = getDb();
+      const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
+      if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
+      if (post.status === 'published') throw new Error('POST_ALREADY_PUBLISHED');
+      if (post.status === 'deleted') throw new Error('POST_DELETED');
 
-      const [updated] = await db
-        .update(channelPosts)
-        .set({
-          status: 'published',
-          publishedAt: now,
-          telegramMessageId: sent.messageId,
-          lastError: null,
-          updatedAt: now,
-        })
-        .where(eq(channelPosts.id, post.id))
-        .returning();
-      return updated ?? post;
-    } catch (err: unknown) {
-      const errText = err instanceof Error ? err.message.slice(0, 500) : 'Publish failed';
-      const [failed] = await db
-        .update(channelPosts)
-        .set({
-          status: 'failed',
-          lastError: errText,
-          updatedAt: now,
-        })
-        .where(eq(channelPosts.id, post.id))
-        .returning();
-      if (failed) return failed;
-      throw err;
+      const channel = await this.getChannel(post.channelId);
+      if (!channel) throw new Error('CHANNEL_NOT_FOUND');
+
+      const now = new Date();
+      try {
+        const sent = await transport.sendPost({
+          chatId: channel.chatId,
+          text: post.text,
+          parseMode: post.parseMode as BroadcastParseMode,
+          mediaType: post.mediaType as BroadcastMediaType,
+          mediaFileId: post.mediaFileId,
+          buttons: parseRichButtons(post.buttonsJson),
+          disableNotification: post.disableNotification,
+          pinMessage: post.pinMessage,
+        });
+
+        const [updated] = await db
+          .update(channelPosts)
+          .set({
+            status: 'published',
+            publishedAt: now,
+            telegramMessageId: sent.messageId,
+            lastError: null,
+            updatedAt: now,
+          })
+          .where(eq(channelPosts.id, post.id))
+          .returning();
+        return updated ?? post;
+      } catch (err: unknown) {
+        const errText = err instanceof Error ? err.message.slice(0, 500) : 'Publish failed';
+        const [failed] = await db
+          .update(channelPosts)
+          .set({
+            status: 'failed',
+            lastError: errText,
+            updatedAt: now,
+          })
+          .where(eq(channelPosts.id, post.id))
+          .returning();
+        if (failed) return failed;
+        throw err;
+      }
+    } finally {
+      this.publishingPostIds.delete(id);
     }
   }
 
@@ -329,10 +380,16 @@ export class ChannelPostService {
     const db = getDb();
     const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
     if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
+    if (post.status === 'deleted') throw new Error('POST_DELETED');
 
     const cleanText = updates.text.trim();
+    const parseMode = (post.parseMode as BroadcastParseMode) || 'HTML';
+    const mediaType = (post.mediaType as BroadcastMediaType) || 'none';
     if (!cleanText || [...cleanText].length > 4_096) {
       throw new Error('INVALID_POST_TEXT');
+    }
+    if (mediaType !== 'none' && visiblePostTextLength(cleanText, parseMode) > 1_024) {
+      throw new Error('INVALID_POST_CAPTION');
     }
     const buttonsJson =
       updates.buttons !== undefined ? serializeRichButtons(updates.buttons) : post.buttonsJson;
@@ -340,14 +397,21 @@ export class ChannelPostService {
     if (post.status === 'published' && post.telegramMessageId) {
       const channel = await this.getChannel(post.channelId);
       if (!channel) throw new Error('CHANNEL_NOT_FOUND');
-      await transport.editPost({
-        chatId: channel.chatId,
-        messageId: post.telegramMessageId,
-        text: cleanText,
-        parseMode: post.parseMode as BroadcastParseMode,
-        mediaType: post.mediaType as BroadcastMediaType,
-        buttons: parseRichButtons(buttonsJson),
-      });
+      try {
+        await transport.editPost({
+          chatId: channel.chatId,
+          messageId: post.telegramMessageId,
+          text: cleanText,
+          parseMode,
+          mediaType,
+          buttons: parseRichButtons(buttonsJson),
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (!msg.includes('message is not modified')) {
+          throw err;
+        }
+      }
     }
 
     const [updated] = await db
@@ -371,6 +435,7 @@ export class ChannelPostService {
     const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
     if (!post) return false;
 
+    let telegramDeleted = false;
     if (
       options.deleteFromTelegram &&
       post.status === 'published' &&
@@ -379,9 +444,15 @@ export class ChannelPostService {
     ) {
       const channel = await this.getChannel(post.channelId);
       if (channel) {
-        await transport
-          .deletePost({ chatId: channel.chatId, messageId: post.telegramMessageId })
-          .catch(() => undefined);
+        try {
+          await transport.deletePost({ chatId: channel.chatId, messageId: post.telegramMessageId });
+          telegramDeleted = true;
+        } catch (err) {
+          logger.warn(
+            { err, postId: post.id, chatId: channel.chatId, messageId: post.telegramMessageId },
+            'ChannelPostService: failed to delete message from Telegram channel'
+          );
+        }
       }
     }
 
@@ -396,23 +467,38 @@ export class ChannelPostService {
       action: 'admin_delete_channel_post',
       entityType: 'channel_post',
       entityId: post.id,
-      metadata: JSON.stringify({ deleteFromTelegram: options.deleteFromTelegram }),
+      metadata: JSON.stringify({
+        deleteFromTelegram: options.deleteFromTelegram,
+        telegramDeleted,
+      }),
     });
     return true;
   }
 
-  async processDueScheduledPosts(transport: ChannelTelegramTransport): Promise<number> {
+  async processDueScheduledPosts(
+    transport: ChannelTelegramTransport,
+    signal?: AbortSignal
+  ): Promise<number> {
     const now = new Date();
     const due = await getDb()
       .select()
       .from(channelPosts)
       .where(and(eq(channelPosts.status, 'scheduled'), lte(channelPosts.scheduledAt, now)))
+      .orderBy(asc(channelPosts.scheduledAt))
       .limit(10);
 
     let processed = 0;
     for (const post of due) {
-      await this.publishPost(post.id, transport);
-      processed += 1;
+      if (signal?.aborted) break;
+      try {
+        await this.publishPost(post.id, transport);
+        processed += 1;
+      } catch (err) {
+        logger.warn(
+          { err, postId: post.id },
+          'ChannelPostService: failed to publish scheduled post'
+        );
+      }
     }
     return processed;
   }

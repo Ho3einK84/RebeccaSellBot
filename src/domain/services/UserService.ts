@@ -166,7 +166,42 @@ export class UserService {
     }
 
     if (!user) return null;
+    return this.hydrateUserProfile(user);
+  }
 
+  /**
+   * Strict lookup by exact Telegram ID (digits only) or exact case-insensitive
+   * Telegram `@username`. Never falls back to config usernames, receipts, or
+   * fuzzy substring matching — safe for admin financial grants and pre-registration.
+   */
+  async findExactProfileByIdentifier(rawIdentifier: string): Promise<LocalUserProfile | null> {
+    const db = getDb();
+    const trimmed = rawIdentifier.trim();
+    if (!trimmed) return null;
+
+    const clean = trimmed.replace(/^@+/u, '');
+    if (!clean) return null;
+
+    const parsedTelegramId = /^\d+$/u.test(clean) ? Number(clean) : Number.NaN;
+    const telegramId =
+      Number.isSafeInteger(parsedTelegramId) && parsedTelegramId > 0 ? parsedTelegramId : null;
+
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(
+        telegramId !== null
+          ? eq(users.telegramId, telegramId)
+          : sql`LOWER(${users.username}) = LOWER(${clean})`
+      )
+      .limit(1);
+
+    if (!user) return null;
+    return this.hydrateUserProfile(user);
+  }
+
+  private async hydrateUserProfile(user: typeof users.$inferSelect): Promise<LocalUserProfile> {
+    const db = getDb();
     const [[transactionCount], [referredUserCount], [referralBonus], [cashback]] =
       await Promise.all([
         db

@@ -758,9 +758,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
               {debtAmount > 0 && (
                 <div className="rounded-tile border border-danger/25 bg-danger-soft px-3 py-2 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-danger-fg">{t('user.wallet.debtLabel')}</span>
-                  <bdi dir="ltr" className="font-semibold text-danger-fg">
-                    {formatToman(debtAmount)} {currency}
-                  </bdi>
+                  <span className="font-semibold text-danger-fg">
+                    <bdi dir="ltr">{formatToman(debtAmount)}</bdi> {currency}
+                  </span>
                 </div>
               )}
               {creditLimit > 0 && (
@@ -769,17 +769,17 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     <span className="text-[11px] text-ink-muted">
                       {t('user.wallet.creditLimitLabel')}
                     </span>
-                    <bdi dir="ltr" className="font-semibold text-ink">
-                      {formatToman(creditLimit)} {currency}
-                    </bdi>
+                    <span className="font-semibold text-ink">
+                      <bdi dir="ltr">{formatToman(creditLimit)}</bdi> {currency}
+                    </span>
                   </div>
                   <div className="rounded-tile border border-ok/25 bg-ok-soft px-3 py-2 flex items-center justify-between gap-2">
                     <span className="text-[11px] text-ok-fg">
                       {t('user.wallet.purchasingPowerLabel')}
                     </span>
-                    <bdi dir="ltr" className="font-semibold text-ok-fg">
-                      {formatToman(purchasingPower)} {currency}
-                    </bdi>
+                    <span className="font-semibold text-ok-fg">
+                      <bdi dir="ltr">{formatToman(purchasingPower)}</bdi> {currency}
+                    </span>
                   </div>
                 </>
               )}

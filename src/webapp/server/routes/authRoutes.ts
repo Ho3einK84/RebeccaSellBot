@@ -19,6 +19,7 @@ import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
 
 interface ValidateRequestBody {
   initData: string;
+  silentRefresh?: boolean;
 }
 
 interface LocaleRequestBody {
@@ -212,7 +213,11 @@ export function registerAuthRoutes(
       const locale = userLocale ?? defaultLocale;
 
       const appVersion = getAppVersionInfo();
-      trackFunnelEvent('webapp_open');
+      const isSilentRefresh =
+        request.body?.silentRefresh === true || request.headers['x-auth-refresh'] === '1';
+      if (role !== 'admin' && !isSilentRefresh) {
+        trackFunnelEvent('webapp_open');
+      }
       return reply.code(200).send({
         token,
         role,

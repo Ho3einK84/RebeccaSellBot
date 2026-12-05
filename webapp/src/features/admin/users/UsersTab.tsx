@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Users, XCircle, Loader2, UserPlus } from 'lucide-react';
+import { Users, XCircle, Loader2 } from 'lucide-react';
 import { useAdminUsers } from './hooks/useAdminUsers.js';
 import { UserSearchBar } from './components/UserSearchBar.js';
 import { UserMobileCard } from './components/UserMobileCard.js';
@@ -73,6 +73,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
     revokeSubUrlMutation,
     syncConfigMutation,
     assignGroupMutation,
+    refreshDossier,
   } = useAdminUsers();
 
   useEffect(() => {
@@ -167,18 +168,6 @@ export const UsersTab: React.FC<UsersTabProps> = ({
 
   return (
     <div className="space-y-4 pb-6">
-      <div className="flex items-center justify-end">
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          onClick={() => setIsAddUserModalOpen(true)}
-        >
-          <UserPlus className="w-3.5 h-3.5 shrink-0" />
-          <span>{t('admin.users.addUserBtn')}</span>
-        </Button>
-      </div>
-
       <UserSearchBar
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -190,6 +179,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
         sort={sort}
         onSortChange={setSort}
         onOpenUserGroups={onOpenUserGroups}
+        onOpenAddUser={() => setIsAddUserModalOpen(true)}
       />
 
       {isLoading && <SkeletonList count={4} />}
@@ -283,10 +273,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
         onSyncConfig={handleSyncConfig}
         onAssignGroup={handleAssignUserGroup}
         onRefreshDossier={() => {
-          if (dossier?.summary?.user?.telegramId) {
-            inspectUser(dossier.summary.user.telegramId);
-          }
-          void refetch();
+          refreshDossier(dossier?.summary?.user?.telegramId);
         }}
       />
 
@@ -294,7 +281,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
         isOpen={isAddUserModalOpen}
         onClose={() => setIsAddUserModalOpen(false)}
         onUserResolved={(telegramId) => {
-          void refetch();
+          refreshDossier(telegramId);
           inspectUser(telegramId);
         }}
         onNotify={onNotify}

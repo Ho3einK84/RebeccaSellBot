@@ -169,15 +169,36 @@ export function ensurePersianLineDirection(value: string): string {
     .join('\n');
 }
 
-/** Ensure every line and paragraph of a Persian screen has strong RTL base direction. */
+/**
+ * Ensure every line and paragraph of a Persian screen has strong RTL base direction.
+ * HTML-aware: places RLM *inside* opening `<blockquote>` tags and skips `<pre>...</pre>` blocks.
+ */
 export function formatPersianScreen(content: string): string {
   if (!content) return content;
   const rlm = '\u200f';
   const lrm = '\u200e';
+  let insidePre = false;
   return content
     .split('\n')
     .map((line) => {
-      if (!line || line.startsWith(rlm) || line.startsWith(lrm)) return line;
+      if (insidePre) {
+        if (/<\/pre>/iu.test(line)) insidePre = false;
+        return line;
+      }
+      if (/<pre(?:\s|>)/iu.test(line)) {
+        if (!/<\/pre>/iu.test(line)) insidePre = true;
+        return line;
+      }
+      if (!line || line.startsWith(rlm)) return line;
+      if (line.startsWith(lrm) && !line.startsWith(`${lrm}-`) && !line.startsWith(`${lrm}−`)) {
+        return line;
+      }
+      const bqMatch = /^(<blockquote(?:\s+expandable)?>)(.*)$/iu.exec(line);
+      if (bqMatch) {
+        const [, openTag, rest] = bqMatch;
+        if (!rest || rest.startsWith(rlm)) return line;
+        return `${openTag}${rlm}${rest}`;
+      }
       return `${rlm}${line}`;
     })
     .join('\n');

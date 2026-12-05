@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, X, Users, Filter, ArrowUpDown, Tags } from 'lucide-react';
+import { Search, X, Users, Filter, ArrowUpDown, Tags, UserPlus } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
@@ -19,6 +19,7 @@ interface UserSearchBarProps {
   sort?: UserSortType;
   onSortChange?: (sort: UserSortType) => void;
   onOpenUserGroups?: () => void;
+  onOpenAddUser?: () => void;
 }
 
 export const UserSearchBar: React.FC<UserSearchBarProps> = ({
@@ -32,6 +33,7 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
   sort = 'newest',
   onSortChange,
   onOpenUserGroups,
+  onOpenAddUser,
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
@@ -60,18 +62,32 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
             {t('admin.users.totalCount', { count: formatNumber(totalCount) })}
           </Badge>
         </div>
-        {onOpenUserGroups && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onOpenUserGroups}
-            className="shrink-0"
-          >
-            <Tags className="w-3.5 h-3.5 text-brand-fg shrink-0" />
-            <span>{t('admin.users.manageGroupsBtn')}</span>
-          </Button>
-        )}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {onOpenUserGroups && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={onOpenUserGroups}
+              className="shrink-0"
+            >
+              <Tags className="w-3.5 h-3.5 text-brand-fg shrink-0" />
+              <span>{t('admin.users.manageGroupsBtn')}</span>
+            </Button>
+          )}
+          {onOpenAddUser && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={onOpenAddUser}
+              className="shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('admin.users.addUserBtn')}</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="flex gap-2">

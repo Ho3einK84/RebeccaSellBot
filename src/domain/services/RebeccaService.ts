@@ -319,8 +319,17 @@ export class RebeccaService {
       .map((serviceId) => {
         const fromAdmin = adminProfile.service_limits.find((s) => s.service_id === serviceId);
         const fromAccount = myAccountServiceMap.get(serviceId);
+        const trafficBasis =
+          fromAccount?.traffic_basis ??
+          fromAdmin?.traffic_limit_mode ??
+          fromAdmin?.traffic_basis ??
+          null;
         const dataLimit = fromAccount?.data_limit ?? fromAdmin?.data_limit ?? null;
-        const usedTraffic = fromAccount?.used_traffic ?? fromAdmin?.used_traffic ?? 0;
+        const usedTraffic =
+          fromAccount?.used_traffic ??
+          (trafficBasis === 'created_traffic'
+            ? (fromAdmin?.created_traffic ?? fromAdmin?.used_traffic ?? 0)
+            : (fromAdmin?.used_traffic ?? 0));
         const remainingData =
           fromAccount?.remaining_data ??
           (dataLimit !== null ? Math.max(0, dataLimit - usedTraffic) : null);
@@ -339,16 +348,17 @@ export class RebeccaService {
           usersLimit,
           currentUsersCount,
           remainingUsers,
-          trafficBasis:
-            fromAccount?.traffic_basis ??
-            fromAdmin?.traffic_limit_mode ??
-            fromAdmin?.traffic_basis ??
-            null,
+          trafficBasis,
         };
       });
 
+    const trafficBasis = myAccount?.traffic_basis ?? adminProfile.traffic_limit_mode ?? null;
     const dataLimit = myAccount?.data_limit ?? adminProfile.data_limit ?? null;
-    const usedTraffic = myAccount?.used_traffic ?? adminProfile.users_usage ?? 0;
+    const usedTraffic =
+      myAccount?.used_traffic ??
+      (trafficBasis === 'created_traffic'
+        ? (adminProfile.created_traffic ?? adminProfile.users_usage ?? 0)
+        : (adminProfile.users_usage ?? 0));
     const remainingData =
       myAccount?.remaining_data ??
       (dataLimit !== null ? Math.max(0, dataLimit - usedTraffic) : null);
@@ -410,6 +420,7 @@ export class RebeccaService {
 
   configureConnection(options: Partial<RebeccaConnectionOptions>): void {
     this.client.configure(options);
+    this.invalidateAdminLimitsCache();
     logger.info(
       {
         baseUrlChanged: options.baseUrl !== undefined,

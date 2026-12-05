@@ -259,7 +259,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x">
             {(
               [
                 { id: 'all', label: t('user.services.filterAll') },

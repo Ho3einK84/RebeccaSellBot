@@ -1,8 +1,11 @@
-import { and, count, eq, gte, sql } from 'drizzle-orm';
+import { and, count, eq, gte, isNotNull, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
+import { logger } from '../../infra/logger.js';
 import {
   analyticsDailyEvents,
+  luckyWheelSpins,
   paymentOrders,
+  purchaseCheckouts,
   purchaseIntents,
   topupReceipts,
   trialClaims,
@@ -26,6 +29,7 @@ export interface DailyAnalyticsPoint {
 export interface AnalyticsReport {
   range: AnalyticsRange;
   days: number;
+  funnelTrackingSince?: string | null;
   dailySeries: DailyAnalyticsPoint[];
   funnel: {
     botStarts: number;
@@ -48,11 +52,13 @@ export interface AnalyticsReport {
     method: string;
     count: number;
     amount: number;
+    kind?: 'topup' | 'purchase';
   }>;
   serviceStatuses: Record<string, number>;
 }
 
 const TIMEZONE = process.env.TIMEZONE || 'Asia/Tehran';
+const IRAN_TZ_OFFSET_MS = 3.5 * 60 * 60 * 1000;
 
 function toDateKey(date: Date): string {
   try {
@@ -67,6 +73,20 @@ function toDateKey(date: Date): string {
   }
 }
 
+function resolveDayStartUtc(now: Date): Date {
+  // Exact calendar-day anchor matching Asia/Tehran midnight (or configured TIMEZONE fallback)
+  if (TIMEZONE === 'Asia/Tehran') {
+    const tehranNowMs = now.getTime() + IRAN_TZ_OFFSET_MS;
+    const tehranDayStartMs = tehranNowMs - (tehranNowMs % 86_400_000);
+    return new Date(tehranDayStartMs - IRAN_TZ_OFFSET_MS);
+  }
+  const key = toDateKey(now);
+  const parsed = new Date(`${key}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime())
+    ? new Date(now.getTime() - (now.getTime() % 86_400_000))
+    : parsed;
+}
+
 export class AnalyticsService {
   async getReport(rawRange: string = '30d'): Promise<AnalyticsReport> {
     const range: AnalyticsRange = rawRange === '7d' || rawRange === '90d' ? rawRange : '30d';
@@ -77,22 +97,38 @@ export class AnalyticsService {
 
     const db = getDb();
     const now = new Date();
-    const startDate = new Date(now.getTime() - (days - 1) * 86_400_000);
+    const todayStartUtc = resolveDayStartUtc(now);
+    const startDate = new Date(todayStartUtc.getTime() - (days - 1) * 86_400_000);
     const startDateKey = toDateKey(startDate);
 
-    // Build date axis
+    // Build complete contiguous date axis
     const seriesMap = new Map<string, DailyAnalyticsPoint>();
     for (let i = days - 1; i >= 0; i -= 1) {
-      const d = toDateKey(new Date(now.getTime() - i * 86_400_000));
+      const d = toDateKey(new Date(todayStartUtc.getTime() - i * 86_400_000));
       seriesMap.set(d, { date: d, revenue: 0, topups: 0, newUsers: 0, purchases: 0, trials: 0 });
     }
 
+    const logQueryError =
+      <T>(label: string, fallback: T) =>
+      (err: unknown): T => {
+        logger.warn({ err, query: label, range }, 'AnalyticsService sub-query failed');
+        return fallback;
+      };
+
+    const tzDayExpr = (col: unknown) =>
+      sql<string>`TO_CHAR(${col} AT TIME ZONE ${TIMEZONE}, 'YYYY-MM-DD')`;
+
     const [
       eventRows,
-      purchaseRows,
-      topupTxRows,
-      newUserRows,
-      trialRows,
+      earliestEventRows,
+      purchaseDailyRows,
+      packageAggRows,
+      topupDailyRows,
+      newUserDailyRows,
+      trialDailyRows,
+      checkoutCountRows,
+      wheelSpinCountRows,
+      referralSignupCountRows,
       autoOrderRows,
       manualReceiptRows,
       statusRows,
@@ -105,50 +141,128 @@ export class AnalyticsService {
         .from(analyticsDailyEvents)
         .where(gte(analyticsDailyEvents.eventDate, startDateKey))
         .groupBy(analyticsDailyEvents.eventType)
-        .catch(() => [] as Array<{ eventType: string; total: number }>),
+        .catch(logQueryError('eventRows', [] as Array<{ eventType: string; total: number }>)),
 
       db
         .select({
-          createdAt: purchaseIntents.createdAt,
-          amount: purchaseIntents.amount,
-          packageName: purchaseIntents.packageName,
-          gbAmount: purchaseIntents.gbAmount,
-          durationDays: purchaseIntents.durationDays,
-          type: purchaseIntents.type,
+          earliest: sql<string | null>`MIN(${analyticsDailyEvents.eventDate})`,
+        })
+        .from(analyticsDailyEvents)
+        .catch(logQueryError('earliestEvent', [] as Array<{ earliest: string | null }>)),
+
+      db
+        .select({
+          day: tzDayExpr(purchaseIntents.createdAt),
+          cnt: count(),
+          revenue: sql<number>`COALESCE(SUM(${purchaseIntents.amount}), 0)::bigint`,
         })
         .from(purchaseIntents)
         .where(
           and(eq(purchaseIntents.status, 'completed'), gte(purchaseIntents.createdAt, startDate))
         )
-        .catch(() => []),
+        .groupBy(tzDayExpr(purchaseIntents.createdAt))
+        .catch(
+          logQueryError('purchaseDaily', [] as Array<{ day: string; cnt: number; revenue: number }>)
+        ),
 
       db
         .select({
-          createdAt: walletTransactions.createdAt,
-          amount: walletTransactions.amount,
+          packageName: purchaseIntents.packageName,
+          gbAmount: purchaseIntents.gbAmount,
+          durationDays: purchaseIntents.durationDays,
+          type: purchaseIntents.type,
+          cnt: count(),
+          revenue: sql<number>`COALESCE(SUM(${purchaseIntents.amount}), 0)::bigint`,
+        })
+        .from(purchaseIntents)
+        .where(
+          and(eq(purchaseIntents.status, 'completed'), gte(purchaseIntents.createdAt, startDate))
+        )
+        .groupBy(
+          purchaseIntents.packageName,
+          purchaseIntents.gbAmount,
+          purchaseIntents.durationDays,
+          purchaseIntents.type
+        )
+        .catch(
+          logQueryError(
+            'packageAgg',
+            [] as Array<{
+              packageName: string | null;
+              gbAmount: number | null;
+              durationDays: number | null;
+              type: string;
+              cnt: number;
+              revenue: number;
+            }>
+          )
+        ),
+
+      // Net topups excluding voided receipts / topup_void reversals
+      db
+        .select({
+          day: tzDayExpr(walletTransactions.createdAt),
+          total: sql<number>`COALESCE(SUM(${walletTransactions.amount}), 0)::bigint`,
         })
         .from(walletTransactions)
         .where(
-          and(eq(walletTransactions.type, 'topup'), gte(walletTransactions.createdAt, startDate))
+          sql`${walletTransactions.type} = 'topup'
+            AND ${walletTransactions.amount} > 0
+            AND ${walletTransactions.createdAt} >= ${startDate}
+            AND NOT EXISTS (
+              SELECT 1 FROM ${topupReceipts}
+              WHERE ${topupReceipts.id} = ${walletTransactions.referenceId}
+                AND ${topupReceipts.status} = 'voided'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM wallet_transactions AS wt_void
+              WHERE wt_void.type = 'topup_void'
+                AND wt_void.reference_id = ('void_' || ${walletTransactions.referenceId})
+            )`
         )
-        .catch(() => []),
+        .groupBy(tzDayExpr(walletTransactions.createdAt))
+        .catch(logQueryError('topupDaily', [] as Array<{ day: string; total: number }>)),
 
       db
         .select({
-          createdAt: users.createdAt,
+          day: tzDayExpr(users.createdAt),
+          cnt: count(),
         })
         .from(users)
         .where(gte(users.createdAt, startDate))
-        .catch(() => []),
+        .groupBy(tzDayExpr(users.createdAt))
+        .catch(logQueryError('newUserDaily', [] as Array<{ day: string; cnt: number }>)),
 
       db
         .select({
-          createdAt: trialClaims.createdAt,
+          day: tzDayExpr(trialClaims.createdAt),
           status: trialClaims.status,
+          cnt: count(),
         })
         .from(trialClaims)
         .where(gte(trialClaims.createdAt, startDate))
-        .catch(() => []),
+        .groupBy(tzDayExpr(trialClaims.createdAt), trialClaims.status)
+        .catch(
+          logQueryError('trialDaily', [] as Array<{ day: string; status: string; cnt: number }>)
+        ),
+
+      db
+        .select({ cnt: count() })
+        .from(purchaseCheckouts)
+        .where(gte(purchaseCheckouts.createdAt, startDate))
+        .catch(logQueryError('checkoutCount', [] as Array<{ cnt: number }>)),
+
+      db
+        .select({ cnt: count() })
+        .from(luckyWheelSpins)
+        .where(gte(luckyWheelSpins.createdAt, startDate))
+        .catch(logQueryError('wheelSpinCount', [] as Array<{ cnt: number }>)),
+
+      db
+        .select({ cnt: count() })
+        .from(users)
+        .where(and(isNotNull(users.referrerId), gte(users.createdAt, startDate)))
+        .catch(logQueryError('referralSignupCount', [] as Array<{ cnt: number }>)),
 
       db
         .select({
@@ -159,7 +273,9 @@ export class AnalyticsService {
         .from(paymentOrders)
         .where(and(eq(paymentOrders.status, 'completed'), gte(paymentOrders.createdAt, startDate)))
         .groupBy(paymentOrders.provider)
-        .catch(() => []),
+        .catch(
+          logQueryError('autoOrders', [] as Array<{ provider: string; cnt: number; total: number }>)
+        ),
 
       db
         .select({
@@ -168,7 +284,7 @@ export class AnalyticsService {
         })
         .from(topupReceipts)
         .where(and(eq(topupReceipts.status, 'approved'), gte(topupReceipts.createdAt, startDate)))
-        .catch(() => []),
+        .catch(logQueryError('manualReceipts', [] as Array<{ cnt: number; total: number }>)),
 
       db
         .select({
@@ -177,24 +293,26 @@ export class AnalyticsService {
         })
         .from(userConfigs)
         .groupBy(userConfigs.panelStatus)
-        .catch(() => []),
+        .catch(logQueryError('statusRows', [] as Array<{ status: string | null; cnt: number }>)),
     ]);
 
-    const pkgAgg = new Map<string, { count: number; revenue: number }>();
     let totalWalletPurchaseRevenue = 0;
     let totalWalletPurchaseCount = 0;
 
-    for (const p of purchaseRows) {
-      const key = toDateKey(new Date(p.createdAt));
-      const point = seriesMap.get(key);
-      const amt = Number(p.amount ?? 0);
+    for (const p of purchaseDailyRows) {
+      const point = seriesMap.get(p.day);
+      const rev = Number(p.revenue ?? 0);
+      const cnt = Number(p.cnt ?? 0);
       if (point) {
-        point.revenue += amt;
-        point.purchases += 1;
+        point.revenue += rev;
+        point.purchases += cnt;
       }
-      totalWalletPurchaseRevenue += amt;
-      totalWalletPurchaseCount += 1;
+      totalWalletPurchaseRevenue += rev;
+      totalWalletPurchaseCount += cnt;
+    }
 
+    const pkgAgg = new Map<string, { count: number; revenue: number }>();
+    for (const p of packageAggRows) {
       const label =
         p.packageName?.trim() ||
         (p.gbAmount && p.durationDays
@@ -202,38 +320,41 @@ export class AnalyticsService {
           : p.type === 'renew_config'
             ? 'Renewal'
             : 'New Config');
+      const rev = Number(p.revenue ?? 0);
+      const cnt = Number(p.cnt ?? 0);
       const existingPkg = pkgAgg.get(label);
       if (existingPkg) {
-        existingPkg.count += 1;
-        existingPkg.revenue += amt;
+        existingPkg.count += cnt;
+        existingPkg.revenue += rev;
       } else {
-        pkgAgg.set(label, { count: 1, revenue: amt });
+        pkgAgg.set(label, { count: cnt, revenue: rev });
       }
     }
 
-    for (const tRow of topupTxRows) {
-      const key = toDateKey(new Date(tRow.createdAt));
-      const point = seriesMap.get(key);
-      if (point) point.topups += Number(tRow.amount ?? 0);
+    for (const tRow of topupDailyRows) {
+      const point = seriesMap.get(tRow.day);
+      if (point) point.topups += Number(tRow.total ?? 0);
     }
 
-    for (const u of newUserRows) {
-      const key = toDateKey(new Date(u.createdAt));
-      const point = seriesMap.get(key);
-      if (point) point.newUsers += 1;
+    let totalNewUsers = 0;
+    for (const u of newUserDailyRows) {
+      const cnt = Number(u.cnt ?? 0);
+      totalNewUsers += cnt;
+      const point = seriesMap.get(u.day);
+      if (point) point.newUsers += cnt;
     }
 
     let trialClaimCount = 0;
     let trialConvertedCount = 0;
-    for (const tr of trialRows) {
+    for (const tr of trialDailyRows) {
+      const cnt = Number(tr.cnt ?? 0);
       if (tr.status === 'completed' || tr.status === 'converted') {
-        trialClaimCount += 1;
-        const key = toDateKey(new Date(tr.createdAt));
-        const point = seriesMap.get(key);
-        if (point) point.trials += 1;
+        trialClaimCount += cnt;
+        const point = seriesMap.get(tr.day);
+        if (point) point.trials += cnt;
       }
       if (tr.status === 'converted') {
-        trialConvertedCount += 1;
+        trialConvertedCount += cnt;
       }
     }
 
@@ -242,12 +363,18 @@ export class AnalyticsService {
       eventMap.set(row.eventType, Number(row.total ?? 0));
     }
 
-    const paymentBreakdown: Array<{ method: string; count: number; amount: number }> = [];
+    const paymentBreakdown: Array<{
+      method: string;
+      count: number;
+      amount: number;
+      kind: 'topup' | 'purchase';
+    }> = [];
     for (const row of autoOrderRows) {
       paymentBreakdown.push({
         method: row.provider,
         count: Number(row.cnt ?? 0),
         amount: Number(row.total ?? 0),
+        kind: 'topup',
       });
     }
     const manualRow = manualReceiptRows[0];
@@ -256,6 +383,7 @@ export class AnalyticsService {
         method: 'manual_receipt',
         count: Number(manualRow.cnt ?? 0),
         amount: Number(manualRow.total ?? 0),
+        kind: 'topup',
       });
     }
     if (totalWalletPurchaseCount > 0) {
@@ -263,6 +391,7 @@ export class AnalyticsService {
         method: 'wallet_purchase',
         count: totalWalletPurchaseCount,
         amount: totalWalletPurchaseRevenue,
+        kind: 'purchase',
       });
     }
 
@@ -277,21 +406,27 @@ export class AnalyticsService {
       serviceStatuses[key] = Number(row.cnt ?? 0);
     }
 
+    const historicalCheckouts = Number(checkoutCountRows[0]?.cnt ?? 0);
+    const historicalWheelSpins = Number(wheelSpinCountRows[0]?.cnt ?? 0);
+    const historicalReferrals = Number(referralSignupCountRows[0]?.cnt ?? 0);
+    const funnelTrackingSince = earliestEventRows[0]?.earliest ?? null;
+
     return {
       range,
       days,
+      funnelTrackingSince,
       dailySeries: Array.from(seriesMap.values()),
       funnel: {
-        botStarts: eventMap.get('bot_start') ?? 0,
+        botStarts: Math.max(eventMap.get('bot_start') ?? 0, totalNewUsers),
         webappOpens: eventMap.get('webapp_open') ?? 0,
         shopEnters: eventMap.get('shop_enter') ?? 0,
-        checkoutStarts: eventMap.get('checkout_start') ?? 0,
+        checkoutStarts: Math.max(eventMap.get('checkout_start') ?? 0, historicalCheckouts),
         purchaseConfirms: Math.max(eventMap.get('purchase_confirm') ?? 0, totalWalletPurchaseCount),
         purchaseFailed: eventMap.get('purchase_failed') ?? 0,
         trialClaims: Math.max(eventMap.get('trial_claim') ?? 0, trialClaimCount),
         trialConverted: trialConvertedCount,
-        wheelSpins: eventMap.get('wheel_spin') ?? 0,
-        referralSignups: eventMap.get('referral_signup') ?? 0,
+        wheelSpins: Math.max(eventMap.get('wheel_spin') ?? 0, historicalWheelSpins),
+        referralSignups: Math.max(eventMap.get('referral_signup') ?? 0, historicalReferrals),
       },
       topPackages,
       paymentBreakdown,

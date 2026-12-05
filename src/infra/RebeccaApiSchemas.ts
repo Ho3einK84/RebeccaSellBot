@@ -158,12 +158,21 @@ export const rebeccaAdminProfileSchema = z
     users_limit: nullableInt,
     users_count: nullableInt,
     users_usage: safeInteger.optional().default(0),
+    created_traffic: safeInteger.optional().default(0),
     lifetime_usage: safeInteger.optional().default(0),
     expire: nullableInt,
     traffic_limit_mode: z.string().nullable().optional().default(null),
     use_service_traffic_limits: z.boolean().optional().default(false),
-    services: z.array(safeInteger).optional().default([]),
-    service_limits: z.array(rebeccaAdminServiceLimitSchema).optional().default([]),
+    services: z
+      .array(safeInteger)
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+    service_limits: z
+      .array(rebeccaAdminServiceLimitSchema)
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
     permissions: z
       .object({
         users: rebeccaAdminUserPermissionsSchema.optional(),
@@ -185,7 +194,11 @@ export const rebeccaMyAccountSchema = z
     expire: nullableInt,
     traffic_basis: z.string().nullable().optional().default(null),
     use_service_traffic_limits: z.boolean().optional().default(false),
-    service_limits: z.array(rebeccaAdminServiceLimitSchema).optional().default([]),
+    service_limits: z
+      .array(rebeccaAdminServiceLimitSchema)
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
   })
   .passthrough();
 
@@ -204,7 +217,8 @@ export const rebeccaUserIpsResponseSchema = z
             .transform((obj) => obj.ip),
         ])
       )
+      .nullable()
       .optional()
-      .default([]),
+      .transform((v) => v ?? []),
   })
   .passthrough();

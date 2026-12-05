@@ -342,12 +342,20 @@ export async function renderAdminAnalyticsReportScreen(
         ? 'فروشی در این بازه ثبت نشده است.'
         : 'No sales recorded in this range.';
 
+  const localizeMethodLabel = (method: string): string => {
+    if (method === 'forapp_card') return isFa ? 'کارت‌به‌کارت خودکار' : 'Auto Card (ForApp)';
+    if (method === 'manual_receipt') return isFa ? 'رسید دستی' : 'Manual Receipt';
+    if (method === 'nowpayments') return isFa ? 'رمزارز (NOWPayments)' : 'Crypto (NOWPayments)';
+    if (method === 'wallet_purchase') return isFa ? 'خرید از کیف پول' : 'Wallet Purchase';
+    return method;
+  };
+
   const paymentsHtml =
     report.paymentBreakdown.length > 0
       ? report.paymentBreakdown
           .map(
             (pm) =>
-              `• <code>${escapeTelegramHtml(pm.method)}</code>: ${localizedNumber(pm.count, ctx)}× · ${localizedNumber(pm.amount, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))}`
+              `• <b>${escapeTelegramHtml(localizeMethodLabel(pm.method))}</b>: ${localizedNumber(pm.count, ctx)} ${isFa ? 'تراکنش' : 'tx'} · ${localizedNumber(pm.amount, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))}`
           )
           .join('\n')
       : '—';
@@ -412,10 +420,13 @@ export async function renderAdminAnalyticsReportScreen(
     ],
   });
 
+  const label7d = isFa ? '۷ روز' : '7d';
+  const label30d = isFa ? '۳۰ روز' : '30d';
+  const label90d = isFa ? '۹۰ روز' : '90d';
   const kb = new InlineKeyboard()
-    .text(range === '7d' ? '• ۷ روز •' : '۷ روز', 'adm:stats:rep:7d')
-    .text(range === '30d' ? '• ۳۰ روز •' : '۳۰ روز', 'adm:stats:rep:30d')
-    .text(range === '90d' ? '• ۹۰ روز •' : '۹۰ روز', 'adm:stats:rep:90d')
+    .text(range === '7d' ? `• ${label7d} •` : label7d, 'adm:stats:rep:7d')
+    .text(range === '30d' ? `• ${label30d} •` : label30d, 'adm:stats:rep:30d')
+    .text(range === '90d' ? `• ${label90d} •` : label90d, 'adm:stats:rep:90d')
     .row();
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:stats',

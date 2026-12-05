@@ -99,6 +99,13 @@ export function registerUserShopRoutes(
         return reply.code(401).send({ error: 'Unauthorized' });
       }
 
+      const isAdminUser =
+        Boolean(options.adminService?.isAdmin?.(telegramId)) ||
+        Boolean(options.adminIds?.includes(telegramId));
+      if (!isAdminUser) {
+        trackFunnelEvent('shop_enter');
+      }
+
       if (!options.pricingService) {
         return reply.code(200).send({ packages: [], categories: [], volumePricingTiers: [] });
       }
@@ -596,6 +603,9 @@ export function registerUserShopRoutes(
         return reply.code(400).send({ error: 'Invalid checkout request', code: 'INVALID_REQUEST' });
       }
 
+      if (body.kind !== undefined && body.kind !== 'new_config' && body.kind !== 'renew_config') {
+        return reply.code(400).send({ error: 'Invalid checkout kind', code: 'INVALID_REQUEST' });
+      }
       const kind: 'new_config' | 'renew_config' =
         body.kind === 'renew_config' ? 'renew_config' : 'new_config';
 
@@ -773,11 +783,19 @@ export function registerUserShopRoutes(
       const quotedAmount = appliedPromo ? appliedPromo.finalAmount : afterCatalogPrice;
 
       const clientSpecifiedPrice = body.price !== undefined ? body.price : body.quotedAmount;
-      if (clientSpecifiedPrice !== undefined && clientSpecifiedPrice !== quotedAmount) {
-        return reply.code(400).send({
-          error: 'Client price mismatch with server quote',
-          code: 'PRICE_MISMATCH',
-        });
+      if (clientSpecifiedPrice !== undefined) {
+        if (typeof clientSpecifiedPrice !== 'number' || !Number.isFinite(clientSpecifiedPrice)) {
+          return reply.code(400).send({
+            error: 'Invalid client price',
+            code: 'INVALID_REQUEST',
+          });
+        }
+        if (clientSpecifiedPrice !== quotedAmount) {
+          return reply.code(400).send({
+            error: 'Client price mismatch with server quote',
+            code: 'PRICE_MISMATCH',
+          });
+        }
       }
 
       let profile = await options.userService.findProfile(String(telegramId));
@@ -1137,6 +1155,15 @@ export function registerUserShopRoutes(
           );
         }
 
+        let availableBalanceAfter = availableBalance - checkout.quotedAmount;
+        if (typeof options.walletService.getAvailableBalance === 'function') {
+          try {
+            availableBalanceAfter = await options.walletService.getAvailableBalance(telegramId);
+          } catch {
+            // Fall back to computed post-charge balance
+          }
+        }
+
         return reply.code(200).send({
           success: true,
           kind: isRenewal ? 'renew_config' : 'new_config',
@@ -1144,9 +1171,9 @@ export function registerUserShopRoutes(
           configUsername: result.configUsername,
           subUrl: result.subUrl,
           startOnFirstUse,
-          availableBalanceAfter: availableBalance - checkout.quotedAmount,
+          availableBalanceAfter,
           creditLimit,
-          purchasingPowerAfter: Math.max(0, availableBalance + creditLimit - checkout.quotedAmount),
+          purchasingPowerAfter: Math.max(0, availableBalanceAfter + creditLimit),
         });
       } catch (err: unknown) {
         const isOutcomePending =

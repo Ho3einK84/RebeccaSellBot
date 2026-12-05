@@ -25,6 +25,7 @@ import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Switch } from '@/shared/components/ui/Switch.js';
+import { Skeleton } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
@@ -71,7 +72,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   const { t, locale } = useLanguage();
   const { copy, isCopied } = useCopy();
   const { triggerHaptic } = useHaptic();
-  const { formatToman, formatIsoDate, formatBytes } = useFormatters();
+  const { formatToman, formatIsoDate, formatBytes, formatNumber } = useFormatters();
   const queryClient = useQueryClient();
 
   const currency = propCurrency || t('common.currency');
@@ -92,25 +93,37 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   // Sub-confirmation modal state: 'disable' | 'enable' | 'revoke' | null
   const [confirmAction, setConfirmAction] = useState<'disable' | 'enable' | 'revoke' | null>(null);
 
-  const { data: usageData } = useUserConfigUsage(config?.id ?? null, isOpen);
+  const { data: usageData, isLoading: isUsageLoading } = useUserConfigUsage(
+    config?.id ?? null,
+    isOpen
+  );
+
+  const configId = config?.id ?? null;
+  const configAutoRenew = Boolean(config?.autoRenewEnabled);
+  const configUserLabel = config?.userLabel ?? '';
 
   useEffect(() => {
-    if (config) {
-      setAutoRenewOptimistic(Boolean(config.autoRenewEnabled));
-      setLabelInput(config.userLabel ?? '');
+    if (configId) {
+      setAutoRenewOptimistic(configAutoRenew);
     }
-  }, [config]);
+  }, [configId, configAutoRenew]);
+
+  useEffect(() => {
+    if (isOpen && configId) {
+      setLabelInput(configUserLabel);
+    }
+  }, [isOpen, configId, configUserLabel]);
 
   useEffect(() => {
     mutatingRef.current = false;
-    if (!isOpen || !config) {
+    if (!isOpen || !configId) {
       setConfirmAction(null);
       setIsAutoRenewModalOpen(false);
       setIsTransferModalOpen(false);
       setIsDeleteModalOpen(false);
       setShowDirectLinks(false);
     }
-  }, [isOpen, config?.id, config]);
+  }, [isOpen, configId]);
 
   if (!isOpen || !config) return null;
 
@@ -371,6 +384,17 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
           </div>
 
           {/* Live Online Status & Per-Node Breakdown */}
+          {isUsageLoading && !usageData && (
+            <div className="p-3 rounded-tile border border-line bg-surface-2 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <Skeleton className="h-3.5 w-36" />
+                <Skeleton className="h-3 w-24" />
+              </div>
+              <Skeleton className="h-2 w-full" />
+              <Skeleton className="h-2 w-3/4" />
+            </div>
+          )}
+
           {usageData && (
             <div className="p-3 rounded-tile border border-line bg-surface-2 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -402,9 +426,9 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                             <Server className="w-3 h-3 opacity-60 shrink-0" />
                             <span className="truncate">{node.nodeName}</span>
                           </span>
-                          <bdi dir="ltr" className="font-mono text-ink tnum shrink-0">
+                          <span className="font-medium text-ink tnum shrink-0">
                             {formatBytes(node.usedTraffic)}
-                          </bdi>
+                          </span>
                         </div>
                         <div className="h-1.5 w-full rounded-full bg-surface-3 overflow-hidden">
                           <div
@@ -432,16 +456,14 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
                         <Wifi className="w-3.5 h-3.5 text-ok-fg shrink-0" />
-                        <span>
-                          {locale === 'fa' ? 'اتصالات زنده (آی‌پی‌های آنلاین)' : 'Live Online IPs'}
-                        </span>
+                        <span>{t('user.services.liveOnlineIps')}</span>
                       </span>
-                      <span className="text-[11px] font-mono text-ok-fg tnum">
-                        {usageData.onlineIps.length}
+                      <bdi dir="ltr" className="text-[11px] font-mono text-ok-fg tnum">
+                        {formatNumber(usageData.onlineIps.length)}
                         {usageData.ipLimit && usageData.ipLimit > 0
-                          ? ` / ${usageData.ipLimit}`
+                          ? ` / ${formatNumber(usageData.ipLimit)}`
                           : ''}
-                      </span>
+                      </bdi>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {usageData.onlineIps.map((ip) => (
@@ -465,20 +487,21 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                         : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <button
                         type="button"
+                        aria-expanded={showDirectLinks}
                         onClick={() => {
                           triggerHaptic('selection');
                           setShowDirectLinks((v) => !v);
                         }}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink cursor-pointer"
+                        className="min-h-9 px-2 -mx-2 rounded-ctl hover:bg-surface-3/60 transition-colors inline-flex items-center gap-1.5 text-xs font-semibold text-ink cursor-pointer rs-focus"
                       >
                         <Link2 className="w-3.5 h-3.5 text-brand-fg shrink-0" />
                         <span>
-                          {locale === 'fa'
-                            ? `لینک‌های مستقیم پروتکل (${usageData.links.length})`
-                            : `Direct Protocol Links (${usageData.links.length})`}
+                          {t('user.services.directProtocolLinks', {
+                            count: formatNumber(usageData.links.length),
+                          })}
                         </span>
                         {showDirectLinks ? (
                           <ChevronUp className="w-3.5 h-3.5 text-ink-muted" />
@@ -487,34 +510,59 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                         )}
                       </button>
 
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="secondary"
-                        onClick={() => {
-                          triggerHaptic('light');
-                          const content = [
-                            ...(config.subUrl ? [`# Subscription: ${config.subUrl}`, ''] : []),
-                            ...(usageData.links ?? []),
-                          ].join('\n');
-                          const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `${config.configUsername}_configs.txt`;
-                          document.body.appendChild(a);
-                          a.click();
-                          document.body.removeChild(a);
-                          URL.revokeObjectURL(url);
-                          onNotify(
-                            locale === 'fa' ? 'فایل کانفیگ دانلود شد' : 'Config file downloaded',
-                            'success'
-                          );
-                        }}
-                      >
-                        <Download className="w-3.5 h-3.5 shrink-0" />
-                        <span>.txt</span>
-                      </Button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isCopied(`all-links-${config.id}`) ? 'success' : 'secondary'}
+                          onClick={async () => {
+                            triggerHaptic('light');
+                            const payload = (usageData.links ?? []).join('\n');
+                            const ok = await copy(payload, `all-links-${config.id}`);
+                            if (ok) onNotify(t('user.services.allLinksCopied'), 'success');
+                          }}
+                        >
+                          {isCopied(`all-links-${config.id}`) ? (
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{t('user.services.copyAllLinks')}</span>
+                        </Button>
+
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            try {
+                              const content = [
+                                ...(config.subUrl ? [`# Subscription: ${config.subUrl}`, ''] : []),
+                                ...(usageData.links ?? []),
+                              ].join('\n');
+                              const blob = new Blob([content], {
+                                type: 'text/plain;charset=utf-8',
+                              });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `${config.configUsername}_configs.txt`;
+                              document.body.appendChild(a);
+                              a.click();
+                              document.body.removeChild(a);
+                              window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+                              onNotify(t('user.services.configFileDownloaded'), 'success');
+                            } catch {
+                              triggerHaptic('error');
+                              onNotify(t('user.services.configFileDownloadFailed'), 'error');
+                            }
+                          }}
+                        >
+                          <Download className="w-3.5 h-3.5 shrink-0" />
+                          <bdi dir="ltr">.txt</bdi>
+                        </Button>
+                      </div>
                     </div>
 
                     {showDirectLinks && (
@@ -546,12 +594,13 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                               </div>
                               <button
                                 type="button"
+                                aria-label={t('user.services.copyProtocolLink')}
                                 onClick={async () => {
                                   triggerHaptic('light');
                                   const ok = await copy(link, copyKey);
                                   if (ok) onNotify(t('user.services.linkCopied'), 'success');
                                 }}
-                                className="h-7 px-2 rounded-md border border-line bg-surface-2 text-ink-soft hover:text-ink inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                className="h-7 px-2 rounded-md border border-line bg-surface-2 text-ink-soft hover:text-ink inline-flex items-center gap-1 shrink-0 cursor-pointer rs-focus"
                               >
                                 {copied ? (
                                   <Check className="w-3 h-3 text-ok-fg" />
@@ -650,9 +699,9 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   <Tag className="w-3.5 h-3.5 text-brand-fg shrink-0" />
                   <span>{t('user.services.personalLabelTitle')}</span>
                 </span>
-                <span className="text-[11px] font-mono text-ink-muted tnum">
-                  {labelCharCount}/40
-                </span>
+                <bdi dir="ltr" className="text-[11px] font-mono text-ink-muted tnum">
+                  {formatNumber(labelCharCount)}/{formatNumber(40)}
+                </bdi>
               </div>
 
               <input

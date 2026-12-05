@@ -472,6 +472,7 @@ async function main() {
     promoService,
     inventoryService,
     referralService,
+    invalidateUserCache: (telegramId) => walletService.invalidateUserCache(telegramId),
   });
   const packageCategoryService = new PackageCategoryService(translationService);
   const paymentService = new PaymentService(translationService, walletService);
@@ -758,8 +759,12 @@ async function main() {
     userGroupService,
     catalogDiscountService,
   });
-  startBroadcastWorker(broadcastService, bot.api, { webAppUrl: currentWebAppUrl });
-  startChannelPostsWorker(channelPostService, bot.api, { webAppUrl: currentWebAppUrl });
+  const resolveRuntimeWebAppUrl = () =>
+    translationService.getSetting('webapp_url', '').trim() || currentWebAppUrl || config.WEBAPP_URL;
+  startBroadcastWorker(broadcastService, bot.api, { resolveWebAppUrl: resolveRuntimeWebAppUrl });
+  startChannelPostsWorker(channelPostService, bot.api, {
+    resolveWebAppUrl: resolveRuntimeWebAppUrl,
+  });
   startBulkGiftWorker({
     bulkGiftService,
     telegramApi: bot.api,

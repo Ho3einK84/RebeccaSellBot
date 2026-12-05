@@ -4,7 +4,7 @@ import {
   registrationMode,
 } from '../../../domain/services/FeatureSettings.js';
 import { countConfigsApproachingCleanup } from '../../../jobs/expiredConfigCleanup.js';
-import { localizedNumber, t, tm } from '../../locale.js';
+import { localizedNumber, resolveContextLocale, t, tm } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   buildAdminPromptScreen,
@@ -500,7 +500,24 @@ export function registerGeneralAndSecurityRoutes(): void {
       text,
       graceDays !== undefined ? { graceDays } : undefined
     );
-    if (validated === undefined) {
+    let crossFieldError: string | undefined;
+    if (validated !== undefined && (key === 'topup_min_amount' || key === 'topup_max_amount')) {
+      const nextNum = Number(validated);
+      const curMin = ctx.services.translationService.getSettingNum('topup_min_amount', 10_000);
+      const curMax = ctx.services.translationService.getSettingNum('topup_max_amount', 50_000_000);
+      if (key === 'topup_min_amount' && nextNum > curMax) {
+        crossFieldError =
+          resolveContextLocale(ctx) === 'fa'
+            ? `حداقل مبلغ شارژ نمی‌تواند از حداکثر فعلی (${localizedNumber(curMax, ctx)} تومان) بیشتر باشد.`
+            : `Minimum top-up cannot exceed current maximum (${localizedNumber(curMax, ctx)} Toman).`;
+      } else if (key === 'topup_max_amount' && nextNum < curMin) {
+        crossFieldError =
+          resolveContextLocale(ctx) === 'fa'
+            ? `حداکثر مبلغ شارژ نمی‌تواند از حداقل فعلی (${localizedNumber(curMin, ctx)} تومان) کمتر باشد.`
+            : `Maximum top-up cannot be less than current minimum (${localizedNumber(curMin, ctx)} Toman).`;
+      }
+    }
+    if (validated === undefined || crossFieldError) {
       const current = ctx.services.translationService.getSetting(key, '—');
       return {
         status: 'retry',
@@ -519,7 +536,7 @@ export function registerGeneralAndSecurityRoutes(): void {
                   setting: t(ctx, def.labelKey),
                   current_value: `\`${sanitizeTelegramInlineCode(current)}\``,
                 }),
-          error: settingValidationMessage(ctx, key),
+          error: crossFieldError ?? settingValidationMessage(ctx, key),
         }),
       };
     }

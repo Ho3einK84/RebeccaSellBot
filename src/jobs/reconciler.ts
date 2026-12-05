@@ -997,6 +997,7 @@ export async function resolveManualReviewIntent(params: {
   promoService?: PromoService;
   inventoryService?: Pick<InventoryService, 'commitInTransaction' | 'releaseInTransaction'>;
   referralService?: ReferralService;
+  invalidateUserCache?: (telegramId: number) => void;
 }): Promise<ManualReviewResolutionResult> {
   const db = getDb();
   const [intent] = await db
@@ -1012,31 +1013,119 @@ export async function resolveManualReviewIntent(params: {
     throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
   }
 
-  let remoteUser: RebeccaUserDetail | undefined;
-  if (params.resolution === 'complete' && params.panels && intent.configUsername) {
-    try {
-      const rebeccaService = getRebeccaService(params.panels, intent.panelId);
-      remoteUser = await rebeccaService.getUser(intent.configUsername);
-    } catch {
-      remoteUser = undefined;
+  const executeResolution = async (): Promise<ManualReviewResolutionResult> => {
+    let remoteUser: RebeccaUserDetail | undefined;
+    if (params.resolution === 'complete' && params.panels && intent.configUsername) {
+      try {
+        const rebeccaService = getRebeccaService(params.panels, intent.panelId);
+        remoteUser = await rebeccaService.getUser(intent.configUsername);
+      } catch (err) {
+        logger.warn(
+          {
+            err,
+            intentId: intent.id,
+            panelId: intent.panelId,
+            configUsername: intent.configUsername,
+          },
+          'resolveManualReviewIntent: remote panel verification failed before completion'
+        );
+        throw new Error('REMOTE_PANEL_VERIFICATION_FAILED', { cause: err });
+      }
     }
-  }
 
-  const now = new Date();
-  const noteSuffix = params.note?.trim() ? ` (${params.note.trim().slice(0, 200)})` : '';
+    const now = new Date();
+    const noteSuffix = params.note?.trim() ? ` (${params.note.trim().slice(0, 200)})` : '';
 
-  if (params.resolution === 'refund_release') {
+    if (params.resolution === 'refund_release') {
+      await db.transaction(async (tx) => {
+        const transitioned = await tx
+          .update(purchaseIntents)
+          .set({
+            status: 'failed',
+            errorMessage:
+              `Manually released by admin #${params.actorTelegramId}${noteSuffix}`.slice(0, 500),
+            leaseExpiresAt: null,
+            nextRetryAt: null,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(purchaseIntents.id, intent.id),
+              eq(purchaseIntents.status, 'needs_manual_review')
+            )
+          )
+          .returning({ id: purchaseIntents.id });
+        if (transitioned.length === 0) throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
+
+        if (params.promoService) {
+          await params.promoService.releaseReservedPurchasePromoInTransaction(tx, intent.id);
+        }
+
+        const released = await tx
+          .update(users)
+          .set({
+            reservedBalance: sql`${users.reservedBalance} - ${intent.amount}`,
+            updatedAt: now,
+          })
+          .where(
+            sql`${users.telegramId} = ${intent.telegramId}
+              AND ${users.reservedBalance} >= ${intent.amount}`
+          )
+          .returning({ telegramId: users.telegramId });
+        if (released.length === 0) throw new Error('RESERVATION_INVARIANT_VIOLATION');
+
+        if (params.inventoryService) {
+          await params.inventoryService.releaseInTransaction(tx, intent.id);
+        }
+
+        if (intent.checkoutId) {
+          await tx
+            .update(purchaseCheckouts)
+            .set({ status: 'failed', updatedAt: now })
+            .where(
+              and(
+                eq(purchaseCheckouts.id, intent.checkoutId),
+                inArray(purchaseCheckouts.status, ['pending', 'processing'])
+              )
+            );
+        }
+
+        await tx.insert(auditLogs).values({
+          id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: params.actorTelegramId,
+          action: 'admin_resolve_manual_review_intent',
+          entityType: 'purchase_intent',
+          entityId: intent.id,
+          targetTelegramId: intent.telegramId,
+          metadata: JSON.stringify({
+            resolution: 'refund_release',
+            amount: intent.amount,
+            configUsername: intent.configUsername,
+            reason: params.note?.trim() || undefined,
+          }),
+        });
+      });
+
+      params.invalidateUserCache?.(intent.telegramId);
+      return {
+        intentId: intent.id,
+        resolution: 'refund_release',
+        telegramId: intent.telegramId,
+        amount: intent.amount,
+        configUsername: intent.configUsername ?? null,
+      };
+    }
+
+    // Resolution === 'complete'
     await db.transaction(async (tx) => {
       const transitioned = await tx
         .update(purchaseIntents)
         .set({
-          status: 'failed',
-          errorMessage: `Manually released by admin #${params.actorTelegramId}${noteSuffix}`.slice(
-            0,
-            500
-          ),
+          status: 'completed',
+          errorMessage: null,
           leaseExpiresAt: null,
           nextRetryAt: null,
+          completedAt: now,
           updatedAt: now,
         })
         .where(
@@ -1045,28 +1134,118 @@ export async function resolveManualReviewIntent(params: {
         .returning({ id: purchaseIntents.id });
       if (transitioned.length === 0) throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
 
-      if (params.promoService) {
-        await params.promoService.releaseReservedPurchasePromoInTransaction(tx, intent.id);
-      }
-
-      const released = await tx
+      const effectiveCreditLimit = Math.max(0, intent.creditLimit ?? 0);
+      const updatedUsers = await tx
         .update(users)
         .set({
-          reservedBalance: sql`GREATEST(0, ${users.reservedBalance} - ${intent.amount})`,
+          balance: sql`${users.balance} - ${intent.amount}`,
+          reservedBalance: sql`${users.reservedBalance} - ${intent.amount}`,
+          totalSpend: sql`${users.totalSpend} + ${intent.amount}`,
           updatedAt: now,
         })
-        .where(eq(users.telegramId, intent.telegramId))
-        .returning({ telegramId: users.telegramId });
-      if (released.length === 0) throw new Error('USER_NOT_FOUND');
+        .where(
+          sql`${users.telegramId} = ${intent.telegramId}
+            AND ${users.reservedBalance} >= ${intent.amount}
+            AND ${users.balance} + ${effectiveCreditLimit} >= ${intent.amount}`
+        )
+        .returning();
+      if (updatedUsers.length === 0) throw new Error('RESERVATION_INVARIANT_VIOLATION');
 
-      if (params.inventoryService) {
-        await params.inventoryService.releaseInTransaction(tx, intent.id);
+      await tx.insert(walletTransactions).values({
+        id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        telegramId: intent.telegramId,
+        amount: -intent.amount,
+        balanceAfter: updatedUsers[0]!.balance,
+        type: 'purchase',
+        referenceId: intent.id,
+        description: `Admin-resolved purchase ${intent.type}: ${intent.configUsername ?? 'unknown'} (${intent.gbAmount ?? 0}GB / ${intent.durationDays ?? 0}d)`,
+      });
+
+      const subUrl = remoteUser ? subscriptionUrl(remoteUser) : undefined;
+      if (intent.type === 'new_config' && intent.configUsername) {
+        const inserted = await tx
+          .insert(userConfigs)
+          .values({
+            id: `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            telegramId: intent.telegramId,
+            panelId: intent.panelId,
+            serviceId: remoteUser?.service_id ?? intent.serviceId,
+            configUsername: intent.configUsername,
+            subUrl,
+            isClaimed: true,
+            claimedAt: now,
+            ...(remoteUser
+              ? {
+                  remoteCreatedAt: remoteFingerprint(remoteUser),
+                  ...observedConfigLifecycle(remoteUser, now),
+                }
+              : {}),
+          })
+          .onConflictDoNothing()
+          .returning({ telegramId: userConfigs.telegramId });
+
+        if (inserted.length === 0) {
+          const [existingBinding] = await tx
+            .select({ telegramId: userConfigs.telegramId })
+            .from(userConfigs)
+            .where(
+              and(
+                eq(userConfigs.panelId, intent.panelId),
+                eq(userConfigs.configUsername, intent.configUsername)
+              )
+            )
+            .limit(1);
+          if (!existingBinding || existingBinding.telegramId !== intent.telegramId) {
+            throw new Error('CONFIG_BINDING_CONFLICT');
+          }
+        }
+      } else if (intent.type === 'renew_config' && intent.configUsername) {
+        await tx
+          .update(trialClaims)
+          .set({ status: 'converted', updatedAt: now })
+          .where(
+            and(
+              eq(trialClaims.panelId, intent.panelId),
+              eq(trialClaims.configUsername, intent.configUsername),
+              eq(trialClaims.status, 'completed')
+            )
+          );
       }
 
+      if (intent.configUsername && remoteUser) {
+        await tx
+          .update(userConfigs)
+          .set({
+            ...(subUrl ? { subUrl } : {}),
+            serviceId: remoteUser.service_id ?? intent.serviceId,
+            ...observedConfigLifecycle(remoteUser, now),
+          })
+          .where(
+            and(
+              eq(userConfigs.panelId, intent.panelId),
+              eq(userConfigs.configUsername, intent.configUsername)
+            )
+          );
+      }
+
+      await tx
+        .update(users)
+        .set({
+          activeSubscriptionCount: activeConfigCountSql(intent.telegramId),
+          updatedAt: now,
+        })
+        .where(eq(users.telegramId, intent.telegramId));
+
+      if (params.promoService) {
+        await params.promoService.finalizeReservedPurchasePromo(tx, intent.id);
+      }
+      if (params.inventoryService) {
+        await params.inventoryService.commitInTransaction(tx, intent.id);
+      }
       if (intent.checkoutId) {
         await tx
           .update(purchaseCheckouts)
-          .set({ status: 'failed', updatedAt: now })
+          .set({ status: 'completed', updatedAt: now })
           .where(
             and(
               eq(purchaseCheckouts.id, intent.checkoutId),
@@ -1083,7 +1262,7 @@ export async function resolveManualReviewIntent(params: {
         entityId: intent.id,
         targetTelegramId: intent.telegramId,
         metadata: JSON.stringify({
-          resolution: 'refund_release',
+          resolution: 'complete',
           amount: intent.amount,
           configUsername: intent.configUsername,
           reason: params.note?.trim() || undefined,
@@ -1091,163 +1270,24 @@ export async function resolveManualReviewIntent(params: {
       });
     });
 
+    params.invalidateUserCache?.(intent.telegramId);
+    if (params.referralService) {
+      await settleRecoveredBonuses(params.referralService, intent);
+    }
+
     return {
       intentId: intent.id,
-      resolution: 'refund_release',
+      resolution: 'complete',
       telegramId: intent.telegramId,
       amount: intent.amount,
       configUsername: intent.configUsername ?? null,
     };
-  }
-
-  // Resolution === 'complete'
-  await db.transaction(async (tx) => {
-    const transitioned = await tx
-      .update(purchaseIntents)
-      .set({
-        status: 'completed',
-        errorMessage: null,
-        leaseExpiresAt: null,
-        nextRetryAt: null,
-        completedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(eq(purchaseIntents.id, intent.id), eq(purchaseIntents.status, 'needs_manual_review'))
-      )
-      .returning({ id: purchaseIntents.id });
-    if (transitioned.length === 0) throw new Error('INTENT_NOT_IN_MANUAL_REVIEW');
-
-    const effectiveCreditLimit = Math.max(0, intent.creditLimit ?? 0);
-    const updatedUsers = await tx
-      .update(users)
-      .set({
-        balance: sql`${users.balance} - ${intent.amount}`,
-        reservedBalance: sql`GREATEST(0, ${users.reservedBalance} - ${intent.amount})`,
-        totalSpend: sql`${users.totalSpend} + ${intent.amount}`,
-        updatedAt: now,
-      })
-      .where(
-        sql`${users.telegramId} = ${intent.telegramId}
-          AND ${users.balance} + ${effectiveCreditLimit} >= ${intent.amount}`
-      )
-      .returning();
-    if (updatedUsers.length === 0) throw new Error('RESERVATION_INVARIANT_VIOLATION');
-
-    await tx.insert(walletTransactions).values({
-      id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-      telegramId: intent.telegramId,
-      amount: -intent.amount,
-      balanceAfter: updatedUsers[0]!.balance,
-      type: 'purchase',
-      referenceId: intent.id,
-      description: `Admin-resolved purchase ${intent.type}: ${intent.configUsername ?? 'unknown'} (${intent.gbAmount ?? 0}GB / ${intent.durationDays ?? 0}d)`,
-    });
-
-    const subUrl = remoteUser ? subscriptionUrl(remoteUser) : undefined;
-    if (intent.type === 'new_config' && intent.configUsername) {
-      await tx
-        .insert(userConfigs)
-        .values({
-          id: `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-          telegramId: intent.telegramId,
-          panelId: intent.panelId,
-          serviceId: remoteUser?.service_id ?? intent.serviceId,
-          configUsername: intent.configUsername,
-          subUrl,
-          isClaimed: true,
-          claimedAt: now,
-          ...(remoteUser
-            ? {
-                remoteCreatedAt: remoteFingerprint(remoteUser),
-                ...observedConfigLifecycle(remoteUser, now),
-              }
-            : {}),
-        })
-        .onConflictDoNothing();
-    } else if (intent.type === 'renew_config' && intent.configUsername) {
-      await tx
-        .update(trialClaims)
-        .set({ status: 'converted', updatedAt: now })
-        .where(
-          and(
-            eq(trialClaims.panelId, intent.panelId),
-            eq(trialClaims.configUsername, intent.configUsername),
-            eq(trialClaims.status, 'completed')
-          )
-        );
-    }
-
-    if (intent.configUsername && remoteUser) {
-      await tx
-        .update(userConfigs)
-        .set({
-          ...(subUrl ? { subUrl } : {}),
-          serviceId: remoteUser.service_id ?? intent.serviceId,
-          ...observedConfigLifecycle(remoteUser, now),
-        })
-        .where(
-          and(
-            eq(userConfigs.panelId, intent.panelId),
-            eq(userConfigs.configUsername, intent.configUsername),
-            eq(userConfigs.telegramId, intent.telegramId)
-          )
-        );
-    }
-
-    await tx
-      .update(users)
-      .set({
-        activeSubscriptionCount: activeConfigCountSql(intent.telegramId),
-        updatedAt: now,
-      })
-      .where(eq(users.telegramId, intent.telegramId));
-
-    if (params.promoService) {
-      await params.promoService.finalizeReservedPurchasePromo(tx, intent.id);
-    }
-    if (params.inventoryService) {
-      await params.inventoryService.commitInTransaction(tx, intent.id);
-    }
-    if (intent.checkoutId) {
-      await tx
-        .update(purchaseCheckouts)
-        .set({ status: 'completed', updatedAt: now })
-        .where(
-          and(
-            eq(purchaseCheckouts.id, intent.checkoutId),
-            inArray(purchaseCheckouts.status, ['pending', 'processing'])
-          )
-        );
-    }
-
-    await tx.insert(auditLogs).values({
-      id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-      actorTelegramId: params.actorTelegramId,
-      action: 'admin_resolve_manual_review_intent',
-      entityType: 'purchase_intent',
-      entityId: intent.id,
-      targetTelegramId: intent.telegramId,
-      metadata: JSON.stringify({
-        resolution: 'complete',
-        amount: intent.amount,
-        configUsername: intent.configUsername,
-        reason: params.note?.trim() || undefined,
-      }),
-    });
-  });
-
-  if (params.referralService) {
-    await settleRecoveredBonuses(params.referralService, intent);
-  }
-
-  return {
-    intentId: intent.id,
-    resolution: 'complete',
-    telegramId: intent.telegramId,
-    amount: intent.amount,
-    configUsername: intent.configUsername ?? null,
   };
+
+  if (intent.configUsername) {
+    return withConfigLock(intent.panelId, intent.configUsername, async () => executeResolution());
+  }
+  return executeResolution();
 }
 
 async function deferIntentRetry(

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Radio,
   Send,
@@ -9,6 +9,17 @@ import {
   Clock,
   Users,
   RefreshCw,
+  Bold,
+  Italic,
+  Code,
+  Quote,
+  EyeOff,
+  Link2,
+  ChevronsUpDown,
+  ListChecks,
+  Image as ImageIcon,
+  Film,
+  Check,
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -16,7 +27,13 @@ import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Badge, type BadgeVariant } from '@/shared/components/ui/Badge.js';
 import { Input, Select, Textarea } from '@/shared/components/ui/Input.js';
-import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { IconTile, type TileTone } from '@/shared/components/ui/IconTile.js';
+import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
+import { Switch } from '@/shared/components/ui/Switch.js';
+import { ProgressBar } from '@/shared/components/ui/ProgressBar.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
+import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
+import { EmptyState } from '@/shared/components/ui/EmptyState.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
@@ -48,6 +65,8 @@ const BUTTON_KIND_OPTIONS: Array<{ value: RichInlineButtonDto['kind']; fa: strin
   { value: 'webapp', fa: 'وب‌اپ مینی‌اپ', en: 'Open WebApp' },
 ];
 
+const SAFE_BUTTON_URL_RE = /^(https?:\/\/|tg:\/\/)\S+$/i;
+
 function jobStatusVariant(status: string): BadgeVariant {
   if (status === 'completed') return 'success';
   if (status === 'running' || status === 'queued') return 'info';
@@ -56,11 +75,37 @@ function jobStatusVariant(status: string): BadgeVariant {
   return 'neutral';
 }
 
+function jobProgressTone(status: string): TileTone {
+  if (status === 'completed') return 'ok';
+  if (status === 'cancel_requested') return 'warn';
+  if (status === 'cancelled' || status === 'failed') return 'danger';
+  return 'brand';
+}
+
+function localizeJobStatus(status: string, isFa: boolean): string {
+  const map: Record<string, { fa: string; en: string }> = {
+    queued: { fa: 'در صف ارسال', en: 'Queued' },
+    running: { fa: 'در حال ارسال', en: 'Running' },
+    completed: { fa: 'تکمیل شده', en: 'Completed' },
+    cancel_requested: { fa: 'در حال لغو', en: 'Cancelling' },
+    cancelled: { fa: 'لغو شده', en: 'Cancelled' },
+    failed: { fa: 'ناموفق', en: 'Failed' },
+  };
+  const found = map[status];
+  return found ? (isFa ? found.fa : found.en) : status;
+}
+
+function localizeAudience(audience: string, isFa: boolean): string {
+  const found = AUDIENCE_OPTIONS.find((opt) => opt.value === audience);
+  return found ? (isFa ? found.fa : found.en) : audience;
+}
+
 export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose, onNotify }) => {
-  const { locale } = useLanguage();
-  const { formatNumber } = useFormatters();
+  const { locale, t } = useLanguage();
+  const { formatNumber, formatIsoDate } = useFormatters();
   const queryClient = useQueryClient();
   const isFa = locale === 'fa';
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [tab, setTab] = useState<'compose' | 'jobs'>('compose');
   const [audience, setAudience] = useState<string>('all');
@@ -77,6 +122,19 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
   const [scheduledLocal, setScheduledLocal] = useState<string>('');
   const [audienceCount, setAudienceCount] = useState<number | null>(null);
   const [previewLoading, setPreviewLoading] = useState<boolean>(false);
+  const [confirmLaunch, setConfirmLaunch] = useState<boolean>(false);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmLaunch(false);
+      setConfirmCancelId(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    setConfirmLaunch(false);
+  }, [audience, groupId, panelId, localeFilter, message, mediaType, mediaFileId, scheduledLocal]);
 
   const { data: groupsData } = useQuery({
     queryKey: queryKeys.userGroups,
@@ -95,6 +153,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
   const {
     data: jobsData,
     isLoading: jobsLoading,
+    isFetching: jobsFetching,
     refetch: refetchJobs,
   } = useQuery({
     queryKey: queryKeys.broadcasts,
@@ -110,60 +169,124 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
   });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || tab !== 'compose') return;
     let cancelled = false;
     setPreviewLoading(true);
-    api
-      .previewAdminBroadcastAudience({
-        audience,
-        groupId: groupId || null,
-        panelId: panelId || null,
-        localeFilter: localeFilter || null,
-      })
-      .then((res) => {
-        if (!cancelled) setAudienceCount(res.count);
-      })
-      .catch(() => {
-        if (!cancelled) setAudienceCount(null);
-      })
-      .finally(() => {
-        if (!cancelled) setPreviewLoading(false);
-      });
+    const timer = window.setTimeout(() => {
+      api
+        .previewAdminBroadcastAudience({
+          audience,
+          groupId: groupId || null,
+          panelId: panelId || null,
+          localeFilter: localeFilter || null,
+        })
+        .then((res) => {
+          if (!cancelled) setAudienceCount(res.count);
+        })
+        .catch(() => {
+          if (!cancelled) setAudienceCount(null);
+        })
+        .finally(() => {
+          if (!cancelled) setPreviewLoading(false);
+        });
+    }, 250);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [isOpen, audience, groupId, panelId, localeFilter]);
+  }, [isOpen, tab, audience, groupId, panelId, localeFilter]);
+
+  const maxChars = mediaType === 'none' ? 4000 : 1024;
+  const trimmedMessage = message.trim();
+  const charCount = [...trimmedMessage].length;
+  const isOverCharLimit = charCount > maxChars;
+  const missingMediaId = mediaType !== 'none' && !mediaFileId.trim();
+
+  const buttonValidationError = useMemo(() => {
+    for (const row of buttons) {
+      for (const btn of row) {
+        if (!btn.text.trim()) {
+          return isFa ? 'عنوان همه دکمه‌ها باید پر شود.' : 'All button labels must be filled.';
+        }
+        if (btn.kind === 'url' && !SAFE_BUTTON_URL_RE.test((btn.url ?? '').trim())) {
+          return isFa
+            ? 'لینک دکمه باید با https:// یا tg:// شروع شود.'
+            : 'Button URL must start with https:// or tg://.';
+        }
+      }
+    }
+    return null;
+  }, [buttons, isFa]);
+
+  const scheduleValidation = useMemo(() => {
+    if (!scheduledLocal.trim()) return { valid: true as const, iso: null as string | null };
+    const parsed = new Date(scheduledLocal);
+    if (Number.isNaN(parsed.getTime())) {
+      return {
+        valid: false as const,
+        error: isFa ? 'تاریخ زمان‌بندی نامعتبر است.' : 'Invalid schedule date.',
+      };
+    }
+    if (parsed.getTime() < Date.now() - 60_000) {
+      return {
+        valid: false as const,
+        error: isFa ? 'زمان‌بندی باید در آینده باشد.' : 'Scheduled time must be in the future.',
+      };
+    }
+    return { valid: true as const, iso: parsed.toISOString() };
+  }, [scheduledLocal, isFa]);
+
+  const canSendTest =
+    Boolean(trimmedMessage) && !isOverCharLimit && !missingMediaId && !buttonValidationError;
+
+  const canLaunch =
+    canSendTest && scheduleValidation.valid && (audienceCount === null || audienceCount > 0);
+
+  const sanitizedButtons = useMemo(
+    () =>
+      buttons.map((row) =>
+        row.map((btn) => ({
+          ...btn,
+          text: btn.text.trim(),
+          url: btn.kind === 'url' ? (btn.url ?? '').trim() : undefined,
+        }))
+      ),
+    [buttons]
+  );
 
   const testMutation = useMutation({
     mutationFn: () =>
       api.testAdminBroadcast({
-        message: message.trim(),
+        message: trimmedMessage,
         parseMode,
         mediaType,
-        mediaFileId: mediaType !== 'none' ? mediaFileId.trim() || null : null,
-        buttons,
+        mediaFileId: mediaType !== 'none' ? mediaFileId.trim() : null,
+        buttons: sanitizedButtons,
       }),
     onSuccess: () => {
       onNotify(isFa ? 'پیش‌نمایش برای شما ارسال شد.' : 'Test message sent to your DM.', 'success');
     },
     onError: (err) => {
-      onNotify(err instanceof Error ? err.message : 'Test failed', 'error');
+      onNotify(
+        err instanceof Error ? err.message : isFa ? 'ارسال تست ناموفق بود.' : 'Test failed',
+        'error'
+      );
     },
   });
 
   const createMutation = useMutation({
     mutationFn: () => {
-      const scheduledAt = scheduledLocal ? new Date(scheduledLocal).toISOString() : null;
+      const scheduledAt = scheduleValidation.valid ? scheduleValidation.iso : null;
       return api.createAdminBroadcast({
         audience,
         groupId: groupId || null,
         panelId: panelId || null,
         localeFilter: localeFilter || null,
-        message: message.trim(),
+        message: trimmedMessage,
         parseMode,
         mediaType,
-        mediaFileId: mediaType !== 'none' ? mediaFileId.trim() || null : null,
-        buttons,
+        mediaFileId: mediaType !== 'none' ? mediaFileId.trim() : null,
+        buttons: sanitizedButtons,
         disableNotification,
         pinMessage,
         scheduledAt,
@@ -175,29 +298,58 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
         'success'
       );
       setMessage('');
+      setMediaType('none');
+      setMediaFileId('');
       setButtons([]);
+      setDisableNotification(false);
+      setPinMessage(false);
       setScheduledLocal('');
+      setConfirmLaunch(false);
       setTab('jobs');
       void queryClient.invalidateQueries({ queryKey: queryKeys.broadcasts });
     },
     onError: (err) => {
-      onNotify(err instanceof Error ? err.message : 'Create failed', 'error');
+      onNotify(
+        err instanceof Error ? err.message : isFa ? 'ثبت پیام همگانی ناموفق بود.' : 'Create failed',
+        'error'
+      );
     },
   });
 
   const cancelMutation = useMutation({
     mutationFn: (id: string) => api.cancelAdminBroadcast(id),
     onSuccess: () => {
+      setConfirmCancelId(null);
       onNotify(isFa ? 'درخواست لغو ثبت شد.' : 'Cancel requested.', 'success');
       void queryClient.invalidateQueries({ queryKey: queryKeys.broadcasts });
     },
     onError: (err) => {
-      onNotify(err instanceof Error ? err.message : 'Cancel failed', 'error');
+      onNotify(
+        err instanceof Error ? err.message : isFa ? 'لغو ارسال ناموفق بود.' : 'Cancel failed',
+        'error'
+      );
     },
   });
 
-  const insertSnippet = (snippet: string) => {
-    setMessage((prev) => `${prev}${prev && !prev.endsWith('\n') ? ' ' : ''}${snippet}`);
+  const applyHtmlTag = (openTag: string, closeTag: string, placeholder: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setMessage(
+        (prev) =>
+          `${prev}${prev && !prev.endsWith('\n') ? ' ' : ''}${openTag}${placeholder}${closeTag}`
+      );
+      return;
+    }
+    const start = el.selectionStart ?? message.length;
+    const end = el.selectionEnd ?? message.length;
+    const selected = message.slice(start, end) || placeholder;
+    const next = `${message.slice(0, start)}${openTag}${selected}${closeTag}${message.slice(end)}`;
+    setMessage(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const cursorStart = start + openTag.length;
+      el.setSelectionRange(cursorStart, cursorStart + selected.length);
+    });
   };
 
   const addButtonRow = () => {
@@ -225,6 +377,162 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
 
   const jobs = jobsData?.jobs ?? [];
 
+  const htmlTools = useMemo(
+    () => [
+      {
+        id: 'b',
+        icon: Bold,
+        label: isFa ? 'ضخیم' : 'Bold',
+        open: '<b>',
+        close: '</b>',
+        placeholder: isFa ? 'متن ضخیم' : 'bold text',
+      },
+      {
+        id: 'i',
+        icon: Italic,
+        label: isFa ? 'کج' : 'Italic',
+        open: '<i>',
+        close: '</i>',
+        placeholder: isFa ? 'متن کج' : 'italic text',
+      },
+      {
+        id: 'code',
+        icon: Code,
+        label: isFa ? 'کد' : 'Code',
+        open: '<code>',
+        close: '</code>',
+        placeholder: 'code',
+      },
+      {
+        id: 'quote',
+        icon: Quote,
+        label: isFa ? 'نقل‌قول' : 'Quote',
+        open: '<blockquote>',
+        close: '</blockquote>',
+        placeholder: isFa ? 'متن نقل‌قول' : 'quoted text',
+      },
+      {
+        id: 'expand',
+        icon: ChevronsUpDown,
+        label: isFa ? 'بازشونده' : 'Expandable',
+        open: '<blockquote expandable>',
+        close: '</blockquote>',
+        placeholder: isFa ? 'جزئیات بیشتر...' : 'more details...',
+      },
+      {
+        id: 'spoiler',
+        icon: EyeOff,
+        label: isFa ? 'اسپویلر' : 'Spoiler',
+        open: '<tg-spoiler>',
+        close: '</tg-spoiler>',
+        placeholder: isFa ? 'متن مخفی' : 'spoiler',
+      },
+      {
+        id: 'link',
+        icon: Link2,
+        label: isFa ? 'لینک' : 'Link',
+        open: '<a href="https://example.com">',
+        close: '</a>',
+        placeholder: isFa ? 'عنوان لینک' : 'link label',
+      },
+    ],
+    [isFa]
+  );
+
+  const modalFooter =
+    tab === 'compose' ? (
+      <div className="flex flex-col gap-2.5">
+        {confirmLaunch && (
+          <AlertBanner
+            tone="warn"
+            action={
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={createMutation.isPending}
+                  onClick={() => setConfirmLaunch(false)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="primary"
+                  loading={createMutation.isPending}
+                  onClick={() => createMutation.mutate()}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'بله، ثبت شود' : 'Confirm'}</span>
+                </Button>
+              </div>
+            }
+          >
+            {scheduledLocal
+              ? isFa
+                ? `پیام برای ${formatNumber(audienceCount ?? 0)} کاربر زمان‌بندی شود؟`
+                : `Schedule this broadcast for ${formatNumber(audienceCount ?? 0)} users?`
+              : isFa
+                ? `ارسال همگانی به ${formatNumber(audienceCount ?? 0)} کاربر بلافاصله شروع شود؟`
+                : `Start sending immediately to ${formatNumber(audienceCount ?? 0)} users?`}
+          </AlertBanner>
+        )}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={!canSendTest || testMutation.isPending}
+            loading={testMutation.isPending}
+            onClick={() => testMutation.mutate()}
+          >
+            <TestTube2 className="w-4 h-4" />
+            <span>{isFa ? 'تست به خودم' : 'Send Test'}</span>
+          </Button>
+          <div className="flex items-center gap-2 ms-auto">
+            <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+              {t('common.close')}
+            </Button>
+            {!confirmLaunch && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={!canLaunch || createMutation.isPending}
+                onClick={() => setConfirmLaunch(true)}
+              >
+                <Send className="w-4 h-4" />
+                <span>
+                  {scheduledLocal
+                    ? isFa
+                      ? 'ثبت زمان‌بندی'
+                      : 'Schedule'
+                    : isFa
+                      ? 'شروع ارسال همگانی'
+                      : 'Queue Broadcast'}
+                </span>
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    ) : (
+      <div className="flex items-center justify-between gap-2">
+        <Button
+          type="button"
+          variant="tonal"
+          size="sm"
+          loading={jobsFetching}
+          onClick={() => void refetchJobs()}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>{isFa ? 'بروزرسانی صف' : 'Refresh Queue'}</span>
+        </Button>
+        <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+          {t('common.close')}
+        </Button>
+      </div>
+    );
+
   return (
     <Modal
       isOpen={isOpen}
@@ -241,25 +549,29 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
           ? 'HTML غنی، رسانه، دکمه شیشه‌ای، زمان‌بندی و فیلتر ترکیبی'
           : 'Rich HTML, media, inline buttons, scheduling & audience filters'
       }
+      footer={modalFooter}
     >
       <div className="space-y-4">
-        {/* Tabs */}
-        <div className="flex items-center gap-2 border-b border-line pb-2">
-          <Button
-            variant={tab === 'compose' ? 'primary' : 'secondary'}
-            size="sm"
-            onClick={() => setTab('compose')}
-          >
-            {isFa ? 'نگارش پیام جدید' : 'Compose'}
-          </Button>
-          <Button
-            variant={tab === 'jobs' ? 'primary' : 'secondary'}
-            size="sm"
-            onClick={() => setTab('jobs')}
-          >
-            {isFa ? `صف و تاریخچه (${formatNumber(jobs.length)})` : `Jobs (${jobs.length})`}
-          </Button>
-        </div>
+        <SegmentedControl
+          value={tab}
+          onChange={setTab}
+          ariaLabel={isFa ? 'بخش‌های ارسال همگانی' : 'Broadcast sections'}
+          options={[
+            {
+              id: 'compose',
+              label: isFa ? 'نگارش پیام جدید' : 'Compose',
+              icon: Send,
+              tone: 'brand',
+            },
+            {
+              id: 'jobs',
+              label: isFa ? 'صف و تاریخچه' : 'Queue & History',
+              icon: ListChecks,
+              count: formatNumber(jobs.length),
+              tone: 'default',
+            },
+          ]}
+        />
 
         {tab === 'compose' ? (
           <div className="space-y-3.5">
@@ -270,9 +582,15 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   <Users className="w-3.5 h-3.5 text-brand-fg" />
                   <span>{isFa ? 'مخاطبین هدف' : 'Target Audience'}</span>
                 </div>
-                <Badge variant="info" size="sm">
+                <Badge
+                  variant={audienceCount === 0 ? 'warning' : 'info'}
+                  size="sm"
+                  dot={!previewLoading}
+                >
                   {previewLoading
-                    ? '...'
+                    ? isFa
+                      ? 'در حال محاسبه...'
+                      : 'Counting...'
                     : isFa
                       ? `مخاطب تخمینی: ${formatNumber(audienceCount ?? 0)} نفر`
                       : `Estimated: ${formatNumber(audienceCount ?? 0)} users`}
@@ -339,12 +657,21 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
             </Card>
 
             {/* Message Editor */}
-            <div className="space-y-2">
+            <Card padding="md" className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label className="text-xs font-semibold text-ink">
                   {isFa ? 'متن پیام' : 'Message Body'}
                 </label>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`text-[11px] font-mono tnum ${
+                      isOverCharLimit ? 'text-danger-fg font-semibold' : 'text-ink-muted'
+                    }`}
+                  >
+                    <bdi dir="ltr">
+                      {formatNumber(charCount)} / {formatNumber(maxChars)}
+                    </bdi>
+                  </span>
                   <Select
                     compact
                     className="w-28"
@@ -353,37 +680,32 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   >
                     <option value="HTML">HTML</option>
                     <option value="Markdown">Markdown</option>
-                    <option value="plain">Plain</option>
+                    <option value="plain">{isFa ? 'متن ساده' : 'Plain'}</option>
                   </Select>
                 </div>
               </div>
 
               {parseMode === 'HTML' && (
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {[
-                    { label: '<b>B</b>', snippet: '<b>متن ضخیم</b>' },
-                    { label: '<i>I</i>', snippet: '<i>متن کج</i>' },
-                    { label: 'Code', snippet: '<code>code</code>' },
-                    { label: 'Quote', snippet: '<blockquote>نقل‌قول</blockquote>' },
-                    {
-                      label: 'Expandable',
-                      snippet: '<blockquote expandable>جزئیات بیشتر...</blockquote>',
-                    },
-                    { label: 'Link', snippet: '<a href="https://example.com">لینک</a>' },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => insertSnippet(item.snippet)}
-                      className="px-2 py-1 rounded-ctl border border-line bg-surface-2 hover:bg-surface-3 text-[11px] text-ink cursor-pointer"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+                  {htmlTools.map((tool) => {
+                    const ToolIcon = tool.icon;
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        onClick={() => applyHtmlTag(tool.open, tool.close, tool.placeholder)}
+                        className="inline-flex items-center gap-1 px-2 h-7 rounded-ctl border border-line bg-surface-2 hover:bg-surface-3 text-[11px] font-medium text-ink cursor-pointer transition-colors press rs-focus"
+                      >
+                        <ToolIcon className="w-3 h-3 text-ink-soft shrink-0" />
+                        <span>{tool.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
               <Textarea
+                ref={textareaRef}
                 rows={5}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
@@ -391,38 +713,57 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   isFa ? 'متن پیام همگانی را بنویسید...' : 'Write your broadcast message...'
                 }
               />
-            </div>
 
-            {/* Optional Media */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div className="space-y-1">
-                <label className="text-[11px] text-ink-muted block">
-                  {isFa ? 'رسانه (اختیاری)' : 'Media (optional)'}
-                </label>
-                <Select
-                  compact
-                  value={mediaType}
-                  onChange={(e) => setMediaType(e.target.value as 'none' | 'photo' | 'video')}
-                >
-                  <option value="none">{isFa ? 'فقط متن' : 'Text only'}</option>
-                  <option value="photo">{isFa ? 'عکس (file_id / URL)' : 'Photo'}</option>
-                  <option value="video">{isFa ? 'ویدیو (file_id / URL)' : 'Video'}</option>
-                </Select>
-              </div>
-              {mediaType !== 'none' && (
-                <div className="sm:col-span-2 space-y-1">
-                  <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'شناسه فایل تلگرام یا لینک مستقیم' : 'Telegram file_id or HTTPS URL'}
-                  </label>
-                  <Input
-                    dir="ltr"
-                    value={mediaFileId}
-                    onChange={(e) => setMediaFileId(e.target.value)}
-                    placeholder="AgACAgQAAxk... or https://..."
-                  />
-                </div>
+              {isOverCharLimit && (
+                <AlertBanner tone="danger">
+                  {mediaType !== 'none'
+                    ? isFa
+                      ? `کپشن رسانه نمی‌تواند بیشتر از ${formatNumber(maxChars)} کاراکتر باشد.`
+                      : `Media captions cannot exceed ${maxChars} characters.`
+                    : isFa
+                      ? `طول پیام نمی‌تواند بیشتر از ${formatNumber(maxChars)} کاراکتر باشد.`
+                      : `Message cannot exceed ${maxChars} characters.`}
+                </AlertBanner>
               )}
-            </div>
+
+              {/* Optional Media */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-ink-muted block">
+                    {isFa ? 'رسانه (اختیاری)' : 'Media (optional)'}
+                  </label>
+                  <Select
+                    compact
+                    value={mediaType}
+                    onChange={(e) => setMediaType(e.target.value as 'none' | 'photo' | 'video')}
+                  >
+                    <option value="none">{isFa ? 'فقط متن' : 'Text only'}</option>
+                    <option value="photo">{isFa ? 'عکس (file_id / URL)' : 'Photo'}</option>
+                    <option value="video">{isFa ? 'ویدیو (file_id / URL)' : 'Video'}</option>
+                  </Select>
+                </div>
+                {mediaType !== 'none' && (
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className="text-[11px] text-ink-muted block">
+                      {isFa ? 'شناسه فایل تلگرام یا لینک مستقیم' : 'Telegram file_id or HTTPS URL'}
+                    </label>
+                    <Input
+                      dir="ltr"
+                      value={mediaFileId}
+                      onChange={(e) => setMediaFileId(e.target.value)}
+                      placeholder="AgACAgQAAxk... or https://..."
+                    />
+                  </div>
+                )}
+              </div>
+              {missingMediaId && (
+                <p className="text-[11px] text-warn-fg m-0">
+                  {isFa
+                    ? 'برای ارسال عکس یا ویدیو، شناسه فایل یا لینک مستقیم رسانه را وارد کنید.'
+                    : 'Enter a Telegram file_id or direct HTTPS URL for the selected media.'}
+                </p>
+              )}
+            </Card>
 
             {/* Inline Buttons Builder */}
             <Card padding="md" className="space-y-2.5">
@@ -430,7 +771,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                 <span className="text-xs font-semibold text-ink">
                   {isFa ? 'دکمه‌های شیشه‌ای (اختیاری)' : 'Inline Buttons (optional)'}
                 </span>
-                <Button variant="secondary" size="xs" onClick={addButtonRow}>
+                <Button type="button" variant="secondary" size="xs" onClick={addButtonRow}>
                   <Plus className="w-3.5 h-3.5" />
                   <span>{isFa ? 'افزودن ردیف دکمه' : 'Add Button Row'}</span>
                 </Button>
@@ -475,17 +816,18 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                             placeholder="https://t.me/..."
                           />
                         ) : (
-                          <span className="text-[11px] text-ink-muted px-2">
+                          <span className="text-[11px] text-ink-muted px-2 block">
                             {isFa ? 'اکشن داخلی ربات' : 'Native bot action'}
                           </span>
                         )}
                       </div>
                       <div className="sm:col-span-1 flex justify-end">
                         <Button
+                          type="button"
                           variant="ghost"
                           size="xs"
                           onClick={() => removeButton(rIdx, cIdx)}
-                          aria-label="Remove button"
+                          aria-label={isFa ? 'حذف دکمه' : 'Remove button'}
                         >
                           <Trash2 className="w-3.5 h-3.5 text-danger-fg" />
                         </Button>
@@ -494,28 +836,36 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   ))}
                 </div>
               ))}
+              {buttonValidationError && (
+                <p className="text-[11px] text-danger-fg m-0">{buttonValidationError}</p>
+              )}
             </Card>
 
             {/* Delivery Options & Scheduling */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-              <div className="flex items-center gap-4 flex-wrap">
-                <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer">
-                  <input
-                    type="checkbox"
+            <Card padding="md" className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
+                  <span className="text-xs font-medium text-ink">
+                    {isFa ? 'ارسال بی‌صدا (بدون نوتیفیکیشن)' : 'Silent notification'}
+                  </span>
+                  <Switch
                     checked={disableNotification}
-                    onChange={(e) => setDisableNotification(e.target.checked)}
+                    onChange={setDisableNotification}
+                    ariaLabel={isFa ? 'ارسال بی‌صدا' : 'Silent notification'}
                   />
-                  <span>{isFa ? 'ارسال بی‌صدا (Silent)' : 'Silent notification'}</span>
-                </label>
-                <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer">
-                  <input
-                    type="checkbox"
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
+                  <span className="text-xs font-medium text-ink">
+                    {isFa ? 'پین خودکار پیام' : 'Pin message'}
+                  </span>
+                  <Switch
                     checked={pinMessage}
-                    onChange={(e) => setPinMessage(e.target.checked)}
+                    onChange={setPinMessage}
+                    ariaLabel={isFa ? 'پین خودکار پیام' : 'Pin message'}
                   />
-                  <span>{isFa ? 'پین خودکار پیام' : 'Pin message'}</span>
-                </label>
+                </div>
               </div>
+
               <div className="space-y-1">
                 <label className="text-[11px] text-ink-muted flex items-center gap-1">
                   <Clock className="w-3 h-3" />
@@ -527,106 +877,139 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   value={scheduledLocal}
                   onChange={(e) => setScheduledLocal(e.target.value)}
                 />
+                {!scheduleValidation.valid && (
+                  <p className="text-[11px] text-danger-fg m-0">{scheduleValidation.error}</p>
+                )}
               </div>
-            </div>
-
-            {/* Action Buttons */}
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line flex-wrap">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={!message.trim() || testMutation.isPending}
-                onClick={() => testMutation.mutate()}
-              >
-                <TestTube2 className="w-4 h-4" />
-                <span>{isFa ? 'ارسال تست به خودم' : 'Send Test to Myself'}</span>
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!message.trim() || createMutation.isPending}
-                onClick={() => createMutation.mutate()}
-              >
-                <Send className="w-4 h-4" />
-                <span>
-                  {scheduledLocal
-                    ? isFa
-                      ? 'ثبت زمان‌بندی'
-                      : 'Schedule Broadcast'
-                    : isFa
-                      ? 'شروع ارسال همگانی'
-                      : 'Queue Broadcast'}
-                </span>
-              </Button>
-            </div>
+            </Card>
           </div>
         ) : (
           <div className="space-y-2.5">
-            <div className="flex justify-end">
-              <Button variant="secondary" size="xs" onClick={() => void refetchJobs()}>
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>{isFa ? 'بروزرسانی' : 'Refresh'}</span>
-              </Button>
-            </div>
             {jobsLoading ? (
-              <p className="text-xs text-ink-muted text-center py-6">...</p>
+              <SkeletonList count={3} />
             ) : jobs.length === 0 ? (
-              <p className="text-xs text-ink-muted text-center py-6">
-                {isFa ? 'هنوز ارسال همگانی ثبت نشده است.' : 'No broadcast jobs yet.'}
-              </p>
+              <EmptyState
+                icon={<Radio />}
+                tone="neutral"
+                title={isFa ? 'هنوز ارسال همگانی ثبت نشده است' : 'No broadcast jobs yet'}
+                description={
+                  isFa
+                    ? 'از تب نگارش پیام می‌توانید اولین ارسال همگانی را ثبت کنید.'
+                    : 'Switch to Compose to launch or schedule your first broadcast.'
+                }
+              />
             ) : (
               jobs.map((job) => {
                 const done = job.sentCount + job.failedCount;
                 const pct =
                   job.recipientCount > 0
                     ? Math.min(100, Math.round((done / job.recipientCount) * 100))
-                    : 100;
+                    : job.status === 'completed'
+                      ? 100
+                      : 0;
                 const canCancel = ['queued', 'running'].includes(job.status);
+                const confirmingCancel = confirmCancelId === job.id;
                 return (
-                  <Card key={job.id} padding="md" className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <Badge variant={jobStatusVariant(job.status)} size="xs">
-                          {job.status}
+                  <Card key={job.id} padding="md" className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <Badge variant={jobStatusVariant(job.status)} size="xs" dot>
+                          {localizeJobStatus(job.status, isFa)}
                         </Badge>
-                        <span className="text-xs font-medium text-ink">{job.audience}</span>
-                        {job.scheduledAt && (
+                        <span className="text-xs font-semibold text-ink">
+                          {localizeAudience(job.audience, isFa)}
+                        </span>
+                        {job.mediaType === 'photo' && (
                           <Badge variant="neutral" size="xs">
-                            <Clock className="w-3 h-3" />{' '}
-                            {new Date(job.scheduledAt).toLocaleString(isFa ? 'fa-IR' : 'en-US')}
+                            <ImageIcon className="w-3 h-3" />
+                            <span>{isFa ? 'عکس' : 'Photo'}</span>
+                          </Badge>
+                        )}
+                        {job.mediaType === 'video' && (
+                          <Badge variant="neutral" size="xs">
+                            <Film className="w-3 h-3" />
+                            <span>{isFa ? 'ویدیو' : 'Video'}</span>
                           </Badge>
                         )}
                       </div>
-                      {canCancel && (
-                        <Button
-                          variant="danger"
-                          size="xs"
-                          disabled={cancelMutation.isPending}
-                          onClick={() => cancelMutation.mutate(job.id)}
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>{isFa ? 'لغو' : 'Cancel'}</span>
-                        </Button>
-                      )}
+
+                      {canCancel &&
+                        (confirmingCancel ? (
+                          <div className="flex items-center gap-1">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              disabled={cancelMutation.isPending}
+                              onClick={() => setConfirmCancelId(null)}
+                            >
+                              {t('common.cancel')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="danger"
+                              size="xs"
+                              loading={cancelMutation.isPending}
+                              onClick={() => cancelMutation.mutate(job.id)}
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>{isFa ? 'تأیید لغو' : 'Confirm Cancel'}</span>
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="xs"
+                            disabled={cancelMutation.isPending}
+                            onClick={() => setConfirmCancelId(job.id)}
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>{isFa ? 'لغو ارسال' : 'Cancel'}</span>
+                          </Button>
+                        ))}
                     </div>
-                    <p className="text-xs text-ink-soft m-0 line-clamp-2 whitespace-pre-wrap">
+
+                    <p className="text-xs text-ink-soft m-0 line-clamp-2 whitespace-pre-wrap leading-relaxed">
                       {job.message}
                     </p>
-                    <div className="space-y-1">
-                      <div className="h-1.5 w-full rounded-full bg-surface-3 overflow-hidden">
-                        <div
-                          className="h-full bg-brand transition-all duration-300"
-                          style={{ width: `${pct}%` }}
-                        />
+
+                    <div className="space-y-1.5">
+                      <ProgressBar
+                        value={pct}
+                        tone={jobProgressTone(job.status)}
+                        size="md"
+                        label={localizeJobStatus(job.status, isFa)}
+                      />
+                      <div className="grid grid-cols-3 gap-1.5 text-[11px] tnum">
+                        <div className="rounded-ctl bg-surface-2 border border-line px-2 py-1 flex items-center justify-between">
+                          <span className="text-ink-muted">{isFa ? 'کل' : 'Total'}</span>
+                          <span className="font-semibold text-ink">
+                            {formatNumber(job.recipientCount)}
+                          </span>
+                        </div>
+                        <div className="rounded-ctl bg-ok-soft border border-ok/20 px-2 py-1 flex items-center justify-between">
+                          <span className="text-ok-fg">{isFa ? 'موفق' : 'Sent'}</span>
+                          <span className="font-semibold text-ok-fg">
+                            {formatNumber(job.sentCount)}
+                          </span>
+                        </div>
+                        <div className="rounded-ctl bg-danger-soft border border-danger/20 px-2 py-1 flex items-center justify-between">
+                          <span className="text-danger-fg">{isFa ? 'خطا' : 'Failed'}</span>
+                          <span className="font-semibold text-danger-fg">
+                            {formatNumber(job.failedCount)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-ink-muted tnum">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted tnum pt-0.5 flex-wrap">
                         <span>
                           {isFa
-                            ? `موفق: ${formatNumber(job.sentCount)} | خطا: ${formatNumber(job.failedCount)}`
-                            : `Sent: ${formatNumber(job.sentCount)} | Failed: ${formatNumber(job.failedCount)}`}
+                            ? `${formatNumber(done)} از ${formatNumber(job.recipientCount)} (${formatNumber(pct)}٪)`
+                            : `${formatNumber(done)} of ${formatNumber(job.recipientCount)} (${pct}%)`}
                         </span>
-                        <span>
-                          {formatNumber(done)} / {formatNumber(job.recipientCount)} ({pct}%)
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>{formatIsoDate(job.scheduledAt ?? job.createdAt)}</span>
                         </span>
                       </div>
                     </div>

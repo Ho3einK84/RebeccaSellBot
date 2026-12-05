@@ -267,6 +267,7 @@ export interface RebeccaAdminProfile {
   users_limit: number | null;
   users_count: number | null;
   users_usage: number;
+  created_traffic?: number;
   lifetime_usage: number;
   expire: number | null;
   traffic_limit_mode: string | null;

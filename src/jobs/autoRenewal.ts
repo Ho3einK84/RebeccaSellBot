@@ -490,6 +490,7 @@ export async function runAutoRenewalSweep(
           panelId: config.panelId,
           serviceId: config.serviceId,
           packageId: selectedPackage.id,
+          packageName: selectedPackage.name,
           ...(selectedPackage.rolloverQuota !== undefined
             ? { rolloverQuota: selectedPackage.rolloverQuota }
             : {}),

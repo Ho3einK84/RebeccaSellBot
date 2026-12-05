@@ -24,7 +24,9 @@ import type { ConfigService } from '../domain/services/ConfigService.js';
 import {
   expiredCleanupEnabled,
   expiredCleanupEnabledAt,
+  expiredCleanupExcludeVip,
   expiredCleanupGraceDays,
+  expiredCleanupIncludeLimited,
   expiredCleanupWarnDays,
   type SettingReader,
 } from '../domain/services/FeatureSettings.js';
@@ -39,7 +41,13 @@ import {
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
 import { getDb } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
-import { auditLogs, notificationDeliveries, userConfigs, users } from '../infra/schema.js';
+import {
+  auditLogs,
+  notificationDeliveries,
+  userConfigs,
+  userGroups,
+  users,
+} from '../infra/schema.js';
 import { callbackData } from '../telegram/callbackData.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { localizedNumberForLocale, tForLocale, tmForLocale } from '../telegram/locale.js';
@@ -66,6 +74,8 @@ export interface ExpiredConfigCandidate {
   panelStatus: string | null;
   panelExpire: number | null;
   cleanupHoldUntil: Date | null;
+  updatedAt?: Date | null;
+  isVipGroup?: boolean;
   locale?: SupportedLocale;
   isBanned?: boolean;
 }
@@ -99,7 +109,10 @@ export interface ExpiredCleanupAuditEntry {
 }
 
 export interface ExpiredConfigCleanupStore {
-  listExpiredCandidates(now: Date): Promise<ExpiredConfigCandidate[]>;
+  listExpiredCandidates(
+    now: Date,
+    options?: { includeLimited?: boolean }
+  ): Promise<ExpiredConfigCandidate[]>;
   syncLocalConfigCache(
     configId: string,
     remote: RebeccaUserDetail,
@@ -163,8 +176,12 @@ export function computeCleanupSchedule(params: {
 
 /** PostgreSQL-backed store for expired config cleanup candidates, warnings, and audit logs. */
 export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupStore {
-  async listExpiredCandidates(now: Date): Promise<ExpiredConfigCandidate[]> {
+  async listExpiredCandidates(
+    now: Date,
+    options?: { includeLimited?: boolean }
+  ): Promise<ExpiredConfigCandidate[]> {
     const nowSec = Math.floor(now.getTime() / 1000);
+    const includeLimited = options?.includeLimited === true;
     const rows = await getDb()
       .select({
         id: userConfigs.id,
@@ -176,16 +193,22 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         panelStatus: userConfigs.panelStatus,
         panelExpire: userConfigs.panelExpire,
         cleanupHoldUntil: userConfigs.cleanupHoldUntil,
+        updatedAt: userConfigs.updatedAt,
+        groupId: users.groupId,
+        groupExpiresAt: users.groupExpiresAt,
+        groupIsDefault: userGroups.isDefault,
         locale: users.locale,
         isBanned: users.isBanned,
       })
       .from(userConfigs)
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
+      .leftJoin(userGroups, eq(users.groupId, userGroups.id))
       .where(
         and(
           eq(users.isBanned, false),
           or(
             eq(userConfigs.panelStatus, 'expired'),
+            ...(includeLimited ? [eq(userConfigs.panelStatus, 'limited')] : []),
             and(
               isNotNull(userConfigs.panelExpire),
               lte(userConfigs.panelExpire, nowSec),
@@ -195,10 +218,17 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         )
       );
 
-    return rows.map(({ locale, ...row }) => ({
-      ...row,
-      locale: locale === 'en' || locale === 'fa' ? locale : undefined,
-    }));
+    return rows.map(({ locale, groupId, groupExpiresAt, groupIsDefault, ...row }) => {
+      const hasActiveVipGroup =
+        Boolean(groupId) &&
+        groupIsDefault === false &&
+        (!groupExpiresAt || groupExpiresAt.getTime() > now.getTime());
+      return {
+        ...row,
+        isVipGroup: hasActiveVipGroup,
+        locale: locale === 'en' || locale === 'fa' ? locale : undefined,
+      };
+    });
   }
 
   async syncLocalConfigCache(
@@ -386,15 +416,21 @@ export async function runExpiredConfigCleanupCycle(
   const graceDays = expiredCleanupGraceDays(deps.translationService);
   const warnDays = expiredCleanupWarnDays(deps.translationService);
   const enabledAt = expiredCleanupEnabledAt(deps.translationService);
+  const includeLimited = expiredCleanupIncludeLimited(deps.translationService);
+  const excludeVip = expiredCleanupExcludeVip(deps.translationService);
   const nowMs = now.getTime();
   const nowSec = Math.floor(nowMs / 1000);
 
   let candidates: ExpiredConfigCandidate[];
   try {
-    candidates = await store.listExpiredCandidates(now);
+    candidates = await store.listExpiredCandidates(now, { includeLimited });
   } catch (err) {
     logger.error({ err }, 'Expired cleanup: failed to query candidate configs from DB');
     throw err;
+  }
+
+  if (excludeVip) {
+    candidates = candidates.filter((c) => !c.isVipGroup);
   }
 
   const downPanels = new Set<string>();
@@ -488,9 +524,11 @@ export async function runExpiredConfigCleanupCycle(
       continue;
     }
 
+    const isLimitedEligible = includeLimited && remote.status === 'limited';
     const isUnexpiredLive =
-      (remote.expire != null && remote.expire > nowSec) ||
-      (remote.expire === null && (remote.status === 'active' || remote.status === 'on_hold'));
+      !isLimitedEligible &&
+      ((remote.expire != null && remote.expire > nowSec) ||
+        (remote.expire === null && (remote.status === 'active' || remote.status === 'on_hold')));
 
     if (isUnexpiredLive) {
       // Config was renewed or is still active/on-hold: NEVER delete or warn.
@@ -508,8 +546,10 @@ export async function runExpiredConfigCleanupCycle(
       continue;
     }
 
-    const effectiveExpireSec = remote.expire ?? candidate.panelExpire;
-    if (effectiveExpireSec === null || effectiveExpireSec > nowSec) {
+    const effectiveExpireSec = isLimitedEligible
+      ? Math.floor((candidate.updatedAt?.getTime() ?? nowMs) / 1000)
+      : (remote.expire ?? candidate.panelExpire);
+    if (effectiveExpireSec === null || (!isLimitedEligible && effectiveExpireSec > nowSec)) {
       continue;
     }
 

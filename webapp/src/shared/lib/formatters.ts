@@ -166,23 +166,91 @@ export function formatIsoDate(isoString?: string | null, locale: string = 'fa'):
   }
 }
 
+/**
+ * Format a `YYYY-MM-DD` calendar date key (or ISO string) into a compact localized
+ * day/month label (`۱۶ آبان` in Persian Jalali, `Nov 7` in English).
+ */
+export function formatShortDate(ymdOrIso?: string | null, locale: string = 'fa'): string {
+  if (!ymdOrIso) return '-';
+  try {
+    const normalized = /^\d{4}-\d{2}-\d{2}$/u.test(ymdOrIso) ? `${ymdOrIso}T12:00:00Z` : ymdOrIso;
+    const date = new Date(normalized);
+    if (isNaN(date.getTime())) return ymdOrIso;
+    return new Intl.DateTimeFormat(locale === 'fa' ? 'fa-IR' : 'en-US', {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(date);
+  } catch {
+    return ymdOrIso;
+  }
+}
+
+/** Compact axis number (`1.2M`, `450K`, or Persian `۱٫۲M` / `۴۵۰K`). */
+export function formatCompactNumber(num: number, locale: string = 'fa'): string {
+  if (!Number.isFinite(num)) return '-';
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    return `${sign}${formatDecimal(abs / 1_000_000_000, locale, 1)}B`;
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}${formatDecimal(abs / 1_000_000, locale, 1)}M`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}${formatDecimal(abs / 1_000, locale, 1)}K`;
+  }
+  return formatNumber(num, locale);
+}
+
+/**
+ * Localize fallback package labels produced by AnalyticsService (e.g. `50 GB · 30d`,
+ * `Renewal`, `New Config`) so RTL screens never scramble `50 GB · 30d` into `GB · 30d 50`.
+ */
+export function formatAnalyticsPackageLabel(rawName: string, locale: string = 'fa'): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) return '-';
+  const specMatch = /^(\d+(?:\.\d+)?)\s*GB\s*[·•/-]\s*(\d+)\s*d$/iu.exec(trimmed);
+  if (specMatch) {
+    const gb = Number(specMatch[1]);
+    const days = Number(specMatch[2]);
+    if (locale === 'fa') {
+      return `${formatDecimal(gb, 'fa', 1)} گیگ · ${formatNumber(days, 'fa')} روز`;
+    }
+    return `${formatDecimal(gb, 'en', 1)} GB · ${formatNumber(days, 'en')}d`;
+  }
+  if (locale === 'fa') {
+    if (trimmed === 'Renewal') return 'تمدید سرویس';
+    if (trimmed === 'New Config') return 'سرویس جدید';
+  }
+  return trimmed;
+}
+
 export function formatBytes(bytes?: number | null, locale: string = 'fa'): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '-';
-  if (bytes === 0) return locale === 'fa' ? '۰ بایت' : '0 B';
-  const gb = bytes / (1024 * 1024 * 1024);
+  const safe = Math.max(0, bytes);
+  if (safe === 0) return locale === 'fa' ? '۰ بایت' : '0 B';
+  const tb = safe / (1024 * 1024 * 1024 * 1024);
+  if (tb >= 1) {
+    const formatted = formatDecimal(tb, locale, 2);
+    return locale === 'fa' ? `${formatted} ترابایت` : `${formatted} TB`;
+  }
+  const gb = safe / (1024 * 1024 * 1024);
   if (gb >= 1) {
-    const formatted = gb.toFixed(1).replace(/\.0$/, '');
-    return locale === 'fa' ? `${toPersianDigits(formatted)} گیگابایت` : `${formatted} GB`;
+    const formatted = formatDecimal(gb, locale, 1);
+    return locale === 'fa' ? `${formatted} گیگابایت` : `${formatted} GB`;
   }
-  const mb = bytes / (1024 * 1024);
+  const mb = safe / (1024 * 1024);
   if (mb >= 1) {
-    const formatted = mb.toFixed(1).replace(/\.0$/, '');
-    return locale === 'fa' ? `${toPersianDigits(formatted)} مگابایت` : `${formatted} MB`;
+    const formatted = formatDecimal(mb, locale, 1);
+    return locale === 'fa' ? `${formatted} مگابایت` : `${formatted} MB`;
   }
-  const kb = bytes / 1024;
+  const kb = safe / 1024;
   if (kb >= 1) {
-    const formatted = kb.toFixed(0);
-    return locale === 'fa' ? `${toPersianDigits(formatted)} کیلوبایت` : `${formatted} KB`;
+    const formatted = formatNumber(Math.round(kb), locale);
+    return locale === 'fa' ? `${formatted} کیلوبایت` : `${formatted} KB`;
   }
-  return locale === 'fa' ? `${toPersianDigits(Math.round(bytes))} بایت` : `${Math.round(bytes)} B`;
+  return locale === 'fa'
+    ? `${formatNumber(Math.round(safe), locale)} بایت`
+    : `${formatNumber(Math.round(safe), locale)} B`;
 }

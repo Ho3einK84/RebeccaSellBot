@@ -24,6 +24,7 @@ const pendingCounts = new Map<
   { eventDate: string; eventType: FunnelEvent; dimension: string; count: number }
 >();
 let flushTimer: NodeJS.Timeout | null = null;
+let inFlightFlush: Promise<number> | null = null;
 
 function todayDateKey(now = new Date()): string {
   try {
@@ -54,28 +55,33 @@ function ensureFlushTimer(): void {
  * in a single lightweight batch upsert. Safe to call during graceful shutdown or tests.
  */
 export async function flushFunnelEvents(): Promise<number> {
+  if (inFlightFlush) {
+    await inFlightFlush;
+  }
   if (pendingCounts.size === 0) return 0;
   if (typeof isDatabaseInitialized === 'function' && !isDatabaseInitialized()) {
     pendingCounts.clear();
     return 0;
   }
 
-  const batch = Array.from(pendingCounts.values());
+  const batch = Array.from(pendingCounts.entries()).map(([key, value]) => ({ key, ...value }));
   pendingCounts.clear();
 
-  try {
-    const db = getDb();
-    const now = new Date();
-    for (const item of batch) {
+  const runFlush = async (): Promise<number> => {
+    try {
+      const db = getDb();
+      const now = new Date();
       await db
         .insert(analyticsDailyEvents)
-        .values({
-          eventDate: item.eventDate,
-          eventType: item.eventType,
-          dimension: item.dimension,
-          count: item.count,
-          updatedAt: now,
-        })
+        .values(
+          batch.map((item) => ({
+            eventDate: item.eventDate,
+            eventType: item.eventType,
+            dimension: item.dimension,
+            count: item.count,
+            updatedAt: now,
+          }))
+        )
         .onConflictDoUpdate({
           target: [
             analyticsDailyEvents.eventDate,
@@ -83,16 +89,35 @@ export async function flushFunnelEvents(): Promise<number> {
             analyticsDailyEvents.dimension,
           ],
           set: {
-            count: sql`${analyticsDailyEvents.count} + ${item.count}`,
+            count: sql`${analyticsDailyEvents.count} + EXCLUDED.count`,
             updatedAt: now,
           },
         });
+      return batch.length;
+    } catch (err) {
+      // Re-merge failed batch into pendingCounts so transient DB hiccups do not drop telemetry
+      for (const item of batch) {
+        const existing = pendingCounts.get(item.key);
+        if (existing) {
+          existing.count += item.count;
+        } else {
+          pendingCounts.set(item.key, {
+            eventDate: item.eventDate,
+            eventType: item.eventType,
+            dimension: item.dimension,
+            count: item.count,
+          });
+        }
+      }
+      logger.warn({ err, batchSize: batch.length }, 'Failed to flush funnel telemetry batch');
+      return 0;
     }
-    return batch.length;
-  } catch {
-    // Non-critical telemetry must never throw or disrupt bot operations
-    return 0;
-  }
+  };
+
+  inFlightFlush = runFlush().finally(() => {
+    inFlightFlush = null;
+  });
+  return inFlightFlush;
 }
 
 export function stopFunnelTelemetryFlusher(): void {

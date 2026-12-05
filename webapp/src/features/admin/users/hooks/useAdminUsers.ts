@@ -224,6 +224,20 @@ export function useAdminUsers() {
     setInspectingId(null);
   }, []);
 
+  const refreshDossier = useCallback(
+    (telegramId?: number) => {
+      const targetId = telegramId ?? inspectingId;
+      if (targetId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.userDossier(targetId) });
+      }
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userGroups });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.panels });
+    },
+    [inspectingId, queryClient]
+  );
+
   return {
     users: usersQuery.data?.users ?? [],
     page: usersQuery.data?.page ?? page,
@@ -246,6 +260,7 @@ export function useAdminUsers() {
     inspectingId,
     inspectUser,
     closeDossier,
+    refreshDossier,
     dossier: dossierQuery.data as UserDossierResponse | null,
     isInspecting: dossierQuery.isLoading || dossierQuery.isFetching,
     isDossierError: dossierQuery.isError,

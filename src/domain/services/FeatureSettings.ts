@@ -243,6 +243,21 @@ export function expiredCleanupEnabledAt(settings: SettingReader): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/** Whether automatic cleanup also includes traffic-depleted (`limited`) services. */
+export function expiredCleanupIncludeLimited(settings: SettingReader): boolean {
+  const value = settings
+    .getSetting('expired_cleanup_include_limited', 'false')
+    .trim()
+    .toLowerCase();
+  return value === 'true' || value === '1';
+}
+
+/** Whether automatic cleanup excludes users in active non-default (VIP) user groups. */
+export function expiredCleanupExcludeVip(settings: SettingReader): boolean {
+  const value = settings.getSetting('expired_cleanup_exclude_vip', 'false').trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+
 function parseBoundedIntSetting(
   settings: SettingReader,
   key: string,

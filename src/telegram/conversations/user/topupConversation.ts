@@ -938,19 +938,18 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
           const capRetryMsg = await promptInConversation(
             conversation,
             ctx,
-            buildPaymentInfoCard(ctx, cardNumber, cardHolder, undefined, {
-              bankName,
-              footer: t(ctx, 'topup_amount_exceeds_card_cap'),
-            }),
+            buildStepOneAmountPrompt(`⚠️ ${t(ctx, 'topup_amount_exceeds_card_cap')}`),
             { parse_mode: 'Markdown', reply_markup: presetKeyboard }
           );
-          await schedulePaymentMessageDeletion(
-            conversation,
-            ctx,
-            ctx.chat?.id ?? telegramId,
-            capRetryMsg?.message_id,
-            'payment_card'
-          );
+          if (!forappAutoEnabled) {
+            await schedulePaymentMessageDeletion(
+              conversation,
+              ctx,
+              ctx.chat?.id ?? telegramId,
+              capRetryMsg?.message_id,
+              'payment_card'
+            );
+          }
           continue;
         }
 
@@ -1016,17 +1015,22 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     const previewFooter = mediaInput.mediaGroupId
       ? `${t(ctx, 'topup_album_first_photo_notice')}\n⚠️ ${t(ctx, 'topup_review_consequence')}`
       : `⚠️ ${t(ctx, 'topup_review_consequence')}`;
+    const rawPreviewCaption = buildPaymentInfoCard(ctx, cardNumber, cardHolder, finalAmountToman, {
+      bankName,
+      isUniqueAmount,
+      title: t(ctx, 'topup_review_title'),
+      subtitle: t(ctx, 'topup_review_subtitle'),
+      footer: previewFooter,
+    });
+    const previewCaption =
+      [...rawPreviewCaption].length > 1_000
+        ? `${[...rawPreviewCaption].slice(0, 997).join('')}...`
+        : rawPreviewCaption;
     const previewMsgId = await promptReceiptPreview(
       conversation,
       ctx,
       mediaInput,
-      buildPaymentInfoCard(ctx, cardNumber, cardHolder, finalAmountToman, {
-        bankName,
-        isUniqueAmount,
-        title: t(ctx, 'topup_review_title'),
-        subtitle: t(ctx, 'topup_review_subtitle'),
-        footer: previewFooter,
-      }),
+      previewCaption,
       new InlineKeyboard()
         .text(t(ctx, 'topup_confirm_button'), 'topup:confirm')
         .row()
@@ -1072,6 +1076,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
           ? nextUpdate.message.media_group_id
           : undefined;
       if (ignoredMediaGroupId && msgMediaGroup === ignoredMediaGroupId) {
+        await deleteConsumedInputMessage(nextUpdate);
         continue;
       }
       await deleteConsumedInputMessage(nextUpdate);

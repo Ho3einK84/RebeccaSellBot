@@ -195,6 +195,7 @@ export async function handleStartCommand(
   }
 
   if (payload === 'shop') {
+    trackFunnelEvent('shop_enter');
     await renderScreen(ctx, await renderShopMenuText(ctx), {
       parse_mode: 'Markdown',
       reply_markup: shopMenu,
@@ -448,6 +449,7 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
       });
     } else if (requested === 'shop') {
       markUserContext(ctx);
+      trackFunnelEvent('shop_enter');
       await renderScreen(ctx, await renderShopMenuText(ctx), {
         parse_mode: 'Markdown',
         reply_markup: shopMenu,
@@ -594,6 +596,7 @@ export function registerBaseRoutes(bot: Bot<MenuContext>, services: BotServices)
   // live shop keyboard without discarding an active promo selection.
   bot.callbackQuery('shop:open', async (ctx) => {
     await ctx.answerCallbackQuery();
+    trackFunnelEvent('shop_enter');
     await renderScreen(ctx, await renderShopMenuText(ctx), {
       parse_mode: 'Markdown',
       reply_markup: shopMenu,

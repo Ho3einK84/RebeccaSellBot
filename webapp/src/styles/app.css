@@ -683,6 +683,10 @@ html[data-kb-open='true'] .rs-modal-safe-bottom {
   padding-bottom: 0 !important;
 }
 
+html[data-kb-open='true'] .rs-modal-overlay {
+  padding-bottom: var(--rs-kb-offset, 0px);
+}
+
 .nav-inset {
   padding-bottom: calc(var(--nav-h) + var(--rs-safe-bottom) + 1rem);
 }

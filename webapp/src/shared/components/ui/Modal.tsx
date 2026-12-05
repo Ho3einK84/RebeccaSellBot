@@ -128,8 +128,7 @@ export const Modal: React.FC<ModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby={title && !customHeader ? titleId : undefined}
-      style={{ paddingBottom: 'var(--rs-kb-offset, 0px)' }}
-      className="fixed inset-0 z-[1000] flex items-end sm:items-center justify-center sm:p-4"
+      className="rs-modal-overlay fixed inset-0 z-[1000] flex items-end sm:items-center justify-center sm:p-4"
     >
       {/* Frosted backdrop */}
       <div

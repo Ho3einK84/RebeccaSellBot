@@ -19,7 +19,7 @@
  *        backed by `wallet_transactions.reference_id` UNIQUE constraint to guarantee idempotency.
  */
 
-import { and, count, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { logger } from '../../infra/logger.js';
 import { trackFunnelEvent } from './FunnelTelemetry.js';
 import { getDb } from '../../infra/db.js';
@@ -806,14 +806,18 @@ export class WalletService {
             createdAt: topupReceipts.createdAt,
           })
           .from(topupReceipts)
-          .where(duplicateWhere)
+          .where(
+            and(
+              duplicateWhere,
+              ne(topupReceipts.status, 'rejected'),
+              ne(topupReceipts.id, receiptId)
+            )
+          )
           .orderBy(desc(topupReceipts.createdAt))
-          .limit(10);
+          .limit(5);
 
-        const nonRejectedMatch = priorMatches.find(
-          (row) => row.id !== receiptId && row.status !== 'rejected'
-        );
-        const matchedReceipt = nonRejectedMatch ?? null;
+        const matchedReceipt =
+          priorMatches.find((row) => row.status !== 'rejected' && row.id !== receiptId) ?? null;
 
         if (matchedReceipt) {
           const policy =

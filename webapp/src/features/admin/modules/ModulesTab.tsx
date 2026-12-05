@@ -10,7 +10,6 @@ import {
   ChevronLeft,
   Bell,
   Flame,
-  Puzzle,
   Sliders,
   FileText,
   ShieldCheck,
@@ -90,8 +89,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenChannels,
   onOpenCleanup,
 }) => {
-  const { t, locale } = useLanguage();
-  const isFa = locale === 'fa';
+  const { t } = useLanguage();
   const { formatNumber } = useFormatters();
   const { triggerHaptic } = useHaptic();
 
@@ -131,6 +129,24 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   const { data: userGroupsData } = useQuery({
     queryKey: queryKeys.userGroups,
     queryFn: () => api.getAdminUserGroups(),
+    staleTime: 60_000,
+  });
+
+  const { data: broadcastsData } = useQuery({
+    queryKey: queryKeys.broadcasts,
+    queryFn: () => api.getAdminBroadcastJobs(),
+    staleTime: 60_000,
+  });
+
+  const { data: channelsData } = useQuery({
+    queryKey: queryKeys.channels,
+    queryFn: () => api.getAdminChannels(),
+    staleTime: 60_000,
+  });
+
+  const { data: manualReviewData } = useQuery({
+    queryKey: queryKeys.cleanupManualReview,
+    queryFn: () => api.getCleanupManualReview(),
     staleTime: 60_000,
   });
 
@@ -281,6 +297,80 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     }
   }
 
+  const broadcastPills: StatusPill[] = [];
+  if (broadcastsData) {
+    const runningCount = broadcastsData.jobs.filter((j) =>
+      ['running', 'queued'].includes(j.status)
+    ).length;
+    const scheduledCount = broadcastsData.jobs.filter(
+      (j) => j.status === 'queued' && Boolean(j.scheduledAt)
+    ).length;
+    if (runningCount > 0) {
+      broadcastPills.push({
+        label: t('admin.modules.statusBroadcastRunning', { count: formatNumber(runningCount) }),
+        variant: 'info',
+        dot: true,
+      });
+    } else {
+      broadcastPills.push({
+        label: t('admin.modules.statusIdle'),
+        variant: 'neutral',
+        dot: true,
+      });
+    }
+    if (scheduledCount > 0) {
+      broadcastPills.push({
+        label: t('admin.modules.statusBroadcastScheduled', { count: formatNumber(scheduledCount) }),
+        variant: 'warning',
+      });
+    }
+  }
+
+  const managedChannelPills: StatusPill[] = [];
+  if (channelsData) {
+    const total = channelsData.channels.length;
+    const ready = channelsData.channels.filter((c) => c.canPost).length;
+    if (total > 0) {
+      managedChannelPills.push({
+        label: t('admin.modules.statusManagedChannels', { count: formatNumber(total) }),
+        variant: ready > 0 ? 'success' : 'warning',
+        dot: true,
+      });
+      if (ready > 0) {
+        managedChannelPills.push({
+          label: t('admin.modules.statusCanPostChannels', { count: formatNumber(ready) }),
+          variant: 'info',
+        });
+      }
+    } else {
+      managedChannelPills.push({
+        label: t('admin.modules.statusNoManagedChannels'),
+        variant: 'neutral',
+        dot: true,
+      });
+    }
+  }
+
+  const cleanupPills: StatusPill[] = [];
+  if (manualReviewData) {
+    const pendingReview = manualReviewData.intents.length;
+    if (pendingReview > 0) {
+      cleanupPills.push({
+        label: t('admin.modules.statusManualReviewPending', {
+          count: formatNumber(pendingReview),
+        }),
+        variant: 'error',
+        dot: true,
+      });
+    } else {
+      cleanupPills.push({
+        label: t('admin.modules.statusHealthyClean'),
+        variant: 'success',
+        dot: true,
+      });
+    }
+  }
+
   const activeTools: ActiveToolItem[] = [
     {
       id: 'user-groups',
@@ -340,33 +430,27 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       id: 'broadcast-v2',
       icon: Radio,
       tone: 'info',
-      title: isFa ? 'ارسال همگانی پیشرفته' : 'Advanced Broadcast',
-      desc: isFa
-        ? 'HTML غنی، عکس/ویدیو، دکمه شیشه‌ای، زمان‌بندی و فیلتر ترکیبی'
-        : 'Rich HTML, media, inline buttons, scheduling & combined filters',
-      pills: [],
+      title: t('admin.modules.broadcastV2'),
+      desc: t('admin.modules.broadcastV2Sub'),
+      pills: broadcastPills,
       onOpen: onOpenBroadcast,
     },
     {
       id: 'managed-channels',
       icon: Send,
       tone: 'brand',
-      title: isFa ? 'مدیریت کانال‌ها و پست‌ها' : 'Channels & Posts',
-      desc: isFa
-        ? 'ثبت کانال، تست دسترسی ادمین، انتشار، زمان‌بندی و ویرایش زنده پست'
-        : 'Manage channels, publish, schedule & live-edit channel posts',
-      pills: [],
+      title: t('admin.modules.managedChannels'),
+      desc: t('admin.modules.managedChannelsSub'),
+      pills: managedChannelPills,
       onOpen: onOpenChannels,
     },
     {
       id: 'cleanup-center',
-      icon: Puzzle,
+      icon: Sparkles,
       tone: 'warn',
-      title: isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup Center',
-      desc: isFa
-        ? 'پیش‌نمایش و حذف منقضی‌ها، Orphanها، سفارش‌های بررسی دستی و پاکسازی DB'
-        : 'Expired cleanup, orphans, manual review orders & DB pruning',
-      pills: [],
+      title: t('admin.modules.cleanupCenter'),
+      desc: t('admin.modules.cleanupCenterSub'),
+      pills: cleanupPills,
       onOpen: onOpenCleanup,
     },
   ];

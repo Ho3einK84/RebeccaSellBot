@@ -351,6 +351,7 @@ describe('autoRenewal — eligible statuses, price ceiling fail-closed, uncondit
       panelId: 'legacy',
       serviceId: 1,
       packageId: 'pkg_1',
+      packageName: '40 GB - 30d',
     });
   });
 

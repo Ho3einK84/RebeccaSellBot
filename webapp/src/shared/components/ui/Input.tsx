@@ -55,7 +55,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
     return (
       <select
         ref={ref}
-        className={`w-full ${compact ? 'h-9 px-2.5 text-[16px] sm:text-xs' : 'h-11 px-3 text-[16px] sm:text-sm'} rounded-ctl border outline-none rs-focus cursor-pointer transition-all duration-150 disabled:opacity-50 ${inputClass} ${className}`}
+        className={`w-full ${compact ? 'h-10 sm:h-9 px-2.5 text-[16px] sm:text-xs' : 'h-11 px-3 text-[16px] sm:text-sm'} rounded-ctl border outline-none rs-focus cursor-pointer transition-all duration-150 disabled:opacity-50 ${inputClass} ${className}`}
         {...props}
       >
         {children}

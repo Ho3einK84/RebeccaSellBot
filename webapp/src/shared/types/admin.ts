@@ -960,6 +960,8 @@ export interface CreateOrGrantUserPayload {
   initialBalance?: number;
   groupId?: string | null;
   groupDurationDays?: number | null;
+  assignedConfigPanelId?: string | null;
+  assignedConfigUsername?: string | null;
   note?: string | null;
 }
 
@@ -1048,6 +1050,7 @@ export interface ChannelPostDto {
 export interface AdminAnalyticsResponse {
   range: '7d' | '30d' | '90d';
   days: number;
+  funnelTrackingSince?: string | null;
   dailySeries: Array<{
     date: string;
     revenue: number;
@@ -1077,6 +1080,7 @@ export interface AdminAnalyticsResponse {
     method: string;
     count: number;
     amount: number;
+    kind?: 'topup' | 'purchase';
   }>;
   serviceStatuses: Record<string, number>;
 }

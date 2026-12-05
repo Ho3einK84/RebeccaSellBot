@@ -143,14 +143,15 @@ const EPHEMERAL_UI_ONLY_CALLBACK_PATTERNS: readonly RegExp[] = [
   /^renew:(?:confirm|custom|clear_promo|package):/u,
   /^ar:p:/u,
   /^autorenew:/u,
-  /^config:(?:refresh|set|toggle|revoke_prompt|revoke_confirm|delete_prompt|refund_confirm|delete_confirm|transfer|label):/u,
+  /^config:(?:refresh|set|toggle|revoke_prompt|revoke_confirm|delete_prompt|refund_confirm|delete_confirm|transfer|label|links|links_txt):/u,
   /^config_(?:toggle|revoke|delete)/u,
   /^conversation:cancel$/u,
   /^fj:check$/u,
   /^phone:verify:start$/u,
   /^(?:amount|cv_preset|custom_name|topup|label|broadcast|target|balance-op):/u,
   /^(?:buy_confirm|renew_confirm|transfer_confirm|wallet_transfer_confirm|direct-confirm|direct-edit|balance-confirm)$/u,
-  /^adm:(?:home|stats|sales|cfg|msg|pkg|cv|trl|grw|grp|prm|dsc|pnl|orp|txt|bc|pg|back|in:cancel)(?::|$)/u,
+  /^adm:(?:home|stats|sales|cfg|msg|pkg|cv|trl|grw|grp|prm|dsc|pnl|orp|txt|bc|pg|ch|cln|usr:add|back|in:cancel)(?::|$)/u,
+  /^a:p:/u,
 ];
 
 function isEphemeralUiCallbackMessage(
@@ -1337,9 +1338,10 @@ export async function forwardConversationNavigation(
     /^nav:(?:home|main|admin|admin:sales|wallet|shop)$/u.test(callbackData) ||
     /^(?:main|shop|wallet)-menu\//u.test(callbackData) ||
     /^adm:/u.test(callbackData) ||
+    /^a:p:/u.test(callbackData) ||
     /^(?:receipt|rcpt):/u.test(callbackData) ||
     /^subs:page:\d+$/u.test(callbackData) ||
-    /^(?:config:(?:view|refresh|qr|set|toggle|revoke_prompt|revoke_confirm|delete_prompt|refund_confirm|delete_confirm|transfer|label)|sub:detail):/u.test(
+    /^(?:config:(?:view|refresh|qr|set|toggle|revoke_prompt|revoke_confirm|delete_prompt|refund_confirm|delete_confirm|transfer|label|links|links_txt)|sub:detail):/u.test(
       callbackData
     ) ||
     /^renew:(?:open|confirm|custom|clear_promo|package):/u.test(callbackData) ||

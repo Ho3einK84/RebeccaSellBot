@@ -30,6 +30,7 @@ import {
 } from '../../ui.js';
 import { escapeTelegramHtml } from '../../richHtml.js';
 import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
+import { logger } from '../../../infra/logger.js';
 import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
 import { purchaseFailureMessage } from '../../purchaseFeedback.js';
@@ -611,10 +612,13 @@ async function renderRenewalCheckoutForResolvedPackage(
       remote?.on_hold_expire_duration ?? config.panelOnHoldExpireDuration ?? null,
   });
 
+  if (!isAdminActingForOther) {
+    trackFunnelEvent('checkout_start');
+  }
   const confirmKeyboard = new InlineKeyboard()
     .text(t(ctx, 'renew_confirm_button'), callbackData('renew', 'confirm', checkout.id))
     .row();
-  if (userPolicy.allowPromoCodes) {
+  if (!isAdminActingForOther && userPolicy.allowPromoCodes) {
     if (pendingPromo.quote?.code) {
       confirmKeyboard
         .text(t(ctx, 'shop_change_promo_button'), `checkout:promo:${checkout.id}`)
@@ -851,6 +855,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
           (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
       const isAdminActingForOther = isAdmin && config.telegramId !== ctx.from.id;
       if (!isOutcomePending) {
+        if (!isAdminActingForOther) trackFunnelEvent('purchase_failed');
         await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
         if (checkout.promoCode && !isAdminActingForOther) clearPendingPromo(ctx);
       }
@@ -875,6 +880,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     await recordCheckoutCompleted(ctx.services.purchaseCheckoutService, checkout.id);
     const isAdminActingForOtherSuccess = isAdmin && config.telegramId !== ctx.from.id;
     if (!isAdminActingForOtherSuccess) {
+      trackFunnelEvent('purchase_confirm');
       if (checkout.promoCode) clearPendingPromo(ctx);
       if (ctx.session) {
         delete ctx.session.promoCheckoutContext;
@@ -1528,18 +1534,64 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
           ? ctx.services!.configService.getRemoteConfigOnlineIps(config).catch(() => ({ ips: [] }))
           : Promise.resolve({ ips: [] as string[] }),
       ]);
-      const onlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
-      const links = Array.isArray(remote.links)
-        ? remote.links.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
-        : [];
-      const linksPreview = links
-        .slice(0, 12)
-        .map((link, idx) => {
-          const proto = link.split('://')[0]?.toUpperCase() || 'LINK';
-          return `${idx + 1}. <b>${escapeTelegramHtml(proto)}</b>\n<code>${escapeTelegramHtml(link)}</code>`;
-        })
-        .join('\n\n');
+      const allOnlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
+      const MAX_INLINE_IPS = 10;
+      const visibleIps = allOnlineIps.slice(0, MAX_INLINE_IPS);
+      const hiddenIpCount = allOnlineIps.length - visibleIps.length;
+      const onlineIpsHtml =
+        visibleIps.length > 0
+          ? `${visibleIps.map((ip) => `<code>${escapeTelegramHtml(ip)}</code>`).join(' · ')}${
+              hiddenIpCount > 0
+                ? `\n<i>${escapeTelegramHtml(
+                    isFa
+                      ? `+ ${localizedNumber(hiddenIpCount, ctx)} آی‌پی دیگر`
+                      : `+ ${localizedNumber(hiddenIpCount, ctx)} more IPs`
+                  )}</i>`
+                : ''
+            }`
+          : isFa
+            ? 'در حال حاضر هیچ اتصال فعالی ثبت نشده است.'
+            : 'No active connections right now.';
 
+      const links = Array.isArray(remote.links)
+        ? remote.links.filter((l): l is string => typeof l === 'string' && l.trim().includes('://'))
+        : [];
+
+      // Dynamically budget direct links so the final HTML screen ALWAYS fits well inside
+      // Telegram's 4,096-character limit (long XHTTP/Reality URLs can be 700-1000+ chars each).
+      const MAX_LINKS_HTML_BUDGET = 2_400;
+      const renderedLinkChunks: string[] = [];
+      let usedLinkChars = 0;
+      for (const [idx, link] of links.entries()) {
+        const proto = link.split('://')[0]?.toUpperCase() || 'LINK';
+        const chunk = `${localizedNumber(idx + 1, ctx)}. <b>${escapeTelegramHtml(proto)}</b>\n<code>${escapeTelegramHtml(link)}</code>`;
+        const nextLen = usedLinkChars + (renderedLinkChunks.length > 0 ? 2 : 0) + chunk.length;
+        if (nextLen > MAX_LINKS_HTML_BUDGET) {
+          break;
+        }
+        renderedLinkChunks.push(chunk);
+        usedLinkChars = nextLen;
+      }
+      const hiddenLinksCount = links.length - renderedLinkChunks.length;
+      const linksBodyHtml =
+        renderedLinkChunks.length > 0
+          ? renderedLinkChunks.join('\n\n') +
+            (hiddenLinksCount > 0
+              ? `\n\n<i>${escapeTelegramHtml(
+                  isFa
+                    ? `+ ${localizedNumber(hiddenLinksCount, ctx)} لینک دیگر در فایل .txt`
+                    : `+ ${localizedNumber(hiddenLinksCount, ctx)} more links in .txt file`
+                )}</i>`
+              : '')
+          : links.length > 0
+            ? `<i>${escapeTelegramHtml(
+                isFa
+                  ? `${localizedNumber(links.length, ctx)} لینک مستقیم آماده دریافت در فایل .txt است.`
+                  : `${localizedNumber(links.length, ctx)} direct links available in the .txt file.`
+              )}</i>`
+            : '';
+
+      const hasExportableLinks = links.length > 0 || Boolean(remote.subscription_url);
       const htmlScreen = buildRichHtmlScreen({
         emoji: '🔗',
         title: isFa ? 'لینک‌های مستقیم و اتصالات زنده' : 'Direct Links & Live Connections',
@@ -1547,12 +1599,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         primary: {
           emoji: '🌐',
           label: isFa ? 'آی‌پی‌های آنلاین متصل' : 'Online Connected IPs',
-          value:
-            onlineIps.length > 0
-              ? onlineIps.map((ip) => `<code>${escapeTelegramHtml(ip)}</code>`).join(' · ')
-              : isFa
-                ? 'در حال حاضر هیچ اتصال فعالی ثبت نشده'
-                : 'No active connections right now',
+          value: onlineIpsHtml,
           rawHtmlValue: true,
         },
         sections: [
@@ -1562,24 +1609,22 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
                   emoji: '📡',
                   title: isFa
                     ? `لینک‌های تفکیکی پروتکل (${localizedNumber(links.length, ctx)})`
-                    : `Protocol Direct Links (${links.length})`,
+                    : `Protocol Direct Links (${localizedNumber(links.length, ctx)})`,
                   expandable: true,
-                  bodyHtml:
-                    linksPreview +
-                    (links.length > 12
-                      ? `\n\n<i>${escapeTelegramHtml(isFa ? `+ ${links.length - 12} لینک دیگر در فایل .txt` : `+ ${links.length - 12} more in .txt file`)}</i>`
-                      : ''),
+                  bodyHtml: linksBodyHtml,
                 },
               ]
             : []),
         ],
-        footer: isFa
-          ? 'برای دریافت کامل لینک‌ها در یک فایل متنی، دکمه دانلود فایل را بزنید.'
-          : 'Tap Download .txt to receive all direct links as a text file.',
+        footer: hasExportableLinks
+          ? isFa
+            ? 'برای دریافت کامل لینک‌ها در یک فایل متنی، دکمه دانلود فایل را بزنید.'
+            : 'Tap Download .txt to receive all direct links as a text file.'
+          : undefined,
       });
 
       const kb = new InlineKeyboard();
-      if (links.length > 0 || remote.subscription_url) {
+      if (hasExportableLinks) {
         kb.text(
           isFa ? '📄 دانلود فایل کانفیگ (.txt)' : '📄 Download Configs (.txt)',
           callbackData('config', 'links_txt', config.id)
@@ -1587,10 +1632,24 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       }
       kb.text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id));
       await renderScreen(ctx, htmlScreen, { parse_mode: 'HTML', reply_markup: kb });
-    } catch {
+    } catch (err) {
+      logger.warn(
+        { err, configId: config.id, configUsername: config.configUsername },
+        'Failed to render direct links and online IPs screen'
+      );
+      const errMessage =
+        err instanceof RebeccaOriginDownError
+          ? t(ctx, 'config_action_panel_down')
+          : isFa
+            ? 'دریافت لینک‌ها و اتصالات زنده با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
+            : 'Failed to load direct links and live connections. Please try again.';
       await renderSubscriptionScreen(
         ctx,
-        buildUserEmptyState('⚠️', t(ctx, 'menu_my_subscriptions'), t(ctx, 'config_action_failed')),
+        buildUserEmptyState(
+          '⚠️',
+          isFa ? 'لینک‌های مستقیم و اتصالات زنده' : 'Direct Links & Live Connections',
+          errMessage
+        ),
         backToKeyboard(ctx, callbackData('config', 'view', config.id))
       );
     }
@@ -1600,27 +1659,47 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     const config = await ownedConfig(ctx, ctx.match[1]!);
     if (!config) return;
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    const isFa = resolveContextLocale(ctx) === 'fa';
     try {
       const remote = await ctx.services!.configService.getRemoteConfigDetail(config);
       const links = Array.isArray(remote.links)
-        ? remote.links.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+        ? remote.links.filter((l): l is string => typeof l === 'string' && l.trim().includes('://'))
         : [];
       const content = [
         ...(remote.subscription_url ? [`# Subscription: ${remote.subscription_url}`, ''] : []),
         ...links,
       ].join('\n');
       const buf = Buffer.from(content || '# No links available', 'utf8');
-      await withUiMessageRole('artifact', () =>
+      const doc = await withUiMessageRole('artifact', () =>
         ctx.replyWithDocument(new InputFile(buf, `${config.configUsername}_configs.txt`), {
           caption: `<code>${escapeTelegramHtml(config.configUsername)}</code>`,
           parse_mode: 'HTML',
           reply_markup: dismissKeyboard(ctx),
         })
       );
-    } catch {
-      await ctx
-        .answerCallbackQuery({ text: t(ctx, 'config_action_failed'), show_alert: true })
-        .catch(() => {});
+      if (ctx.session && doc?.message_id) {
+        rememberArtifactMessage(ctx.session, doc.message_id);
+      }
+    } catch (err) {
+      logger.warn(
+        { err, configId: config.id, configUsername: config.configUsername },
+        'Failed to export config direct links .txt file'
+      );
+      const errMessage =
+        err instanceof RebeccaOriginDownError
+          ? t(ctx, 'config_action_panel_down')
+          : isFa
+            ? 'ساخت فایل کانفیگ با خطا مواجه شد. لطفاً دوباره تلاش کنید.'
+            : 'Failed to generate config file. Please try again.';
+      await renderSubscriptionScreen(
+        ctx,
+        buildUserEmptyState(
+          '⚠️',
+          isFa ? 'لینک‌های مستقیم و اتصالات زنده' : 'Direct Links & Live Connections',
+          errMessage
+        ),
+        backToKeyboard(ctx, callbackData('config', 'view', config.id))
+      );
     }
   });
 

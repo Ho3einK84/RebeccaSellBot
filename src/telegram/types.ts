@@ -103,6 +103,8 @@ export interface SessionData {
   promptMessageIds?: number[];
   /** Durable artifact message IDs (subscription links, QR codes, receipts) that must NOT be deleted. */
   artifactMessageIds?: number[];
+  /** Previewed expired config IDs awaiting explicit admin batch cleanup confirmation. */
+  pendingCleanupConfigIds?: string[];
   /** Latest open dismissible QR popover message ID so repeated QR taps replace rather than stack. */
   activeQrPopoverMessageId?: number;
   /** Promo selected by the administrator before entering an edit conversation. */

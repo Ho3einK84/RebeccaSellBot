@@ -691,17 +691,30 @@ export function registerUserConfigRoutes(
       }
 
       try {
+        let originDownError: RebeccaOriginDownError | null = null;
+        const captureOptional = <T>(p: Promise<T>): Promise<T | null> =>
+          p.catch((err) => {
+            if (err instanceof RebeccaOriginDownError) {
+              originDownError = err;
+            }
+            return null;
+          });
+
         const [usageRes, detailRes, ipsRes] = await Promise.all([
           typeof options.configService.getRemoteConfigUsage === 'function'
-            ? options.configService.getRemoteConfigUsage(config).catch(() => null)
+            ? captureOptional(options.configService.getRemoteConfigUsage(config))
             : Promise.resolve(null),
           typeof options.configService.getRemoteConfigDetail === 'function'
-            ? options.configService.getRemoteConfigDetail(config).catch(() => null)
+            ? captureOptional(options.configService.getRemoteConfigDetail(config))
             : Promise.resolve(null),
           typeof options.configService.getRemoteConfigOnlineIps === 'function'
-            ? options.configService.getRemoteConfigOnlineIps(config).catch(() => null)
+            ? captureOptional(options.configService.getRemoteConfigOnlineIps(config))
             : Promise.resolve(null),
         ]);
+
+        if (!usageRes && !detailRes && !ipsRes && originDownError) {
+          throw originDownError;
+        }
 
         const rawUsages = usageRes?.usages ?? [];
         const nodes = rawUsages.map((u) => ({
@@ -711,9 +724,12 @@ export function registerUserConfigRoutes(
         }));
         const onlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
         const links = Array.isArray(detailRes?.links)
-          ? detailRes.links.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+          ? detailRes.links.filter(
+              (l): l is string => typeof l === 'string' && l.trim().includes('://')
+            )
           : [];
 
+        reply.header('Cache-Control', 'private, no-store');
         return reply.code(200).send({
           onlineAt: detailRes?.online_at ?? null,
           subUpdatedAt: detailRes?.sub_updated_at ?? null,

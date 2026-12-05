@@ -178,7 +178,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const handleRefresh = () => {
     triggerHaptic('light');
-    if (activeTab === 'overview') void forceRefreshStats();
+    if (activeTab === 'overview') {
+      void forceRefreshStats();
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'analytics'] });
+    }
     if (activeTab === 'receipts') {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'receipts'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });

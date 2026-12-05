@@ -42,6 +42,12 @@ import {
   deliverDetachedScreen,
   launchDetachedTelegramTask,
 } from '../../detachedTasks.js';
+import {
+  expiredCleanupExcludeVip,
+  expiredCleanupGraceDays,
+  expiredCleanupIncludeLimited,
+} from '../../../domain/services/FeatureSettings.js';
+import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 
 const ORPHAN_PAGE_SIZE = 6;
 const UUID_CAPTURE = '([0-9a-fA-F-]{36})';
@@ -463,23 +469,54 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
 
   // Cleanup & Maintenance Center (`adm:cln*`)
+  const getCleanupPreviewOptions = (ctx: MenuContext, limit = 50) => {
+    const ts = ctx.services?.translationService;
+    const minDaysExpired = ts ? expiredCleanupGraceDays(ts, 14) : 14;
+    const includeLimited = ts ? expiredCleanupIncludeLimited(ts) : false;
+    const excludeVipGroups = ts ? expiredCleanupExcludeVip(ts) : true;
+    const statuses = includeLimited ? ['expired', 'limited'] : ['expired'];
+    return { statuses, minDaysExpired, excludeVipGroups, limit };
+  };
+
+  const localizeConfigStatus = (status: string | null | undefined, isFa: boolean) => {
+    if (!isFa) return status ?? 'expired';
+    if (status === 'expired') return 'منقضی';
+    if (status === 'limited') return 'اتمام حجم';
+    if (status === 'disabled') return 'غیرفعال';
+    if (status === 'on_hold') return 'در انتظار اتصال';
+    return status ?? 'نامشخص';
+  };
+
   const renderCleanupHub = async (ctx: MenuContext, notice?: AdminScreenNotice) => {
-    if (!ctx.services?.cleanupService) return;
-    markAdminContext(ctx);
     const isFa = resolveContextLocale(ctx) === 'fa';
+    if (!ctx.services?.cleanupService) {
+      await renderMaintenanceScreen(
+        ctx,
+        buildAdminEmptyState(
+          '⚠️',
+          isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup & Maintenance Center',
+          isFa ? 'سرویس پاکسازی در دسترس نیست.' : 'Cleanup service unavailable.'
+        ),
+        appendAdminFooterNav(new InlineKeyboard(), ctx, {
+          backCallback: 'adm:cfg',
+          backLabel: t(ctx, 'admin_menu_settings'),
+          showHome: true,
+        })
+      );
+      return;
+    }
+    markAdminContext(ctx);
+    const previewOpts = getCleanupPreviewOptions(ctx, 50);
     const [expiredPreview, openOrphans, manualReview] = await Promise.all([
       ctx.services.cleanupService
-        .previewExpiredConfigs({
-          statuses: ['expired', 'limited'],
-          minDaysExpired: 7,
-          excludeVipGroups: true,
-        })
+        .previewExpiredConfigs(previewOpts)
         .catch(() => ({ candidates: [], totalBytesFreed: 0, settings: {} })),
       ctx.services.cleanupService.listOrphans('open').catch(() => []),
       ctx.services.cleanupService.listManualReview().catch(() => []),
     ]);
 
     const title = isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup & Maintenance Center';
+    const graceLbl = localizedNumber(previewOpts.minDaysExpired, ctx);
     const text = buildAdminScreen({
       emoji: '🧹',
       title,
@@ -489,7 +526,9 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
         {
           fields: [
             {
-              label: isFa ? 'منقضی/اتمام‌حجم (+۷ روز)' : 'Expired/Limited (+7d)',
+              label: isFa
+                ? `سرویس‌های منقضی (+${graceLbl} روز)`
+                : `Expired Configs (+${graceLbl}d)`,
               value: localizedNumber(expiredPreview.candidates.length, ctx),
             },
             {
@@ -509,20 +548,20 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
       .text(
         isFa
           ? `🗑 پاکسازی منقضی‌ها (${localizedNumber(expiredPreview.candidates.length, ctx)})`
-          : `🗑 Expired Cleanup (${expiredPreview.candidates.length})`,
+          : `🗑 Expired Cleanup (${localizedNumber(expiredPreview.candidates.length, ctx)})`,
         'adm:cln:exp'
       )
       .row()
       .text(
         isFa
           ? `🧩 مدیریت Orphan (${localizedNumber(openOrphans.length, ctx)})`
-          : `🧩 Orphans (${openOrphans.length})`,
+          : `🧩 Orphans (${localizedNumber(openOrphans.length, ctx)})`,
         'adm:orp:open'
       )
       .text(
         isFa
           ? `⚠️ بررسی دستی (${localizedNumber(manualReview.length, ctx)})`
-          : `⚠️ Manual Review (${manualReview.length})`,
+          : `⚠️ Manual Review (${localizedNumber(manualReview.length, ctx)})`,
         'adm:cln:mr'
       )
       .row()
@@ -541,22 +580,24 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   });
 
   registerAdminRoute('adm:cln:exp', async (ctx) => {
-    if (!ctx.services?.cleanupService) return;
+    if (!ctx.services?.cleanupService) {
+      await renderCleanupHub(ctx);
+      return;
+    }
     markAdminContext(ctx);
     const isFa = resolveContextLocale(ctx) === 'fa';
-    const preview = await ctx.services.cleanupService.previewExpiredConfigs({
-      statuses: ['expired', 'limited'],
-      minDaysExpired: 7,
-      excludeVipGroups: true,
-      limit: 50,
-    });
+    const previewOpts = getCleanupPreviewOptions(ctx, 50);
+    const preview = await ctx.services.cleanupService.previewExpiredConfigs(previewOpts);
+    if (ctx.session) {
+      ctx.session.pendingCleanupConfigIds = preview.candidates.map((c) => c.id);
+    }
     const kb = new InlineKeyboard();
     if (preview.candidates.length > 0) {
       kb.text(
         isFa
-          ? `✅ حذف تاییدشده زنده (${localizedNumber(preview.candidates.length, ctx)} مورد)`
-          : `✅ Live-Verified Delete (${preview.candidates.length})`,
-        'adm:cln:exp:run'
+          ? `🗑 ادامه برای حذف (${localizedNumber(preview.candidates.length, ctx)} مورد)`
+          : `🗑 Review Delete (${localizedNumber(preview.candidates.length, ctx)})`,
+        'adm:cln:exp:confirm'
       ).row();
     }
     appendAdminFooterNav(kb, ctx, {
@@ -564,6 +605,8 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
       backLabel: isFa ? 'مرکز پاکسازی' : 'Cleanup Center',
       showHome: true,
     });
+    const shown = preview.candidates.slice(0, 10);
+    const hidden = preview.candidates.length - shown.length;
     const text = buildAdminScreen({
       emoji: '🗑',
       title: isFa ? 'پیش‌نمایش پاکسازی منقضی‌ها' : 'Expired Cleanup Preview',
@@ -572,10 +615,22 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           fields:
             preview.candidates.length === 0
               ? [{ label: '—', value: isFa ? 'مورد واجد شرایط یافت نشد.' : 'No eligible configs.' }]
-              : preview.candidates.slice(0, 10).map((c) => ({
-                  label: `\`${sanitizeTelegramInlineCode(c.configUsername)}\``,
-                  value: `${c.panelStatus ?? 'expired'} · TG \`${c.telegramId}\``,
-                })),
+              : [
+                  ...shown.map((c) => ({
+                    label: escapeTelegramMarkdown(c.configUsername),
+                    value: `${localizeConfigStatus(c.panelStatus, isFa)} · \`${c.telegramId}\``,
+                  })),
+                  ...(hidden > 0
+                    ? [
+                        {
+                          label: '—',
+                          value: isFa
+                            ? `+ ${localizedNumber(hidden, ctx)} مورد دیگر`
+                            : `+ ${localizedNumber(hidden, ctx)} more items`,
+                        },
+                      ]
+                    : []),
+                ],
         },
       ],
       footer: isFa
@@ -585,35 +640,153 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
     await renderMaintenanceScreen(ctx, text, kb);
   });
 
-  registerAdminRoute('adm:cln:exp:run', async (ctx) => {
-    if (!ctx.services?.cleanupService || !ctx.from) return;
+  registerAdminRoute('adm:cln:exp:confirm', async (ctx) => {
+    if (!ctx.services?.cleanupService) {
+      await renderCleanupHub(ctx);
+      return;
+    }
     const isFa = resolveContextLocale(ctx) === 'fa';
-    const preview = await ctx.services.cleanupService.previewExpiredConfigs({
-      statuses: ['expired', 'limited'],
-      minDaysExpired: 7,
-      excludeVipGroups: true,
-      limit: 50,
-    });
-    const res = await ctx.services.cleanupService.executeExpiredCleanup({
-      configIds: preview.candidates.map((c) => c.id),
-      verifyLivePanel: true,
-      actorTelegramId: ctx.from.id,
-    });
-    await renderCleanupHub(ctx, {
-      tone: res.failed > 0 ? 'warning' : 'success',
-      text: isFa
-        ? `حذف شد: ${localizedNumber(res.deleted, ctx)} · رد شد: ${localizedNumber(res.skipped, ctx)} · خطا: ${localizedNumber(res.failed, ctx)}`
-        : `Deleted: ${res.deleted} · Skipped: ${res.skipped} · Failed: ${res.failed}`,
+    const ids = ctx.session?.pendingCleanupConfigIds ?? [];
+    if (ids.length === 0) {
+      await renderCleanupHub(ctx, {
+        tone: 'warning',
+        text: isFa
+          ? 'لیست پیش‌نمایش منقضی شده؛ دوباره بررسی کنید.'
+          : 'Preview expired; please reopen.',
+      });
+      return;
+    }
+    await renderMaintenanceScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '⚠️',
+        title: isFa ? 'تایید نهایی پاکسازی سرویس‌ها' : 'Confirm Batch Deletion',
+        primary: {
+          label: isFa ? 'تعداد سرویس‌های انتخاب‌شده' : 'Selected Services',
+          value: localizedNumber(ids.length, ctx),
+          inline: true,
+        },
+        footer: isFa
+          ? 'این عملیات غیرقابل بازگشت است. سرویس‌های فعال یا تمدیدشده به‌صورت خودکار رد می‌شوند.'
+          : 'This action is irreversible. Active or renewed services are skipped automatically.',
+      }),
+      buildAdminConfirmKeyboard(ctx, {
+        confirmLabel: isFa ? '✅ تایید و اجرای پاکسازی زنده' : '✅ Confirm Live-Verified Delete',
+        confirmCallback: 'adm:cln:exp:run',
+        cancelCallback: 'adm:cln:exp',
+      })
+    );
+  });
+
+  registerAdminRoute('adm:cln:exp:run', async (ctx) => {
+    if (!ctx.services?.cleanupService || !ctx.from) {
+      await renderCleanupHub(ctx);
+      return;
+    }
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const ids = ctx.session?.pendingCleanupConfigIds ?? [];
+    if (ids.length === 0) {
+      await renderCleanupHub(ctx, {
+        tone: 'warning',
+        text: isFa
+          ? 'لیست پیش‌نمایش منقضی شده؛ دوباره بررسی کنید.'
+          : 'Preview expired; please reopen.',
+      });
+      return;
+    }
+    if (!acquireUserActionCooldown(ctx.from.id, 'adm:cln:exp:run', 15_000)) {
+      await renderCleanupHub(ctx, {
+        tone: 'warning',
+        text: t(ctx, 'operation_in_progress'),
+      });
+      return;
+    }
+    if (ctx.session) {
+      delete ctx.session.pendingCleanupConfigIds;
+    }
+
+    await renderMaintenanceScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '⏳',
+        title: isFa ? 'پاکسازی زنده در حال اجراست...' : 'Live-Verified Cleanup Running...',
+        footer: isFa
+          ? `در حال بررسی زنده و پاکسازی ${localizedNumber(ids.length, ctx)} سرویس روی پنل Rebecca؛ نتیجه به‌زودی نمایش داده می‌شود.`
+          : `Verifying and cleaning ${localizedNumber(ids.length, ctx)} services on Rebecca; result will appear shortly.`,
+      }),
+      new InlineKeyboard().text(isFa ? 'مرکز پاکسازی' : 'Cleanup Center', 'adm:cln')
+    );
+
+    const snapshot = createDetachedTaskSnapshot(ctx);
+    const { chatId, messageId, expectedRevision, renderCtx } = snapshot;
+    const api = ctx.api;
+    const cleanupService = ctx.services.cleanupService;
+    const actorId = ctx.from.id;
+    launchDetachedTelegramTask('admin-expired-cleanup', async () => {
+      try {
+        const res = await cleanupService.executeExpiredCleanup({
+          configIds: ids,
+          verifyLivePanel: true,
+          actorTelegramId: actorId,
+        });
+        const doneText = buildAdminScreen({
+          emoji: res.failed > 0 ? '⚠️' : '✅',
+          title: isFa ? 'نتیجه پاکسازی سرویس‌های منقضی' : 'Expired Cleanup Complete',
+          sections: [
+            {
+              fields: [
+                {
+                  label: isFa ? 'حذف‌شده' : 'Deleted',
+                  value: localizedNumber(res.deleted, renderCtx),
+                },
+                {
+                  label: isFa ? 'رد شده (فعال/محافظت‌شده)' : 'Skipped',
+                  value: localizedNumber(res.skipped, renderCtx),
+                },
+                {
+                  label: isFa ? 'خطا' : 'Failed',
+                  value: localizedNumber(res.failed, renderCtx),
+                },
+              ],
+            },
+          ],
+        });
+        const backKb = new InlineKeyboard().text(
+          isFa ? '↩️ مرکز پاکسازی' : '↩️ Cleanup Center',
+          'adm:cln'
+        );
+        await deliverDetachedScreen(api, chatId, messageId, doneText, backKb, {
+          expectedRevision,
+        });
+      } catch {
+        await deliverDetachedScreen(
+          api,
+          chatId,
+          messageId,
+          buildAdminEmptyState(
+            '⚠️',
+            isFa ? 'خطا در پاکسازی' : 'Cleanup Failed',
+            isFa ? 'اجرای پاکسازی با خطا مواجه شد.' : 'Expired cleanup failed.'
+          ),
+          new InlineKeyboard().text(isFa ? '↩️ مرکز پاکسازی' : '↩️ Cleanup Center', 'adm:cln'),
+          { expectedRevision }
+        );
+      }
     });
   });
 
   registerAdminRoute('adm:cln:mr', async (ctx, _m, notice) => {
-    if (!ctx.services?.cleanupService) return;
+    if (!ctx.services?.cleanupService) {
+      await renderCleanupHub(ctx);
+      return;
+    }
     markAdminContext(ctx);
     const isFa = resolveContextLocale(ctx) === 'fa';
     const intents = await ctx.services.cleanupService.listManualReview();
+    const shown = intents.slice(0, 6);
+    const hidden = intents.length - shown.length;
     const kb = new InlineKeyboard();
-    for (const intent of intents.slice(0, 6)) {
+    for (const intent of shown) {
       kb.text(
         isFa ? `✅ تکمیل #${intent.id.slice(0, 6)}` : `✅ Complete #${intent.id.slice(0, 6)}`,
         `adm:cln:mrc:${intent.id}`
@@ -635,19 +808,96 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           fields:
             intents.length === 0
               ? [{ label: '—', value: isFa ? 'مورد معلقی وجود ندارد.' : 'No stuck intents.' }]
-              : intents.slice(0, 6).map((i) => ({
-                  label: `TG \`${i.telegramId}\` · ${localizedNumber(i.amount, ctx)}`,
-                  value: `\`${sanitizeTelegramInlineCode(i.configUsername ?? i.id)}\` (${i.type})`,
-                })),
+              : [
+                  ...shown.map((i) => ({
+                    label: `${i.telegramId} · ${localizedNumber(i.amount, ctx)} ${t(ctx, 'currency_toman')}`,
+                    value: `\`${sanitizeTelegramInlineCode(i.configUsername ?? i.id)}\` (${
+                      i.type === 'renew_config'
+                        ? isFa
+                          ? 'تمدید'
+                          : 'Renewal'
+                        : isFa
+                          ? 'خرید جدید'
+                          : 'New Config'
+                    })`,
+                  })),
+                  ...(hidden > 0
+                    ? [
+                        {
+                          label: '—',
+                          value: isFa
+                            ? `+ ${localizedNumber(hidden, ctx)} مورد دیگر (در وب‌اپ قابل مشاهده است)`
+                            : `+ ${localizedNumber(hidden, ctx)} more (view all in WebApp)`,
+                        },
+                      ]
+                    : []),
+                ],
         },
       ],
     });
     await renderMaintenanceScreen(ctx, text, kb);
   });
 
+  // Two-step confirmation for manual review resolution
   registerAdminRoute(/^adm:cln:mr(c|r):([a-zA-Z0-9_-]+)$/u, async (ctx, match) => {
-    if (!ctx.services?.cleanupService || !ctx.from) return;
+    if (!ctx.services?.cleanupService) {
+      await renderCleanupHub(ctx);
+      return;
+    }
     const isFa = resolveContextLocale(ctx) === 'fa';
+    const mode = match![1] as 'c' | 'r';
+    const intentId = match![2]!;
+    await renderMaintenanceScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '⚠️',
+        title:
+          mode === 'c'
+            ? isFa
+              ? 'تایید تکمیل سفارش و کسر وجه'
+              : 'Confirm Complete & Charge'
+            : isFa
+              ? 'تایید لغو و آزادسازی موجودی رزرو'
+              : 'Confirm Release & Refund',
+        primary: {
+          label: isFa ? 'شناسه سفارش' : 'Intent ID',
+          value: `\`${sanitizeTelegramInlineCode(intentId)}\``,
+          inline: true,
+        },
+        footer:
+          mode === 'c'
+            ? isFa
+              ? 'موجودی رزرو نهایی کسر و سرویس به کاربر متصل می‌شود (وضعیت روی پنل بررسی می‌شود).'
+              : 'Reserved balance will be charged and service bound after panel verification.'
+            : isFa
+              ? 'موجودی رزرو کاربر آزاد و کد تخفیف/موجودی بسته بازگردانده می‌شود.'
+              : 'Reserved wallet balance, promo, and package inventory will be released.',
+      }),
+      buildAdminConfirmKeyboard(ctx, {
+        confirmLabel:
+          mode === 'c'
+            ? isFa
+              ? '✅ تایید تکمیل'
+              : '✅ Confirm Complete'
+            : isFa
+              ? '↩️ تایید آزادسازی وجه'
+              : '↩️ Confirm Release',
+        confirmCallback: `adm:cln:mr${mode}x:${intentId}`,
+        cancelCallback: 'adm:cln:mr',
+      })
+    );
+  });
+
+  registerAdminRoute(/^adm:cln:mr(c|r)x:([a-zA-Z0-9_-]+)$/u, async (ctx, match) => {
+    if (!ctx.services?.cleanupService || !ctx.from) {
+      await renderCleanupHub(ctx);
+      return;
+    }
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    if (!acquireUserActionCooldown(ctx.from.id, `adm:cln:mr:${match![2]}`, 5_000)) {
+      await renderCleanupHub(ctx, { tone: 'warning', text: t(ctx, 'operation_in_progress') });
+      return;
+    }
     const resolution = match![1] === 'c' ? 'complete' : 'refund_release';
     try {
       await ctx.services.cleanupService.resolveManualReview({
@@ -662,21 +912,66 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
     } catch (err: unknown) {
       await renderCleanupHub(ctx, {
         tone: 'error',
-        text: err instanceof Error ? err.message : 'Resolution failed',
+        text: escapeTelegramMarkdown(
+          err instanceof Error ? err.message : isFa ? 'عملیات ناموفق بود.' : 'Resolution failed'
+        ),
       });
     }
   });
 
   registerAdminRoute('adm:cln:prune', async (ctx) => {
-    if (!ctx.services?.cleanupService || !ctx.from) return;
+    if (!ctx.services?.cleanupService) {
+      await renderCleanupHub(ctx);
+      return;
+    }
     const isFa = resolveContextLocale(ctx) === 'fa';
-    const res = await ctx.services.cleanupService.runManualDataPrune(ctx.from.id);
-    await renderCleanupHub(ctx, {
-      tone: 'success',
-      text: isFa
-        ? `پاکسازی دیتابیس انجام شد (${localizedNumber(res.totalDeleted, ctx)} ردیف حذف شد).`
-        : `DB pruning complete (${res.totalDeleted} rows removed).`,
-    });
+    await renderMaintenanceScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '🗄',
+        title: isFa ? 'تایید پاکسازی دستی دیتابیس' : 'Confirm Manual DB Pruning',
+        footer: isFa
+          ? 'لاگ‌ها و داده‌های عملیاتی قدیمی‌تر از بازه نگهداری پاک می‌شوند. سوابق مالی و کیف پول کاملاً حفظ می‌مانند.'
+          : 'Old operational logs and expired sessions past retention will be pruned. Financial ledgers remain untouched.',
+      }),
+      buildAdminConfirmKeyboard(ctx, {
+        confirmLabel: isFa ? '✅ اجرای پاکسازی دیتابیس' : '✅ Run DB Pruning',
+        confirmCallback: 'adm:cln:prunec',
+        cancelCallback: 'adm:cln',
+      })
+    );
+  });
+
+  registerAdminRoute('adm:cln:prunec', async (ctx) => {
+    if (!ctx.services?.cleanupService || !ctx.from) {
+      await renderCleanupHub(ctx);
+      return;
+    }
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    if (!acquireUserActionCooldown(ctx.from.id, 'adm:cln:prune', 10_000)) {
+      await renderCleanupHub(ctx, { tone: 'warning', text: t(ctx, 'operation_in_progress') });
+      return;
+    }
+    try {
+      const res = await ctx.services.cleanupService.runManualDataPrune(ctx.from.id);
+      await renderCleanupHub(ctx, {
+        tone: 'success',
+        text: isFa
+          ? `پاکسازی دیتابیس انجام شد (${localizedNumber(res.totalDeleted, ctx)} ردیف حذف شد).`
+          : `DB pruning complete (${localizedNumber(res.totalDeleted, ctx)} rows removed).`,
+      });
+    } catch (err: unknown) {
+      await renderCleanupHub(ctx, {
+        tone: 'error',
+        text: escapeTelegramMarkdown(
+          err instanceof Error
+            ? err.message
+            : isFa
+              ? 'پاکسازی دیتابیس ناموفق بود.'
+              : 'Pruning failed'
+        ),
+      });
+    }
   });
   adminCallback('admin:admins:open', async (ctx) => {
     await ctx.answerCallbackQuery();

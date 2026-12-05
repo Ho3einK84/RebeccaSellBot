@@ -12,7 +12,14 @@ import {
   type RichBroadcastButton,
 } from '../../../domain/services/BroadcastService.js';
 import { deliverRichTelegramMessage } from '../../../jobs/broadcast.js';
-import { validateTelegramHtml } from '../../../telegram/richHtml.js';
+import { logger } from '../../../infra/logger.js';
+import { stripTelegramHtmlTags, validateTelegramHtml } from '../../../telegram/richHtml.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function visibleLength(text: string, parseMode: BroadcastParseMode): number {
+  return parseMode === 'HTML' ? [...stripTelegramHtmlTags(text)].length : [...text].length;
+}
 
 export interface AdminBroadcastRoutesOptions {
   broadcastService?: BroadcastService;
@@ -103,55 +110,71 @@ export function registerAdminBroadcastRoutes(
         mediaFileId?: string | null;
         buttons?: RichBroadcastButton[][];
       };
-    }>('/api/admin/broadcasts/test', async (request, reply) => {
-      if (!options.botApi) {
-        return reply
-          .code(503)
-          .send({ error: 'Telegram Bot API unavailable', code: 'BOT_API_UNAVAILABLE' });
-      }
-      const actorId = request.userSession?.telegramId;
-      if (!actorId) {
-        return reply.code(401).send({ error: 'Unauthorized' });
-      }
-      const body = request.body ?? {};
-      const message = typeof body.message === 'string' ? body.message.trim() : '';
-      if (!message || [...message].length > 4_000) {
-        return reply
-          .code(400)
-          .send({ error: 'Invalid broadcast message', code: 'INVALID_MESSAGE' });
-      }
-      const parseMode = normalizeParseMode(body.parseMode);
-      if (parseMode === 'HTML' && !validateTelegramHtml(message).valid) {
-        return reply
-          .code(400)
-          .send({ error: 'Malformed Telegram HTML tags in message', code: 'INVALID_HTML' });
-      }
-      const mediaType = normalizeMediaType(body.mediaType);
-      const mediaFileId =
-        mediaType !== 'none' && typeof body.mediaFileId === 'string' && body.mediaFileId.trim()
-          ? body.mediaFileId.trim()
-          : null;
-      const buttonsJson = serializeRichButtons(body.buttons);
+    }>(
+      '/api/admin/broadcasts/test',
+      { config: { rateLimit: { max: 15, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.botApi) {
+          return reply
+            .code(503)
+            .send({ error: 'Telegram Bot API unavailable', code: 'BOT_API_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) {
+          return reply.code(401).send({ error: 'Unauthorized' });
+        }
+        const body = request.body ?? {};
+        const message = typeof body.message === 'string' ? body.message.trim() : '';
+        if (!message || [...message].length > 4_000) {
+          return reply
+            .code(400)
+            .send({ error: 'Invalid broadcast message', code: 'INVALID_MESSAGE' });
+        }
+        const parseMode = normalizeParseMode(body.parseMode);
+        if (parseMode === 'HTML' && !validateTelegramHtml(message).valid) {
+          return reply
+            .code(400)
+            .send({ error: 'Malformed Telegram HTML tags in message', code: 'INVALID_HTML' });
+        }
+        const mediaType = normalizeMediaType(body.mediaType);
+        const mediaFileId =
+          mediaType !== 'none' && typeof body.mediaFileId === 'string' && body.mediaFileId.trim()
+            ? body.mediaFileId.trim()
+            : null;
+        if (mediaType !== 'none' && !mediaFileId) {
+          return reply
+            .code(400)
+            .send({ error: 'Media file_id or URL is required', code: 'MISSING_MEDIA_FILE_ID' });
+        }
+        if (mediaType !== 'none' && visibleLength(message, parseMode) > 1_024) {
+          return reply.code(400).send({
+            error: 'Media caption cannot exceed 1,024 characters',
+            code: 'INVALID_BROADCAST_CAPTION',
+          });
+        }
+        const buttonsJson = serializeRichButtons(body.buttons);
 
-      try {
-        await deliverRichTelegramMessage(
-          options.botApi,
-          actorId,
-          {
-            message,
-            parseMode,
-            mediaType: mediaFileId ? mediaType : 'none',
-            mediaFileId,
-            buttonsJson,
-          },
-          { webAppUrl: options.resolveWebAppUrl?.() }
-        );
-        return reply.code(200).send({ success: true });
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to deliver test broadcast';
-        return reply.code(400).send({ error: msg, code: 'TEST_DELIVERY_FAILED' });
+        try {
+          await deliverRichTelegramMessage(
+            options.botApi,
+            actorId,
+            {
+              message,
+              parseMode,
+              mediaType,
+              mediaFileId,
+              buttonsJson,
+            },
+            { webAppUrl: options.resolveWebAppUrl?.() }
+          );
+          return reply.code(200).send({ success: true });
+        } catch (err: unknown) {
+          logger.warn({ err, actorId }, 'Failed to deliver test broadcast');
+          const msg = err instanceof Error ? err.message : 'Failed to deliver test broadcast';
+          return reply.code(400).send({ error: msg, code: 'TEST_DELIVERY_FAILED' });
+        }
       }
-    });
+    );
 
     // POST /api/admin/broadcasts
     adminScope.post<{
@@ -169,70 +192,102 @@ export function registerAdminBroadcastRoutes(
         pinMessage?: boolean;
         scheduledAt?: string | null;
       };
-    }>('/api/admin/broadcasts', async (request, reply) => {
-      if (!options.broadcastService) {
-        return reply
-          .code(503)
-          .send({ error: 'Broadcast service unavailable', code: 'SERVICE_UNAVAILABLE' });
-      }
-      const actorId = request.userSession?.telegramId;
-      if (!actorId) {
-        return reply.code(401).send({ error: 'Unauthorized' });
-      }
-      const body = request.body ?? {};
-      if (!isValidAudience(body.audience)) {
-        return reply
-          .code(400)
-          .send({ error: 'Invalid broadcast audience', code: 'INVALID_AUDIENCE' });
-      }
-      const message = typeof body.message === 'string' ? body.message.trim() : '';
-      if (!message || [...message].length > 4_000) {
-        return reply
-          .code(400)
-          .send({ error: 'Invalid broadcast message', code: 'INVALID_MESSAGE' });
-      }
-      const parseMode = normalizeParseMode(body.parseMode);
-      if (parseMode === 'HTML' && !validateTelegramHtml(message).valid) {
-        return reply
-          .code(400)
-          .send({ error: 'Malformed Telegram HTML tags in message', code: 'INVALID_HTML' });
-      }
-
-      let scheduledAt: Date | null = null;
-      if (typeof body.scheduledAt === 'string' && body.scheduledAt.trim()) {
-        const parsed = new Date(body.scheduledAt.trim());
-        if (Number.isNaN(parsed.getTime())) {
+    }>(
+      '/api/admin/broadcasts',
+      { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.broadcastService) {
+          return reply
+            .code(503)
+            .send({ error: 'Broadcast service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) {
+          return reply.code(401).send({ error: 'Unauthorized' });
+        }
+        const body = request.body ?? {};
+        if (!isValidAudience(body.audience)) {
           return reply
             .code(400)
-            .send({ error: 'Invalid scheduledAt timestamp', code: 'INVALID_SCHEDULED_AT' });
+            .send({ error: 'Invalid broadcast audience', code: 'INVALID_AUDIENCE' });
         }
-        scheduledAt = parsed;
-      }
+        const message = typeof body.message === 'string' ? body.message.trim() : '';
+        if (!message || [...message].length > 4_000) {
+          return reply
+            .code(400)
+            .send({ error: 'Invalid broadcast message', code: 'INVALID_MESSAGE' });
+        }
+        const parseMode = normalizeParseMode(body.parseMode);
+        if (parseMode === 'HTML' && !validateTelegramHtml(message).valid) {
+          return reply
+            .code(400)
+            .send({ error: 'Malformed Telegram HTML tags in message', code: 'INVALID_HTML' });
+        }
+        const mediaType = normalizeMediaType(body.mediaType);
+        const mediaFileId =
+          mediaType !== 'none' && typeof body.mediaFileId === 'string' && body.mediaFileId.trim()
+            ? body.mediaFileId.trim()
+            : null;
+        if (mediaType !== 'none' && !mediaFileId) {
+          return reply
+            .code(400)
+            .send({ error: 'Media file_id or URL is required', code: 'MISSING_MEDIA_FILE_ID' });
+        }
+        if (mediaType !== 'none' && visibleLength(message, parseMode) > 1_024) {
+          return reply.code(400).send({
+            error: 'Media caption cannot exceed 1,024 characters',
+            code: 'INVALID_BROADCAST_CAPTION',
+          });
+        }
 
-      try {
-        const job = await options.broadcastService.createJob({
-          actorTelegramId: actorId,
-          audience: body.audience,
-          groupId:
-            typeof body.groupId === 'string' && body.groupId.trim() ? body.groupId.trim() : null,
-          panelId:
-            typeof body.panelId === 'string' && body.panelId.trim() ? body.panelId.trim() : null,
-          localeFilter: normalizeLocaleFilter(body.localeFilter),
-          message,
-          parseMode,
-          mediaType: normalizeMediaType(body.mediaType),
-          mediaFileId: typeof body.mediaFileId === 'string' ? body.mediaFileId : null,
-          buttons: Array.isArray(body.buttons) ? body.buttons : null,
-          disableNotification: Boolean(body.disableNotification),
-          pinMessage: Boolean(body.pinMessage),
-          scheduledAt,
-        });
-        return reply.code(201).send({ job });
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to create broadcast';
-        return reply.code(400).send({ error: msg, code: 'BROADCAST_CREATE_FAILED' });
+        let scheduledAt: Date | null = null;
+        if (typeof body.scheduledAt === 'string' && body.scheduledAt.trim()) {
+          const parsed = new Date(body.scheduledAt.trim());
+          if (Number.isNaN(parsed.getTime())) {
+            return reply
+              .code(400)
+              .send({ error: 'Invalid scheduledAt timestamp', code: 'INVALID_SCHEDULED_AT' });
+          }
+          scheduledAt = parsed;
+        }
+
+        try {
+          const job = await options.broadcastService.createJob({
+            actorTelegramId: actorId,
+            audience: body.audience,
+            groupId:
+              typeof body.groupId === 'string' && body.groupId.trim() ? body.groupId.trim() : null,
+            panelId:
+              typeof body.panelId === 'string' && body.panelId.trim() ? body.panelId.trim() : null,
+            localeFilter: normalizeLocaleFilter(body.localeFilter),
+            message,
+            parseMode,
+            mediaType,
+            mediaFileId,
+            buttons: Array.isArray(body.buttons) ? body.buttons : null,
+            disableNotification: Boolean(body.disableNotification),
+            pinMessage: Boolean(body.pinMessage),
+            scheduledAt,
+          });
+          return reply.code(201).send({ job });
+        } catch (err: unknown) {
+          const rawCode = err instanceof Error ? err.message : '';
+          const knownCodes = new Set([
+            'INVALID_BROADCAST_MESSAGE',
+            'INVALID_BROADCAST_CAPTION',
+            'MISSING_MEDIA_FILE_ID',
+            'BROADCAST_AUDIENCE_EMPTY',
+          ]);
+          if (knownCodes.has(rawCode)) {
+            return reply.code(400).send({ error: rawCode, code: rawCode });
+          }
+          logger.warn({ err, actorId }, 'Failed to create broadcast job');
+          return reply
+            .code(400)
+            .send({ error: 'Failed to create broadcast job', code: 'BROADCAST_CREATE_FAILED' });
+        }
       }
-    });
+    );
 
     // POST /api/admin/broadcasts/:id/cancel
     adminScope.post<{ Params: { id: string } }>(
@@ -247,8 +302,17 @@ export function registerAdminBroadcastRoutes(
         if (!actorId) {
           return reply.code(401).send({ error: 'Unauthorized' });
         }
+        if (!UUID_RE.test(request.params.id)) {
+          return reply.code(400).send({ error: 'Invalid broadcast ID', code: 'INVALID_ID' });
+        }
         const ok = await options.broadcastService.requestCancel(request.params.id, actorId);
-        return reply.code(200).send({ success: ok });
+        if (!ok) {
+          return reply.code(409).send({
+            error: 'Broadcast cannot be cancelled (not found or already finished)',
+            code: 'BROADCAST_NOT_CANCELLABLE',
+          });
+        }
+        return reply.code(200).send({ success: true });
       }
     );
   });

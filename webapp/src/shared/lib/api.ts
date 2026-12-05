@@ -224,32 +224,35 @@ function createRequestSignal(
 export const WEBAPP_CSRF_HEADER = 'X-Requested-With';
 export const WEBAPP_CSRF_HEADER_VALUE = 'RebeccaWebApp';
 
+type RequestOptions = RequestInit & { timeoutMs?: number };
+
 async function fetchWithAuth(
   url: string,
-  options: RequestInit = {},
+  options: RequestOptions = {},
   isRetry = false
 ): Promise<Response> {
-  const headers = new Headers(options.headers || {});
+  const { timeoutMs, ...fetchInit } = options;
+  const headers = new Headers(fetchInit.headers || {});
   if (!headers.has(WEBAPP_CSRF_HEADER)) {
     headers.set(WEBAPP_CSRF_HEADER, WEBAPP_CSRF_HEADER_VALUE);
   }
-  if (!headers.has('Content-Type') && options.body) {
+  if (!headers.has('Content-Type') && fetchInit.body) {
     headers.set('Content-Type', 'application/json');
   }
   if (!headers.has('Authorization') && inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
 
-  const { signal, cleanup } = createRequestSignal(options.signal);
+  const { signal, cleanup } = createRequestSignal(fetchInit.signal, timeoutMs);
   let response: Response;
   try {
     response = await fetch(url, {
-      ...options,
+      ...fetchInit,
       signal,
       // Same-origin is the production topology (Fastify serves /api + static),
       // but the default must be explicit so the session cookie is also sent
       // through the vite dev proxy and any same-site deployment.
-      credentials: options.credentials ?? 'same-origin',
+      credentials: fetchInit.credentials ?? 'same-origin',
       headers,
     });
   } finally {
@@ -262,7 +265,7 @@ async function fetchWithAuth(
       try {
         if (!refreshInFlight) {
           refreshInFlight = api
-            .validateTelegramAuth(initData)
+            .validateTelegramAuth(initData, true)
             .then(() => undefined)
             .finally(() => {
               refreshInFlight = null;
@@ -303,7 +306,7 @@ async function parseErrorResponse(response: Response): Promise<ApiClientError> {
   return new ApiClientError(errorMessage, response.status, errorCode, errBody);
 }
 
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
   const response = await fetchWithAuth(url, options);
   if (!response.ok) {
     throw await parseErrorResponse(response);
@@ -343,10 +346,10 @@ export const api = {
 
   getBotInfo: (): Promise<BotInfoResponse> => request<BotInfoResponse>('/api/auth/bot-info'),
 
-  validateTelegramAuth: async (initData: string): Promise<AuthResponse> => {
+  validateTelegramAuth: async (initData: string, silentRefresh = false): Promise<AuthResponse> => {
     const res = await request<AuthResponse>('/api/auth/telegram-validate', {
       method: 'POST',
-      body: JSON.stringify({ initData }),
+      body: JSON.stringify(silentRefresh ? { initData, silentRefresh: true } : { initData }),
     });
     if (res.token) {
       inMemoryToken = res.token;
@@ -780,8 +783,12 @@ export const api = {
   adminCreateUserConfig: (
     telegramId: number,
     payload: AdminCreateConfigPayload
-  ): Promise<{ success: boolean; config: unknown }> =>
-    request<{ success: boolean; config: unknown }>(`/api/admin/users/${telegramId}/configs`, {
+  ): Promise<{
+    success: boolean;
+    config: unknown;
+    remote?: { username: string; status: string; subscriptionUrl?: string };
+  }> =>
+    request(`/api/admin/users/${telegramId}/configs`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -812,6 +819,7 @@ export const api = {
     mode: 'existing_user' | 'created_by_id' | 'pending_username_grant';
     user?: { telegramId: number; username?: string | null; firstName?: string | null };
     grant?: PendingUsernameGrantDto;
+    applied?: { balanceAdded?: number; groupAssigned?: string };
   }> =>
     request('/api/admin/users/pending-grants', {
       method: 'POST',
@@ -920,14 +928,19 @@ export const api = {
     pinMessage?: boolean;
     publishNow?: boolean;
     scheduledAt?: string | null;
-  }): Promise<{ post: ChannelPostDto }> =>
-    request<{ post: ChannelPostDto }>('/api/admin/channel-posts', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  }): Promise<{ post: ChannelPostDto; delivered?: boolean; error?: string }> =>
+    request<{ post: ChannelPostDto; delivered?: boolean; error?: string }>(
+      '/api/admin/channel-posts',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 
-  publishAdminChannelPost: (id: string): Promise<{ post: ChannelPostDto }> =>
-    request<{ post: ChannelPostDto }>(
+  publishAdminChannelPost: (
+    id: string
+  ): Promise<{ post: ChannelPostDto; delivered?: boolean; error?: string }> =>
+    request<{ post: ChannelPostDto; delivered?: boolean; error?: string }>(
       `/api/admin/channel-posts/${encodeURIComponent(id)}/publish`,
       { method: 'POST' }
     ),
@@ -968,7 +981,8 @@ export const api = {
       qs.set('minDaysExpired', String(params.minDaysExpired));
     if (params.panelId) qs.set('panelId', params.panelId);
     if (params.excludeVipGroups) qs.set('excludeVipGroups', '1');
-    return request(`/api/admin/cleanup/expired-preview?${qs.toString()}`);
+    const query = qs.toString();
+    return request(`/api/admin/cleanup/expired-preview${query ? `?${query}` : ''}`);
   },
 
   executeCleanupExpired: (payload: {
@@ -978,6 +992,7 @@ export const api = {
     request('/api/admin/cleanup/expired-execute', {
       method: 'POST',
       body: JSON.stringify(payload),
+      timeoutMs: 120_000,
     }),
 
   updateCleanupSettings: (payload: Record<string, string>): Promise<{ success: boolean }> =>
@@ -990,7 +1005,7 @@ export const api = {
     request(`/api/admin/cleanup/orphans?status=${encodeURIComponent(status)}`),
 
   scanCleanupOrphans: (): Promise<{ scanned: number; issues: OrphanIssueDto[] }> =>
-    request('/api/admin/cleanup/orphans/scan', { method: 'POST' }),
+    request('/api/admin/cleanup/orphans/scan', { method: 'POST', timeoutMs: 90_000 }),
 
   resolveCleanupOrphan: (
     id: string,
@@ -1007,7 +1022,7 @@ export const api = {
   resolveCleanupManualReview: (
     intentId: string,
     payload: { resolution: 'complete' | 'refund_release'; note?: string }
-  ): Promise<{ success: boolean }> =>
+  ): Promise<{ success: boolean; result?: unknown }> =>
     request(`/api/admin/cleanup/manual-review/${encodeURIComponent(intentId)}/resolve`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -1016,7 +1031,8 @@ export const api = {
   runCleanupDataPrune: (): Promise<{
     success: boolean;
     summary: Record<string, number>;
-  }> => request('/api/admin/cleanup/prune', { method: 'POST' }),
+    totalDeleted: number;
+  }> => request('/api/admin/cleanup/prune', { method: 'POST', timeoutMs: 90_000 }),
 
   createAdminPanel: (payload: CreatePanelPayload): Promise<CreatePanelResponse> =>
     request<CreatePanelResponse>('/api/admin/panels', {
@@ -1355,6 +1371,7 @@ export const api = {
     request<SubmitTopupReceiptResponse>('/api/user/topup/receipt', {
       method: 'POST',
       body: JSON.stringify(payload),
+      timeoutMs: 90_000,
     }),
 
   createUserForAppOrder: (amount: number): Promise<CreateForAppOrderResponse> =>

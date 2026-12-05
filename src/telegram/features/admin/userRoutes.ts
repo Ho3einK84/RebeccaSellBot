@@ -648,30 +648,100 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
   registerAdminInputHandler('usr:add_grant', async (ctx, rawText) => {
     if (!ctx.services || !ctx.from) return { status: 'done', redirectRoute: 'adm:usr:p:1' };
     const isFa = resolveContextLocale(ctx) === 'fa';
-    const parts = normalizeInputDigits(rawText.trim()).split(/\s+/u).filter(Boolean);
-    const identifier = parts[0] ?? '';
-    const rawBalance = parts[1] ? Number(parts[1].replace(/,/gu, '')) : 0;
-    const initialBalance =
-      Number.isFinite(rawBalance) && rawBalance > 0 ? Math.trunc(rawBalance) : 0;
+    // Split on whitespace FIRST so spaces and `_` inside `@username` are never stripped!
+    const strippedBidi = rawText
+      .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b-\u200d\ufeff]/gu, '')
+      .trim();
+    const rawParts = strippedBidi.split(/\s+/u).filter(Boolean);
+    const identifier = rawParts[0] ?? '';
+    let initialBalance = 0;
 
-    // 1. Check existing user first
-    const existing = await ctx.services.userService.findProfile(identifier).catch(() => null);
+    if (rawParts.length > 2) {
+      return {
+        status: 'retry',
+        promptText: buildAdminPromptScreen(
+          '⚠️',
+          isFa ? 'فرمت ورودی نامعتبر' : 'Invalid Input Format',
+          isFa
+            ? 'فقط یوزرنیم و (اختیاری) مبلغ اولیه را بفرستید؛ مثال: `@ali 50000`'
+            : 'Send only `@username` and an optional initial balance, e.g. `@ali 50000`.'
+        ),
+      };
+    }
+
+    if (rawParts[1] !== undefined) {
+      const normalizedAmountStr = normalizeInputDigits(rawParts[1]);
+      if (!/^\d+$/u.test(normalizedAmountStr)) {
+        return {
+          status: 'retry',
+          promptText: buildAdminPromptScreen(
+            '⚠️',
+            isFa ? 'مبلغ نامعتبر' : 'Invalid Amount',
+            isFa
+              ? 'مبلغ اعتبار اولیه باید یک عدد صحیح نامنفی باشد (مثال: `@ali 50000`).'
+              : 'Initial balance must be a non-negative integer (e.g. `@ali 50000`).'
+          ),
+        };
+      }
+      const parsedBalance = Number(normalizedAmountStr);
+      if (
+        !Number.isSafeInteger(parsedBalance) ||
+        parsedBalance < 0 ||
+        parsedBalance > 1_000_000_000_000
+      ) {
+        return {
+          status: 'retry',
+          promptText: buildAdminPromptScreen(
+            '⚠️',
+            isFa ? 'مبلغ خارج از محدوده مجاز' : 'Amount Out of Range',
+            isFa
+              ? 'مبلغ اعتبار اولیه خارج از محدوده مجاز است.'
+              : 'Initial balance is out of valid range.'
+          ),
+        };
+      }
+      initialBalance = parsedBalance;
+    }
+
+    // 1. Strictly check existing user by exact Telegram ID or exact @username (never fuzzy search)
+    const existing =
+      typeof ctx.services.userService.findExactProfileByIdentifier === 'function'
+        ? await ctx.services.userService.findExactProfileByIdentifier(identifier).catch(() => null)
+        : null;
     if (existing) {
-      if (initialBalance > 0) {
-        await ctx.services.walletService.adjustBalanceAdmin({
-          telegramId: existing.telegramId,
-          operation: 'add',
-          amount: initialBalance,
-          adminId: ctx.from.id,
-          description: 'Admin quick grant',
-        });
+      try {
+        if (initialBalance > 0) {
+          await ctx.services.walletService.adjustBalanceAdmin({
+            telegramId: existing.telegramId,
+            operation: 'add',
+            amount: initialBalance,
+            adminId: ctx.from.id,
+            description: 'Admin quick grant',
+          });
+        }
+      } catch {
+        return {
+          status: 'done',
+          redirectRoute: `adm:usr:v:${existing.telegramId}`,
+          notice: {
+            tone: 'error',
+            text: isFa ? 'شارژ اعتبار کاربر ناموفق بود.' : 'Failed to credit existing user.',
+          },
+        };
       }
       return {
         status: 'done',
         redirectRoute: `adm:usr:v:${existing.telegramId}`,
         notice: {
           tone: 'success',
-          text: isFa ? 'کاربر یافت شد.' : 'Existing user opened.',
+          text:
+            initialBalance > 0
+              ? isFa
+                ? `کاربر یافت شد و ${localizedNumber(initialBalance, ctx)} ${t(ctx, 'currency_toman')} به موجودی‌اش اضافه شد.`
+                : `Existing user opened and credited +${localizedNumber(initialBalance, ctx)} ${t(ctx, 'currency_toman')}.`
+              : isFa
+                ? 'کاربر یافت شد.'
+                : 'Existing user opened.',
         },
       };
     }
@@ -685,8 +755,8 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
           '⚠️',
           isFa ? 'فرمت یوزرنیم نامعتبر' : 'Invalid Username',
           isFa
-            ? 'لطفاً یک یوزرنیم معتبر بفرستید (۵ تا ۳۲ کاراکتر، مثل `@username`).'
-            : 'Please send a valid Telegram username (5-32 chars, e.g. `@username`).'
+            ? 'لطفاً یک یوزرنیم معتبر بفرستید (۳ تا ۳۲ کاراکتر، شروع با حرف انگلیسی، مثل `@username`).'
+            : 'Please send a valid Telegram username (3-32 chars, starting with a letter, e.g. `@username`).'
         ),
       };
     }
@@ -697,19 +767,30 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
         notice: { tone: 'error', text: 'PendingUsernameGrantService unavailable' },
       };
     }
-    await ctx.services.pendingUsernameGrantService.upsertGrant({
-      username: normalized,
-      initialBalance,
-      actorTelegramId: ctx.from.id,
-    });
+    try {
+      await ctx.services.pendingUsernameGrantService.upsertGrant({
+        username: normalized,
+        initialBalance,
+        actorTelegramId: ctx.from.id,
+      });
+    } catch {
+      return {
+        status: 'done',
+        redirectRoute: 'adm:usr:p:1',
+        notice: {
+          tone: 'error',
+          text: isFa ? 'ثبت پیش‌ثبت کاربر ناموفق بود.' : 'Failed to save pending username grant.',
+        },
+      };
+    }
     return {
       status: 'done',
       redirectRoute: 'adm:usr:p:1',
       notice: {
         tone: 'success',
         text: isFa
-          ? `پیش‌ثبت برای @${normalized} انجام شد (اعتبار اولیه: ${localizedNumber(initialBalance, ctx)} تومان).`
-          : `Pre-registered @${normalized} (initial balance: ${initialBalance} Toman).`,
+          ? `پیش‌ثبت برای @${normalized} انجام شد (اعتبار اولیه: ${localizedNumber(initialBalance, ctx)} ${t(ctx, 'currency_toman')}).`
+          : `Pre-registered @${normalized} (initial balance: ${localizedNumber(initialBalance, ctx)} ${t(ctx, 'currency_toman')}).`,
       },
     };
   });

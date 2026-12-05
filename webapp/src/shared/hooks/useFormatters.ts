@@ -6,6 +6,8 @@ import {
   formatDecimal as formatDecimalUtil,
   formatId as formatIdUtil,
   formatIsoDate as formatIsoDateUtil,
+  formatShortDate as formatShortDateUtil,
+  formatCompactNumber as formatCompactNumberUtil,
   formatBytes as formatBytesUtil,
   formatReceiptShortId as formatReceiptShortIdUtil,
   getAvatarChar as getAvatarCharUtil,
@@ -37,6 +39,16 @@ export function useFormatters() {
     [locale]
   );
 
+  const formatShortDate = useCallback(
+    (ymdOrIso?: string | null) => formatShortDateUtil(ymdOrIso, locale),
+    [locale]
+  );
+
+  const formatCompactNumber = useCallback(
+    (num: number) => formatCompactNumberUtil(num, locale),
+    [locale]
+  );
+
   const formatBytes = useCallback(
     (bytes?: number | null) => formatBytesUtil(bytes, locale),
     [locale]
@@ -65,6 +77,8 @@ export function useFormatters() {
     formatDecimal,
     formatId,
     formatIsoDate,
+    formatShortDate,
+    formatCompactNumber,
     formatBytes,
     formatReceiptShortId,
     getAvatarChar,

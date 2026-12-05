@@ -689,14 +689,27 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
     definition.title
   );
   const titleHtml = escapeTelegramHtml(unstarredTitle);
+  const isFaHint =
+    definition.direction === 'rtl' ||
+    (definition.direction !== 'ltr' &&
+      (/[\u0600-\u06ff]/u.test(definition.title) ||
+        (definition.subtitle ? /[\u0600-\u06ff]/u.test(definition.subtitle) : false)));
   const headerLines = [
     effectiveEmoji ? `${effectiveEmoji} <b>${titleHtml}</b>` : `<b>${titleHtml}</b>`,
   ];
   if (definition.breadcrumb?.trim()) {
-    headerLines.push(`<i>${escapeTelegramHtml(definition.breadcrumb.trim())}</i>`);
+    const cleanBreadcrumb = definition.breadcrumb
+      .split('›')
+      .map((part) => stripLeadingEmoji(part.trim()))
+      .filter(Boolean)
+      .join(' › ');
+    if (cleanBreadcrumb) {
+      const escapedBc = escapeTelegramHtml(cleanBreadcrumb);
+      headerLines.push(isFaHint ? escapedBc : `<i>${escapedBc}</i>`);
+    }
   }
   if (definition.subtitle?.trim()) {
-    headerLines.push(convertLegacyMarkdownToHtml(definition.subtitle.trim()));
+    headerLines.push(escapeTelegramHtml(definition.subtitle.trim()));
   }
 
   const blocks: string[] = [headerLines.join('\n')];
@@ -712,7 +725,10 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
     const val = definition.primary.rawHtmlValue
       ? String(definition.primary.value)
       : escapeTelegramHtml(definition.primary.value);
-    const prefix = definition.primary.emoji ? `${definition.primary.emoji} ` : '';
+    const normPrimaryEmoji = (definition.primary.emoji ?? '').replaceAll('\uFE0F', '');
+    const normVal = val.trimStart().replaceAll('\uFE0F', '');
+    const repeatsEmoji = normPrimaryEmoji.length > 0 && normVal.startsWith(normPrimaryEmoji);
+    const prefix = definition.primary.emoji && !repeatsEmoji ? `${definition.primary.emoji} ` : '';
     const inner = definition.primary.inline
       ? `${prefix}<b>${label}:</b> ${val}`
       : `${prefix}<b>${label}</b>\n${val}`;
@@ -786,9 +802,7 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
   const content = blocks.join('\n\n');
   const isFa =
     definition.direction === 'rtl' ||
-    (definition.direction !== 'ltr' &&
-      (/[\u0600-\u06ff]/u.test(definition.title) ||
-        (definition.subtitle ? /[\u0600-\u06ff]/u.test(definition.subtitle) : false)));
+    (definition.direction !== 'ltr' && /[\u0600-\u06ff]/u.test(content));
   return isFa ? formatPersianScreen(content) : ensureEnglishLineDirection(content);
 }
 

@@ -3,6 +3,7 @@ import type {
   ChannelPostService,
   ChannelTelegramTransport,
 } from '../domain/services/ChannelPostService.js';
+import { convertLegacyMarkdownToHtml } from '../telegram/richHtml.js';
 import { buildBroadcastInlineKeyboard, deliverRichTelegramMessage } from './broadcast.js';
 import { logger } from '../infra/logger.js';
 import { jobRunner } from './workerRuntime.js';
@@ -13,12 +14,28 @@ let timer: NodeJS.Timeout | null = null;
 /** Build a concrete grammy-backed transport for `ChannelPostService`. */
 export function createChannelTelegramTransport(
   api: Api,
-  options: { webAppUrl?: string } = {}
+  options: { webAppUrl?: string; resolveWebAppUrl?: () => string | undefined } = {}
 ): ChannelTelegramTransport {
+  let cachedMe: { id: number; username?: string } | null = null;
+  const getBotIdentity = async (): Promise<{ id: number; username?: string }> => {
+    if (cachedMe) return cachedMe;
+    const me = await api.getMe();
+    cachedMe = { id: me.id, username: me.username };
+    return cachedMe;
+  };
+  const currentWebAppUrl = () => options.resolveWebAppUrl?.() ?? options.webAppUrl;
+
   return {
     async getChatInfo(chatId: string) {
       const chat = await api.getChat(chatId);
-      const me = await api.getMe();
+      const me = await getBotIdentity();
+      const chatRec = chat as {
+        id: number | string;
+        type?: string;
+        title?: string;
+        username?: string;
+        invite_link?: string;
+      };
       let canPost = false;
       try {
         const member = await api.getChatMember(chatId, me.id);
@@ -26,17 +43,14 @@ export function createChannelTelegramTransport(
           canPost = true;
         } else if (member.status === 'administrator') {
           const adminMember = member as { can_post_messages?: boolean };
-          canPost = adminMember.can_post_messages !== false;
+          canPost =
+            chatRec.type === 'channel'
+              ? adminMember.can_post_messages === true
+              : adminMember.can_post_messages !== false;
         }
       } catch {
         canPost = false;
       }
-      const chatRec = chat as {
-        id: number | string;
-        title?: string;
-        username?: string;
-        invite_link?: string;
-      };
       return {
         chatId: String(chatRec.id ?? chatId),
         title: chatRec.title || chatId,
@@ -47,6 +61,7 @@ export function createChannelTelegramTransport(
     },
 
     async sendPost(params) {
+      const me = await getBotIdentity().catch(() => ({ id: 0, username: undefined }));
       const sent = await deliverRichTelegramMessage(
         api,
         params.chatId,
@@ -59,28 +74,40 @@ export function createChannelTelegramTransport(
           disableNotification: params.disableNotification,
           pinMessage: params.pinMessage,
         },
-        options
+        {
+          webAppUrl: currentWebAppUrl(),
+          channelMode: true,
+          botUsername: me.username,
+        }
       );
       if (!sent.message_id) throw new Error('TELEGRAM_SEND_NO_MESSAGE_ID');
       return { messageId: sent.message_id };
     },
 
     async editPost(params) {
-      const replyMarkup = buildBroadcastInlineKeyboard(params.buttons, options.webAppUrl);
-      const parseMode =
-        params.parseMode === 'HTML' || params.parseMode === 'Markdown'
-          ? params.parseMode
-          : undefined;
+      const me = await getBotIdentity().catch(() => ({ id: 0, username: undefined }));
+      const replyMarkup = buildBroadcastInlineKeyboard(params.buttons, currentWebAppUrl(), {
+        channelMode: true,
+        botUsername: me.username,
+      });
+      let text = params.text;
+      let parseMode: 'HTML' | undefined;
+      if (params.parseMode === 'HTML') {
+        parseMode = 'HTML';
+      } else if (params.parseMode === 'Markdown') {
+        text = convertLegacyMarkdownToHtml(params.text);
+        parseMode = 'HTML';
+      }
       if (params.mediaType === 'photo' || params.mediaType === 'video') {
         await api.editMessageCaption(params.chatId, params.messageId, {
-          caption: params.text,
+          caption: text,
           ...(parseMode ? { parse_mode: parseMode } : {}),
           ...(replyMarkup
             ? { reply_markup: replyMarkup }
             : { reply_markup: { inline_keyboard: [] } }),
         });
       } else {
-        await api.editMessageText(params.chatId, params.messageId, params.text, {
+        await api.editMessageText(params.chatId, params.messageId, text, {
           ...(parseMode ? { parse_mode: parseMode } : {}),
           ...(replyMarkup
             ? { reply_markup: replyMarkup }
@@ -98,15 +125,15 @@ export function createChannelTelegramTransport(
 export function startChannelPostsWorker(
   service: ChannelPostService,
   api: Api,
-  options: { webAppUrl?: string } = {}
+  options: { webAppUrl?: string; resolveWebAppUrl?: () => string | undefined } = {}
 ): void {
   stopChannelPostsWorker();
   const transport = createChannelTelegramTransport(api, options);
 
   const tick = async () => {
     try {
-      await jobRunner.run('channel-posts-scheduler', async () => {
-        await service.processDueScheduledPosts(transport);
+      await jobRunner.run('channel-posts-scheduler', async (runnerSignal) => {
+        await service.processDueScheduledPosts(transport, runnerSignal);
       });
     } catch (err) {
       logger.warn({ err }, 'Scheduled channel posts worker tick failed');

@@ -3,11 +3,16 @@ import type { ConversationContext, MyConversation } from '../../types.js';
 import { logger } from '../../../infra/logger.js';
 import { localizedNumber, t } from '../../locale.js';
 import {
+  acceptConversationOwner,
   buildAdminEmptyState,
   buildAdminPromptScreen,
   buildAdminScreen,
   buildBreadcrumb,
+  conversationOwnerId,
+  deleteConsumedInputMessage,
   dismissKeyboard,
+  forwardConversationNavigation,
+  handleAdminConversationCancel,
   promptInConversation,
   registerDurablePushMessage,
   rememberUiMessage,
@@ -22,6 +27,7 @@ import { escapeTelegramMarkdown } from '../../rendering.js';
 import { extractTelegramEntitiesToHtml } from '../../richHtml.js';
 import { deliverRichTelegramMessage } from '../../../jobs/broadcast.js';
 import type { BroadcastAudience } from '../../../domain/services/BroadcastService.js';
+import { resolveContextLocale } from '../../locale.js';
 
 const MAX_PREVIEW_CHARACTERS = 1_200;
 
@@ -174,29 +180,40 @@ export async function adminBroadcastConversation(
       { parse_mode: 'Markdown' }
     );
 
+    const ownerId = await conversationOwnerId(conversation);
     const msgUpdate = await conversation.wait();
-    if (msgUpdate.callbackQuery?.data === 'conversation:cancel') {
-      await msgUpdate.answerCallbackQuery().catch(() => undefined);
+    if (!(await acceptConversationOwner(msgUpdate, ownerId))) continue;
+    if (await handleAdminConversationCancel(conversation, msgUpdate)) {
       return;
+    }
+    await forwardConversationNavigation(conversation, msgUpdate);
+    if (msgUpdate.callbackQuery) {
+      await msgUpdate
+        .answerCallbackQuery({ text: t(msgUpdate, 'button_action_failed') })
+        .catch(() => undefined);
+      continue;
     }
     const rawMsg = msgUpdate.message;
     if (!rawMsg) continue;
+    await deleteConsumedInputMessage(msgUpdate);
     if (rawMsg.photo && rawMsg.photo.length > 0) {
       const largest = rawMsg.photo[rawMsg.photo.length - 1]!;
       mediaType = 'photo';
       mediaFileId = largest.file_id;
-      broadcastText = rawMsg.caption?.trim() ?? '';
-      broadcastHtml = extractTelegramEntitiesToHtml(broadcastText, rawMsg.caption_entities);
+      const rawCaption = rawMsg.caption ?? '';
+      broadcastText = rawCaption.trim();
+      broadcastHtml = extractTelegramEntitiesToHtml(rawCaption, rawMsg.caption_entities).trim();
     } else if (rawMsg.video) {
       mediaType = 'video';
       mediaFileId = rawMsg.video.file_id;
-      broadcastText = rawMsg.caption?.trim() ?? '';
-      broadcastHtml = extractTelegramEntitiesToHtml(broadcastText, rawMsg.caption_entities);
+      const rawCaption = rawMsg.caption ?? '';
+      broadcastText = rawCaption.trim();
+      broadcastHtml = extractTelegramEntitiesToHtml(rawCaption, rawMsg.caption_entities).trim();
     } else if (typeof rawMsg.text === 'string') {
       mediaType = 'none';
       mediaFileId = null;
       broadcastText = rawMsg.text;
-      broadcastHtml = extractTelegramEntitiesToHtml(broadcastText, rawMsg.entities);
+      broadcastHtml = extractTelegramEntitiesToHtml(rawMsg.text, rawMsg.entities).trim();
     } else {
       continue;
     }
@@ -205,13 +222,25 @@ export async function adminBroadcastConversation(
       validationError = t(ctx, 'admin_broadcast_prompt_for_audience');
       continue;
     }
-    if ([...broadcastText].length > 4_096) {
+    const maxPlainLen = mediaType !== 'none' ? 1_024 : 4_096;
+    if ([...broadcastText].length > maxPlainLen || [...broadcastHtml].length > 4_096) {
       validationError = t(ctx, 'admin_broadcast_too_long');
       continue;
     }
     validationError = undefined;
 
     const preview = markdownSafePreview(broadcastText);
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const mediaBadge =
+      mediaType === 'photo'
+        ? isFa
+          ? '🖼️ پیوست: تصویر'
+          : '🖼️ Attachment: Photo'
+        : mediaType === 'video'
+          ? isFa
+            ? '🎬 پیوست: ویدیو'
+            : '🎬 Attachment: Video'
+          : null;
     let testNotice: AdminScreenNotice | undefined;
     let shouldEdit = false;
 
@@ -239,7 +268,7 @@ export async function adminBroadcastConversation(
               emoji: '💬',
               title: t(ctx, 'admin_broadcast_message_section'),
               bullet: '',
-              fields: [{ value: preview.text }],
+              fields: [...(mediaBadge ? [{ value: mediaBadge }] : []), { value: preview.text }],
             },
           ],
           footer: preview.truncated ? t(ctx, 'admin_message_preview_truncated') : undefined,
@@ -271,17 +300,23 @@ export async function adminBroadcastConversation(
           const mFileId = mediaFileId;
           await conversation.external(async (outsideCtx) => {
             const api = outsideCtx?.api ?? ctx.api;
+            const dismissKb = dismissKeyboard(outsideCtx ?? ctx);
             const sent = await withUiMessageRole('artifact', () =>
               mType !== 'none' && mFileId
-                ? deliverRichTelegramMessage(api, adminId, {
-                    message: messageToSend,
-                    parseMode: 'HTML',
-                    mediaType: mType,
-                    mediaFileId: mFileId,
-                  })
+                ? deliverRichTelegramMessage(
+                    api,
+                    adminId,
+                    {
+                      message: messageToSend,
+                      parseMode: 'HTML',
+                      mediaType: mType,
+                      mediaFileId: mFileId,
+                    },
+                    { extraReplyMarkup: dismissKb }
+                  )
                 : api.sendMessage(adminId, messageToSend, {
                     parse_mode: 'HTML',
-                    reply_markup: dismissKeyboard(outsideCtx ?? ctx),
+                    reply_markup: dismissKb,
                   })
             );
             if (outsideCtx?.session && sent?.message_id !== undefined) {
@@ -313,17 +348,29 @@ export async function adminBroadcastConversation(
     break;
   }
 
-  const job = await conversation.external((outsideCtx) =>
-    outsideCtx.services!.broadcastService.createJob({
-      actorTelegramId: adminId,
-      audience,
-      groupId: selectedGroupId,
-      message: broadcastHtml || broadcastText!,
-      parseMode: 'HTML',
-      mediaType,
-      mediaFileId,
-    })
-  );
+  let job;
+  try {
+    job = await conversation.external((outsideCtx) =>
+      outsideCtx.services!.broadcastService.createJob({
+        actorTelegramId: adminId,
+        audience,
+        groupId: selectedGroupId,
+        message: broadcastHtml || broadcastText!,
+        parseMode: 'HTML',
+        mediaType,
+        mediaFileId,
+      })
+    );
+  } catch (err) {
+    logger.warn({ err, adminId }, 'Failed to queue admin broadcast job');
+    await replyInAdminConversation(
+      conversation,
+      ctx,
+      buildAdminEmptyState('⚠️', t(ctx, 'admin_broadcast_title'), t(ctx, 'operation_failed')),
+      { parse_mode: 'Markdown' }
+    );
+    return;
+  }
 
   await replyInAdminConversation(
     conversation,

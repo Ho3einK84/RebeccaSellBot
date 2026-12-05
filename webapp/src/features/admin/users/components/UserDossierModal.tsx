@@ -133,6 +133,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     setActiveTab('finances');
     setQrModalConfig(null);
     setConfirmModal(null);
+    setConfigEditor(null);
     setIsDmModalOpen(false);
     setIsGroupModalOpen(false);
     setActionLoading(null);
@@ -624,7 +625,13 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
           {/* Sub-tab 2: Configs & Subscriptions */}
           {activeTab === 'configs' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-end">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-soft">
+                  <span>{t('admin.users.tabConfigs')}</span>
+                  <Badge variant="neutral" size="xs">
+                    {formatNumber(configs.length)}
+                  </Badge>
+                </div>
                 <Button
                   type="button"
                   size="xs"
@@ -632,15 +639,13 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   onClick={() => setConfigEditor({ mode: 'create', config: null })}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>
-                    {locale === 'fa' ? 'ساخت سرویس جدید روی پنل' : 'Create Panel Service'}
-                  </span>
+                  <span>{locale === 'fa' ? 'ساخت سرویس جدید' : 'Create Service'}</span>
                 </Button>
               </div>
               {configs.length === 0 ? (
-                <p className="text-xs text-center py-8 m-0 text-ink-muted">
-                  {t('admin.users.noConfigs')}
-                </p>
+                <div className="py-8 text-center space-y-2.5">
+                  <p className="text-xs m-0 text-ink-muted">{t('admin.users.noConfigs')}</p>
+                </div>
               ) : (
                 configs.map((cfg) => {
                   const usedTraffic = cfg.panelUsedTraffic || 0;
@@ -705,15 +710,19 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
                         <div className="space-y-1.5">
-                          <div className="flex justify-between items-center text-[11px]">
+                          <div className="flex justify-between items-center text-[11px] gap-2">
                             <span className="text-ink-muted">{t('admin.users.configTraffic')}</span>
-                            <bdi className="tnum font-semibold text-ink" dir="ltr">
-                              {formatBytes(usedTraffic)} /{' '}
+                            <span className="tnum font-semibold text-ink">
+                              {formatBytes(usedTraffic)}
+                              <span className="text-ink-muted font-normal mx-1">
+                                {locale === 'fa' ? 'از' : '/'}
+                              </span>
                               {dataLimit > 0
                                 ? formatBytes(dataLimit)
                                 : t('admin.users.configTrafficUnlimited')}
-                              {progressPct !== null && ` (${formatNumber(progressPct)}%)`}
-                            </bdi>
+                              {progressPct !== null &&
+                                ` (${formatNumber(progressPct)}${locale === 'fa' ? '٪' : '%'})`}
+                            </span>
                           </div>
                           {progressPct !== null && (
                             <ProgressBar
@@ -952,10 +961,18 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                               };
                   const specParts: string[] = [];
                   if (order.gbAmount && order.gbAmount > 0) {
-                    specParts.push(`${formatNumber(order.gbAmount)} GB`);
+                    specParts.push(
+                      locale === 'fa'
+                        ? `${formatNumber(order.gbAmount)} گیگ`
+                        : `${formatNumber(order.gbAmount)} GB`
+                    );
                   }
                   if (order.durationDays && order.durationDays > 0) {
-                    specParts.push(`${formatNumber(order.durationDays)}d`);
+                    specParts.push(
+                      locale === 'fa'
+                        ? `${formatNumber(order.durationDays)} روز`
+                        : `${formatNumber(order.durationDays)}d`
+                    );
                   }
                   const typePrefix =
                     order.type === 'renew_config'
@@ -964,7 +981,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   const displayTitle =
                     order.packageName?.trim() ||
                     (specParts.length > 0
-                      ? `${typePrefix} · ${specParts.join(' / ')}`
+                      ? `${typePrefix} · ${specParts.join(' · ')}`
                       : typePrefix);
 
                   return (

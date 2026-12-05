@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { UserPlus, Trash2, Clock, Check, AlertCircle } from 'lucide-react';
+import { UserPlus, Trash2, Clock, Check } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Input, Select } from '@/shared/components/ui/Input.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
+import { Skeleton } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
-import { parseTopupAmountInput } from '@/shared/lib/formatters.js';
+import { normalizeInputDigits, parseTopupAmountInput } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
-import type { AdminUserGroupDto, PendingUsernameGrantDto } from '@/shared/types/admin.js';
+import { queryKeys } from '@/shared/lib/queryKeys.js';
 
 interface AddUserModalProps {
   isOpen: boolean;
@@ -24,9 +27,11 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
   onUserResolved,
   onNotify,
 }) => {
-  const { locale } = useLanguage();
-  const { formatMoney, formatIsoDate } = useFormatters();
+  const { locale, t } = useLanguage();
+  const { formatMoney, formatNumber, formatIsoDate } = useFormatters();
+  const queryClient = useQueryClient();
   const isFa = locale === 'fa';
+  const currency = t('common.currency');
 
   const [identifier, setIdentifier] = useState('');
   const [balanceStr, setBalanceStr] = useState('');
@@ -35,56 +40,77 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const [groups, setGroups] = useState<AdminUserGroupDto[]>([]);
-  const [pendingGrants, setPendingGrants] = useState<PendingUsernameGrantDto[]>([]);
-  const [loadingGrants, setLoadingGrants] = useState(false);
+  const { data: groupsData } = useQuery({
+    queryKey: queryKeys.userGroups,
+    queryFn: () => api.getAdminUserGroups(),
+    enabled: isOpen,
+    staleTime: 60_000,
+  });
 
-  const loadAuxData = async () => {
-    setLoadingGrants(true);
-    try {
-      const [gRes, pRes] = await Promise.all([
-        api.getAdminUserGroups().catch(() => ({ groups: [] })),
-        api.getPendingUsernameGrants(false).catch(() => ({ grants: [] })),
-      ]);
-      setGroups(gRes.groups ?? []);
-      setPendingGrants(pRes.grants ?? []);
-    } finally {
-      setLoadingGrants(false);
-    }
-  };
+  const { data: grantsData, isLoading: loadingGrants } = useQuery({
+    queryKey: queryKeys.pendingGrants,
+    queryFn: () => api.getPendingUsernameGrants(false),
+    enabled: isOpen,
+    staleTime: 15_000,
+  });
+
+  const groups = groupsData?.groups ?? [];
+  const pendingGrants = grantsData?.grants ?? [];
 
   useEffect(() => {
-    if (isOpen) {
-      setError(null);
-      void loadAuxData();
-    } else {
+    if (!isOpen) {
       setIdentifier('');
       setBalanceStr('');
       setGroupId('');
       setGroupDaysStr('');
       setNote('');
       setError(null);
+      setConfirmDeleteId(null);
+    } else {
+      setError(null);
     }
   }, [isOpen]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = identifier.trim();
-    if (!trimmed || submitting) return;
+    const cleanedId = normalizeInputDigits(identifier).trim();
+    if (!cleanedId || submitting) return;
+
+    const initialBalance = balanceStr.trim() ? parseTopupAmountInput(balanceStr) : 0;
+    const normalizedDays = normalizeInputDigits(groupDaysStr).trim();
+    let groupDurationDays: number | null = null;
+    if (groupId && normalizedDays) {
+      if (!/^\d+$/u.test(normalizedDays)) {
+        setError(
+          isFa
+            ? 'مدت عضویت گروه باید عدد صحیح مثبت باشد.'
+            : 'Group duration must be a positive integer.'
+        );
+        return;
+      }
+      const parsedDays = Number.parseInt(normalizedDays, 10);
+      if (!Number.isSafeInteger(parsedDays) || parsedDays < 1 || parsedDays > 3650) {
+        setError(
+          isFa
+            ? 'مدت عضویت گروه باید بین ۱ تا ۳۶۵۰ روز باشد.'
+            : 'Group duration must be between 1 and 3650 days.'
+        );
+        return;
+      }
+      groupDurationDays = parsedDays;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
-      const initialBalance = balanceStr.trim() ? parseTopupAmountInput(balanceStr) : 0;
-      const groupDurationDays = groupDaysStr.trim() ? Number.parseInt(groupDaysStr, 10) : null;
       const res = await api.createOrGrantUser({
-        identifier: trimmed,
+        identifier: cleanedId,
         initialBalance,
         groupId: groupId || null,
-        groupDurationDays:
-          groupDurationDays && Number.isSafeInteger(groupDurationDays) && groupDurationDays > 0
-            ? groupDurationDays
-            : null,
+        groupDurationDays,
         note: note.trim() || null,
       });
 
@@ -106,8 +132,8 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
       } else {
         onNotify(
           isFa
-            ? 'پیش‌ثبت برای @username انجام شد و با اولین /start خودکار اعمال می‌شود'
-            : 'Pre-registered for @username — will auto-apply on first /start',
+            ? 'پیش‌ثبت با موفقیت انجام شد و با اولین استارت ربات اعمال می‌شود'
+            : 'Pre-registration saved — will auto-apply on first /start',
           'success'
         );
         setIdentifier('');
@@ -115,7 +141,7 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
         setGroupId('');
         setGroupDaysStr('');
         setNote('');
-        await loadAuxData();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.pendingGrants });
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : isFa ? 'خطا در ثبت کاربر' : 'Operation failed');
@@ -125,12 +151,16 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
   };
 
   const handleDeleteGrant = async (id: string) => {
+    setDeletingId(id);
     try {
       await api.deletePendingUsernameGrant(id);
-      setPendingGrants((prev) => prev.filter((g) => g.id !== id));
+      setConfirmDeleteId(null);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pendingGrants });
       onNotify(isFa ? 'پیش‌ثبت حذف شد' : 'Pending grant deleted', 'success');
     } catch {
       onNotify(isFa ? 'حذف ناموفق بود' : 'Failed to delete', 'error');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -139,11 +169,11 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="lg"
-      title={isFa ? 'افزودن / پیش‌ثبت کاربر با یوزرنیم' : 'Add / Pre-register User'}
+      title={isFa ? 'افزودن یا پیش‌ثبت کاربر' : 'Add / Pre-register User'}
       subtitle={
         isFa
-          ? 'اگر کاربر هنوز ربات را استارت نزده باشد، با اولین /start خودکار متصل می‌شود'
-          : 'Pre-registered @username grants auto-claim on first /start'
+          ? 'اگر کاربر هنوز ربات را استارت نزده باشد، با اولین ورود خودکار اعمال می‌شود'
+          : 'Pre-registered grants auto-apply on first /start'
       }
       icon={
         <IconTile tone="brand" size="sm">
@@ -164,23 +194,27 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
             disabled={!identifier.trim() || submitting}
           >
             <Check className="w-3.5 h-3.5" />
-            <span>{isFa ? 'ثبت / اعمال' : 'Save / Apply'}</span>
+            <span>{isFa ? 'ثبت و اعمال' : 'Save & Apply'}</span>
           </Button>
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4 text-start">
         <form id="add-user-grant-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div className="space-y-1">
             <label className="text-xs font-semibold text-ink block">
-              {isFa
-                ? 'یوزرنیم تلگرام (@username) یا آیدی عددی'
-                : 'Telegram @username or numeric ID'}
+              {isFa ? (
+                <>
+                  یوزرنیم تلگرام (<bdi dir="ltr">@username</bdi>) یا آیدی عددی
+                </>
+              ) : (
+                'Telegram @username or numeric ID'
+              )}
             </label>
             <Input
               dir="ltr"
               required
-              placeholder="@username or 123456789"
+              placeholder={isFa ? '@username یا 123456789' : '@username or 123456789'}
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
             />
@@ -189,7 +223,9 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs font-semibold text-ink block">
-                {isFa ? 'اعتبار اولیه (تومان - اختیاری)' : 'Initial Balance (optional)'}
+                {isFa
+                  ? `اعتبار اولیه (${currency} · اختیاری)`
+                  : `Initial Balance (${currency} · optional)`}
               </label>
               <Input
                 dir="ltr"
@@ -220,8 +256,8 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
             <div className="space-y-1">
               <label className="text-xs font-semibold text-ink block">
                 {isFa
-                  ? 'مدت عضویت گروه (روز - خالی = نامحدود)'
-                  : 'Group Duration (days, empty = unlimited)'}
+                  ? 'مدت عضویت گروه (روز · خالی = دائمی)'
+                  : 'Group Duration (days · empty = permanent)'}
               </label>
               <Input
                 dir="ltr"
@@ -238,78 +274,102 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
               {isFa ? 'یادداشت (اختیاری)' : 'Note (optional)'}
             </label>
             <Input
-              placeholder={isFa ? 'مثلاً هدیه مشتری جدید' : 'e.g. Welcome credit'}
+              placeholder={isFa ? 'مثلاً اعتبار هدیه مشتری جدید' : 'e.g. Welcome credit'}
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
           </div>
 
-          {error && (
-            <div className="p-2.5 rounded-tile border border-danger/30 bg-danger-soft text-xs text-danger-fg flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
+          {error && <AlertBanner tone="danger">{error}</AlertBanner>}
         </form>
 
         {/* Pending unclaimed @username grants list */}
-        <div className="pt-3 border-t border-line space-y-2">
+        <div className="pt-3 border-t border-line space-y-2.5">
           <div className="flex items-center justify-between text-xs font-semibold text-ink-soft">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-brand-fg" />
-              <span>
-                {isFa ? 'در انتظار اولین استارت (/start)' : 'Pending First /start Grants'}
-              </span>
+              <span>{isFa ? 'در انتظار اولین استارت ربات' : 'Pending First /start Grants'}</span>
             </span>
             <Badge variant="neutral" size="xs">
-              {pendingGrants.length}
+              {formatNumber(pendingGrants.length)}
             </Badge>
           </div>
 
           {loadingGrants ? (
-            <p className="text-xs text-ink-muted text-center py-3 m-0">
-              {isFa ? 'در حال بارگذاری...' : 'Loading...'}
-            </p>
+            <div className="space-y-2">
+              <Skeleton className="h-12 w-full rounded-ctl" />
+              <Skeleton className="h-12 w-full rounded-ctl" />
+            </div>
           ) : pendingGrants.length === 0 ? (
-            <p className="text-xs text-ink-muted text-center py-3 m-0">
+            <div className="p-3 rounded-tile bg-surface-2/70 border border-dashed border-line text-xs text-ink-muted text-center">
               {isFa ? 'هیچ پیش‌ثبت معلقی وجود ندارد.' : 'No pending username grants.'}
-            </p>
+            </div>
           ) : (
-            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+            <div className="space-y-2 max-h-52 overflow-y-auto">
               {pendingGrants.map((g) => (
                 <div
                   key={g.id}
-                  className="p-2.5 rounded-ctl border border-line bg-surface-2 flex items-center justify-between gap-2 text-xs"
+                  className="p-2.5 rounded-tile border border-line bg-surface-2 space-y-2 text-xs"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <bdi dir="ltr" className="font-mono font-semibold text-brand-fg">
-                        @{g.usernameLower}
-                      </bdi>
-                      {g.initialBalance > 0 && (
-                        <Badge variant="success" size="xs">
-                          +{formatMoney(g.initialBalance)}
-                        </Badge>
-                      )}
-                      {g.groupId && (
-                        <Badge variant="info" size="xs">
-                          {groups.find((gr) => gr.id === g.groupId)?.name ?? g.groupId}
-                        </Badge>
-                      )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <bdi dir="ltr" className="font-mono font-semibold text-brand-fg">
+                          @{g.usernameLower}
+                        </bdi>
+                        {g.initialBalance > 0 && (
+                          <Badge variant="success" size="xs">
+                            <bdi dir="ltr">+{formatMoney(g.initialBalance)}</bdi> {currency}
+                          </Badge>
+                        )}
+                        {g.groupId && (
+                          <Badge variant="info" size="xs">
+                            {groups.find((gr) => gr.id === g.groupId)?.name ?? g.groupId}
+                            {g.groupDurationDays
+                              ? isFa
+                                ? ` (${formatNumber(g.groupDurationDays)} روز)`
+                                : ` (${formatNumber(g.groupDurationDays)}d)`
+                              : ''}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-[10.5px] text-ink-muted truncate tnum">
+                        {formatIsoDate(g.createdAt)}
+                        {g.note ? ` · ${g.note}` : ''}
+                      </div>
                     </div>
-                    <div className="text-[10.5px] text-ink-muted truncate">
-                      {formatIsoDate(g.createdAt)}
-                      {g.note ? ` · ${g.note}` : ''}
-                    </div>
+
+                    {confirmDeleteId === g.id ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="danger"
+                          loading={deletingId === g.id}
+                          onClick={() => void handleDeleteGrant(g.id)}
+                        >
+                          {isFa ? 'حذف' : 'Delete'}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          {isFa ? 'لغو' : 'Cancel'}
+                        </Button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(g.id)}
+                        className="w-7 h-7 rounded-ctl border border-danger/25 bg-danger-soft text-danger-fg inline-flex items-center justify-center shrink-0 cursor-pointer hover:bg-danger/20 transition-colors"
+                        aria-label={isFa ? 'حذف پیش‌ثبت' : 'Delete pending grant'}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteGrant(g.id)}
-                    className="w-7 h-7 rounded-ctl border border-danger/25 bg-danger-soft text-danger-fg inline-flex items-center justify-center shrink-0 cursor-pointer"
-                    aria-label="Delete"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               ))}
             </div>

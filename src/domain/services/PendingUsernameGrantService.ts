@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
-import { desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
   pendingUsernameGrants,
+  rebeccaPanelServices,
   userConfigs,
   users,
   walletTransactions,
@@ -11,6 +12,7 @@ import {
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import { activeConfigCountSql, observedConfigLifecycle } from './ConfigLifecycle.js';
+import { remoteFingerprint } from './RebeccaOwnership.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 
 export function normalizeTelegramUsername(raw: string): string {
@@ -209,7 +211,7 @@ export class PendingUsernameGrantService {
             amount: grant.initialBalance,
             balanceAfter: updatedUser.balance,
             type: 'admin_adjustment',
-            referenceId: `pug:${grant.id}`,
+            referenceId: `pug:${grant.id}:${now.getTime()}`,
             description: grant.note
               ? `Pre-registered welcome credit (@${usernameLower}): ${grant.note}`
               : `Pre-registered welcome credit (@${usernameLower})`,
@@ -236,29 +238,57 @@ export class PendingUsernameGrantService {
 
       let boundConfigUsername: string | null = null;
       if (grant.assignedConfigPanelId && grant.assignedConfigUsername) {
-        const inserted = await tx
-          .insert(userConfigs)
-          .values({
-            id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-            telegramId,
-            panelId: grant.assignedConfigPanelId,
-            serviceId: 1,
-            configUsername: grant.assignedConfigUsername,
-            isClaimed: true,
-            claimedAt: now,
-          })
-          .onConflictDoNothing()
-          .returning({ configUsername: userConfigs.configUsername });
-
-        if (inserted.length > 0) {
-          boundConfigUsername = inserted[0]!.configUsername;
-          await tx
-            .update(users)
-            .set({
-              activeSubscriptionCount: activeConfigCountSql(telegramId),
-              updatedAt: now,
+        let resolvedServiceId: number | null = null;
+        if (this.panels) {
+          try {
+            const target = await this.panels.resolveTarget(grant.assignedConfigPanelId);
+            resolvedServiceId = target.serviceId;
+          } catch {
+            resolvedServiceId = null;
+          }
+        }
+        if (resolvedServiceId === null) {
+          const [svc] = await tx
+            .select({ serviceId: rebeccaPanelServices.serviceId })
+            .from(rebeccaPanelServices)
+            .where(eq(rebeccaPanelServices.panelId, grant.assignedConfigPanelId))
+            .limit(1);
+          resolvedServiceId = svc?.serviceId ?? null;
+        }
+        if (resolvedServiceId === null) {
+          logger.warn(
+            {
+              grantId: grant.id,
+              panelId: grant.assignedConfigPanelId,
+              configUsername: grant.assignedConfigUsername,
+            },
+            'Skipping pending-grant config binding because panel has no registered service'
+          );
+        } else {
+          const inserted = await tx
+            .insert(userConfigs)
+            .values({
+              id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              telegramId,
+              panelId: grant.assignedConfigPanelId,
+              serviceId: resolvedServiceId,
+              configUsername: grant.assignedConfigUsername,
+              isClaimed: true,
+              claimedAt: now,
             })
-            .where(eq(users.telegramId, telegramId));
+            .onConflictDoNothing()
+            .returning({ configUsername: userConfigs.configUsername });
+
+          if (inserted.length > 0) {
+            boundConfigUsername = inserted[0]!.configUsername;
+            await tx
+              .update(users)
+              .set({
+                activeSubscriptionCount: activeConfigCountSql(telegramId),
+                updatedAt: now,
+              })
+              .where(eq(users.telegramId, telegramId));
+          }
         }
       }
 
@@ -298,11 +328,29 @@ export class PendingUsernameGrantService {
         const remote = await service.getUser(claimed.summary.boundConfigUsername);
         const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
         const observedAt = new Date();
+        let validRemoteServiceId: number | undefined;
+        if (remote.service_id) {
+          const [svcRow] = await db
+            .select({ serviceId: rebeccaPanelServices.serviceId })
+            .from(rebeccaPanelServices)
+            .where(
+              and(
+                eq(rebeccaPanelServices.panelId, claimed.grant.assignedConfigPanelId),
+                eq(rebeccaPanelServices.serviceId, remote.service_id)
+              )
+            )
+            .limit(1);
+          if (svcRow) {
+            validRemoteServiceId = svcRow.serviceId;
+          }
+        }
+        const fingerprint = remoteFingerprint(remote);
         await db
           .update(userConfigs)
           .set({
             ...(subUrl ? { subUrl } : {}),
-            ...(remote.service_id ? { serviceId: remote.service_id } : {}),
+            ...(validRemoteServiceId !== undefined ? { serviceId: validRemoteServiceId } : {}),
+            ...(fingerprint ? { remoteCreatedAt: fingerprint } : {}),
             ...observedConfigLifecycle(remote, observedAt),
           })
           .where(
@@ -310,6 +358,13 @@ export class PendingUsernameGrantService {
               AND ${userConfigs.configUsername} = ${claimed.summary.boundConfigUsername}
               AND ${userConfigs.telegramId} = ${telegramId}`
           );
+        await db
+          .update(users)
+          .set({
+            activeSubscriptionCount: activeConfigCountSql(telegramId),
+            updatedAt: observedAt,
+          })
+          .where(eq(users.telegramId, telegramId));
       } catch (err) {
         logger.debug(
           { err, username: claimed.summary.boundConfigUsername },

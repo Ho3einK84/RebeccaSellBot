@@ -6,15 +6,19 @@ import {
   type RichBroadcastButton,
 } from '../domain/services/BroadcastService.js';
 import { logger } from '../infra/logger.js';
+import { isEntityParseError } from '../telegram/rendering.js';
+import { convertLegacyMarkdownToHtml, stripTelegramHtmlTags } from '../telegram/richHtml.js';
 import { forEachConcurrent, jobRunner } from './workerRuntime.js';
 import { extractRetryAfterSeconds, sleepWithSignal } from './telegramErrors.js';
 
 export function buildBroadcastInlineKeyboard(
   buttons: readonly (readonly RichBroadcastButton[])[],
-  webAppUrl?: string
+  webAppUrl?: string,
+  options: { channelMode?: boolean; botUsername?: string | null } = {}
 ): InlineKeyboard | undefined {
   if (!buttons || buttons.length === 0) return undefined;
   const kb = new InlineKeyboard();
+  const cleanBotUsername = options.botUsername?.replace(/^@+/u, '').trim() || '';
   let added = 0;
   for (const row of buttons) {
     let rowCount = 0;
@@ -22,6 +26,23 @@ export function buildBroadcastInlineKeyboard(
       if (btn.kind === 'url' && btn.url) {
         kb.url(btn.text, btn.url);
         rowCount += 1;
+      } else if (options.channelMode) {
+        // Channels only accept URL buttons (web_app throws BUTTON_TYPE_INVALID and callback_data is blocked)
+        if (cleanBotUsername) {
+          const startParam =
+            btn.kind === 'shop'
+              ? 'shop'
+              : btn.kind === 'trial'
+                ? 'trial'
+                : btn.kind === 'wallet'
+                  ? 'wallet'
+                  : '';
+          const url = startParam
+            ? `https://t.me/${cleanBotUsername}?start=${startParam}`
+            : `https://t.me/${cleanBotUsername}`;
+          kb.url(btn.text, url);
+          rowCount += 1;
+        }
       } else if (btn.kind === 'shop') {
         kb.text(btn.text, 'nav:shop');
         rowCount += 1;
@@ -57,43 +78,78 @@ export async function deliverRichTelegramMessage(
     disableNotification?: boolean;
     pinMessage?: boolean;
   },
-  options: { webAppUrl?: string } = {}
+  options: {
+    webAppUrl?: string;
+    channelMode?: boolean;
+    botUsername?: string | null;
+    extraReplyMarkup?: InlineKeyboard;
+  } = {}
 ): Promise<{ message_id?: number }> {
   const buttons = parseRichButtons(payload.buttonsJson);
-  const replyMarkup = buildBroadcastInlineKeyboard(buttons, options.webAppUrl);
-  const parseMode =
-    payload.parseMode === 'HTML' || payload.parseMode === 'Markdown'
-      ? payload.parseMode
-      : undefined;
+  const replyMarkup =
+    buildBroadcastInlineKeyboard(buttons, options.webAppUrl, {
+      channelMode: options.channelMode,
+      botUsername: options.botUsername,
+    }) ?? options.extraReplyMarkup;
 
-  const extra: Record<string, unknown> = {};
-  if (parseMode) extra.parse_mode = parseMode;
-  if (replyMarkup) extra.reply_markup = replyMarkup;
-  if (payload.disableNotification) extra.disable_notification = true;
+  // Convert explicit Markdown broadcasts/channel posts cleanly without auto-wrapping in <blockquote>
+  let effectiveMessage = payload.message;
+  let parseMode: 'HTML' | undefined;
+  if (payload.parseMode === 'HTML') {
+    parseMode = 'HTML';
+  } else if (payload.parseMode === 'Markdown') {
+    effectiveMessage = convertLegacyMarkdownToHtml(payload.message);
+    parseMode = 'HTML';
+  }
+
+  const sendWithMode = async (
+    text: string,
+    mode: 'HTML' | undefined
+  ): Promise<{ message_id?: number } | undefined> => {
+    const extra: Record<string, unknown> = {};
+    if (mode) extra.parse_mode = mode;
+    if (replyMarkup) extra.reply_markup = replyMarkup;
+    if (payload.disableNotification) extra.disable_notification = true;
+
+    if (
+      payload.mediaType === 'photo' &&
+      payload.mediaFileId &&
+      typeof telegramApi.sendPhoto === 'function'
+    ) {
+      return telegramApi.sendPhoto(chatId, payload.mediaFileId, {
+        caption: text,
+        ...extra,
+      });
+    }
+    if (
+      payload.mediaType === 'video' &&
+      payload.mediaFileId &&
+      typeof telegramApi.sendVideo === 'function'
+    ) {
+      return telegramApi.sendVideo(chatId, payload.mediaFileId, {
+        caption: text,
+        ...extra,
+      });
+    }
+    if (Object.keys(extra).length > 0) {
+      return telegramApi.sendMessage(chatId, text, extra);
+    }
+    return telegramApi.sendMessage(chatId, text);
+  };
 
   let sent: { message_id?: number } | undefined;
-  if (
-    payload.mediaType === 'photo' &&
-    payload.mediaFileId &&
-    typeof telegramApi.sendPhoto === 'function'
-  ) {
-    sent = await telegramApi.sendPhoto(chatId, payload.mediaFileId, {
-      caption: payload.message,
-      ...extra,
-    });
-  } else if (
-    payload.mediaType === 'video' &&
-    payload.mediaFileId &&
-    typeof telegramApi.sendVideo === 'function'
-  ) {
-    sent = await telegramApi.sendVideo(chatId, payload.mediaFileId, {
-      caption: payload.message,
-      ...extra,
-    });
-  } else if (Object.keys(extra).length > 0) {
-    sent = await telegramApi.sendMessage(chatId, payload.message, extra);
-  } else {
-    sent = await telegramApi.sendMessage(chatId, payload.message);
+  try {
+    sent = await sendWithMode(effectiveMessage, parseMode);
+  } catch (err) {
+    if (parseMode && isEntityParseError(err)) {
+      logger.warn(
+        { chatId, parseMode, err },
+        'Rich Telegram delivery entity parse failed; retrying safely as plain text'
+      );
+      sent = await sendWithMode(stripTelegramHtmlTags(effectiveMessage), undefined);
+    } else {
+      throw err;
+    }
   }
 
   if (payload.pinMessage && sent?.message_id && typeof telegramApi.pinChatMessage === 'function') {
@@ -134,7 +190,7 @@ export function wakeBroadcastWorker(): void {
 export function startBroadcastWorker(
   broadcastService: BroadcastService,
   telegramApi: Api,
-  options: { webAppUrl?: string } = {}
+  options: { webAppUrl?: string; resolveWebAppUrl?: () => string | undefined } = {}
 ): void {
   stopBroadcastWorker();
   stopController = new AbortController();
@@ -162,9 +218,10 @@ export function startBroadcastWorker(
           typeof AbortSignal.any === 'function'
             ? AbortSignal.any([workerSignal, runnerSignal])
             : workerSignal;
+        const resolvedWebAppUrl = options.resolveWebAppUrl?.() ?? options.webAppUrl;
         processedWork = await processNextBroadcast(broadcastService, telegramApi, {
           signal: combinedSignal,
-          webAppUrl: options.webAppUrl,
+          webAppUrl: resolvedWebAppUrl,
         });
       });
     } catch (err) {
@@ -249,8 +306,8 @@ export async function processNextBroadcast(
 
     const recipients = await broadcastService.claimBatch(current.id, batchSize);
     if (recipients.length === 0) {
-      await broadcastService.finalizeCompleted(current.id);
-      return true;
+      const finalized = await broadcastService.finalizeCompleted(current.id);
+      return Boolean(finalized);
     }
 
     const pendingInBatch = new Set<number>(recipients);
