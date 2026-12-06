@@ -143,6 +143,22 @@ function buildPlainFallbackPayload(payload: Record<string, unknown>): Record<str
   return plainPayload;
 }
 
+function hasAnyParseMode(payload: Record<string, unknown>): boolean {
+  if (payload.parse_mode) return true;
+  if (payload.media && typeof payload.media === 'object') {
+    if (Array.isArray(payload.media)) {
+      return payload.media.some(
+        (item) =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          Boolean((item as Record<string, unknown>).parse_mode)
+      );
+    }
+    return Boolean((payload.media as Record<string, unknown>).parse_mode);
+  }
+  return false;
+}
+
 /**
  * Last-resort delivery guard. Valid templates retain their formatting; a
  * malformed database override is retried as plain text instead of leaving a
@@ -163,10 +179,10 @@ export function safeFormattingTransformer(
       const res = await prev(method, effectivePayload, signal);
       if (!res.ok && res.description && isEntityParseError(new Error(res.description))) {
         const candidate = effectivePayload as Record<string, unknown>;
-        if (candidate.parse_mode) {
+        if (hasAnyParseMode(candidate)) {
           const plainPayload = buildPlainFallbackPayload(candidate);
           logger.warn(
-            { method, parseMode: candidate.parse_mode, description: res.description },
+            { method, parseMode: candidate.parse_mode ?? 'media', description: res.description },
             'Telegram template markup was invalid; retrying safely as plain text'
           );
           return await prev(method, plainPayload as typeof payload, signal);
@@ -175,11 +191,11 @@ export function safeFormattingTransformer(
       return res;
     } catch (error) {
       const candidate = effectivePayload as Record<string, unknown>;
-      if (!candidate.parse_mode || !isEntityParseError(error)) throw error;
+      if (!hasAnyParseMode(candidate) || !isEntityParseError(error)) throw error;
 
       const plainPayload = buildPlainFallbackPayload(candidate);
       logger.warn(
-        { method, parseMode: candidate.parse_mode, error },
+        { method, parseMode: candidate.parse_mode ?? 'media', error },
         'Telegram template markup was invalid; retrying safely as plain text'
       );
       return prev(method, plainPayload as typeof payload, signal);

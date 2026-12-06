@@ -130,7 +130,7 @@ export class CleanupService {
             WHEN ${userConfigs.panelExpire} IS NOT NULL AND ${userConfigs.panelExpire} <= ${nowSec} THEN
               ${userConfigs.panelExpire} <= ${minCutoffSec}
             ELSE
-              EXTRACT(EPOCH FROM ${userConfigs.updatedAt}) <= ${minCutoffSec}
+              EXTRACT(EPOCH FROM (${userConfigs.updatedAt} AT TIME ZONE 'UTC')) <= ${minCutoffSec}
           END
         )`
       );
@@ -261,7 +261,10 @@ export class CleanupService {
           verifyLive
             ? {
                 abortIfRemote: (live) => {
-                  if (live.status === 'active' || live.status === 'on_hold') return true;
+                  if (live.status === 'active') return true;
+                  // Guard against expired/limited/disabled configs that were renewed into on_hold,
+                  // while still allowing admins who explicitly selected `on_hold` configs to delete them.
+                  if (live.status === 'on_hold' && cfg.panelStatus !== 'on_hold') return true;
                   if (
                     cfg.panelStatus === 'expired' &&
                     live.expire !== null &&

@@ -448,13 +448,13 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 })}
               </svg>
 
-              {/* Localized Jalali / Short X-Axis Dates */}
+              {/* Localized Jalali / Short X-Axis Dates (kept LTR to align with SVG padLeft=42 / padRight=8) */}
               {xAxisIndices.length > 0 && (
                 <div
-                  dir={isFa ? 'rtl' : 'ltr'}
-                  className="flex items-center justify-between text-[10px] text-ink-muted pt-1.5 ps-9 pe-1 tnum"
+                  dir="ltr"
+                  className="flex items-center justify-between text-[10px] text-ink-muted pt-1.5 pl-10 pr-2 tnum"
                 >
-                  {(isFa ? [...xAxisIndices].reverse() : xAxisIndices).map((idx) => (
+                  {xAxisIndices.map((idx) => (
                     <span key={series[idx]?.date ?? idx}>{formatShortDate(series[idx]?.date)}</span>
                   ))}
                 </div>

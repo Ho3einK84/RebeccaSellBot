@@ -591,7 +591,7 @@ export function registerAdminChannelBotRoutes(): void {
           }),
         }
       );
-      return { status: 'done' };
+      return { status: 'handled' };
     } catch (err: unknown) {
       return {
         status: 'done',

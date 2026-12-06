@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Analytics SQL `GROUP BY` & Timezone Inversion (`AnalyticsService.ts`, `adminHome.ts`, `DetailedAnalyticsPanel.tsx`):**
+  - Replaced duplicate bound `${TIMEZONE}` parameters in `SELECT` / `GROUP BY` (`TO_CHAR(... AT TIME ZONE $1)` vs `$3/$4`) with a strictly IANA-validated literal SQL expression and fixed naive UTC `timestamp without time zone` conversion (`(col AT TIME ZONE 'UTC') AT TIME ZONE '<tz>'`), restoring live daily revenue, purchases, top-ups, new users, trials, and wallet purchase breakdown across WebApp and Telegram.
+  - Localized Telegram analytics package specs (`۵۰ گیگ · ۳۰ روز`), added wallet top-ups to Period Summary, fixed Persian RTL funnel arrows (`←`), and aligned WebApp chart X-axis dates directly beneath the SVG plot area (`dir="ltr"`, `pl-10 pr-2`).
+- **Post-v0.5.5/v0.5.6 Regressions (`channelRoutes.ts`, `CleanupService.ts`, `rendering.ts`, `CleanupModal.tsx`, `AddUserModal.tsx`, `PanelLimitsModal.tsx`):**
+  - Returned `{ status: 'handled' }` from the Telegram `ch:post` input handler so the post preview & Publish confirmation screen is no longer immediately overwritten by channel detail.
+  - Allowed explicitly selected `on_hold` configs to be deleted in `CleanupService.executeExpiredCleanup()` while continuing to protect expired/limited configs renewed into `on_hold`, and anchored `EXTRACT(EPOCH FROM updated_at)` unambiguously to UTC.
+  - Extended `safeFormattingTransformer` parse-error checks (`hasAnyParseMode`) to `editMessageMedia` and `sendMediaGroup` so nested `media.parse_mode` failures actually trigger plain-text retry.
+  - Synced `CleanupModal` prune table labels with all 10 snake_case tables returned by `dataPruning.ts`, rejected invalid/negative initial balance input in `AddUserModal`, and caught refresh errors in `PanelLimitsModal`.
+
 ## [0.5.6] - 2026-12-05
 
 Complete v0.5.5 stabilization & WebApp UI/UX overhaul — fixes all bugs discovered across the v0.5.5 release (Telegram `config:links` overflow, Rich HTML/RTL corruption, backend domain/cleanup/reconciler/broadcast/channel/analytics hardening, Fastify API validation) and upgrades every new v0.5.5 WebApp screen with full RTL/BiDi accuracy, localized labels, and design-system polish.

@@ -310,6 +310,7 @@ export async function renderAdminAnalyticsReportScreen(
   const isFa = resolveContextLocale(ctx) === 'fa';
   const report = await ctx.services.analyticsService.getReport(range);
   const totalRev = report.dailySeries.reduce((s, d) => s + d.revenue, 0);
+  const totalTopups = report.dailySeries.reduce((s, d) => s + d.topups, 0);
   const totalUsers = report.dailySeries.reduce((s, d) => s + d.newUsers, 0);
   const totalPurchases = report.dailySeries.reduce((s, d) => s + d.purchases, 0);
   const trialPct =
@@ -329,13 +330,32 @@ export async function renderAdminAnalyticsReportScreen(
           ? '۳۰ روز اخیر'
           : 'Last 30 Days';
 
+  const formatPackageLabel = (rawName: string): string => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return '—';
+    const specMatch = /^(\d+(?:\.\d+)?)\s*GB\s*[·•/-]\s*(\d+)\s*d$/iu.exec(trimmed);
+    if (specMatch) {
+      const gb = Number(specMatch[1]);
+      const days = Number(specMatch[2]);
+      if (isFa) {
+        return `${localizedNumber(gb, ctx)} گیگ · ${localizedNumber(days, ctx)} روز`;
+      }
+      return `${localizedNumber(gb, ctx)} GB · ${localizedNumber(days, ctx)}d`;
+    }
+    if (isFa) {
+      if (trimmed === 'Renewal') return 'تمدید سرویس';
+      if (trimmed === 'New Config') return 'سرویس جدید';
+    }
+    return trimmed;
+  };
+
   const topPkgsHtml =
     report.topPackages.length > 0
       ? report.topPackages
           .slice(0, 6)
           .map(
             (p, idx) =>
-              `${idx + 1}. <b>${escapeTelegramHtml(p.packageName)}</b> — ${localizedNumber(p.count, ctx)}× (${localizedNumber(p.revenue, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))})`
+              `${localizedNumber(idx + 1, ctx)}. <b>${escapeTelegramHtml(formatPackageLabel(p.packageName))}</b> — ${localizedNumber(p.count, ctx)}${isFa ? ' فروش' : '×'} (${localizedNumber(p.revenue, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))})`
           )
           .join('\n')
       : isFa
@@ -360,6 +380,8 @@ export async function renderAdminAnalyticsReportScreen(
           .join('\n')
       : '—';
 
+  const flowArrow = isFa ? '←' : '→';
+  const pctSign = isFa ? '٪' : '%';
   const html = buildRichHtmlScreen({
     emoji: '📈',
     title: isFa ? `گزارش تحلیلی (${rangeLabel})` : `Analytics Report (${rangeLabel})`,
@@ -370,8 +392,12 @@ export async function renderAdminAnalyticsReportScreen(
         title: isFa ? 'خلاصه عملکرد' : 'Period Summary',
         fields: [
           {
-            label: isFa ? 'درآمد کل' : 'Total Revenue',
+            label: isFa ? 'درآمد فروش' : 'Sales Revenue',
             value: `${localizedNumber(totalRev, ctx)} ${t(ctx, 'currency_toman')}`,
+          },
+          {
+            label: isFa ? 'شارژ کیف پول' : 'Wallet Top-ups',
+            value: `${localizedNumber(totalTopups, ctx)} ${t(ctx, 'currency_toman')}`,
           },
           {
             label: isFa ? 'تعداد خریدها' : 'Purchases',
@@ -393,11 +419,11 @@ export async function renderAdminAnalyticsReportScreen(
           },
           {
             label: isFa ? 'فروشگاه ← تسویه ← خرید' : 'Shop → Checkout → Paid',
-            value: `${localizedNumber(report.funnel.shopEnters, ctx)} → ${localizedNumber(report.funnel.checkoutStarts, ctx)} → ${localizedNumber(report.funnel.purchaseConfirms, ctx)}`,
+            value: `${localizedNumber(report.funnel.shopEnters, ctx)} ${flowArrow} ${localizedNumber(report.funnel.checkoutStarts, ctx)} ${flowArrow} ${localizedNumber(report.funnel.purchaseConfirms, ctx)}`,
           },
           {
             label: isFa ? 'تست ← تبدیل به خرید' : 'Trials → Paid',
-            value: `${localizedNumber(report.funnel.trialClaims, ctx)} → ${localizedNumber(report.funnel.trialConverted, ctx)} (${localizedNumber(trialPct, ctx)}%)`,
+            value: `${localizedNumber(report.funnel.trialClaims, ctx)} ${flowArrow} ${localizedNumber(report.funnel.trialConverted, ctx)} (${localizedNumber(trialPct, ctx)}${pctSign})`,
           },
           {
             label: isFa ? 'گردونه / معرفی' : 'Wheel / Referrals',

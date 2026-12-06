@@ -136,10 +136,12 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
 
   const handleForceRefresh = async () => {
     if (!panelId) return;
-    await queryClient.fetchQuery({
-      queryKey: queryKeys.panelLimits(panelId),
-      queryFn: () => api.getAdminPanelLimits(panelId, true),
-    });
+    await queryClient
+      .fetchQuery({
+        queryKey: queryKeys.panelLimits(panelId),
+        queryFn: () => api.getAdminPanelLimits(panelId, true),
+      })
+      .catch(() => undefined);
   };
 
   if (!panel) return null;

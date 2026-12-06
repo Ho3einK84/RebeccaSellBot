@@ -57,7 +57,21 @@ export interface AnalyticsReport {
   serviceStatuses: Record<string, number>;
 }
 
-const TIMEZONE = process.env.TIMEZONE || 'Asia/Tehran';
+const SAFE_IANA_TZ_RE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/u;
+
+export function resolveSafeTimezone(raw = process.env.TIMEZONE || 'Asia/Tehran'): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_IANA_TZ_RE.test(trimmed)) return 'Asia/Tehran';
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: trimmed });
+    return trimmed;
+  } catch {
+    return 'Asia/Tehran';
+  }
+}
+
+const TIMEZONE = resolveSafeTimezone();
+const TIMEZONE_SQL_LITERAL = sql.raw(`'${TIMEZONE}'`);
 const IRAN_TZ_OFFSET_MS = 3.5 * 60 * 60 * 1000;
 
 function toDateKey(date: Date): string {
@@ -115,8 +129,11 @@ export class AnalyticsService {
         return fallback;
       };
 
+    // All `created_at` columns are `timestamp without time zone` storing UTC.
+    // Convert UTC -> TIMEZONE using a validated SQL literal (not a bind parameter)
+    // so SELECT and GROUP BY emit identical expressions accepted by PostgreSQL.
     const tzDayExpr = (col: unknown) =>
-      sql<string>`TO_CHAR(${col} AT TIME ZONE ${TIMEZONE}, 'YYYY-MM-DD')`;
+      sql<string>`TO_CHAR((${col} AT TIME ZONE 'UTC') AT TIME ZONE ${TIMEZONE_SQL_LITERAL}, 'YYYY-MM-DD')`;
 
     const [
       eventRows,

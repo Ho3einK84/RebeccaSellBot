@@ -79,7 +79,26 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
     const cleanedId = normalizeInputDigits(identifier).trim();
     if (!cleanedId || submitting) return;
 
-    const initialBalance = balanceStr.trim() ? parseTopupAmountInput(balanceStr) : 0;
+    const normalizedBalance = normalizeInputDigits(balanceStr)
+      .trim()
+      .replace(/[,٬،_\s]+/gu, '');
+    let initialBalance = 0;
+    if (normalizedBalance) {
+      if (normalizedBalance === '0') {
+        initialBalance = 0;
+      } else {
+        const parsedBalance = parseTopupAmountInput(balanceStr);
+        if (parsedBalance <= 0) {
+          setError(
+            isFa
+              ? 'مبلغ اعتبار اولیه باید یک عدد صحیح نامنفی باشد.'
+              : 'Initial balance must be a non-negative integer.'
+          );
+          return;
+        }
+        initialBalance = parsedBalance;
+      }
+    }
     const normalizedDays = normalizeInputDigits(groupDaysStr).trim();
     let groupDurationDays: number | null = null;
     if (groupId && normalizedDays) {

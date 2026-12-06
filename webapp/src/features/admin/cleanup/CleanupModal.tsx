@@ -78,8 +78,23 @@ function localizeIntentType(type: string, isFa: boolean): string {
 
 function localizePruneTable(key: string, isFa: boolean): string {
   const map: Record<string, { fa: string; en: string }> = {
-    notificationDeliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
+    config_mutation_leases: {
+      fa: 'قفل‌های منقضی تغییرات کانفیگ',
+      en: 'Expired config mutation leases',
+    },
+    grammy_sessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
+    purchase_checkouts: { fa: 'سفارش‌های تسویه ناتمام', en: 'Expired purchase checkouts' },
+    scheduled_message_deletions: {
+      fa: 'صف حذف زمان‌بندی پیام‌ها',
+      en: 'Scheduled message deletions',
+    },
+    forapp_deposits: { fa: 'واریزهای منقضی ForApp', en: 'Expired ForApp deposits' },
+    broadcast_jobs: { fa: 'ارسال‌های همگانی قدیمی', en: 'Old broadcast jobs' },
+    bulk_gift_jobs: { fa: 'کمپین‌های هدیه گروهی قدیمی', en: 'Old bulk gift jobs' },
+    payment_orders: { fa: 'سفارش‌های پرداخت ناتمام', en: 'Abandoned payment orders' },
     notification_deliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
+    audit_logs: { fa: 'لاگ‌های ممیزی قدیمی', en: 'Old audit logs' },
+    notificationDeliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
     botSessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
     sessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
     webappSessions: { fa: 'نشست‌های وب‌اپ', en: 'WebApp sessions' },

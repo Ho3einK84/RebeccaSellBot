@@ -15,12 +15,14 @@ export const describeIntegration = databaseUrl ? describe : describe.skip;
 // Preserve migration-seeded `rebecca_panels` and `rebecca_panel_services` catalog
 // rows while purging every runtime/transactional table between test cases.
 const RUNTIME_TABLES_TRUNCATE_SQL = `TRUNCATE TABLE
+  analytics_daily_events,
   audit_logs,
   bot_admins,
   broadcast_recipients,
   broadcast_jobs,
   bulk_gift_items,
   bulk_gift_jobs,
+  channel_posts,
   code_redemptions,
   config_counters,
   config_mutation_leases,
@@ -29,10 +31,12 @@ const RUNTIME_TABLES_TRUNCATE_SQL = `TRUNCATE TABLE
   grammy_sessions,
   inventory_reservations,
   lucky_wheel_spins,
+  managed_channels,
   notification_deliveries,
   package_categories,
   package_inventory,
   payment_orders,
+  pending_username_grants,
   promo_codes,
   purchase_checkouts,
   purchase_intents,
