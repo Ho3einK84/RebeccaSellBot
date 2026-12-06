@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Save } from 'lucide-react';
+import { CalendarClock, PackageCheck, Save, Settings, Users, X } from 'lucide-react';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Input } from '@/shared/components/ui/Input.js';
 import { Button } from '@/shared/components/ui/Button.js';
@@ -193,7 +193,7 @@ export const EditPanelModal: React.FC<EditPanelModalProps> = ({
         </div>
 
         {/* Capacity & Limits */}
-        <div className="p-3 rounded-tile border border-line bg-surface-2 space-y-2.5 text-start">
+        <div className="rounded-2xl border border-line bg-surface-2/65 p-3.5 space-y-3 text-start">
           <div className="space-y-0.5">
             <div className="text-xs font-semibold text-ink">
               {t('admin.panels.capacitySectionTitle')}
@@ -202,82 +202,131 @@ export const EditPanelModal: React.FC<EditPanelModalProps> = ({
               {t('admin.panels.capacitySectionHint')}
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-1">
-                <label className="block text-[11px] font-medium text-ink-soft">
-                  {t('admin.panels.maxConfigsField')}
+          <div className="space-y-2.5">
+            <div className="rounded-xl bg-surface border border-line/80 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <Users className="w-3.5 h-3.5 text-brand-fg shrink-0" />
+                  <span>{t('admin.panels.maxConfigsField')}</span>
                 </label>
                 {panel.activeConfigsCount !== undefined && (
-                  <span className="text-[10.5px] text-ink-muted tnum">
+                  <span className="text-[11px] font-medium text-ink-muted tnum bg-surface-2 px-2 py-0.5 rounded-full">
                     {t('admin.panels.currentCountInline', {
                       count: formatNumber(panel.activeConfigsCount),
                     })}
                   </span>
                 )}
               </div>
-              <Input
-                type="text"
-                inputMode="numeric"
-                dir="ltr"
-                className="tnum"
-                value={maxConfigs}
-                onChange={(e) =>
-                  setMaxConfigs(normalizeInputDigits(e.target.value).replace(/[^0-9]/g, ''))
-                }
-                placeholder={t('admin.panels.unlimitedPlaceholder')}
-                disabled={loading}
-              />
-              <p className="text-[10.5px] text-ink-muted m-0 leading-snug">
+              <div className="relative">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  className="tnum h-10 pe-9"
+                  value={maxConfigs}
+                  onChange={(e) =>
+                    setMaxConfigs(normalizeInputDigits(e.target.value).replace(/[^0-9]/g, ''))
+                  }
+                  placeholder={t('admin.panels.unlimitedPlaceholder')}
+                  disabled={loading}
+                />
+                {maxConfigs && (
+                  <button
+                    type="button"
+                    aria-label={t('admin.panels.clearFieldAria')}
+                    onClick={() => setMaxConfigs('')}
+                    disabled={loading}
+                    className="absolute end-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-2 cursor-pointer rs-focus"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-ink-muted m-0 leading-snug">
                 {t('admin.panels.maxConfigsHint')}
               </p>
             </div>
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-ink-soft">
-                {t('admin.panels.stockRemainingField')}
-              </label>
-              <Input
-                type="text"
-                inputMode="numeric"
-                dir="ltr"
-                className="tnum"
-                value={stockRemaining}
-                onChange={(e) =>
-                  setStockRemaining(normalizeInputDigits(e.target.value).replace(/[^0-9]/g, ''))
-                }
-                placeholder={t('admin.panels.zeroStopsPlaceholder')}
-                disabled={loading}
-              />
-              <p className="text-[10.5px] text-ink-muted m-0 leading-snug">
+            <div className="rounded-xl bg-surface border border-line/80 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <PackageCheck className="w-3.5 h-3.5 text-ok-fg shrink-0" />
+                  <span>{t('admin.panels.stockRemainingField')}</span>
+                </label>
+                {!stockRemaining.trim() && (
+                  <span className="text-[11px] font-medium text-ink-muted bg-surface-2 px-2 py-0.5 rounded-full">
+                    {t('admin.panels.unlimitedLabel')}
+                  </span>
+                )}
+              </div>
+              <div className="relative">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  className="tnum h-10 pe-9"
+                  value={stockRemaining}
+                  onChange={(e) =>
+                    setStockRemaining(normalizeInputDigits(e.target.value).replace(/[^0-9]/g, ''))
+                  }
+                  placeholder={t('admin.panels.zeroStopsPlaceholder')}
+                  disabled={loading}
+                />
+                {stockRemaining && (
+                  <button
+                    type="button"
+                    aria-label={t('admin.panels.clearFieldAria')}
+                    onClick={() => setStockRemaining('')}
+                    disabled={loading}
+                    className="absolute end-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-2 cursor-pointer rs-focus"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-ink-muted m-0 leading-snug">
                 {t('admin.panels.stockRemainingHint')}
               </p>
             </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-1">
-                <label className="block text-[11px] font-medium text-ink-soft">
-                  {t('admin.panels.dailyCreateLimitField')}
+            <div className="rounded-xl bg-surface border border-line/80 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <CalendarClock className="w-3.5 h-3.5 text-info-fg shrink-0" />
+                  <span>{t('admin.panels.dailyCreateLimitField')}</span>
                 </label>
                 {panel.todayCreatedCount !== undefined && (
-                  <span className="text-[10.5px] text-ink-muted tnum">
+                  <span className="text-[11px] font-medium text-ink-muted tnum bg-surface-2 px-2 py-0.5 rounded-full">
                     {t('admin.panels.todayCountInline', {
                       count: formatNumber(panel.todayCreatedCount),
                     })}
                   </span>
                 )}
               </div>
-              <Input
-                type="text"
-                inputMode="numeric"
-                dir="ltr"
-                className="tnum"
-                value={dailyCreateLimit}
-                onChange={(e) =>
-                  setDailyCreateLimit(normalizeInputDigits(e.target.value).replace(/[^0-9]/g, ''))
-                }
-                placeholder={t('admin.panels.zeroStopsPlaceholder')}
-                disabled={loading}
-              />
-              <p className="text-[10.5px] text-ink-muted m-0 leading-snug">
+              <div className="relative">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  className="tnum h-10 pe-9"
+                  value={dailyCreateLimit}
+                  onChange={(e) =>
+                    setDailyCreateLimit(normalizeInputDigits(e.target.value).replace(/[^0-9]/g, ''))
+                  }
+                  placeholder={t('admin.panels.zeroStopsPlaceholder')}
+                  disabled={loading}
+                />
+                {dailyCreateLimit && (
+                  <button
+                    type="button"
+                    aria-label={t('admin.panels.clearFieldAria')}
+                    onClick={() => setDailyCreateLimit('')}
+                    disabled={loading}
+                    className="absolute end-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-2 cursor-pointer rs-focus"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-ink-muted m-0 leading-snug">
                 {t('admin.panels.dailyCreateLimitHint')}
               </p>
             </div>

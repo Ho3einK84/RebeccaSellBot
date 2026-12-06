@@ -11,6 +11,6 @@ export const useThemeTokens = () => {
     tabInactiveClass:
       'text-ink-soft hover:text-ink hover:bg-surface-2/80 border-line-strong rs-glass-card',
     tableRowClass: 'border-b border-line hover:bg-surface-2/70 transition-colors',
-    modalBoxClass: 'rs-glass-modal border-line-strong text-ink shadow-[var(--shadow-popover)]',
+    modalBoxClass: 'rs-glass-modal border-line text-ink',
   };
 };

@@ -76,13 +76,13 @@ export function BottomNav<T extends string>({
               aria-current={active ? 'page' : undefined}
               onClick={() => onSelect(item.id)}
               className={`relative my-1 flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 rounded-[22px] px-0.5 rs-focus press cursor-pointer select-none transition-all duration-200 ${
-                active ? 'text-brand-fg' : 'text-ink-muted hover:text-ink-soft'
+                active ? 'text-brand-fg' : 'text-ink-soft/80 hover:text-ink'
               }`}
             >
               {active ? (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-brand-soft border border-brand/25 rs-glass-lens anim-pop"
+                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-brand/12 dark:bg-brand/22 border border-brand/20 dark:border-white/15 rs-glass-lens anim-pop"
                 />
               ) : null}
 

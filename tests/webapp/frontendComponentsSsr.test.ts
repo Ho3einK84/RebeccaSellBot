@@ -1,12 +1,15 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { LayoutDashboard, Receipt, Users } from 'lucide-react';
+import { LayoutDashboard, Plus, Receipt, Users } from 'lucide-react';
 import { Providers } from '../../webapp/src/app/providers.js';
 import { Button } from '../../webapp/src/shared/components/ui/Button.js';
 import { Badge } from '../../webapp/src/shared/components/ui/Badge.js';
 import { Card } from '../../webapp/src/shared/components/ui/Card.js';
 import { IconTile } from '../../webapp/src/shared/components/ui/IconTile.js';
+import { Modal } from '../../webapp/src/shared/components/ui/Modal.js';
 import { Switch } from '../../webapp/src/shared/components/ui/Switch.js';
 import { AlertBanner } from '../../webapp/src/shared/components/ui/AlertBanner.js';
 import { SegmentedControl } from '../../webapp/src/shared/components/ui/SegmentedControl.js';
@@ -30,6 +33,7 @@ import { ModulesTab } from '../../webapp/src/features/admin/modules/ModulesTab.j
 import { UserSearchBar } from '../../webapp/src/features/admin/users/components/UserSearchBar.js';
 import { ReceiptCard } from '../../webapp/src/features/admin/receipts/components/ReceiptCard.js';
 import { PanelCard } from '../../webapp/src/features/admin/panels/components/PanelCard.js';
+import { ManageServicesModal } from '../../webapp/src/features/admin/panels/components/ManageServicesModal.js';
 import type { TelegramWebAppUser } from '../../webapp/src/shared/types/telegram.js';
 import type {
   UserConfigRecord,
@@ -472,5 +476,95 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     expect(html).toContain('ثبت کد هدیهٔ شارژ');
     expect(html).toContain('تنظیم تمدید خودکار');
     expect(html).toContain('تمدید سرویس');
+  });
+
+  it('prevents Button px-0 icon collapse, renders upgraded Modal & ManageServicesModal, and keeps standard backdrop-filter after -webkit prefix', () => {
+    const iconBtnHtml = renderWithProviders(
+      React.createElement(
+        Button,
+        {
+          size: 'sm',
+          variant: 'primary',
+          className: 'w-9 px-0 sm:w-auto sm:px-3.5',
+          'aria-label': 'Add',
+        },
+        React.createElement(Plus, { className: 'w-4 h-4 shrink-0' })
+      ),
+      'fa'
+    );
+    // Must not emit default `px-3.5` before custom `px-0` (Tailwind v4 source-order clash crushes icons)
+    expect(iconBtnHtml).not.toMatch(/\bpx-3\.5\b[^"]*\bpx-0\b/);
+    expect(iconBtnHtml).toContain('[&amp;&gt;svg]:shrink-0');
+
+    const modalHtml = renderWithProviders(
+      React.createElement(
+        Modal,
+        {
+          isOpen: true,
+          onClose: () => undefined,
+          title: 'تست مودال',
+          subtitle: 'توضیح کوتاه',
+          footer: React.createElement('span', null, 'فوتر'),
+        },
+        React.createElement('div', null, 'محتوا')
+      ),
+      'fa'
+    );
+    expect(modalHtml).toContain('rs-modal-backdrop');
+    expect(modalHtml).toContain('rs-modal-sheet');
+    expect(modalHtml).not.toContain('rs-backdrop-blur');
+
+    const manageServicesHtml = renderWithProviders(
+      React.createElement(ManageServicesModal, {
+        isOpen: true,
+        onClose: () => undefined,
+        loading: false,
+        onAddService: async () => undefined,
+        onUpdateService: async () => undefined,
+        onSetDefaultService: async () => undefined,
+        onSetCustomTarget: async () => undefined,
+        onDeleteService: async () => undefined,
+        panel: {
+          id: 'panel_1',
+          name: 'پنل اصلی',
+          baseUrl: 'https://panel.example.com',
+          enabled: true,
+          isDefault: true,
+          credentialConfigured: true,
+          credentialMode: 'api_key',
+          services: [
+            {
+              serviceId: 1,
+              name: 'سرویس پیش‌فرض',
+              enabled: true,
+              isDefault: true,
+              isCustomTarget: true,
+              activeConfigsCount: 47,
+              maxConfigs: 100,
+              stockRemaining: 12,
+              dailyCreateLimit: 20,
+              todayCreatedCount: 3,
+            },
+          ],
+        },
+      }),
+      'fa'
+    );
+    expect(manageServicesHtml).toContain('مدیریت سرویس‌های متصل');
+    expect(manageServicesHtml).toContain('ظرفیت');
+    expect(manageServicesHtml).toContain('سهمیه');
+    expect(manageServicesHtml).toContain('روزانه');
+    expect(manageServicesHtml).toContain('نام سرویس');
+    expect(manageServicesHtml).not.toContain('max-h-80');
+
+    // Guard against Vite/LightningCSS stripping standard `backdrop-filter` when `-webkit-backdrop-filter` is declared after it
+    const appCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/styles/app.css'),
+      'utf8'
+    );
+    expect(appCss).not.toMatch(/(?:^|\n)\s+backdrop-filter:[^\n]+\n\s+-webkit-backdrop-filter:/u);
+    expect(appCss).toMatch(
+      /\.rs-glass-dock\s*\{[\s\S]*?-webkit-backdrop-filter:[^;]+;[\s\S]*?\bbackdrop-filter:/u
+    );
   });
 });

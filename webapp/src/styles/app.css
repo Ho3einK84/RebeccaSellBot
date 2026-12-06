@@ -119,22 +119,28 @@
   --rs-surface-3: #e4e7f0;
 
   /* Liquid Glass Optical Surfaces (Light) */
-  --rs-surface-glass: rgba(255, 255, 255, 0.8);
-  --rs-surface-glass-sub: rgba(244, 246, 252, 0.72);
-  --rs-glass-chrome: rgba(255, 255, 255, 0.72);
-  --rs-glass-dock: rgba(255, 255, 255, 0.76);
-  --rs-glass-modal: rgba(252, 253, 255, 0.92);
-  --rs-glass-border: rgba(255, 255, 255, 0.78);
+  --rs-surface-glass: rgba(255, 255, 255, 0.82);
+  --rs-surface-glass-sub: rgba(244, 246, 252, 0.78);
+  --rs-glass-chrome: rgba(255, 255, 255, 0.7);
+  --rs-glass-dock: rgba(255, 255, 255, 0.58);
+  --rs-glass-dock-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(255, 255, 255, 0.16) 52%,
+    rgba(241, 245, 252, 0.28) 100%
+  );
+  --rs-glass-modal: rgba(248, 250, 253, 0.965);
+  --rs-glass-border: rgba(255, 255, 255, 0.82);
   --rs-glass-ring: rgba(17, 19, 24, 0.065);
   --rs-glass-specular:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.95), inset 0 -0.5px 0 rgba(17, 19, 24, 0.04);
   --rs-glass-dock-shadow:
-    0 14px 36px -10px rgba(15, 23, 42, 0.16), 0 4px 12px -4px rgba(15, 23, 42, 0.08),
-    0 0 0 1px rgba(17, 19, 24, 0.065), inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -0.5px 0 rgba(17, 19, 24, 0.05);
+    0 12px 32px -10px rgba(15, 23, 42, 0.18), 0 4px 12px -4px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(17, 19, 24, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.45);
   --rs-glass-lens-shadow:
-    0 2px 8px -2px rgba(0, 122, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 -0.5px 0 rgba(0, 122, 255, 0.12);
+    0 2px 10px -2px rgba(0, 122, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -0.5px 0 rgba(0, 122, 255, 0.1);
 
   --rs-ink: #111318;
   --rs-ink-soft: #3c4252;
@@ -239,22 +245,28 @@
   --rs-surface-3: #252a3a;
 
   /* Liquid Glass Optical Surfaces (Dark) */
-  --rs-surface-glass: rgba(20, 23, 34, 0.76);
-  --rs-surface-glass-sub: rgba(29, 34, 48, 0.66);
-  --rs-glass-chrome: rgba(19, 22, 33, 0.68);
-  --rs-glass-dock: rgba(20, 24, 36, 0.74);
-  --rs-glass-modal: rgba(18, 21, 31, 0.92);
+  --rs-surface-glass: rgba(20, 23, 34, 0.78);
+  --rs-surface-glass-sub: rgba(29, 34, 48, 0.72);
+  --rs-glass-chrome: rgba(19, 22, 33, 0.66);
+  --rs-glass-dock: rgba(18, 22, 34, 0.58);
+  --rs-glass-dock-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.03) 48%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  --rs-glass-modal: rgba(17, 20, 29, 0.965);
   --rs-glass-border: rgba(255, 255, 255, 0.14);
   --rs-glass-ring: rgba(255, 255, 255, 0.085);
   --rs-glass-specular:
     inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -0.5px 0 rgba(255, 255, 255, 0.045);
   --rs-glass-dock-shadow:
-    0 20px 44px -10px rgba(0, 0, 0, 0.76), 0 6px 16px -4px rgba(0, 0, 0, 0.48),
-    0 0 0 1px rgba(255, 255, 255, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    inset 0 -0.5px 0 rgba(255, 255, 255, 0.05);
+    0 18px 42px -10px rgba(0, 0, 0, 0.74), 0 6px 16px -4px rgba(0, 0, 0, 0.46),
+    0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
   --rs-glass-lens-shadow:
-    0 2px 10px -2px rgba(10, 132, 255, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -0.5px 0 rgba(10, 132, 255, 0.22);
+    0 2px 10px -2px rgba(10, 132, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -0.5px 0 rgba(10, 132, 255, 0.2);
 
   --rs-ink: #f5f5f7;
   --rs-ink-soft: #b6b8c4;
@@ -391,15 +403,21 @@ body {
 }
 
 .rs-backdrop-blur {
-  backdrop-filter: blur(28px) saturate(200%);
-  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  backdrop-filter: blur(24px) saturate(190%);
+}
+
+/* Soft Frosted Backdrop Scrim behind Modals */
+.rs-modal-backdrop {
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  backdrop-filter: blur(14px) saturate(135%);
 }
 
 /* Primary Liquid Glass Surface for Content Cards */
 .rs-glass-card {
   background-color: var(--rs-surface-glass);
-  backdrop-filter: blur(18px) saturate(165%);
   -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
   box-shadow: var(--shadow-card);
 }
 
@@ -412,25 +430,28 @@ body {
 /* Elevated Liquid Glass Navigation Chrome (TopBar, Desktop Pill Bar, Toasts) */
 .rs-glass-chrome {
   background-color: var(--rs-glass-chrome);
-  backdrop-filter: blur(30px) saturate(205%);
-  -webkit-backdrop-filter: blur(30px) saturate(205%);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  backdrop-filter: blur(28px) saturate(200%);
   box-shadow: var(--shadow-card), var(--rs-glass-specular);
 }
 
 /* Signature Floating iOS Liquid Glass Mobile Dock */
 .rs-glass-dock {
   background-color: var(--rs-glass-dock);
-  backdrop-filter: blur(34px) saturate(215%);
-  -webkit-backdrop-filter: blur(34px) saturate(215%);
+  background-image: var(--rs-glass-dock-sheen);
+  -webkit-backdrop-filter: blur(28px) saturate(205%);
+  backdrop-filter: blur(28px) saturate(205%);
   box-shadow: var(--rs-glass-dock-shadow);
+  isolation: isolate;
+  transform: translateZ(0);
 }
 
 /* Liquid Glass Active Lens Pill (BottomNav / DesktopNav active state) */
 .rs-glass-lens {
   background-image: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.34) 0%,
-    rgba(255, 255, 255, 0.06) 100%
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.08) 100%
   );
   box-shadow: var(--rs-glass-lens-shadow);
 }
@@ -439,23 +460,36 @@ body {
 [data-theme='dark'] .rs-glass-lens {
   background-image: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.16) 0%,
     rgba(255, 255, 255, 0.03) 100%
   );
 }
 
-/* Liquid Glass Modal / Sheet Surface */
+/* Liquid Glass Modal / Sheet Surface — high-clarity frosted sheet */
 .rs-glass-modal {
   background-color: var(--rs-glass-modal);
-  backdrop-filter: blur(32px) saturate(190%);
-  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(36px) saturate(185%);
+  backdrop-filter: blur(36px) saturate(185%);
+}
+
+/* Inside modal sheets, flatten nested card blur for crisp minimalist Apple Settings hierarchy */
+.rs-modal-sheet .rs-glass-card {
+  background-color: var(--rs-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--shadow-xs);
+}
+
+.rs-modal-sheet .rs-glass-subcard {
+  background-color: var(--rs-surface-2);
+  box-shadow: none;
 }
 
 /* Unified Liquid Glass Search Field */
 .rs-search-input {
   background-color: var(--rs-surface-glass);
-  backdrop-filter: blur(14px) saturate(160%);
   -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
   box-shadow: var(--shadow-xs);
   transition:
     background-color 180ms var(--ease-out-calm),
@@ -473,8 +507,8 @@ body {
 
 .rs-card-surface {
   background-color: var(--rs-surface-glass);
-  backdrop-filter: blur(18px) saturate(165%);
   -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
   border: 1px solid var(--rs-line);
   box-shadow: var(--shadow-card);
 }
@@ -537,8 +571,8 @@ body {
 /* Apple Settings Inset Grouped Liquid Glass Container */
 .rs-grouped-list {
   background-color: var(--rs-surface-glass);
-  backdrop-filter: blur(18px) saturate(165%);
   -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
   border: 1px solid var(--rs-line);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);

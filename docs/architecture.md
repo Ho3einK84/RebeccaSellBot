@@ -1,6 +1,6 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v0.5.6`
+> **Last synced with version:** `v0.5.7`
 
 RebeccaSellBot is a multi-panel Telegram commerce and subscription management platform built for **Rebecca Panel** VPN infrastructures. It combines a clean-chat Telegram bot (`grammY`), an optional Telegram Mini App (`Fastify 5` + `React 19`), a 3-phase financial & inventory saga engine, SemVer release-channel telemetry, and automated lifecycle workers backed by **PostgreSQL 16** (`Drizzle ORM`).
 

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Configuration Reference
 
-> **Last synced with version:** `v0.5.6`
+> **Last synced with version:** `v0.5.7`
 
 This reference covers all environment variables (`.env`) validated by [`src/infra/config.ts`](../src/infra/config.ts) and all runtime database settings (`settings` table and relational policy tables) managed in-bot via `/admin` or the Mini App Admin Portal.
 

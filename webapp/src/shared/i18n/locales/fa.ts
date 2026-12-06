@@ -1093,6 +1093,13 @@ export const fa = {
       serviceEditLimitsBtn: 'محدودیت‌ها',
       serviceSaveLimitsBtn: 'ذخیره محدودیت‌ها',
       serviceEnabledLabel: 'اجازه ساخت سرویس جدید',
+      serviceNameShortLabel: 'نام سرویس',
+      resetAllLimitsBtn: 'نامحدود کردن همه',
+      stopOnZeroBadge: 'توقف ساخت',
+      metricCapacityShort: 'ظرفیت',
+      metricQuotaShort: 'سهمیه',
+      metricDailyShort: 'روزانه',
+      clearFieldAria: 'پاک کردن مقدار (نامحدود)',
       updateServiceSuccessNotify: 'تنظیمات و محدودیت‌های سرویس به‌روزرسانی شد.',
       validationLimitInvalid: 'مقدار محدودیت باید عدد صحیح غیرمنفی (یا خالی برای نامحدود) باشد.',
       fleetCapacityAlert:

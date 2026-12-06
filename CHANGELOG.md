@@ -7,8 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-06
+
+Apple Liquid Glass WebApp UI overhaul, minimalist sheet & panel-services redesign, true cross-browser `backdrop-filter` blur fix, mobile icon-button fix, and PostgreSQL analytics/admin stability fixes.
+
+### Changed
+
+- **Apple Liquid Glass WebApp UI & Minimalist Visual System (`app.css`, `ThemeContext.tsx`, `useThemeTokens.ts`, `TopBar.tsx`, `BottomNav.tsx`, `DesktopNav.tsx`, `Card.tsx`, `Modal.tsx`, `Button.tsx`, `IconButton.tsx`, `SegmentedControl.tsx`):**
+  - Introduced unified light/dark Apple Liquid Glass surface tokens, ambient backdrop blooms, specular rim highlights, and floating sculpted mobile `BottomNav` & desktop capsule rails with active glass lens pills.
+  - Upgraded `Modal.tsx` into a minimalist high-clarity Apple sheet (seamless mobile grab handle + sticky header, soft frosted `rs-modal-backdrop`, flattened nested card hierarchy inside `.rs-modal-sheet`, non-truncating subtitle wrap, and clean footer framing without ghost text bleed-through).
+- **Grouped `Settings & More` (`تنظیمات و بیشتر`) & Icon-Only Users Header (`ModulesTab.tsx`, `UserSearchBar.tsx`, `fa.ts`, `en.ts`):**
+  - Renamed the section to **تنظیمات و بیشتر** (`Settings & More`), added live active/bot module counters, and organized all 9 live WebApp tools into 4 Apple Settings-style inset grouped categories (`پرداخت و مالی`, `کاربران و رشد`, `ارتباطات و کانال‌ها`, `نگهداری و پاکسازی`) cleanly separated from bot-only modules.
+  - Replaced the Users header text buttons with crisp icon-only top-left `IconButton` actions matching the Receipts pattern, and unified single-row headers across Panels, Packages, Receipts, Overview, and User Portal.
+- **Panel Services Management & Limits Editor Overhaul (`ManageServicesModal.tsx`, `EditPanelModal.tsx`):**
+  - Removed the inner `max-h-80 overflow-y-auto` scroll trap that clipped the expanded limits form on mobile.
+  - Added a minimalist 3-column live quota telemetry strip (`Capacity`, `Quota`, `Daily`) with capacity progress bars per service, redesigned the inline limits editor into clean inset cards with live usage/stop-on-zero badges, 1-tap per-field clear (`×`) and Reset All actions, and gave the Add Service form spacious non-truncating layout.
+
 ### Fixed
 
+- **Mobile Header Icon Collapse (`Button.tsx`, `PanelsTab.tsx`, `PackagesTab.tsx`, `ReceiptsTab.tsx`, `ServicesTab.tsx`):** Suppressed `Button`'s default horizontal size padding (`px-3.5`/`px-4`) whenever custom padding (`px-0`) is passed and enforced `[&>svg]:shrink-0`, fixing Tailwind v4 stylesheet-order collisions that crushed mobile header icons on Panels & Sales pages.
+- **Android WebView / Chromium `backdrop-filter` Stripping (`app.css`):** Ordered `-webkit-backdrop-filter` before standard `backdrop-filter` across all glass rules so Vite/LightningCSS emits both declarations, restoring real frosted Liquid Glass blur on the mobile bottom dock, chrome bars, cards, and modal backdrops.
 - **Analytics SQL `GROUP BY` & Timezone Inversion (`AnalyticsService.ts`, `adminHome.ts`, `DetailedAnalyticsPanel.tsx`):**
   - Replaced duplicate bound `${TIMEZONE}` parameters in `SELECT` / `GROUP BY` (`TO_CHAR(... AT TIME ZONE $1)` vs `$3/$4`) with a strictly IANA-validated literal SQL expression and fixed naive UTC `timestamp without time zone` conversion (`(col AT TIME ZONE 'UTC') AT TIME ZONE '<tz>'`), restoring live daily revenue, purchases, top-ups, new users, trials, and wallet purchase breakdown across WebApp and Telegram.
   - Localized Telegram analytics package specs (`۵۰ گیگ · ۳۰ روز`), added wallet top-ups to Period Summary, fixed Persian RTL funnel arrows (`←`), and aligned WebApp chart X-axis dates directly beneath the SVG plot area (`dir="ltr"`, `pl-10 pr-2`).

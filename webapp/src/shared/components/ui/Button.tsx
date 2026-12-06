@@ -20,11 +20,18 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
  * xs 32px · sm 36px · md 44px · lg 48px (`md` & `lg` meet Apple 44pt touch target).
  * Explicit `min-h-*` guards prevent flex-basis collapse if placed in column stacks.
  */
-const sizeClasses: Record<ButtonSize, string> = {
-  xs: 'text-xs px-3 h-8 min-h-8 rounded-ctl gap-1.5',
-  sm: 'text-xs px-3.5 h-9 min-h-9 rounded-ctl gap-1.5',
-  md: 'text-[13px] px-4 h-11 min-h-11 rounded-ctl gap-2',
-  lg: 'text-sm px-5 h-12 min-h-12 rounded-tile gap-2',
+const sizeBaseClasses: Record<ButtonSize, string> = {
+  xs: 'text-xs h-8 min-h-8 rounded-ctl gap-1.5',
+  sm: 'text-xs h-9 min-h-9 rounded-ctl gap-1.5',
+  md: 'text-[13px] h-11 min-h-11 rounded-ctl gap-2',
+  lg: 'text-sm h-12 min-h-12 rounded-tile gap-2',
+};
+
+const sizePaddingClasses: Record<ButtonSize, string> = {
+  xs: 'px-3',
+  sm: 'px-3.5',
+  md: 'px-4',
+  lg: 'px-5',
 };
 
 const variantClasses: Record<ButtonVariant, string> = {
@@ -56,6 +63,7 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const { triggerHaptic } = useHaptic();
+  const hasCustomHorizontalPadding = /(?:^|\s)(?:!?(?:p|px|ps|pe)-)/.test(className);
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (loading || disabled) return;
@@ -67,7 +75,7 @@ export const Button: React.FC<ButtonProps> = ({
     <button
       disabled={disabled || loading}
       onClick={handleClick}
-      className={`inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer transition-all duration-150 press rs-focus disabled:opacity-45 disabled:pointer-events-none ${block ? 'w-full' : ''} ${sizeClasses[size]} ${variantClasses[variant]} ${className}`}
+      className={`inline-flex items-center justify-center [&>svg]:shrink-0 font-medium whitespace-nowrap select-none cursor-pointer transition-all duration-150 press rs-focus disabled:opacity-45 disabled:pointer-events-none ${block ? 'w-full' : ''} ${sizeBaseClasses[size]} ${hasCustomHorizontalPadding ? '' : sizePaddingClasses[size]} ${variantClasses[variant]} ${className}`}
       {...props}
     >
       {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : null}

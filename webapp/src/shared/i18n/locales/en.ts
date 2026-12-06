@@ -1096,6 +1096,13 @@ export const en: DeepPartial<TranslationSchema> = {
       serviceEditLimitsBtn: 'Limits',
       serviceSaveLimitsBtn: 'Save Limits',
       serviceEnabledLabel: 'Allow New Creations',
+      serviceNameShortLabel: 'Service Name',
+      resetAllLimitsBtn: 'Reset All',
+      stopOnZeroBadge: 'Stops New',
+      metricCapacityShort: 'Capacity',
+      metricQuotaShort: 'Quota',
+      metricDailyShort: 'Daily',
+      clearFieldAria: 'Clear value (unlimited)',
       updateServiceSuccessNotify: 'Service settings and limits updated.',
       validationLimitInvalid: 'Limit must be a non-negative integer (or empty for unlimited).',
       fleetCapacityAlert:

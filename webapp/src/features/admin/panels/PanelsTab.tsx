@@ -340,7 +340,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
             aria-label={t('common.refresh')}
             className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            {!isRefetching && <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+            {!isRefetching && <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />}
             <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
 
@@ -355,7 +355,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
             aria-label={t('admin.panels.testAllBtn')}
             className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            {!isTestingAll && <Zap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-warn-fg" />}
+            {!isTestingAll && <Zap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-warn-fg shrink-0" />}
             <span className="hidden sm:inline">{t('admin.panels.testAllBtn')}</span>
           </Button>
 
@@ -368,7 +368,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
             aria-label={t('admin.panels.addPanelBtn')}
             className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+            <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span className="hidden sm:inline">{t('admin.panels.addPanelBtn')}</span>
           </Button>
         </div>

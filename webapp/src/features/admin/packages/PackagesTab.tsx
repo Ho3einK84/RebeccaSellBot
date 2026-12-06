@@ -301,7 +301,7 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
             aria-label={t('admin.packages.refresh')}
             className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            {!adminPkg.isFetching && <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+            {!adminPkg.isFetching && <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />}
             <span className="hidden sm:inline">{t('admin.packages.refresh')}</span>
           </Button>
 
@@ -315,7 +315,7 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
               aria-label={t('admin.packages.actions.newPackage')}
               className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
-              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span className="hidden sm:inline">{t('admin.packages.actions.newPackage')}</span>
             </Button>
           )}
@@ -328,7 +328,7 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
               aria-label={t('admin.packages.actions.newCategory')}
               className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
-              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span className="hidden sm:inline">{t('admin.packages.actions.newCategory')}</span>
             </Button>
           )}
