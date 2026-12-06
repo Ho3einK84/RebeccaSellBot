@@ -29,16 +29,18 @@ const sizeClasses: Record<ButtonSize, string> = {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-brand hover:bg-brand-hover text-brand-ink border border-white/10 font-semibold rs-btn-primary',
-  tonal: 'bg-brand-soft hover:bg-brand/20 text-brand-fg border border-brand/20 font-semibold',
+    'bg-brand hover:bg-brand-hover text-brand-ink border border-white/15 font-semibold rs-btn-primary',
+  tonal:
+    'bg-brand-soft hover:bg-brand/20 text-brand-fg border border-brand/25 shadow-[var(--rs-specular-top)] font-semibold',
   secondary:
-    'bg-surface-2 hover:bg-surface-3 border border-line text-ink shadow-[var(--shadow-xs)] font-medium',
+    'bg-surface-2/80 hover:bg-surface-3/90 border border-line text-ink shadow-[var(--shadow-xs)] font-medium',
   outline:
-    'bg-surface hover:bg-surface-2 border border-line-strong text-ink shadow-[var(--shadow-xs)] font-medium',
+    'bg-surface/80 hover:bg-surface-2/90 border border-line-strong text-ink shadow-[var(--shadow-xs)] font-medium',
   ghost:
-    'bg-transparent hover:bg-surface-2 border border-transparent text-ink-soft hover:text-ink font-medium',
-  danger: 'bg-danger-soft hover:bg-danger/20 border border-danger/25 text-danger-fg font-semibold',
-  success: 'bg-ok hover:bg-ok/90 border border-white/10 text-white font-semibold rs-btn-success',
+    'bg-transparent hover:bg-surface-2/80 border border-transparent text-ink-soft hover:text-ink font-medium',
+  danger:
+    'bg-danger-soft hover:bg-danger/20 border border-danger/25 text-danger-fg shadow-[var(--rs-specular-top)] font-semibold',
+  success: 'bg-ok hover:bg-ok/90 border border-white/15 text-white font-semibold rs-btn-success',
 };
 
 export const Button: React.FC<ButtonProps> = ({

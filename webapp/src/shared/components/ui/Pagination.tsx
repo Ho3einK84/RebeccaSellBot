@@ -44,13 +44,13 @@ export const Pagination: React.FC<PaginationProps> = ({
         type="button"
         disabled={disabled || page <= 1}
         onClick={() => onPageChange(page - 1)}
-        className="inline-flex items-center gap-1.5 h-9 px-3 rounded-ctl text-xs font-medium cursor-pointer border bg-surface-2 border-line-strong text-ink hover:bg-surface-3 rs-focus press disabled:opacity-40 disabled:pointer-events-none"
+        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium cursor-pointer border rs-glass-card border-line text-ink hover:border-line-strong hover:bg-surface-2/90 rs-focus press disabled:opacity-40 disabled:pointer-events-none"
       >
         {prevIcon}
         <span>{resolvedPrev}</span>
       </button>
 
-      <span className="tnum text-xs font-medium px-3 py-1.5 rounded-ctl border bg-surface border-line text-ink-soft">
+      <span className="tnum text-xs font-medium px-3.5 py-1.5 rounded-full border rs-glass-subcard border-line text-ink-soft">
         {resolvedPage}
       </span>
 
@@ -58,7 +58,7 @@ export const Pagination: React.FC<PaginationProps> = ({
         type="button"
         disabled={disabled || page >= totalPages}
         onClick={() => onPageChange(page + 1)}
-        className="inline-flex items-center gap-1.5 h-9 px-3 rounded-ctl text-xs font-medium cursor-pointer border bg-surface-2 border-line-strong text-ink hover:bg-surface-3 rs-focus press disabled:opacity-40 disabled:pointer-events-none"
+        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full text-xs font-medium cursor-pointer border rs-glass-card border-line text-ink hover:border-line-strong hover:bg-surface-2/90 rs-focus press disabled:opacity-40 disabled:pointer-events-none"
       >
         <span>{resolvedNext}</span>
         {nextIcon}

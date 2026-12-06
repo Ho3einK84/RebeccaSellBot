@@ -216,7 +216,7 @@ export const AdminVersionCard: React.FC<AdminVersionCardProps> = ({ version }) =
         <button
           type="button"
           onClick={() => void handleCopyVersion()}
-          className="press rs-focus inline-flex h-7 items-center gap-1.5 rounded-ctl border border-line bg-surface-2 px-2.5 text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer transition-colors shrink-0"
+          className="press rs-focus inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 shadow-[var(--rs-specular-top)] px-3 text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer transition-colors shrink-0"
         >
           {isCopied('admin-version-card') ? (
             <Check className="w-3.5 h-3.5 text-ok-fg shrink-0" />
@@ -228,7 +228,7 @@ export const AdminVersionCard: React.FC<AdminVersionCardProps> = ({ version }) =
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2.5 border-t border-line/70">
-        <div className="rounded-tile border border-line/80 bg-surface-2/60 px-2.5 py-2 space-y-0.5">
+        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
           <div className="text-[10.5px] text-ink-muted">{t('version.label')}</div>
           <div className="text-xs font-semibold text-ink truncate">
             <bdi dir="ltr" className="font-mono tnum">
@@ -237,7 +237,7 @@ export const AdminVersionCard: React.FC<AdminVersionCardProps> = ({ version }) =
           </div>
         </div>
 
-        <div className="rounded-tile border border-line/80 bg-surface-2/60 px-2.5 py-2 space-y-0.5">
+        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
           <div className="text-[10.5px] text-ink-muted">{t('version.branch')}</div>
           <div className="text-xs font-semibold text-ink truncate">
             <bdi dir="ltr" className="font-mono">
@@ -246,7 +246,7 @@ export const AdminVersionCard: React.FC<AdminVersionCardProps> = ({ version }) =
           </div>
         </div>
 
-        <div className="rounded-tile border border-line/80 bg-surface-2/60 px-2.5 py-2 space-y-0.5">
+        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
           <div className="text-[10.5px] text-ink-muted">{t('version.commit')}</div>
           <div className="text-xs font-semibold text-ink truncate flex items-center gap-1">
             <bdi dir="ltr" className="font-mono tnum">
@@ -260,7 +260,7 @@ export const AdminVersionCard: React.FC<AdminVersionCardProps> = ({ version }) =
           </div>
         </div>
 
-        <div className="rounded-tile border border-line/80 bg-surface-2/60 px-2.5 py-2 space-y-0.5">
+        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
           <div className="text-[10.5px] text-ink-muted">
             {formattedBuiltAt ? t('version.builtAt') : t('version.buildId')}
           </div>

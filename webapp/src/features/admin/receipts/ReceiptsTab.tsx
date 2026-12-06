@@ -258,8 +258,10 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
               variant="secondary"
               onClick={onOpenPaymentGateways}
               title={t('admin.receipts.paymentGatewaysBtn')}
+              aria-label={t('admin.receipts.paymentGatewaysBtn')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
-              <Zap className="w-3.5 h-3.5 text-ok-fg shrink-0" />
+              <Zap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-ok-fg shrink-0" />
               <span className="hidden sm:inline">{t('admin.receipts.paymentGatewaysBtn')}</span>
             </Button>
           )}
@@ -270,8 +272,10 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
               variant="secondary"
               onClick={onOpenBankCards}
               title={t('admin.receipts.bankCardsBtn')}
+              aria-label={t('admin.receipts.bankCardsBtn')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
-              <CreditCard className="w-3.5 h-3.5 text-warn-fg shrink-0" />
+              <CreditCard className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-warn-fg shrink-0" />
               <span className="hidden sm:inline">{t('admin.receipts.bankCardsBtn')}</span>
             </Button>
           )}
@@ -282,8 +286,10 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
               variant="secondary"
               onClick={onOpenReceiptSettings}
               title={t('admin.receipts.settingsBtn')}
+              aria-label={t('admin.receipts.settingsBtn')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
-              <Bell className="w-3.5 h-3.5 text-brand-fg shrink-0" />
+              <Bell className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-brand-fg shrink-0" />
               <span className="hidden sm:inline">{t('admin.receipts.settingsBtn')}</span>
             </Button>
           )}
@@ -296,7 +302,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
           <Search className="w-4 h-4 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none text-ink-muted" />
           <input
             type="text"
-            className="w-full h-11 ps-10 pe-10 rounded-tile border border-line bg-surface text-ink placeholder:text-ink-muted text-xs sm:text-sm outline-none rs-focus"
+            className="w-full h-11 ps-10 pe-10 rounded-tile border border-line rs-search-input text-ink placeholder:text-ink-muted text-xs sm:text-sm outline-none rs-focus"
             placeholder={t('admin.receipts.searchPlaceholder')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -304,7 +310,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
           {search && (
             <button
               type="button"
-              className="absolute top-1/2 -translate-y-1/2 end-2 w-8 h-8 flex items-center justify-center rounded-ctl text-ink-muted hover:text-ink hover:bg-surface-2 cursor-pointer rs-focus"
+              className="absolute top-1/2 -translate-y-1/2 end-2 w-8 h-8 flex items-center justify-center rounded-full text-ink-muted hover:text-ink hover:bg-surface-2/85 cursor-pointer rs-focus"
               onClick={() => setSearch('')}
               aria-label={t('common.clearSearch')}
             >

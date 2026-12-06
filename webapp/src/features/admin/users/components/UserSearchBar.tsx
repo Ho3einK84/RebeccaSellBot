@@ -2,8 +2,8 @@ import React from 'react';
 import { Search, X, Users, Filter, ArrowUpDown, Tags, UserPlus } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
-import { Badge } from '@/shared/components/ui/Badge.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { IconButton } from '@/shared/components/ui/IconButton.js';
 import { Select } from '@/shared/components/ui/Input.js';
 import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
 import type { UserFilterType, UserSortType } from '@/shared/types/admin.js';
@@ -55,47 +55,48 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-row justify-between items-center gap-2 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0">
-          <SectionHeader icon={<Users />} title={t('admin.users.title')} />
-          <Badge variant="neutral" size="sm" className="shrink-0">
-            {t('admin.users.totalCount', { count: formatNumber(totalCount) })}
-          </Badge>
-        </div>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {onOpenUserGroups && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={onOpenUserGroups}
-              className="shrink-0"
-            >
-              <Tags className="w-3.5 h-3.5 text-brand-fg shrink-0" />
-              <span>{t('admin.users.manageGroupsBtn')}</span>
-            </Button>
-          )}
-          {onOpenAddUser && (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={onOpenAddUser}
-              className="shrink-0"
-            >
-              <UserPlus className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('admin.users.addUserBtn')}</span>
-            </Button>
-          )}
-        </div>
+      {/* Top Header Row — matches ReceiptsTab with icon-only actions pinned top-left */}
+      <div className="flex flex-row justify-between items-center gap-2">
+        <SectionHeader
+          icon={<Users />}
+          title={t('admin.users.title')}
+          count={formatNumber(totalCount)}
+          className="flex-1 min-w-0"
+        />
+
+        {(onOpenUserGroups || onOpenAddUser) && (
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenUserGroups && (
+              <IconButton
+                size="sm"
+                tone="neutral"
+                label={t('admin.users.manageGroupsBtn')}
+                onClick={onOpenUserGroups}
+              >
+                <Tags className="text-brand-fg" />
+              </IconButton>
+            )}
+            {onOpenAddUser && (
+              <IconButton
+                size="sm"
+                tone="primary"
+                label={t('admin.users.addUserBtn')}
+                onClick={onOpenAddUser}
+              >
+                <UserPlus />
+              </IconButton>
+            )}
+          </div>
+        )}
       </div>
 
+      {/* Liquid Glass Search Row */}
       <div className="flex gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-ink-muted" />
           <input
             type="text"
-            className="w-full h-11 ps-10 pe-10 text-xs sm:text-sm rounded-tile border border-line bg-surface text-ink placeholder:text-ink-muted outline-none rs-focus"
+            className="w-full h-11 ps-10 pe-10 text-xs sm:text-sm rounded-tile border border-line rs-search-input text-ink placeholder:text-ink-muted outline-none rs-focus"
             placeholder={t('admin.users.searchPlaceholder')}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
@@ -106,7 +107,7 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
           {searchQuery && (
             <button
               type="button"
-              className="absolute end-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-ctl text-ink-muted hover:text-ink hover:bg-surface-2 cursor-pointer rs-focus"
+              className="absolute end-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full text-ink-muted hover:text-ink hover:bg-surface-2/85 cursor-pointer rs-focus"
               onClick={onClear}
               aria-label={t('common.clearSearch')}
             >
@@ -120,6 +121,7 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
         </Button>
       </div>
 
+      {/* Filter Pills & Sort */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-0.5">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 no-scrollbar overscroll-x-contain touch-pan-x">
           <Filter className="w-3.5 h-3.5 shrink-0 me-0.5 text-ink-muted" />
@@ -130,10 +132,10 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => onFilterChange?.(opt.id)}
-                className={`h-8 px-3 rounded-ctl text-xs shrink-0 select-none cursor-pointer border rs-focus press transition-colors ${
+                className={`h-8 px-3.5 rounded-full text-xs shrink-0 select-none cursor-pointer border rs-focus press transition-all duration-150 ${
                   isSelected
-                    ? 'bg-brand-soft border-brand/35 text-brand-fg font-semibold'
-                    : 'bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink font-medium'
+                    ? 'bg-brand-soft border-brand/30 text-brand-fg font-semibold shadow-[var(--rs-specular-top)]'
+                    : 'rs-glass-card border-line text-ink-soft hover:border-line-strong hover:text-ink font-medium'
                 }`}
               >
                 {opt.label}

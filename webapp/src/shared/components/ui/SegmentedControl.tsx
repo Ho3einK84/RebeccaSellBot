@@ -23,13 +23,13 @@ interface SegmentedControlProps<T extends string> {
 
 const activeToneClasses: Record<SegmentedTone, string> = {
   default:
-    'bg-surface dark:bg-surface-3 border-line text-ink font-semibold shadow-[var(--shadow-xs)]',
+    'bg-surface/95 dark:bg-surface-3/95 border-line-strong text-ink font-semibold shadow-[var(--shadow-xs)]',
   brand:
-    'bg-surface dark:bg-surface-3 border-brand/30 text-brand-fg font-semibold shadow-[var(--shadow-xs)]',
-  ok: 'bg-surface dark:bg-surface-3 border-ok/30 text-ok-fg font-semibold shadow-[var(--shadow-xs)]',
-  warn: 'bg-surface dark:bg-surface-3 border-warn/35 text-warn-fg font-semibold shadow-[var(--shadow-xs)]',
+    'bg-surface/95 dark:bg-surface-3/95 border-brand/30 text-brand-fg font-semibold shadow-[var(--shadow-xs)]',
+  ok: 'bg-surface/95 dark:bg-surface-3/95 border-ok/30 text-ok-fg font-semibold shadow-[var(--shadow-xs)]',
+  warn: 'bg-surface/95 dark:bg-surface-3/95 border-warn/35 text-warn-fg font-semibold shadow-[var(--shadow-xs)]',
   danger:
-    'bg-surface dark:bg-surface-3 border-danger/30 text-danger-fg font-semibold shadow-[var(--shadow-xs)]',
+    'bg-surface/95 dark:bg-surface-3/95 border-danger/30 text-danger-fg font-semibold shadow-[var(--shadow-xs)]',
 };
 
 const activeBadgeToneClasses: Record<SegmentedTone, string> = {
@@ -41,7 +41,7 @@ const activeBadgeToneClasses: Record<SegmentedTone, string> = {
 };
 
 /**
- * Unified matte segmented switcher shared across Admin and User Portal views.
+ * Unified Apple Liquid Glass segmented switcher shared across Admin and User Portal views.
  * Eliminates mismatched tab-rail styling and ensures clean RTL scroll & contrast.
  */
 export function SegmentedControl<T extends string>({
@@ -59,7 +59,7 @@ export function SegmentedControl<T extends string>({
     <div
       role={role}
       aria-label={ariaLabel}
-      className={`p-1 rounded-tile bg-surface-2/90 border border-line shadow-[var(--shadow-inset-track)] flex items-center gap-1 overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x ${className}`}
+      className={`p-1 rounded-tile bg-surface-2/70 backdrop-blur-md border border-line shadow-[var(--shadow-inset-track)] flex items-center gap-1 overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x ${className}`}
     >
       {options.map((opt) => {
         const Icon = opt.icon;

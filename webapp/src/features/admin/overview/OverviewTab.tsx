@@ -171,7 +171,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
                 key={item.tab}
                 type="button"
                 onClick={() => onSwitchTab(item.tab)}
-                className="rs-card-interactive press rs-focus flex items-center gap-2.5 rounded-card border border-line bg-surface px-3 py-2.5 text-start cursor-pointer hover:bg-surface-2 shadow-[var(--shadow-card)]"
+                className="group rs-card-interactive press rs-focus flex items-center gap-2.5 rounded-card border border-line rs-glass-card px-3 py-2.5 text-start cursor-pointer hover:bg-surface-2/80"
               >
                 <IconTile tone={item.tone} size="sm">
                   <Icon />

@@ -43,10 +43,10 @@ export const HealthBanner: React.FC<HealthBannerProps> = ({
     <button
       type="button"
       onClick={onSwitchToPanels}
-      className={`group rs-card-interactive press rs-focus flex w-full items-center gap-3 rounded-card border px-3.5 py-3 text-start cursor-pointer shadow-[var(--shadow-card)] ${
+      className={`group rs-card-interactive press rs-focus flex w-full items-center gap-3 rounded-card border px-3.5 py-3 text-start cursor-pointer ${
         isUnconfigured || isHealthOk
-          ? 'border-line bg-surface hover:bg-surface-2'
-          : 'border-danger/30 bg-danger-soft hover:border-danger/50'
+          ? 'border-line rs-glass-card hover:bg-surface-2/80'
+          : 'border-danger/30 bg-danger-soft shadow-[var(--shadow-card)] hover:border-danger/50'
       }`}
       aria-label={t('admin.overview.panelHealthTitle')}
     >

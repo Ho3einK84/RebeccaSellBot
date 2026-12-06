@@ -27,8 +27,8 @@ interface BottomNavProps<T extends string> {
 }
 
 /**
- * Shared fixed bottom dock (`< md`) styled with matte translucency,
- * crisp active top rail, full safe-area support, and adaptive 5/6-item density.
+ * Shared floating Apple Liquid Glass bottom dock (`< md`) with sculpted capsule
+ * translucency, specular rim catchlight, active glass lens pill, and full safe-area support.
  */
 export function BottomNav<T extends string>({
   items,
@@ -45,9 +45,9 @@ export function BottomNav<T extends string>({
   return (
     <nav
       aria-label={ariaLabel}
-      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden border-t border-line bg-surface/94 dark:bg-[#0d0f15]/92 rs-backdrop-blur shadow-[var(--shadow-nav)] safe-bottom ${className}`}
+      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden pointer-events-none px-3 pb-2.5 safe-bottom ${className}`}
     >
-      <div className="mx-auto grid h-[66px] max-w-xl grid-flow-col auto-cols-fr items-stretch px-1.5">
+      <div className="pointer-events-auto mx-auto grid h-[62px] max-w-md grid-flow-col auto-cols-fr items-stretch rounded-[28px] px-1.5 rs-glass-dock">
         {items.map((item) => {
           const Icon = item.icon;
           const active = item.id === activeId;
@@ -56,7 +56,7 @@ export function BottomNav<T extends string>({
             itemTone === 'danger'
               ? 'bg-danger text-white'
               : itemTone === 'warn'
-                ? 'bg-warn-soft text-warn-fg border border-warn/40'
+                ? 'bg-warn text-warn-ink'
                 : 'bg-brand text-brand-ink';
           const dotBg =
             item.dotTone === 'ok' ? 'bg-ok' : item.dotTone === 'danger' ? 'bg-danger' : 'bg-warn';
@@ -75,20 +75,20 @@ export function BottomNav<T extends string>({
               type="button"
               aria-current={active ? 'page' : undefined}
               onClick={() => onSelect(item.id)}
-              className={`relative flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 px-0.5 rs-focus press cursor-pointer select-none transition-colors duration-150 ${
+              className={`relative my-1 flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 rounded-[22px] px-0.5 rs-focus press cursor-pointer select-none transition-all duration-200 ${
                 active ? 'text-brand-fg' : 'text-ink-muted hover:text-ink-soft'
               }`}
             >
-              <span
-                className={`relative flex h-7 ${isDense ? 'w-11' : 'w-12'} items-center justify-center rounded-full transition-colors duration-200`}
-              >
-                {active ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-full bg-brand-soft anim-pop"
-                  />
-                ) : null}
+              {active ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-brand-soft border border-brand/25 rs-glass-lens anim-pop"
+                />
+              ) : null}
 
+              <span
+                className={`relative flex h-6 ${isDense ? 'w-10' : 'w-11'} items-center justify-center`}
+              >
                 <Icon
                   className={`relative w-[19px] h-[19px] transition-transform duration-200 ease-[var(--ease-spring)] ${
                     active ? 'scale-105 stroke-[2.25]' : 'stroke-[1.75]'
@@ -98,20 +98,20 @@ export function BottomNav<T extends string>({
                 {countStr !== null ? (
                   <bdi
                     dir="ltr"
-                    className={`tnum absolute -top-0.5 end-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none ring-2 ring-surface ${badgeBg}`}
+                    className={`tnum absolute -top-1 end-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none ring-2 ring-surface/90 ${badgeBg}`}
                   >
                     {countStr}
                   </bdi>
                 ) : item.dot ? (
                   <span
-                    className={`absolute top-0.5 end-1.5 w-2 h-2 rounded-full ring-2 ring-surface ${dotBg}`}
+                    className={`absolute top-0 end-1.5 w-2 h-2 rounded-full ring-2 ring-surface/90 ${dotBg}`}
                     aria-hidden="true"
                   />
                 ) : null}
               </span>
 
               <span
-                className={`truncate max-w-full ${
+                className={`relative truncate max-w-full ${
                   isDense ? 'text-[10px] sm:text-[11px]' : 'text-[10.5px] sm:text-[11px]'
                 } leading-tight ${active ? 'font-semibold' : 'font-medium'}`}
               >

@@ -27,6 +27,7 @@ import { AdminHeader } from '../../webapp/src/features/admin/components/AdminHea
 import { OverviewAnalytics } from '../../webapp/src/features/admin/overview/components/OverviewAnalytics.js';
 import { HealthBanner } from '../../webapp/src/features/admin/overview/components/HealthBanner.js';
 import { ModulesTab } from '../../webapp/src/features/admin/modules/ModulesTab.js';
+import { UserSearchBar } from '../../webapp/src/features/admin/users/components/UserSearchBar.js';
 import { ReceiptCard } from '../../webapp/src/features/admin/receipts/components/ReceiptCard.js';
 import { PanelCard } from '../../webapp/src/features/admin/panels/components/PanelCard.js';
 import type { TelegramWebAppUser } from '../../webapp/src/shared/types/telegram.js';
@@ -307,6 +308,15 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
           onOpenBankCards: () => undefined,
           onOpenReceiptSettings: () => undefined,
         }),
+        React.createElement(UserSearchBar, {
+          searchQuery: '',
+          onSearchChange: () => undefined,
+          onSearch: () => undefined,
+          onClear: () => undefined,
+          totalCount: 42,
+          onOpenUserGroups: () => undefined,
+          onOpenAddUser: () => undefined,
+        }),
         React.createElement(ReceiptCard, {
           receipt: {
             id: 'rec_1791234567890_a1b2c3',
@@ -343,7 +353,18 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     );
 
     expect(adminFaHtml).toContain('نمای کاربری');
-    expect(adminFaHtml).toContain('بیشتر و تنظیمات');
+    expect(adminFaHtml).toContain('تنظیمات و بیشتر');
+    expect(adminFaHtml).not.toContain('بیشتر و تنظیمات');
+    // Grouped Settings & More categories
+    expect(adminFaHtml).toContain('پرداخت و مالی');
+    expect(adminFaHtml).toContain('کاربران و رشد');
+    expect(adminFaHtml).toContain('ارتباطات و کانال‌ها');
+    expect(adminFaHtml).toContain('نگهداری و پاکسازی');
+    // Icon-only top-left actions in Users header (accessible aria-label, no visible label span)
+    expect(adminFaHtml).toContain('aria-label="گروه‌های کاربری"');
+    expect(adminFaHtml).toContain('aria-label="افزودن کاربر"');
+    expect(adminFaHtml).not.toContain('>گروه‌های کاربری<');
+    expect(adminFaHtml).not.toContain('>افزودن کاربر<');
     // Regression guard: desktop-only version badge must NOT emit an unprefixed `inline-flex` that overrides `hidden`
     expect(adminFaHtml).not.toMatch(/class="inline-flex[^"]*hidden md:inline-flex/);
     expect(adminFaHtml).toContain('hidden md:inline-flex');

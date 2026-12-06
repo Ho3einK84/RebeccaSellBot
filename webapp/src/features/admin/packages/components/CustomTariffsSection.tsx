@@ -625,7 +625,7 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
         type="button"
         onClick={() => setShowAdvanced((prev) => !prev)}
         aria-expanded={showAdvanced}
-        className="w-full flex items-center justify-between gap-3 rounded-card border border-line bg-surface hover:bg-surface-2 px-4 py-3 text-start cursor-pointer rs-focus transition-colors shadow-[var(--shadow-card)]"
+        className="w-full flex items-center justify-between gap-3 rounded-card border border-line rs-glass-card hover:bg-surface-2/80 px-4 py-3 text-start cursor-pointer rs-focus transition-colors"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <IconTile tone="neutral" size="sm">

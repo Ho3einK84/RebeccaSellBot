@@ -80,7 +80,7 @@ interface SupportErrorPayload {
 
 const UserPortalSkeleton: React.FC = () => (
   <div className="flex w-full flex-col gap-4">
-    <div className="flex w-full items-center justify-between gap-2 rounded-card border border-line bg-surface p-3.5 shadow-[var(--shadow-card)]">
+    <div className="flex w-full items-center justify-between gap-2 rounded-card border border-line rs-glass-chrome p-3.5">
       <div className="flex items-center gap-3 flex-1 min-w-0">
         <Skeleton className="h-10 w-10 rounded-tile shrink-0" />
         <div className="space-y-1.5 flex-1">

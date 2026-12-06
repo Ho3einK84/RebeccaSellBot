@@ -19,10 +19,10 @@ const paddingClasses: Record<CardPadding, string> = {
 };
 
 const toneSurfaceClasses: Record<Exclude<CardTone, 'default'>, string> = {
-  subtle: 'bg-surface-2 border-line',
-  brand: 'bg-brand-soft border-brand/20 shadow-[var(--shadow-card)]',
-  accent: 'bg-accent-soft border-accent/20 shadow-[var(--shadow-card)]',
-  ok: 'bg-ok-soft border-ok/20 shadow-[var(--shadow-card)]',
+  subtle: 'rs-glass-subcard border-line',
+  brand: 'bg-brand-soft border-brand/25 shadow-[var(--shadow-card)]',
+  accent: 'bg-accent-soft border-accent/25 shadow-[var(--shadow-card)]',
+  ok: 'bg-ok-soft border-ok/25 shadow-[var(--shadow-card)]',
   danger: 'bg-danger-soft border-danger/25 shadow-[var(--shadow-card)]',
   warn: 'bg-warn-soft border-warn/25 shadow-[var(--shadow-card)]',
 };
@@ -40,8 +40,8 @@ export const Card: React.FC<CardProps> = ({
     tone !== 'default'
       ? toneSurfaceClasses[tone]
       : subCard
-        ? 'bg-surface-2 border-line'
-        : 'bg-surface border-line shadow-[var(--shadow-card)]';
+        ? 'rs-glass-subcard border-line'
+        : 'rs-glass-card border-line';
 
   return (
     <div

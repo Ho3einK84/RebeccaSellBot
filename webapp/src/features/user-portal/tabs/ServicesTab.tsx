@@ -189,15 +189,15 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
 
   return (
     <div className="w-full flex flex-col gap-4 pb-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+      <div className="flex flex-row items-center justify-between gap-2">
         <SectionHeader
           icon={<Wifi />}
           title={t('user.services.title')}
           count={formatNumber(configs.length)}
-          className="min-w-0"
+          className="flex-1 min-w-0"
         />
 
-        <div className="flex items-center justify-end gap-1.5 flex-wrap shrink-0">
+        <div className="flex items-center justify-end gap-1.5 shrink-0">
           <Button
             size="sm"
             variant="secondary"
@@ -205,9 +205,12 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
               triggerHaptic('selection');
               setIsClaimModalOpen(true);
             }}
+            title={t('user.services.claimLinkButton')}
+            aria-label={t('user.services.claimLinkButton')}
+            className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            <Link2 className="w-3.5 h-3.5 text-brand-fg shrink-0" />
-            <span>{t('user.services.claimLinkButton')}</span>
+            <Link2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-brand-fg shrink-0" />
+            <span className="hidden sm:inline">{t('user.services.claimLinkButton')}</span>
           </Button>
 
           {configs.length > 0 && (
@@ -218,17 +221,25 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
               disabled={isSyncingAll}
               title={t('user.services.syncAll')}
               aria-label={t('user.services.syncAll')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 text-brand-fg shrink-0 ${isSyncingAll ? 'animate-spin' : ''}`}
+                className={`w-4 h-4 sm:w-3.5 sm:h-3.5 text-brand-fg shrink-0 ${isSyncingAll ? 'animate-spin' : ''}`}
               />
               <span className="hidden sm:inline">{t('user.services.syncAll')}</span>
             </Button>
           )}
 
           {configs.length > 0 && (
-            <Button size="sm" variant="primary" onClick={onGoToShop}>
-              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={onGoToShop}
+              title={t('user.dashboard.buyService')}
+              aria-label={t('user.dashboard.buyService')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
+            >
+              <ShoppingBag className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span className="hidden sm:inline">{t('user.dashboard.buyService')}</span>
             </Button>
           )}
@@ -245,7 +256,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('user.services.searchPlaceholder')}
-              className="w-full h-10 ps-10 pe-9 rounded-ctl border border-line bg-surface text-[16px] sm:text-[13px] text-ink placeholder:text-ink-muted shadow-[var(--shadow-xs)] rs-focus"
+              className="w-full h-10 ps-10 pe-9 rounded-tile border border-line rs-search-input text-[16px] sm:text-[13px] text-ink placeholder:text-ink-muted outline-none rs-focus"
             />
             {searchQuery && (
               <button
@@ -275,10 +286,10 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
                   triggerHaptic('selection');
                   setStatusFilter(chip.id);
                 }}
-                className={`h-9 px-3 rounded-full text-xs font-medium border shrink-0 press rs-focus cursor-pointer transition-colors ${
+                className={`h-9 px-3.5 rounded-full text-xs font-medium border shrink-0 press rs-focus cursor-pointer transition-all duration-150 ${
                   statusFilter === chip.id
-                    ? 'bg-brand border-brand text-brand-ink'
-                    : 'bg-surface border-line text-ink-soft hover:border-line-strong'
+                    ? 'bg-brand-soft border-brand/30 text-brand-fg font-semibold shadow-[var(--rs-specular-top)]'
+                    : 'rs-glass-card border-line text-ink-soft hover:border-line-strong hover:text-ink'
                 }`}
               >
                 {chip.label}

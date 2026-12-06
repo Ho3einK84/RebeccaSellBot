@@ -28,7 +28,7 @@ export const SectionHeader: React.FC<SectionHeaderProps> = ({
       ) : null}
       <h2 className="truncate font-semibold text-sm text-ink leading-[1.4] m-0">{title}</h2>
       {count !== undefined && count !== null ? (
-        <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 border border-line px-1.5 text-[11px] font-medium text-ink-soft">
+        <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface-2/80 border border-line shadow-[var(--rs-specular-top)] px-2 text-[11px] font-semibold text-ink-soft shrink-0">
           {count}
         </span>
       ) : null}

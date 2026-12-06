@@ -321,17 +321,27 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
   return (
     <div className="space-y-4 pb-6">
       {/* Top Header & Fleet Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-row items-center justify-between gap-2">
         <SectionHeader
           icon={<Server />}
           title={t('admin.panels.fleetTitle')}
           count={totalPanels > 0 ? <bdi dir="ltr">{formatNumber(totalPanels)}</bdi> : undefined}
+          className="flex-1 min-w-0"
         />
 
-        <div className="flex items-center gap-2 flex-wrap self-end sm:self-center">
-          <Button type="button" size="sm" variant="primary" onClick={() => setIsAddModalOpen(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t('admin.panels.addPanelBtn')}</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            loading={isRefetching}
+            onClick={() => void refetch()}
+            title={t('common.refresh')}
+            aria-label={t('common.refresh')}
+            className="w-9 px-0 sm:w-auto sm:px-3.5"
+          >
+            {!isRefetching && <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
           </Button>
 
           <Button
@@ -342,21 +352,24 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
             disabled={panels.length === 0}
             onClick={() => void handleTestAll()}
             title={t('admin.panels.testAllBtn')}
+            aria-label={t('admin.panels.testAllBtn')}
+            className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            <Zap className="w-3.5 h-3.5 text-warn-fg" />
-            <span>{t('admin.panels.testAllBtn')}</span>
+            {!isTestingAll && <Zap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-warn-fg" />}
+            <span className="hidden sm:inline">{t('admin.panels.testAllBtn')}</span>
           </Button>
 
           <Button
             type="button"
             size="sm"
-            variant="secondary"
-            loading={isRefetching}
-            onClick={() => void refetch()}
-            title={t('common.refresh')}
+            variant="primary"
+            onClick={() => setIsAddModalOpen(true)}
+            title={t('admin.panels.addPanelBtn')}
+            aria-label={t('admin.panels.addPanelBtn')}
+            className="w-9 px-0 sm:w-auto sm:px-3.5"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('common.refresh')}</span>
+            <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+            <span className="hidden sm:inline">{t('admin.panels.addPanelBtn')}</span>
           </Button>
         </div>
       </div>

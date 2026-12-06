@@ -58,10 +58,10 @@ export const Toast: React.FC<ToastProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className={`pointer-events-auto flex items-center gap-2.5 w-full rounded-tile border border-line-strong border-s-4 bg-surface/94 rs-backdrop-blur text-ink px-3 py-2.5 text-xs font-medium shadow-[var(--shadow-popover)] anim-toast ${toneConfig.accent} ${className}`}
+      className={`pointer-events-auto flex items-center gap-2.5 w-full rounded-card border border-line-strong border-s-4 rs-glass-chrome text-ink px-3.5 py-2.5 text-xs font-medium shadow-[var(--shadow-popover)] anim-toast ${toneConfig.accent} ${className}`}
     >
       <span
-        className={`w-6 h-6 rounded-ctl inline-flex items-center justify-center shrink-0 anim-pop ${toneConfig.badge}`}
+        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 anim-pop ${toneConfig.badge}`}
       >
         <Icon className="w-3.5 h-3.5" />
       </span>
@@ -70,7 +70,7 @@ export const Toast: React.FC<ToastProps> = ({
         <button
           type="button"
           onClick={onDismiss}
-          className="w-7 h-7 rounded-ctl inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-2 rs-focus cursor-pointer shrink-0"
+          className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-2/80 rs-focus cursor-pointer shrink-0"
           aria-label={dismissLabel}
         >
           <X className="w-3.5 h-3.5" />

@@ -103,7 +103,7 @@ export const PackagesListSection: React.FC<PackagesListSectionProps> = ({
       )}
 
       {/* Search & Filters Card */}
-      <div className="bg-surface border border-line rounded-card p-3 space-y-2.5 shadow-[var(--shadow-card)]">
+      <div className="rs-glass-card border border-line rounded-card p-3 space-y-2.5">
         <div className="relative">
           <Search className="w-4 h-4 text-ink-muted absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <Input

@@ -150,7 +150,7 @@ export const Modal: React.FC<ModalProps> = ({
 
         {/* Sticky Modal Header */}
         {hasHeader && (
-          <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-line bg-surface/94 rs-backdrop-blur shrink-0 text-start">
+          <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-line bg-surface/75 rs-backdrop-blur shrink-0 text-start">
             {customHeader ? (
               <div className="min-w-0 flex-1">{customHeader}</div>
             ) : (
@@ -177,7 +177,7 @@ export const Modal: React.FC<ModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={t('common.close')}
-                className="w-8 h-8 rounded-ctl inline-flex items-center justify-center border border-line bg-surface-2 text-ink-soft hover:text-ink hover:border-line-strong hover:bg-surface-3 rs-focus press cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center border border-line bg-surface-2/85 text-ink-soft hover:text-ink hover:border-line-strong hover:bg-surface-3 shadow-[var(--shadow-xs)] rs-focus press cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -194,7 +194,7 @@ export const Modal: React.FC<ModalProps> = ({
 
         {/* Sticky Modal Footer */}
         {footer ? (
-          <div className="border-t border-line bg-surface-2/75 rs-backdrop-blur shrink-0 rs-modal-safe-bottom">
+          <div className="border-t border-line bg-surface-2/65 rs-backdrop-blur shrink-0 rs-modal-safe-bottom">
             <div className="px-4 sm:px-5 py-3">{footer}</div>
           </div>
         ) : null}

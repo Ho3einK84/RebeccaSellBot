@@ -15,11 +15,11 @@ const STORAGE_KEY = 'rsbot_miniapp_theme';
 
 const THEME_CHROME_COLORS = {
   dark: {
-    canvas: '#000000',
-    surface: '#14161d',
+    canvas: '#05060a',
+    surface: '#131620',
   },
   light: {
-    canvas: '#f2f2f7',
+    canvas: '#eef1f7',
     surface: '#ffffff',
   },
 } as const;

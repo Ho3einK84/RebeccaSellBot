@@ -20,6 +20,8 @@ import {
   Megaphone,
   Gift,
   Tags,
+  Users,
+  Wrench,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -67,6 +69,14 @@ interface ActiveToolItem {
   onOpen?: () => void;
 }
 
+interface ActiveToolGroup {
+  id: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  tone: TileTone;
+  items: ActiveToolItem[];
+}
+
 interface ComingSoonModuleItem {
   id: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -75,6 +85,24 @@ interface ComingSoonModuleItem {
   desc: string;
   deepLink: string;
 }
+
+interface ComingSoonGroup {
+  id: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  tone: TileTone;
+  items: ComingSoonModuleItem[];
+}
+
+const groupHeaderIconTone: Record<TileTone, string> = {
+  brand: 'text-brand-fg',
+  accent: 'text-accent-fg',
+  ok: 'text-ok-fg',
+  warn: 'text-warn-fg',
+  danger: 'text-danger-fg',
+  info: 'text-info-fg',
+  neutral: 'text-ink-muted',
+};
 
 export const ModulesTab: React.FC<ModulesTabProps> = ({
   botUsername,
@@ -371,98 +399,130 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     }
   }
 
-  const activeTools: ActiveToolItem[] = [
+  // Zone 1: Categorized Live WebApp Settings (Apple Settings Inset Grouped Style)
+  const activeToolGroups: ActiveToolGroup[] = [
     {
-      id: 'user-groups',
-      icon: Tags,
-      tone: 'accent',
-      title: t('admin.modules.userGroups'),
-      desc: t('admin.modules.userGroupsSub'),
-      pills: userGroupsPills,
-      onOpen: onOpenUserGroups,
-    },
-    {
-      id: 'forced-join',
-      icon: Megaphone,
-      tone: 'brand',
-      title: t('admin.modules.forcedJoin'),
-      desc: t('admin.modules.forcedJoinSub'),
-      pills: forcedJoinPills,
-      onOpen: onOpenForcedJoin,
-    },
-    {
-      id: 'bulk-gift',
-      icon: Gift,
-      tone: 'accent',
-      title: t('admin.modules.bulkGift'),
-      desc: t('admin.modules.bulkGiftSub'),
-      pills: bulkGiftPills,
-      onOpen: onOpenBulkGift,
-    },
-    {
-      id: 'gateways',
+      id: 'payments-billing',
+      label: t('admin.modules.groupPayments'),
       icon: CreditCard,
       tone: 'warn',
-      title: t('admin.modules.gateways'),
-      desc: t('admin.modules.gatewaysSub'),
-      pills: bankCardPills,
-      onOpen: onOpenBankCards,
+      items: [
+        {
+          id: 'gateways',
+          icon: CreditCard,
+          tone: 'warn',
+          title: t('admin.modules.gateways'),
+          desc: t('admin.modules.gatewaysSub'),
+          pills: bankCardPills,
+          onOpen: onOpenBankCards,
+        },
+        {
+          id: 'auto-gateways',
+          icon: Zap,
+          tone: 'ok',
+          title: t('admin.modules.autoGateways'),
+          desc: t('admin.modules.autoGatewaysSub'),
+          pills: gatewayPills,
+          onOpen: onOpenPaymentGateways,
+        },
+        {
+          id: 'receipt-notify',
+          icon: Bell,
+          tone: 'brand',
+          title: t('admin.modules.receiptNotify'),
+          desc: t('admin.modules.receiptNotifySub'),
+          pills: receiptPills,
+          onOpen: onOpenReceiptSettings,
+        },
+      ],
     },
     {
-      id: 'auto-gateways',
-      icon: Zap,
-      tone: 'ok',
-      title: t('admin.modules.autoGateways'),
-      desc: t('admin.modules.autoGatewaysSub'),
-      pills: gatewayPills,
-      onOpen: onOpenPaymentGateways,
+      id: 'users-growth',
+      label: t('admin.modules.groupUsersGrowth'),
+      icon: Users,
+      tone: 'accent',
+      items: [
+        {
+          id: 'user-groups',
+          icon: Tags,
+          tone: 'accent',
+          title: t('admin.modules.userGroups'),
+          desc: t('admin.modules.userGroupsSub'),
+          pills: userGroupsPills,
+          onOpen: onOpenUserGroups,
+        },
+        {
+          id: 'forced-join',
+          icon: Megaphone,
+          tone: 'brand',
+          title: t('admin.modules.forcedJoin'),
+          desc: t('admin.modules.forcedJoinSub'),
+          pills: forcedJoinPills,
+          onOpen: onOpenForcedJoin,
+        },
+        {
+          id: 'bulk-gift',
+          icon: Gift,
+          tone: 'accent',
+          title: t('admin.modules.bulkGift'),
+          desc: t('admin.modules.bulkGiftSub'),
+          pills: bulkGiftPills,
+          onOpen: onOpenBulkGift,
+        },
+      ],
     },
     {
-      id: 'receipt-notify',
-      icon: Bell,
-      tone: 'brand',
-      title: t('admin.modules.receiptNotify'),
-      desc: t('admin.modules.receiptNotifySub'),
-      pills: receiptPills,
-      onOpen: onOpenReceiptSettings,
-    },
-    {
-      id: 'broadcast-v2',
+      id: 'messaging-channels',
+      label: t('admin.modules.groupMessagingChannels'),
       icon: Radio,
       tone: 'info',
-      title: t('admin.modules.broadcastV2'),
-      desc: t('admin.modules.broadcastV2Sub'),
-      pills: broadcastPills,
-      onOpen: onOpenBroadcast,
+      items: [
+        {
+          id: 'broadcast-v2',
+          icon: Radio,
+          tone: 'info',
+          title: t('admin.modules.broadcastV2'),
+          desc: t('admin.modules.broadcastV2Sub'),
+          pills: broadcastPills,
+          onOpen: onOpenBroadcast,
+        },
+        {
+          id: 'managed-channels',
+          icon: Send,
+          tone: 'brand',
+          title: t('admin.modules.managedChannels'),
+          desc: t('admin.modules.managedChannelsSub'),
+          pills: managedChannelPills,
+          onOpen: onOpenChannels,
+        },
+      ],
     },
     {
-      id: 'managed-channels',
-      icon: Send,
-      tone: 'brand',
-      title: t('admin.modules.managedChannels'),
-      desc: t('admin.modules.managedChannelsSub'),
-      pills: managedChannelPills,
-      onOpen: onOpenChannels,
-    },
-    {
-      id: 'cleanup-center',
-      icon: Sparkles,
-      tone: 'warn',
-      title: t('admin.modules.cleanupCenter'),
-      desc: t('admin.modules.cleanupCenterSub'),
-      pills: cleanupPills,
-      onOpen: onOpenCleanup,
+      id: 'maintenance-cleanup',
+      label: t('admin.modules.groupMaintenance'),
+      icon: Wrench,
+      tone: 'ok',
+      items: [
+        {
+          id: 'cleanup-center',
+          icon: Sparkles,
+          tone: 'warn',
+          title: t('admin.modules.cleanupCenter'),
+          desc: t('admin.modules.cleanupCenterSub'),
+          pills: cleanupPills,
+          onOpen: onOpenCleanup,
+        },
+      ],
     },
   ];
 
-  const comingSoonGroups: Array<{
-    id: string;
-    label: string;
-    items: ComingSoonModuleItem[];
-  }> = [
+  // Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists)
+  const comingSoonGroups: ComingSoonGroup[] = [
     {
       id: 'sales-growth',
       label: t('admin.modules.groupSalesGrowth'),
+      icon: Flame,
+      tone: 'warn',
       items: [
         {
           id: 'promo',
@@ -501,6 +561,8 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     {
       id: 'system',
       label: t('admin.modules.groupSystem'),
+      icon: Sliders,
+      tone: 'brand',
       items: [
         {
           id: 'general-settings',
@@ -538,157 +600,218 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     },
   ];
 
+  const totalActiveTools = activeToolGroups.reduce((sum, group) => sum + group.items.length, 0);
+  const totalBotModules = comingSoonGroups.reduce((sum, group) => sum + group.items.length, 0);
+
   return (
-    <div className="space-y-5 pb-8">
-      {/* Compact Header Card */}
-      <Card padding="md" className="flex items-start gap-3">
-        <IconTile tone="brand" size="md">
-          <Settings2 />
-        </IconTile>
-        <div className="min-w-0 flex-1 space-y-1">
-          <h2 className="text-[15px] font-bold text-ink m-0 leading-snug">
-            {t('admin.modules.title')}
-          </h2>
-          <p className="text-xs m-0 text-ink-muted leading-relaxed">{t('admin.modules.desc')}</p>
+    <div className="space-y-6 pb-8">
+      {/* Liquid Glass Overview Header Card */}
+      <Card padding="md" className="space-y-3">
+        <div className="flex items-start gap-3">
+          <IconTile tone="brand" size="md">
+            <Settings2 />
+          </IconTile>
+          <div className="min-w-0 flex-1 space-y-1">
+            <h2 className="text-[15px] font-bold text-ink m-0 leading-snug">
+              {t('admin.modules.title')}
+            </h2>
+            <p className="text-xs m-0 text-ink-muted leading-relaxed">{t('admin.modules.desc')}</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap pt-2.5 border-t border-line/70">
+          <Badge variant="success" size="xs" dot>
+            {t('admin.modules.summaryActiveTools', { count: formatNumber(totalActiveTools) })}
+          </Badge>
+          <Badge variant="neutral" size="xs" dot>
+            {t('admin.modules.summaryBotModules', { count: formatNumber(totalBotModules) })}
+          </Badge>
         </div>
       </Card>
 
-      {/* Zone 1: Live WebApp Tools */}
-      <div className="space-y-2.5">
+      {/* Zone 1: Live WebApp Tools — Categorized Apple Settings Inset Groups */}
+      <section className="space-y-3.5" aria-label={t('admin.modules.sectionActiveTitle')}>
         <SectionHeader
           icon={<Sparkles className="text-ok-fg" />}
           title={t('admin.modules.sectionActiveTitle')}
-          count={formatNumber(activeTools.length)}
+          count={formatNumber(totalActiveTools)}
         />
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-          {activeTools.map((tool) => {
-            const Icon = tool.icon;
-            const inner = (
-              <Card
-                padding="none"
-                className="h-full p-3.5 flex flex-col justify-between gap-2.5 text-start rs-card-interactive hover:border-brand/40 hover:bg-surface-2/80"
-              >
-                <div className="flex items-center gap-3">
-                  <IconTile tone={tool.tone} size="md">
-                    <Icon />
-                  </IconTile>
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="text-[13.5px] font-semibold text-ink leading-snug truncate">
-                      {tool.title}
-                    </div>
-                    <p className="text-xs text-ink-muted m-0 leading-relaxed line-clamp-2">
-                      {tool.desc}
-                    </p>
-                  </div>
-                  <ChevronLeft
-                    className="w-4 h-4 text-ink-muted ltr:rotate-180 shrink-0 transition-transform duration-200 group-hover:-translate-x-0.5 ltr:group-hover:translate-x-0.5"
-                    aria-hidden="true"
-                  />
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          {activeToolGroups.map((group) => {
+            const GroupIcon = group.icon;
+            return (
+              <div key={group.id} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 px-1.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-soft">
+                    <GroupIcon
+                      className={`w-3.5 h-3.5 shrink-0 ${groupHeaderIconTone[group.tone]}`}
+                      aria-hidden="true"
+                    />
+                    <span>{group.label}</span>
+                  </span>
+                  <span className="tnum inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-surface-2/85 border border-line px-1.5 text-[10px] font-semibold text-ink-muted">
+                    {formatNumber(group.items.length)}
+                  </span>
                 </div>
 
-                {tool.pills.length > 0 ? (
-                  <div className="pt-2.5 border-t border-line/70 flex items-center gap-1.5 flex-wrap">
-                    {tool.pills.map((pill) => (
-                      <Badge key={pill.label} variant={pill.variant} size="xs" dot={pill.dot}>
-                        {pill.label}
-                      </Badge>
-                    ))}
-                  </div>
-                ) : null}
-              </Card>
-            );
+                <Card padding="none" className="overflow-hidden divide-y divide-line">
+                  {group.items.map((tool) => {
+                    const Icon = tool.icon;
+                    const rowInner = (
+                      <>
+                        <IconTile tone={tool.tone} size="md">
+                          <Icon />
+                        </IconTile>
 
-            return tool.onOpen ? (
-              <button
-                key={tool.id}
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  tool.onOpen?.();
-                }}
-                className="group press rs-focus cursor-pointer text-start w-full h-full rounded-card"
-              >
-                {inner}
-              </button>
-            ) : (
-              <React.Fragment key={tool.id}>{inner}</React.Fragment>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[13.5px] font-semibold text-ink leading-snug truncate">
+                            {tool.title}
+                          </div>
+                          <p className="text-[11.5px] text-ink-muted m-0 leading-relaxed line-clamp-2">
+                            {tool.desc}
+                          </p>
+                          {tool.pills.length > 0 ? (
+                            <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+                              {tool.pills.map((pill) => (
+                                <Badge
+                                  key={pill.label}
+                                  variant={pill.variant}
+                                  size="xs"
+                                  dot={pill.dot}
+                                >
+                                  {pill.label}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <ChevronLeft
+                          className="w-4 h-4 text-ink-muted/80 ltr:rotate-180 shrink-0 transition-all duration-200 group-hover:text-brand-fg group-hover:-translate-x-0.5 ltr:group-hover:translate-x-0.5"
+                          aria-hidden="true"
+                        />
+                      </>
+                    );
+
+                    return tool.onOpen ? (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          tool.onOpen?.();
+                        }}
+                        className="group w-full flex items-center gap-3 px-3.5 py-3.5 text-start transition-colors hover:bg-surface-2/75 active:bg-surface-2/95 rs-focus cursor-pointer"
+                      >
+                        {rowInner}
+                      </button>
+                    ) : (
+                      <div
+                        key={tool.id}
+                        className="w-full flex items-center gap-3 px-3.5 py-3.5 text-start"
+                      >
+                        {rowInner}
+                      </div>
+                    );
+                  })}
+                </Card>
+              </div>
             );
           })}
         </div>
-      </div>
+      </section>
 
       {/* Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists) */}
-      <div className="space-y-4">
-        <SectionHeader icon={<Send />} title={t('admin.modules.sectionComingSoonTitle')} />
+      <section
+        className="space-y-3.5 pt-2 border-t border-line/70"
+        aria-label={t('admin.modules.sectionComingSoonTitle')}
+      >
+        <SectionHeader
+          icon={<Send className="text-brand-fg" />}
+          title={t('admin.modules.sectionComingSoonTitle')}
+          count={formatNumber(totalBotModules)}
+        />
 
-        {comingSoonGroups.map((group) => (
-          <div key={group.id} className="space-y-1.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-semibold text-ink-soft">{group.label}</span>
-              <span className="text-[10px] tnum text-ink-muted">
-                {formatNumber(group.items.length)}
-              </span>
-            </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          {comingSoonGroups.map((group) => {
+            const GroupIcon = group.icon;
+            return (
+              <div key={group.id} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 px-1.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-soft">
+                    <GroupIcon
+                      className={`w-3.5 h-3.5 shrink-0 ${groupHeaderIconTone[group.tone]}`}
+                      aria-hidden="true"
+                    />
+                    <span>{group.label}</span>
+                  </span>
+                  <span className="tnum inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-surface-2/85 border border-line px-1.5 text-[10px] font-semibold text-ink-muted">
+                    {formatNumber(group.items.length)}
+                  </span>
+                </div>
 
-            <Card padding="none" className="overflow-hidden divide-y divide-line">
-              {group.items.map((mod) => {
-                const Icon = mod.icon;
-                const canDeepLink = Boolean(cleanBotUsername);
-                const rowContent = (
-                  <>
-                    <IconTile tone={mod.tone} size="sm">
-                      <Icon />
-                    </IconTile>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="text-[13px] font-semibold text-ink leading-snug truncate">
-                        {mod.title}
+                <Card padding="none" className="overflow-hidden divide-y divide-line">
+                  {group.items.map((mod) => {
+                    const Icon = mod.icon;
+                    const canDeepLink = Boolean(cleanBotUsername);
+                    const rowContent = (
+                      <>
+                        <IconTile tone={mod.tone} size="sm">
+                          <Icon />
+                        </IconTile>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-[13px] font-semibold text-ink leading-snug truncate">
+                            {mod.title}
+                          </div>
+                          <p className="text-[11px] text-ink-muted m-0 leading-snug line-clamp-2">
+                            {mod.desc}
+                          </p>
+                        </div>
+                        {canDeepLink ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-surface-2/80 border border-line shadow-[var(--rs-specular-top)] px-2.5 h-6 text-[11px] font-medium text-brand-fg shrink-0 group-hover:border-brand/40 group-hover:bg-brand-soft transition-colors">
+                            <span className="sm:hidden">{t('admin.modules.botBadge')}</span>
+                            <span className="hidden sm:inline">{t('admin.modules.openInBot')}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </span>
+                        ) : (
+                          <Badge variant="neutral" size="xs" className="shrink-0">
+                            {t('admin.modules.tagComingSoon')}
+                          </Badge>
+                        )}
+                      </>
+                    );
+
+                    if (canDeepLink) {
+                      return (
+                        <button
+                          key={mod.id}
+                          type="button"
+                          title={t('admin.modules.openInBot')}
+                          aria-label={`${mod.title} — ${t('admin.modules.openInBot')}`}
+                          onClick={() => openBotDeepLink(mod.deepLink)}
+                          className="group w-full flex items-center gap-3 px-3.5 py-3 text-start transition-colors hover:bg-surface-2/75 active:bg-surface-2/95 rs-focus cursor-pointer"
+                        >
+                          {rowContent}
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={mod.id}
+                        className="w-full flex items-center gap-3 px-3.5 py-3 text-start"
+                      >
+                        {rowContent}
                       </div>
-                      <p className="text-[11px] text-ink-muted m-0 leading-snug line-clamp-2">
-                        {mod.desc}
-                      </p>
-                    </div>
-                    {canDeepLink ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-surface-2 border border-line px-2.5 h-6 text-[11px] font-medium text-brand-fg shrink-0 group-hover:border-brand/40 group-hover:bg-brand-soft transition-colors">
-                        <span className="sm:hidden">{t('admin.modules.botBadge')}</span>
-                        <span className="hidden sm:inline">{t('admin.modules.openInBot')}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </span>
-                    ) : (
-                      <Badge variant="neutral" size="xs" className="shrink-0">
-                        {t('admin.modules.tagComingSoon')}
-                      </Badge>
-                    )}
-                  </>
-                );
-
-                if (canDeepLink) {
-                  return (
-                    <button
-                      key={mod.id}
-                      type="button"
-                      title={t('admin.modules.openInBot')}
-                      aria-label={`${mod.title} — ${t('admin.modules.openInBot')}`}
-                      onClick={() => openBotDeepLink(mod.deepLink)}
-                      className="group w-full flex items-center gap-3 px-3.5 py-3 text-start transition-colors hover:bg-surface-2/80 active:bg-surface-2 rs-focus cursor-pointer"
-                    >
-                      {rowContent}
-                    </button>
-                  );
-                }
-
-                return (
-                  <div
-                    key={mod.id}
-                    className="w-full flex items-center gap-3 px-3.5 py-3 text-start"
-                  >
-                    {rowContent}
-                  </div>
-                );
-              })}
-            </Card>
-          </div>
-        ))}
-      </div>
+                    );
+                  })}
+                </Card>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Zone 3: Release Version & Build Metadata */}
       <AdminVersionCard version={appVersion} />

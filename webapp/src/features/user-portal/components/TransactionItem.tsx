@@ -39,7 +39,7 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
       className={
         grouped
           ? 'px-4 py-3 flex items-center justify-between text-start gap-3 hover:bg-surface-2/60 transition-colors'
-          : 'p-3.5 rounded-tile border border-line bg-surface shadow-[var(--shadow-xs)] hover:border-line-strong hover:shadow-[var(--shadow-card)] flex items-center justify-between text-start gap-3 transition-all duration-200'
+          : 'p-3.5 rounded-tile border border-line rs-glass-card hover:border-line-strong hover:shadow-[var(--shadow-card-hover)] flex items-center justify-between text-start gap-3 transition-all duration-200'
       }
     >
       <div className="flex items-center gap-3 min-w-0">

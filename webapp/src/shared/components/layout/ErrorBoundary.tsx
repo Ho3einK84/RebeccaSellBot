@@ -69,7 +69,7 @@ export class ErrorBoundary extends Component<Props, State> {
           dir={isEn ? 'ltr' : 'rtl'}
           className="min-h-[var(--rs-vh)] w-full flex items-center justify-center p-4 bg-canvas text-ink safe-top safe-bottom"
         >
-          <div className="rounded-card border border-line bg-surface p-6 max-w-md w-full text-center flex flex-col items-center gap-3.5 shadow-[var(--shadow-card)] anim-rise">
+          <div className="rounded-card border border-line rs-glass-card p-6 max-w-md w-full text-center flex flex-col items-center gap-3.5 anim-rise">
             <div className="w-12 h-12 rounded-tile bg-danger-soft border border-danger/25 flex items-center justify-center text-danger-fg">
               <AlertTriangle className="w-5 h-5" />
             </div>

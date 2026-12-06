@@ -277,8 +277,8 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
   return (
     <div className="space-y-4 pb-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="min-w-0">
+      <div className="flex flex-row items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
           <SectionHeader
             title={t('admin.packages.title')}
             icon={<Package />}
@@ -286,36 +286,52 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
               packages.length > 0 ? <bdi dir="ltr">{formatNumber(packages.length)}</bdi> : undefined
             }
           />
-          <p className="text-xs text-ink-muted mt-0.5 m-0">{t('admin.packages.subtitle')}</p>
+          <p className="text-xs text-ink-muted mt-0.5 m-0 truncate">
+            {t('admin.packages.subtitle')}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2 self-end sm:self-center">
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={adminPkg.isFetching}
+            onClick={() => void adminPkg.refetchAll()}
+            title={t('admin.packages.refresh')}
+            aria-label={t('admin.packages.refresh')}
+            className="w-9 px-0 sm:w-auto sm:px-3.5"
+          >
+            {!adminPkg.isFetching && <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+            <span className="hidden sm:inline">{t('admin.packages.refresh')}</span>
+          </Button>
+
           {subTab === 'packages' && (
             <Button
               variant="primary"
               size="sm"
               disabled={packages.length >= (packagesData?.bounds.maxPackages ?? 50)}
               onClick={openCreatePackage}
+              title={t('admin.packages.actions.newPackage')}
+              aria-label={t('admin.packages.actions.newPackage')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t('admin.packages.actions.newPackage')}</span>
+              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="hidden sm:inline">{t('admin.packages.actions.newPackage')}</span>
             </Button>
           )}
           {subTab === 'categories' && (
-            <Button variant="primary" size="sm" onClick={openCreateCategory}>
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t('admin.packages.actions.newCategory')}</span>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={openCreateCategory}
+              title={t('admin.packages.actions.newCategory')}
+              aria-label={t('admin.packages.actions.newCategory')}
+              className="w-9 px-0 sm:w-auto sm:px-3.5"
+            >
+              <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="hidden sm:inline">{t('admin.packages.actions.newCategory')}</span>
             </Button>
           )}
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={adminPkg.isFetching}
-            onClick={() => void adminPkg.refetchAll()}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{t('admin.packages.refresh')}</span>
-          </Button>
         </div>
       </div>
 

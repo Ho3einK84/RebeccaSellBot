@@ -38,7 +38,7 @@ export const HeaderUtilityActions: React.FC<HeaderUtilityActionsProps> = ({
     <div
       role="group"
       aria-label={t('common.refresh')}
-      className="inline-flex items-center gap-0.5 rounded-full border border-line bg-surface-2/85 p-0.5 shrink-0"
+      className="inline-flex items-center gap-0.5 rounded-full border border-line bg-surface-2/70 shadow-[var(--rs-specular-top)] p-0.5 shrink-0"
     >
       <button
         type="button"

@@ -9,9 +9,7 @@ export const Skeleton: React.FC<SkeletonProps> = ({ className = '', ...props }) 
 };
 
 export const SkeletonCard: React.FC<{ className?: string }> = ({ className = '' }) => (
-  <div
-    className={`rounded-card border p-4 space-y-3 bg-surface border-line shadow-[var(--shadow-card)] ${className}`}
-  >
+  <div className={`rounded-card border p-4 space-y-3 rs-glass-card border-line ${className}`}>
     <div className="flex items-center justify-between">
       <Skeleton className="h-3.5 w-24" />
       <Skeleton className="h-7 w-7 rounded-ctl" />
@@ -34,7 +32,7 @@ export const SkeletonList: React.FC<{ count?: number }> = ({ count = 3 }) => (
     {Array.from({ length: count }).map((_, i) => (
       <div
         key={i}
-        className="rounded-card border p-4 flex items-center justify-between gap-4 bg-surface border-line shadow-[var(--shadow-card)]"
+        className="rounded-card border p-4 flex items-center justify-between gap-4 rs-glass-card border-line"
       >
         <div className="space-y-2 flex-1 min-w-0">
           <div className="flex items-center gap-2">

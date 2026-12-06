@@ -17,9 +17,9 @@ export interface TopBarProps {
 }
 
 /**
- * Unified top chrome shared by User Portal and Admin Console.
- * Uses flat matte surface depth, crisp 1px structural borders, and strict
- * truncation boundaries so identity text never collides with action controls.
+ * Unified Apple Liquid Glass top chrome shared by User Portal and Admin Console.
+ * Uses translucent frosted depth, specular top catchlight, crisp 1px structural borders,
+ * and strict truncation boundaries so identity text never collides with action controls.
  */
 export const TopBar: React.FC<TopBarProps> = ({
   icon,
@@ -32,7 +32,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   className = '',
 }) => (
   <header
-    className={`rounded-card border border-line bg-surface/94 rs-backdrop-blur px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-[var(--shadow-card)] transition-shadow duration-200 ${className}`}
+    className={`rounded-card border border-line rs-glass-chrome px-3.5 py-2.5 sm:px-4 sm:py-3 transition-shadow duration-200 ${className}`}
   >
     <div className="flex items-center justify-between gap-2.5 min-w-0">
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 overflow-hidden">

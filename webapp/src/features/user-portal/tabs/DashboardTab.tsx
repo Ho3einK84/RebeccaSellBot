@@ -391,10 +391,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <button
             type="button"
             onClick={() => handleAction('referral')}
-            className={`group rs-card-interactive w-full rounded-card border p-4 flex items-center justify-between gap-3 text-start press rs-focus cursor-pointer shadow-[var(--shadow-card)] ${
+            className={`group rs-card-interactive w-full rounded-card border p-4 flex items-center justify-between gap-3 text-start press rs-focus cursor-pointer ${
               luckyWheel.canSpin
-                ? 'border-ok/25 bg-gradient-to-l from-ok-soft via-surface to-accent-soft/35'
-                : 'border-line bg-surface hover:bg-surface-2'
+                ? 'border-ok/25 bg-gradient-to-l from-ok-soft via-surface/85 to-accent-soft/35 shadow-[var(--shadow-card)]'
+                : 'border-line rs-glass-card hover:bg-surface-2/80'
             }`}
           >
             <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
@@ -443,12 +443,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </button>
         )}
 
-        {/* Quick Action Grid (Apple Control Center Style) */}
+        {/* Quick Action Grid (Apple Control Center Liquid Glass Style) */}
         <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 anim-stagger">
           <button
             type="button"
             onClick={() => handleAction('shop')}
-            className="group rs-card-interactive rounded-card border border-line bg-surface hover:bg-surface-2 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer shadow-[var(--shadow-card)]"
+            className="group rs-card-interactive rounded-card border border-line rs-glass-card hover:bg-surface-2/80 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer"
           >
             <IconTile tone="brand" size="md">
               <ShoppingBag />
@@ -459,7 +459,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <button
             type="button"
             onClick={() => handleAction('services')}
-            className="group rs-card-interactive rounded-card border border-line bg-surface hover:bg-surface-2 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer shadow-[var(--shadow-card)]"
+            className="group rs-card-interactive rounded-card border border-line rs-glass-card hover:bg-surface-2/80 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer"
           >
             <IconTile tone="ok" size="md">
               <Wifi />
@@ -470,7 +470,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <button
             type="button"
             onClick={() => handleAction('wallet')}
-            className="group rs-card-interactive rounded-card border border-line bg-surface hover:bg-surface-2 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer shadow-[var(--shadow-card)]"
+            className="group rs-card-interactive rounded-card border border-line rs-glass-card hover:bg-surface-2/80 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer"
           >
             <IconTile tone="warn" size="md">
               <Wallet />
@@ -481,7 +481,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <button
             type="button"
             onClick={() => handleAction('referral')}
-            className="group relative rs-card-interactive rounded-card border border-line bg-surface hover:bg-surface-2 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer shadow-[var(--shadow-card)]"
+            className="group relative rs-card-interactive rounded-card border border-line rs-glass-card hover:bg-surface-2/80 py-4 px-3 flex flex-col items-center justify-center gap-2.5 text-center press rs-focus cursor-pointer"
           >
             {luckyWheel?.canSpin && (
               <span
@@ -501,7 +501,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <button
             type="button"
             onClick={handleSupportClick}
-            className="group rs-card-interactive w-full rounded-card border border-line bg-surface hover:bg-surface-2 p-3.5 flex items-center justify-between gap-3 text-start press rs-focus cursor-pointer shadow-[var(--shadow-card)]"
+            className="group rs-card-interactive w-full rounded-card border border-line rs-glass-card hover:bg-surface-2/80 p-3.5 flex items-center justify-between gap-3 text-start press rs-focus cursor-pointer"
           >
             <div className="flex items-center gap-3 min-w-0">
               <IconTile tone="brand" size="md">
@@ -572,7 +572,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 return (
                   <div
                     key={cfg.id}
-                    className={`rounded-card border bg-surface p-3.5 flex flex-col gap-2.5 text-start shadow-[var(--shadow-card)] ${
+                    className={`rounded-card border rs-glass-card p-3.5 flex flex-col gap-2.5 text-start ${
                       isAttention ? 'border-warn/40' : 'border-line'
                     }`}
                   >
