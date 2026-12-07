@@ -1114,6 +1114,33 @@ export interface ManualReviewIntentDto {
   createdAt: string;
 }
 
+export interface OrphanUserSummaryDto {
+  telegramId: number;
+  firstName: string | null;
+  lastName: string | null;
+  username: string | null;
+  isBanned: boolean;
+}
+
+export interface OrphanQueueSummaryDto {
+  openTotal: number;
+  remoteUnbound: number;
+  localMissingRemote: number;
+  ignored: number;
+  resolved: number;
+}
+
+export interface RemoteOrphanSnapshotDto {
+  status: string;
+  usedTraffic: number;
+  dataLimit: number | null;
+  expire: number | null;
+  onlineAt: string | null;
+  createdAt: string | null;
+  note: string | null;
+  serviceId: number | null;
+}
+
 export interface OrphanIssueDto {
   id: string;
   kind: 'local_missing_remote' | 'remote_unbound';
@@ -1124,5 +1151,8 @@ export interface OrphanIssueDto {
   status: 'open' | 'ignored' | 'resolved';
   firstSeenAt: string;
   lastSeenAt: string;
+  resolvedAt?: string | null;
   suggestedOwnerTelegramId?: number | null;
+  suggestedOwner?: OrphanUserSummaryDto | null;
+  localOwner?: OrphanUserSummaryDto | null;
 }

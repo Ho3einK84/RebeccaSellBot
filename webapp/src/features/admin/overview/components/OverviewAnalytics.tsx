@@ -115,10 +115,10 @@ export const OverviewAnalytics: React.FC<OverviewAnalyticsProps> = ({ stats }) =
               <BarChart3 />
             </IconTile>
             <div className="flex flex-col min-w-0">
-              <h3 className="text-sm font-semibold text-ink truncate m-0">
+              <h3 className="text-sm font-semibold text-ink m-0 leading-snug">
                 {t('admin.overview.revenueOverviewTitle')}
               </h3>
-              <p className="text-xs text-ink-muted truncate m-0">
+              <p className="text-xs text-ink-muted m-0 leading-snug">
                 {t('admin.overview.revenueOverviewSub')}
               </p>
             </div>
@@ -221,10 +221,10 @@ export const OverviewAnalytics: React.FC<OverviewAnalyticsProps> = ({ stats }) =
             <PieChart />
           </IconTile>
           <div className="flex flex-col min-w-0">
-            <h3 className="text-sm font-semibold text-ink truncate m-0">
+            <h3 className="text-sm font-semibold text-ink m-0 leading-snug">
               {t('admin.overview.subHealthTitle')}
             </h3>
-            <p className="text-xs text-ink-muted truncate m-0">
+            <p className="text-xs text-ink-muted m-0 leading-snug">
               {t('admin.overview.subHealthSub')}
             </p>
           </div>

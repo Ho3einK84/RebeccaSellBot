@@ -104,7 +104,7 @@ export function BottomNav<T extends string>({
                 <span
                   aria-hidden="true"
                   data-glass-highlight=""
-                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-surface dark:bg-surface-3 border border-brand/20 dark:border-white/15 rs-glass-lens [[data-glass-moving]_&]:opacity-0"
+                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-[var(--rs-nav-pill)] [[data-glass-moving]_&]:opacity-0"
                 />
               ) : null}
 

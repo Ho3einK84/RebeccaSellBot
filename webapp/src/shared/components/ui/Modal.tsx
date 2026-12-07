@@ -141,6 +141,12 @@ export const Modal: React.FC<ModalProps> = ({
 
       {/* Minimalist Apple Liquid Glass modal / bottom-sheet surface */}
       <div
+        onAnimationEnd={(e) => {
+          if (e.target !== e.currentTarget) return;
+          e.currentTarget
+            .querySelectorAll('[data-glass-host]')
+            .forEach((host) => host.dispatchEvent(new Event('glass-measure')));
+        }}
         className={`rs-modal-sheet relative z-10 w-full ${maxWidthClasses[maxWidth]} max-h-[calc(var(--rs-vvh,var(--rs-vh))-var(--rs-safe-top)-12px)] sm:max-h-[calc(var(--rs-vvh,var(--rs-vh))-var(--rs-safe-top)-32px)] flex flex-col overflow-hidden border-t sm:border rounded-t-[26px] sm:rounded-[24px] anim-sheet sm:anim-modal shadow-[0_-18px_52px_-8px_rgba(15,23,42,0.28)] dark:shadow-[0_-20px_56px_rgba(0,0,0,0.68)] sm:shadow-[var(--shadow-popover)] ${modalBoxClass}`}
       >
         {/* Seamless Sticky Modal Header + Mobile Grab Handle */}

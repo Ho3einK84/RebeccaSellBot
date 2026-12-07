@@ -138,8 +138,40 @@ export function registerAdminCleanupRoutes(
         const rawStatus = request.query.status;
         const status: 'open' | 'ignored' | 'resolved' =
           rawStatus === 'ignored' || rawStatus === 'resolved' ? rawStatus : 'open';
-        const issues = await options.cleanupService.listOrphans(status);
-        return reply.code(200).send({ issues });
+        const [issues, summary] = await Promise.all([
+          options.cleanupService.listOrphans(status),
+          options.cleanupService.getOrphanSummary(),
+        ]);
+        return reply.code(200).send({ issues, summary });
+      }
+    );
+
+    // GET /api/admin/cleanup/orphans/:id/snapshot
+    adminScope.get<{ Params: { id: string } }>(
+      '/api/admin/cleanup/orphans/:id/snapshot',
+      { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        if (!UUID_RE.test(request.params.id)) {
+          return reply.code(400).send({ error: 'Invalid orphan issue ID', code: 'INVALID_ID' });
+        }
+        try {
+          const result = await options.cleanupService.getOrphanSnapshot(request.params.id);
+          return reply.code(200).send(result);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : '';
+          if (msg === 'ORPHAN_ISSUE_NOT_FOUND') {
+            return reply.code(404).send({ error: 'Orphan issue not found', code: msg });
+          }
+          logger.warn({ err, issueId: request.params.id }, 'Failed to fetch orphan snapshot');
+          return reply
+            .code(500)
+            .send({ error: 'Failed to inspect remote panel config', code: 'SNAPSHOT_FAILED' });
+        }
       }
     );
 
@@ -163,10 +195,104 @@ export function registerAdminCleanupRoutes(
       }
     );
 
+    // POST /api/admin/cleanup/orphans/baseline
+    adminScope.post(
+      '/api/admin/cleanup/orphans/baseline',
+      { config: { rateLimit: { max: 3, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
+        try {
+          const result = await options.cleanupService.establishOrphanBaseline(actorId);
+          return reply.code(200).send(result);
+        } catch (err: unknown) {
+          logger.error({ err, actorId }, 'Admin orphan baseline establishment failed');
+          return reply
+            .code(500)
+            .send({ error: 'Failed to establish orphan baseline', code: 'BASELINE_FAILED' });
+        }
+      }
+    );
+
+    // POST /api/admin/cleanup/orphans/clean-local-missing
+    adminScope.post(
+      '/api/admin/cleanup/orphans/clean-local-missing',
+      { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
+        try {
+          const result = await options.cleanupService.cleanAllLocalMissingOrphans(actorId);
+          return reply.code(200).send(result);
+        } catch (err: unknown) {
+          logger.error({ err, actorId }, 'Admin clean local-missing orphans failed');
+          return reply.code(500).send({
+            error: 'Failed to clean local-missing orphans',
+            code: 'CLEAN_LOCAL_MISSING_FAILED',
+          });
+        }
+      }
+    );
+
+    // POST /api/admin/cleanup/orphans/bulk-resolve
+    adminScope.post<{
+      Body: { ids?: string[]; action?: 'ignore' | 'reopen' | 'delete' };
+    }>(
+      '/api/admin/cleanup/orphans/bulk-resolve',
+      { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        if (!options.cleanupService) {
+          return reply
+            .code(503)
+            .send({ error: 'Cleanup service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const actorId = request.userSession?.telegramId;
+        if (!actorId) return reply.code(401).send({ error: 'Unauthorized' });
+
+        const action = request.body?.action;
+        if (action !== 'ignore' && action !== 'reopen' && action !== 'delete') {
+          return reply.code(400).send({ error: 'Invalid bulk action', code: 'INVALID_ACTION' });
+        }
+        const ids = Array.isArray(request.body?.ids)
+          ? request.body.ids.filter(
+              (id): id is string => typeof id === 'string' && UUID_RE.test(id)
+            )
+          : [];
+        if (ids.length === 0) {
+          return reply
+            .code(400)
+            .send({ error: 'No valid orphan IDs selected', code: 'EMPTY_SELECTION' });
+        }
+        try {
+          const result = await options.cleanupService.bulkResolveOrphans({
+            issueIds: ids,
+            action,
+            actorTelegramId: actorId,
+          });
+          return reply.code(200).send(result);
+        } catch (err: unknown) {
+          logger.error({ err, actorId, action }, 'Bulk orphan resolve failed');
+          return reply
+            .code(500)
+            .send({ error: 'Bulk orphan action failed', code: 'ORPHAN_BULK_FAILED' });
+        }
+      }
+    );
+
     // POST /api/admin/cleanup/orphans/:id/resolve
     adminScope.post<{
       Params: { id: string };
-      Body: { action?: 'bind' | 'ignore' | 'delete'; targetTelegramId?: number };
+      Body: { action?: 'bind' | 'ignore' | 'reopen' | 'delete'; targetTelegramId?: number };
     }>('/api/admin/cleanup/orphans/:id/resolve', async (request, reply) => {
       if (!options.cleanupService) {
         return reply
@@ -181,7 +307,7 @@ export function registerAdminCleanupRoutes(
       }
 
       const action = request.body?.action;
-      if (action !== 'bind' && action !== 'ignore' && action !== 'delete') {
+      if (action !== 'bind' && action !== 'ignore' && action !== 'reopen' && action !== 'delete') {
         return reply.code(400).send({ error: 'Invalid action', code: 'INVALID_ACTION' });
       }
       try {
@@ -194,20 +320,26 @@ export function registerAdminCleanupRoutes(
         return reply.code(200).send({ success: true });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : '';
-        if (msg === 'ORPHAN_ISSUE_NOT_FOUND') {
-          return reply.code(404).send({ error: 'Orphan issue not found', code: msg });
+        if (msg === 'ORPHAN_ISSUE_NOT_FOUND' || msg === 'ORPHAN_TARGET_NOT_FOUND') {
+          return reply.code(404).send({ error: msg, code: msg });
         }
         if (
           msg === 'ORPHAN_ISSUE_ALREADY_RESOLVED' ||
           msg === 'CONFIG_ALREADY_BOUND' ||
-          msg === 'CONFIG_INCARNATION_MISMATCH'
+          msg === 'ORPHAN_ALREADY_BOUND' ||
+          msg === 'CONFIG_INCARNATION_MISMATCH' ||
+          msg === 'ORPHAN_REMOTE_CHANGED' ||
+          msg === 'ORPHAN_REMOTE_DELETED' ||
+          msg === 'ORPHAN_REMOTE_REAPPEARED'
         ) {
           return reply.code(409).send({ error: msg, code: msg });
         }
         if (
           msg === 'TARGET_TELEGRAM_ID_REQUIRED' ||
           msg === 'ORPHAN_ACTION_NOT_APPLICABLE' ||
-          msg === 'ORPHAN_ISSUE_NOT_OPEN'
+          msg === 'ORPHAN_ISSUE_NOT_OPEN' ||
+          msg === 'ORPHAN_ISSUE_NOT_IGNORED' ||
+          msg === 'ORPHAN_TARGET_BANNED'
         ) {
           return reply.code(400).send({ error: msg, code: msg });
         }

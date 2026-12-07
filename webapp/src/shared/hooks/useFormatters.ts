@@ -65,9 +65,10 @@ export function useFormatters() {
     []
   );
 
+  // Keep hex/alphanumeric receipt short IDs in clean ASCII so mixed `#۲fbb` never occurs
   const formatReceiptShortId = useCallback(
-    (receiptId: string) => formatIdUtil(formatReceiptShortIdUtil(receiptId), locale),
-    [locale]
+    (receiptId: string) => formatReceiptShortIdUtil(receiptId),
+    []
   );
 
   return {

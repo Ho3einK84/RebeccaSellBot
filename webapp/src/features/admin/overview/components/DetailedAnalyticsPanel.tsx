@@ -365,34 +365,38 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                   </linearGradient>
                 </defs>
 
-                {/* Horizontal Gridlines + Y-axis labels */}
-                {[0, 0.5, 1].map((ratio) => {
-                  const y = baseLineY - ratio * plotH;
-                  const tickVal = Math.round(metricStats.rawMax * ratio);
-                  return (
-                    <g key={ratio}>
-                      <line
-                        x1={padLeft}
-                        y1={y}
-                        x2={svgW - padRight}
-                        y2={y}
-                        stroke={ratio === 0 ? 'var(--rs-line-strong)' : 'var(--rs-line)'}
-                        strokeWidth={1}
-                        strokeDasharray={ratio === 0 ? undefined : '3 4'}
-                      />
-                      <text
-                        x={padLeft - 6}
-                        y={y + 3}
-                        textAnchor="end"
-                        fill="var(--rs-ink-muted)"
-                        fontSize={9.5}
-                        className="tnum"
-                      >
-                        {ratio === 0 ? formatNumber(0) : formatCompactNumber(tickVal)}
-                      </text>
-                    </g>
-                  );
-                })}
+                {/* Horizontal Gridlines + Y-axis labels (deduplicated when rawMax <= 1) */}
+                {(() => {
+                  const rawMax = metricStats.rawMax;
+                  const ratios = rawMax <= 0 ? [0] : rawMax === 1 ? [0, 1] : [0, 0.5, 1];
+                  return ratios.map((ratio) => {
+                    const y = baseLineY - ratio * plotH;
+                    const tickVal = Math.round(rawMax * ratio);
+                    return (
+                      <g key={ratio}>
+                        <line
+                          x1={padLeft}
+                          y1={y}
+                          x2={svgW - padRight}
+                          y2={y}
+                          stroke={ratio === 0 ? 'var(--rs-line-strong)' : 'var(--rs-line)'}
+                          strokeWidth={1}
+                          strokeDasharray={ratio === 0 ? undefined : '3 4'}
+                        />
+                        <text
+                          x={padLeft - 6}
+                          y={y + 3}
+                          textAnchor="end"
+                          fill="var(--rs-ink-muted)"
+                          fontSize={9.5}
+                          className="tnum"
+                        >
+                          {ratio === 0 ? formatNumber(0) : formatCompactNumber(tickVal)}
+                        </text>
+                      </g>
+                    );
+                  });
+                })()}
 
                 {/* Bars + Full-Height Interactive Hit Targets */}
                 {series.map((d, idx) => {

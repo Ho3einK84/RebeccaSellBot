@@ -412,7 +412,9 @@ export const LiquidButtonGroup: React.FC<LiquidButtonGroupProps> = ({
   if (runtime) {
     const { GlassButtonGroup } = runtime;
     const surfaceClass =
-      material === 'clear' ? '' : 'bg-surface/92 dark:bg-surface-2/92 text-ink border border-line';
+      material === 'clear'
+        ? ''
+        : 'bg-surface-2/95 dark:bg-surface-3/95 text-ink border border-line';
     return (
       <ButtonGroupContext.Provider value={{ useWebGL: true, size }}>
         <GlassButtonGroup
@@ -539,6 +541,7 @@ export interface LiquidSlideToConfirmProps {
   disabled?: boolean;
   loading?: boolean;
   resetAfter?: number;
+  hapticOnSuccess?: boolean;
   className?: string;
 }
 
@@ -561,6 +564,7 @@ export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
   disabled = false,
   loading = false,
   resetAfter = 0,
+  hapticOnSuccess = true,
   className = '',
 }) => {
   const { runtime } = useGlassRuntime();
@@ -572,7 +576,7 @@ export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
     triggerHaptic('medium');
     try {
       await onConfirm();
-      triggerHaptic('success');
+      if (hapticOnSuccess) triggerHaptic('success');
     } catch (error) {
       triggerHaptic('error');
       throw error;

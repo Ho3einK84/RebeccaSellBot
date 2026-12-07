@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
@@ -49,6 +49,22 @@ export interface ExpiredCleanupCandidate {
   panelUsedTraffic: number | null;
   daysExpired: number | null;
   userGroupId: string | null;
+}
+
+export interface OrphanUserSummary {
+  telegramId: number;
+  firstName: string | null;
+  lastName: string | null;
+  username: string | null;
+  isBanned: boolean;
+}
+
+export interface OrphanQueueCounts {
+  openTotal: number;
+  remoteUnbound: number;
+  localMissingRemote: number;
+  ignored: number;
+  resolved: number;
 }
 
 const CLEANUP_SETTING_KEYS = [
@@ -370,7 +386,41 @@ export class CleanupService {
     }
   }
 
-  async listOrphans(status: 'open' | 'ignored' | 'resolved' = 'open', limit = 100) {
+  async getOrphanSummary(): Promise<OrphanQueueCounts> {
+    const rows = await getDb()
+      .select({
+        kind: configReconciliationIssues.kind,
+        status: configReconciliationIssues.status,
+        value: count(),
+      })
+      .from(configReconciliationIssues)
+      .groupBy(configReconciliationIssues.kind, configReconciliationIssues.status);
+
+    let remoteUnbound = 0;
+    let localMissingRemote = 0;
+    let ignored = 0;
+    let resolved = 0;
+    for (const row of rows) {
+      const num = Number(row.value) || 0;
+      if (row.status === 'open') {
+        if (row.kind === 'remote_unbound') remoteUnbound += num;
+        else if (row.kind === 'local_missing_remote') localMissingRemote += num;
+      } else if (row.status === 'ignored') {
+        ignored += num;
+      } else if (row.status === 'resolved') {
+        resolved += num;
+      }
+    }
+    return {
+      openTotal: remoteUnbound + localMissingRemote,
+      remoteUnbound,
+      localMissingRemote,
+      ignored,
+      resolved,
+    };
+  }
+
+  async listOrphans(status: 'open' | 'ignored' | 'resolved' = 'open', limit = 200) {
     const db = getDb();
     const rows = await db
       .select()
@@ -379,36 +429,110 @@ export class CleanupService {
       .orderBy(desc(configReconciliationIssues.lastSeenAt))
       .limit(Math.max(1, Math.min(limit, 200)));
 
-    // Suggest probable owner Telegram ID from numeric tokens inside configUsername (e.g. u6698253699_1)
-    const suggestedIds = new Set<number>();
+    // Collect local owners + probable owner Telegram IDs embedded in configUsername (e.g. u6698253699_1)
+    const userIdsToFetch = new Set<number>();
     const parsedByIssue = new Map<string, number>();
     for (const row of rows) {
+      if (row.localOwnerTelegramId && row.localOwnerTelegramId > 0) {
+        userIdsToFetch.add(row.localOwnerTelegramId);
+      }
       const match = /(?:^|[^0-9])([1-9]\d{5,14})(?:[^0-9]|$)/u.exec(row.configUsername);
       if (match) {
         const candidateId = Number(match[1]);
         if (Number.isSafeInteger(candidateId) && candidateId > 0) {
-          suggestedIds.add(candidateId);
+          userIdsToFetch.add(candidateId);
           parsedByIssue.set(row.id, candidateId);
         }
       }
     }
 
-    const validOwnerIds = new Set<number>();
-    if (suggestedIds.size > 0) {
+    const userById = new Map<number, OrphanUserSummary>();
+    if (userIdsToFetch.size > 0) {
       const foundUsers = await db
-        .select({ telegramId: users.telegramId })
+        .select({
+          telegramId: users.telegramId,
+          firstName: users.firstName,
+          lastName: users.lastName,
+          username: users.username,
+          isBanned: users.isBanned,
+        })
         .from(users)
-        .where(inArray(users.telegramId, Array.from(suggestedIds)));
-      for (const u of foundUsers) validOwnerIds.add(u.telegramId);
+        .where(inArray(users.telegramId, Array.from(userIdsToFetch)));
+      for (const u of foundUsers) {
+        userById.set(u.telegramId, {
+          telegramId: u.telegramId,
+          firstName: u.firstName ?? null,
+          lastName: u.lastName ?? null,
+          username: u.username ?? null,
+          isBanned: Boolean(u.isBanned),
+        });
+      }
     }
 
     return rows.map((r) => {
       const candidate = parsedByIssue.get(r.id);
+      const suggestedUser = candidate ? (userById.get(candidate) ?? null) : null;
+      const validSuggestion = suggestedUser && !suggestedUser.isBanned ? suggestedUser : null;
+      const localOwner = r.localOwnerTelegramId
+        ? (userById.get(r.localOwnerTelegramId) ?? null)
+        : null;
       return {
         ...r,
-        suggestedOwnerTelegramId: candidate && validOwnerIds.has(candidate) ? candidate : null,
+        suggestedOwnerTelegramId: validSuggestion ? validSuggestion.telegramId : null,
+        suggestedOwner: validSuggestion,
+        localOwner,
       };
     });
+  }
+
+  async getOrphanSnapshot(issueId: string) {
+    if (!this.deps.configReconciliationService) {
+      throw new Error('RECONCILIATION_SERVICE_UNAVAILABLE');
+    }
+    const db = getDb();
+    const [issue] = await db
+      .select()
+      .from(configReconciliationIssues)
+      .where(eq(configReconciliationIssues.id, issueId))
+      .limit(1);
+    if (!issue) throw new Error('ORPHAN_ISSUE_NOT_FOUND');
+
+    const snapshot = await this.deps.configReconciliationService.getRemoteServiceSnapshot(
+      issue.panelId,
+      issue.configUsername
+    );
+
+    let noteSuggestedOwner: OrphanUserSummary | null = null;
+    if (snapshot?.note) {
+      const match = /(?:^|[^0-9])([1-9]\d{5,14})(?:[^0-9]|$)/u.exec(snapshot.note);
+      if (match?.[1]) {
+        const candidateId = Number(match[1]);
+        if (Number.isSafeInteger(candidateId) && candidateId > 0) {
+          const [found] = await db
+            .select({
+              telegramId: users.telegramId,
+              firstName: users.firstName,
+              lastName: users.lastName,
+              username: users.username,
+              isBanned: users.isBanned,
+            })
+            .from(users)
+            .where(eq(users.telegramId, candidateId))
+            .limit(1);
+          if (found && !found.isBanned) {
+            noteSuggestedOwner = {
+              telegramId: found.telegramId,
+              firstName: found.firstName ?? null,
+              lastName: found.lastName ?? null,
+              username: found.username ?? null,
+              isBanned: false,
+            };
+          }
+        }
+      }
+    }
+
+    return { snapshot, noteSuggestedOwner };
   }
 
   async scanOrphans() {
@@ -416,14 +540,17 @@ export class CleanupService {
       throw new Error('RECONCILIATION_SERVICE_UNAVAILABLE');
     }
     const result = await this.deps.configReconciliationService.scan();
-    const issues = await this.listOrphans('open');
+    const [issues, summary] = await Promise.all([
+      this.listOrphans('open'),
+      this.getOrphanSummary(),
+    ]);
     const scanned = (result.localMissingRemote ?? 0) + (result.remoteUnbound ?? 0);
-    return { scanned, issues };
+    return { scanned, issues, summary, failedPanels: result.failedPanels };
   }
 
   async resolveOrphan(params: {
     issueId: string;
-    action: 'bind' | 'ignore' | 'delete';
+    action: 'bind' | 'ignore' | 'reopen' | 'delete';
     targetTelegramId?: number;
     actorTelegramId: number;
   }): Promise<void> {
@@ -447,6 +574,15 @@ export class CleanupService {
         params.actorTelegramId
       );
       if (!ok) throw new Error('ORPHAN_ISSUE_NOT_OPEN');
+      return;
+    }
+
+    if (params.action === 'reopen') {
+      const ok = await this.deps.configReconciliationService.unignoreIssue(
+        issue.id,
+        params.actorTelegramId
+      );
+      if (!ok) throw new Error('ORPHAN_ISSUE_NOT_IGNORED');
       return;
     }
 
@@ -542,6 +678,57 @@ export class CleanupService {
       );
       if (!removed) throw new Error('ORPHAN_ACTION_NOT_APPLICABLE');
     }
+  }
+
+  async bulkResolveOrphans(params: {
+    issueIds: string[];
+    action: 'ignore' | 'reopen' | 'delete';
+    actorTelegramId: number;
+  }): Promise<{ succeeded: number; skipped: number; failed: number }> {
+    const uniqueIds = Array.from(new Set(params.issueIds.filter(Boolean))).slice(0, 50);
+    let succeeded = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const issueId of uniqueIds) {
+      try {
+        await this.resolveOrphan({
+          issueId,
+          action: params.action,
+          actorTelegramId: params.actorTelegramId,
+        });
+        succeeded += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (
+          msg === 'ORPHAN_ISSUE_NOT_FOUND' ||
+          msg === 'ORPHAN_ISSUE_ALREADY_RESOLVED' ||
+          msg === 'ORPHAN_ISSUE_NOT_OPEN' ||
+          msg === 'ORPHAN_ISSUE_NOT_IGNORED' ||
+          msg === 'ORPHAN_ACTION_NOT_APPLICABLE' ||
+          msg === 'ORPHAN_REMOTE_REAPPEARED'
+        ) {
+          skipped += 1;
+        } else {
+          logger.warn({ err, issueId, action: params.action }, 'Bulk orphan resolve item failed');
+          failed += 1;
+        }
+      }
+    }
+    return { succeeded, skipped, failed };
+  }
+
+  async establishOrphanBaseline(actorTelegramId: number) {
+    if (!this.deps.configReconciliationService) {
+      throw new Error('RECONCILIATION_SERVICE_UNAVAILABLE');
+    }
+    return this.deps.configReconciliationService.establishRemoteBaseline(actorTelegramId);
+  }
+
+  async cleanAllLocalMissingOrphans(actorTelegramId: number) {
+    if (!this.deps.configReconciliationService) {
+      throw new Error('RECONCILIATION_SERVICE_UNAVAILABLE');
+    }
+    return this.deps.configReconciliationService.removeAllLocalMissing(actorTelegramId);
   }
 
   async listManualReview() {

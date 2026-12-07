@@ -7,13 +7,13 @@ import {
   AlertTriangle,
   Database,
   CheckCircle2,
-  Link2,
-  EyeOff,
   Save,
   ShieldCheck,
   HardDrive,
   RotateCcw,
-  UserCheck,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -32,6 +32,7 @@ import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
+import { OrphansSection } from './OrphansSection.js';
 
 interface CleanupModalProps {
   isOpen: boolean;
@@ -127,17 +128,13 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmExecuteExpired, setConfirmExecuteExpired] = useState(false);
 
-  // Auto-cleanup settings draft
+  // Auto-cleanup settings draft (collapsed by default to keep mobile view focused)
+  const [autoSettingsOpen, setAutoSettingsOpen] = useState<boolean>(false);
   const [autoEnabled, setAutoEnabled] = useState<boolean>(false);
   const [graceDays, setGraceDays] = useState<string>('14');
   const [autoIncludeLimited, setAutoIncludeLimited] = useState<boolean>(false);
   const [autoExcludeVip, setAutoExcludeVip] = useState<boolean>(true);
   const [settingsDirty, setSettingsDirty] = useState<boolean>(false);
-
-  // Orphans state
-  const [orphanStatus, setOrphanStatus] = useState<'open' | 'ignored' | 'resolved'>('open');
-  const [bindTargets, setBindTargets] = useState<Record<string, string>>({});
-  const [confirmDeleteOrphanId, setConfirmDeleteOrphanId] = useState<string | null>(null);
 
   // Manual review confirm state
   const [confirmManualAction, setConfirmManualAction] = useState<{
@@ -155,7 +152,6 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
   useEffect(() => {
     if (!isOpen) {
       setConfirmExecuteExpired(false);
-      setConfirmDeleteOrphanId(null);
       setConfirmManualAction(null);
       setConfirmPrune(false);
       setSettingsDirty(false);
@@ -169,10 +165,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
     staleTime: 60_000,
   });
 
-  const panelNameById = useMemo(
-    () => new Map((panelsData?.panels ?? []).map((p) => [p.id, p.name])),
-    [panelsData?.panels]
-  );
+  const panels = useMemo(() => panelsData?.panels ?? [], [panelsData?.panels]);
+  const panelNameById = useMemo(() => new Map(panels.map((p) => [p.id, p.name])), [panels]);
 
   const parsedMinDays = useMemo(() => {
     const n = Number(normalizeInputDigits(minDaysExpired.trim()));
@@ -200,17 +194,13 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
     enabled: isOpen && tab === 'expired',
   });
 
-  const {
-    data: orphansData,
-    isLoading: orphansLoading,
-    refetch: refetchOrphans,
-  } = useQuery({
-    queryKey: queryKeys.cleanupOrphans(orphanStatus),
-    queryFn: () => api.getCleanupOrphans(orphanStatus),
-    enabled: isOpen && tab === 'orphans',
+  // Always fetch open orphan count & manual review count while modal is open so tab badges are live
+  const { data: openOrphansSummaryData } = useQuery({
+    queryKey: queryKeys.cleanupOrphans('open'),
+    queryFn: () => api.getCleanupOrphans('open'),
+    enabled: isOpen,
   });
 
-  // Always fetch manual review count while modal is open so tab badge is live immediately.
   const {
     data: manualReviewData,
     isLoading: manualReviewLoading,
@@ -222,6 +212,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
   });
 
   const candidates = useMemo(() => previewData?.candidates ?? [], [previewData?.candidates]);
+  const openOrphansCount =
+    openOrphansSummaryData?.summary?.openTotal ?? openOrphansSummaryData?.issues?.length ?? 0;
 
   // Prune selectedIds whenever candidate list or filters change so hidden items are never deleted.
   useEffect(() => {
@@ -302,50 +294,6 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       ),
   });
 
-  const scanOrphansMutation = useMutation({
-    mutationFn: () => api.scanCleanupOrphans(),
-    onSuccess: (res) => {
-      onNotify(
-        isFa
-          ? `اسکن انجام شد (${formatNumber(res.issues.length)} مورد باز).`
-          : `Scan complete (${res.issues.length} open issues).`,
-        'success'
-      );
-      void queryClient.invalidateQueries({ queryKey: ['admin', 'cleanup', 'orphans'] });
-    },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'اسکن پنل‌ها ناموفق بود.' : 'Scan failed',
-        'error'
-      ),
-  });
-
-  const resolveOrphanMutation = useMutation({
-    mutationFn: (payload: {
-      id: string;
-      action: 'bind' | 'ignore' | 'delete';
-      targetTelegramId?: number;
-    }) =>
-      api.resolveCleanupOrphan(payload.id, {
-        action: payload.action,
-        targetTelegramId: payload.targetTelegramId,
-      }),
-    onSuccess: () => {
-      setConfirmDeleteOrphanId(null);
-      onNotify(isFa ? 'مورد Orphan حل‌وفصل شد.' : 'Orphan resolved.', 'success');
-      void queryClient.invalidateQueries({ queryKey: ['admin', 'cleanup', 'orphans'] });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
-      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.panels });
-      void refetchOrphans();
-    },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'عملیات ناموفق بود.' : 'Resolve failed',
-        'error'
-      ),
-  });
-
   const resolveManualMutation = useMutation({
     mutationFn: (payload: { intentId: string; resolution: 'complete' | 'refund_release' }) =>
       api.resolveCleanupManualReview(payload.intentId, { resolution: payload.resolution }),
@@ -397,7 +345,6 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
     }
   };
 
-  const orphans = orphansData?.issues ?? [];
   const manualIntents = manualReviewData?.intents ?? [];
 
   return (
@@ -413,8 +360,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       title={isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup & Maintenance Center'}
       subtitle={
         isFa
-          ? 'پاکسازی هوشمند منقضی‌ها با تایید زنده پنل، مدیریت Orphan، بررسی دستی و پاکسازی دیتابیس'
-          : 'Live-verified expired cleanup, orphan repair, manual review & data pruning'
+          ? 'پاکسازی هوشمند منقضی‌ها، مدیریت پیشرفته Orphan، بررسی دستی و نگهداری دیتابیس'
+          : 'Live-verified expired cleanup, advanced orphan repair, manual review & DB maintenance'
       }
       footer={
         <div className="flex items-center justify-end">
@@ -440,7 +387,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
               id: 'orphans',
               label: isFa ? 'Orphanها' : 'Orphans',
               icon: Puzzle,
-              tone: 'brand',
+              count: openOrphansCount > 0 ? formatNumber(openOrphansCount) : null,
+              tone: openOrphansCount > 0 ? 'warn' : 'brand',
             },
             {
               id: 'manual_review',
@@ -460,8 +408,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
 
         {/* Tab 1: Expired / Inactive */}
         {tab === 'expired' && (
-          <div className="space-y-3">
-            <Card padding="md" className="space-y-3">
+          <div className="space-y-3.5">
+            <Card plain padding="md" className="space-y-3">
               {/* Localized status filter chips */}
               <div className="space-y-1.5">
                 <span className="text-[11px] font-medium text-ink-muted block">
@@ -509,7 +457,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                   </label>
                   <Select compact value={panelId} onChange={(e) => setPanelId(e.target.value)}>
                     <option value="">{isFa ? 'همه پنل‌ها' : 'All panels'}</option>
-                    {(panelsData?.panels ?? []).map((p) => (
+                    {panels.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
@@ -577,13 +525,13 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
 
               <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-line">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <Badge variant="neutral" size="xs">
+                  <Badge variant="neutral" size="xs" className="tnum">
                     {isFa
                       ? `${formatNumber(candidates.length)} کاندیدا`
                       : `${candidates.length} candidates`}
                   </Badge>
                   {(previewData?.totalBytesFreed ?? 0) > 0 && (
-                    <Badge variant="info" size="xs">
+                    <Badge variant="info" size="xs" className="tnum">
                       <HardDrive className="w-3 h-3" />
                       <span>
                         {isFa
@@ -626,7 +574,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
             </Card>
 
             {/* Candidates List */}
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {candidates.length > 0 && (
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs text-ink-muted tnum">
@@ -664,17 +612,17 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                   }
                 />
               ) : (
-                <div className="max-h-60 overflow-y-auto space-y-1.5 pe-0.5">
+                <div className="space-y-1.5">
                   {candidates.map((c) => {
                     const checked = selectedIds.has(c.id);
                     const pName = panelNameById.get(c.panelId) ?? c.panelId;
                     return (
                       <label
                         key={c.id}
-                        className={`flex items-center justify-between gap-2.5 rounded-ctl border px-3 py-2 cursor-pointer transition-colors ${
+                        className={`flex items-center justify-between gap-2.5 rounded-tile border px-3 py-2.5 cursor-pointer transition-colors ${
                           checked
-                            ? 'border-brand/40 bg-brand-soft/40'
-                            : 'border-line bg-surface-2 hover:bg-surface-3/60'
+                            ? 'border-brand/40 bg-brand-soft/35'
+                            : 'border-line bg-surface hover:bg-surface-2/80'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -695,10 +643,19 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                             <div className="text-xs font-mono font-semibold text-ink truncate">
                               <bdi dir="ltr">{c.configUsername}</bdi>
                             </div>
-                            <div className="text-[11px] text-ink-muted flex items-center gap-1.5 flex-wrap tnum">
+                            <div className="text-[11px] text-ink-muted flex items-center gap-1.5 flex-wrap tnum mt-0.5">
                               <bdi dir="ltr">#{c.telegramId}</bdi>
                               <span>·</span>
                               <span className="truncate">{pName}</span>
+                              {c.panelUsedTraffic !== null && c.panelDataLimit ? (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {formatBytes(c.panelUsedTraffic)} /{' '}
+                                    {formatBytes(c.panelDataLimit)}
+                                  </span>
+                                </>
+                              ) : null}
                               {c.daysExpired !== null && (
                                 <>
                                   <span>·</span>
@@ -712,7 +669,12 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                             </div>
                           </div>
                         </div>
-                        <Badge variant={panelStatusVariant(c.panelStatus)} size="xs" dot>
+                        <Badge
+                          variant={panelStatusVariant(c.panelStatus)}
+                          size="xs"
+                          dot
+                          className="shrink-0"
+                        >
                           {localizePanelStatus(c.panelStatus, isFa)}
                         </Badge>
                       </label>
@@ -722,308 +684,139 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
               )}
             </div>
 
-            {/* Auto-cleanup quick settings */}
-            <Card padding="md" className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <span className="text-xs font-semibold text-ink block">
-                    {isFa ? 'پاکسازی خودکار زمان‌بندی‌شده' : 'Scheduled Auto-Cleanup'}
-                  </span>
-                  <span className="text-[11px] text-ink-muted">
-                    {isFa
-                      ? 'حذف خودکار سرویس‌های منقضی پس از پایان دوره مهلت'
-                      : 'Automatically remove expired configs after grace period'}
-                  </span>
+            {/* Collapsible Auto-cleanup quick settings */}
+            <Card plain padding="md" className="space-y-3">
+              <button
+                type="button"
+                onClick={() => setAutoSettingsOpen((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 text-start cursor-pointer rs-focus rounded-ctl"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <IconTile tone={autoEnabled ? 'ok' : 'neutral'} size="sm">
+                    <SlidersHorizontal />
+                  </IconTile>
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-ink block truncate">
+                      {isFa ? 'پاکسازی خودکار زمان‌بندی‌شده' : 'Scheduled Auto-Cleanup'}
+                    </span>
+                    <span className="text-[11px] text-ink-muted block truncate">
+                      {autoEnabled
+                        ? isFa
+                          ? `فعال · مهلت ${formatNumber(parsedGraceDays || 14)} روز`
+                          : `Active · ${parsedGraceDays || 14}d grace`
+                        : isFa
+                          ? 'غیرفعال (برای تنظیم کلیک کنید)'
+                          : 'Disabled (tap to configure)'}
+                    </span>
+                  </div>
                 </div>
-                <Switch
-                  checked={autoEnabled}
-                  onChange={(checked) => {
-                    setAutoEnabled(checked);
-                    setSettingsDirty(true);
-                  }}
-                  ariaLabel={isFa ? 'فعال‌سازی پاکسازی خودکار' : 'Enable auto-cleanup'}
-                />
-              </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Badge variant={autoEnabled ? 'success' : 'neutral'} size="xs" dot>
+                    {autoEnabled ? (isFa ? 'فعال' : 'On') : isFa ? 'خاموش' : 'Off'}
+                  </Badge>
+                  {autoSettingsOpen ? (
+                    <ChevronUp className="w-4 h-4 text-ink-muted" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-ink-muted" />
+                  )}
+                </div>
+              </button>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
-                  <span className="text-xs text-ink">
-                    {isFa ? 'شامل سرویس‌های اتمام حجم' : 'Include data-limited'}
-                  </span>
-                  <Switch
-                    checked={autoIncludeLimited}
-                    onChange={(checked) => {
-                      setAutoIncludeLimited(checked);
-                      setSettingsDirty(true);
-                    }}
-                    ariaLabel={isFa ? 'شامل سرویس‌های اتمام حجم' : 'Include data-limited'}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
-                  <span className="text-xs text-ink">
-                    {isFa ? 'محافظت از گروه‌های VIP' : 'Exclude VIP groups'}
-                  </span>
-                  <Switch
-                    checked={autoExcludeVip}
-                    onChange={(checked) => {
-                      setAutoExcludeVip(checked);
-                      setSettingsDirty(true);
-                    }}
-                    ariaLabel={isFa ? 'محافظت از VIP در پاکسازی خودکار' : 'Exclude VIP'}
-                  />
-                </div>
-              </div>
+              {autoSettingsOpen && (
+                <div className="space-y-3 pt-2.5 border-t border-line">
+                  <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
+                    <span className="text-xs font-medium text-ink">
+                      {isFa ? 'فعال‌سازی پاکسازی خودکار' : 'Enable scheduled auto-cleanup'}
+                    </span>
+                    <Switch
+                      checked={autoEnabled}
+                      onChange={(checked) => {
+                        setAutoEnabled(checked);
+                        setSettingsDirty(true);
+                      }}
+                      ariaLabel={isFa ? 'فعال‌سازی پاکسازی خودکار' : 'Enable auto-cleanup'}
+                    />
+                  </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
-                <div className="sm:col-span-2 space-y-1">
-                  <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'دوره مهلت قبل از حذف (۱ تا ۳۶۵ روز)' : 'Grace period (1–365 days)'}
-                  </label>
-                  <Input
-                    type="text"
-                    inputMode="numeric"
-                    dir="ltr"
-                    value={graceDays}
-                    onChange={(e) => {
-                      setGraceDays(e.target.value);
-                      setSettingsDirty(true);
-                    }}
-                    placeholder="14"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
+                      <span className="text-xs text-ink">
+                        {isFa ? 'شامل سرویس‌های اتمام حجم' : 'Include data-limited'}
+                      </span>
+                      <Switch
+                        checked={autoIncludeLimited}
+                        onChange={(checked) => {
+                          setAutoIncludeLimited(checked);
+                          setSettingsDirty(true);
+                        }}
+                        ariaLabel={isFa ? 'شامل سرویس‌های اتمام حجم' : 'Include data-limited'}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
+                      <span className="text-xs text-ink">
+                        {isFa ? 'محافظت از گروه‌های VIP' : 'Exclude VIP groups'}
+                      </span>
+                      <Switch
+                        checked={autoExcludeVip}
+                        onChange={(checked) => {
+                          setAutoExcludeVip(checked);
+                          setSettingsDirty(true);
+                        }}
+                        ariaLabel={isFa ? 'محافظت از VIP در پاکسازی خودکار' : 'Exclude VIP'}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                    <div className="sm:col-span-2 space-y-1">
+                      <label className="text-[11px] text-ink-muted block">
+                        {isFa ? 'دوره مهلت قبل از حذف (۱ تا ۳۶۵ روز)' : 'Grace period (1–365 days)'}
+                      </label>
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        dir="ltr"
+                        value={graceDays}
+                        onChange={(e) => {
+                          setGraceDays(e.target.value);
+                          setSettingsDirty(true);
+                        }}
+                        placeholder="14"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={!graceDaysValid || saveSettingsMutation.isPending}
+                      loading={saveSettingsMutation.isPending}
+                      onClick={() => saveSettingsMutation.mutate()}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isFa ? 'ذخیره تنظیمات' : 'Save Settings'}</span>
+                    </Button>
+                  </div>
+                  {!graceDaysValid && (
+                    <p className="text-[11px] text-danger-fg m-0">
+                      {isFa
+                        ? 'دوره مهلت باید عدد صحیح بین ۱ تا ۳۶۵ روز باشد.'
+                        : 'Grace days must be an integer between 1 and 365.'}
+                    </p>
+                  )}
                 </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={!graceDaysValid || saveSettingsMutation.isPending}
-                  loading={saveSettingsMutation.isPending}
-                  onClick={() => saveSettingsMutation.mutate()}
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'ذخیره تنظیمات' : 'Save Settings'}</span>
-                </Button>
-              </div>
-              {!graceDaysValid && (
-                <p className="text-[11px] text-danger-fg m-0">
-                  {isFa
-                    ? 'دوره مهلت باید عدد صحیح بین ۱ تا ۳۶۵ روز باشد.'
-                    : 'Grace days must be an integer between 1 and 365.'}
-                </p>
               )}
             </Card>
           </div>
         )}
 
-        {/* Tab 2: Orphans */}
+        {/* Tab 2: Redesigned Advanced Orphans Center */}
         {tab === 'orphans' && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <SegmentedControl
-                value={orphanStatus}
-                onChange={setOrphanStatus}
-                fullWidth={false}
-                ariaLabel={isFa ? 'فیلتر وضعیت Orphan' : 'Orphan status filter'}
-                options={[
-                  { id: 'open', label: isFa ? 'باز' : 'Open', tone: 'warn' },
-                  { id: 'ignored', label: isFa ? 'نادیده‌گرفته‌شده' : 'Ignored', tone: 'default' },
-                  { id: 'resolved', label: isFa ? 'حل‌شده' : 'Resolved', tone: 'ok' },
-                ]}
-              />
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                loading={scanOrphansMutation.isPending}
-                onClick={() => scanOrphansMutation.mutate()}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>{isFa ? 'اسکن زنده پنل‌ها' : 'Scan Panels Now'}</span>
-              </Button>
-            </div>
-
-            {orphansLoading ? (
-              <SkeletonList count={3} />
-            ) : orphans.length === 0 ? (
-              <EmptyState
-                icon={<Puzzle />}
-                tone="ok"
-                title={isFa ? 'مورد ناهماهنگ (Orphan) یافت نشد' : 'No orphan issues found'}
-                description={
-                  isFa
-                    ? 'همه سرویس‌های ربات و پنل همگام هستند. برای بررسی مجدد اسکن زنده بزنید.'
-                    : 'Panel and bot records are in sync. Run a live scan to re-check.'
-                }
-              />
-            ) : (
-              <div className="space-y-2 max-h-80 overflow-y-auto pe-0.5">
-                {orphans.map((issue) => {
-                  const pName = panelNameById.get(issue.panelId) ?? issue.panelId;
-                  const targetInput =
-                    bindTargets[issue.id] ??
-                    (issue.suggestedOwnerTelegramId ? String(issue.suggestedOwnerTelegramId) : '');
-                  const parsedTarget = Number(normalizeInputDigits(targetInput.trim()));
-                  const validTarget = Number.isInteger(parsedTarget) && parsedTarget > 0;
-                  const confirmingDel = confirmDeleteOrphanId === issue.id;
-
-                  return (
-                    <Card key={issue.id} padding="md" className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2 flex-wrap">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="text-xs font-mono font-semibold text-ink truncate">
-                            <bdi dir="ltr">{issue.configUsername}</bdi>
-                          </div>
-                          <div className="text-[11px] text-ink-muted flex items-center gap-1.5 flex-wrap tnum">
-                            <span>{pName}</span>
-                            {issue.localOwnerTelegramId ? (
-                              <>
-                                <span>·</span>
-                                <bdi dir="ltr">#{issue.localOwnerTelegramId}</bdi>
-                              </>
-                            ) : null}
-                            {issue.suggestedOwnerTelegramId &&
-                            issue.kind === 'remote_unbound' &&
-                            issue.status !== 'resolved' ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setBindTargets((prev) => ({
-                                    ...prev,
-                                    [issue.id]: String(issue.suggestedOwnerTelegramId),
-                                  }))
-                                }
-                                className="inline-flex items-center gap-1 rounded-full bg-info-soft text-info-fg px-2 py-0.5 text-[10px] font-medium cursor-pointer hover:opacity-85"
-                              >
-                                <UserCheck className="w-3 h-3" />
-                                <span>
-                                  {isFa ? 'پیشنهاد:' : 'Suggested:'}{' '}
-                                  <bdi dir="ltr">{issue.suggestedOwnerTelegramId}</bdi>
-                                </span>
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                        <Badge
-                          variant={issue.kind === 'remote_unbound' ? 'info' : 'warning'}
-                          size="xs"
-                          dot
-                        >
-                          {issue.kind === 'remote_unbound'
-                            ? isFa
-                              ? 'روی پنل بدون مالک'
-                              : 'Remote Unbound'
-                            : isFa
-                              ? 'لوکال بدون پنل'
-                              : 'Missing Remote'}
-                        </Badge>
-                      </div>
-
-                      {issue.status !== 'resolved' && (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {confirmingDel ? (
-                            <div className="w-full flex items-center justify-between gap-2 rounded-ctl border border-danger/25 bg-danger-soft px-2.5 py-1.5">
-                              <span className="text-[11px] text-danger-fg font-medium">
-                                {issue.kind === 'remote_unbound'
-                                  ? isFa
-                                    ? 'این سرویس از پنل حذف شود؟'
-                                    : 'Delete this config from the remote panel?'
-                                  : isFa
-                                    ? 'این رکورد لوکال حذف شود؟'
-                                    : 'Delete this stale local record?'}
-                              </span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={resolveOrphanMutation.isPending}
-                                  onClick={() => setConfirmDeleteOrphanId(null)}
-                                >
-                                  {t('common.cancel')}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="danger"
-                                  size="xs"
-                                  loading={resolveOrphanMutation.isPending}
-                                  onClick={() =>
-                                    resolveOrphanMutation.mutate({ id: issue.id, action: 'delete' })
-                                  }
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>{isFa ? 'تأیید حذف' : 'Confirm'}</span>
-                                </Button>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              {issue.kind === 'remote_unbound' && (
-                                <>
-                                  <Input
-                                    type="text"
-                                    inputMode="numeric"
-                                    dir="ltr"
-                                    className="w-36 h-8 text-xs"
-                                    value={targetInput}
-                                    onChange={(e) =>
-                                      setBindTargets((prev) => ({
-                                        ...prev,
-                                        [issue.id]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder="Telegram ID"
-                                  />
-                                  <Button
-                                    type="button"
-                                    variant="primary"
-                                    size="xs"
-                                    disabled={!validTarget || resolveOrphanMutation.isPending}
-                                    onClick={() =>
-                                      resolveOrphanMutation.mutate({
-                                        id: issue.id,
-                                        action: 'bind',
-                                        targetTelegramId: parsedTarget,
-                                      })
-                                    }
-                                  >
-                                    <Link2 className="w-3 h-3" />
-                                    <span>{isFa ? 'اتصال به کاربر' : 'Bind'}</span>
-                                  </Button>
-                                </>
-                              )}
-                              {issue.status !== 'ignored' && (
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={resolveOrphanMutation.isPending}
-                                  onClick={() =>
-                                    resolveOrphanMutation.mutate({ id: issue.id, action: 'ignore' })
-                                  }
-                                >
-                                  <EyeOff className="w-3 h-3" />
-                                  <span>{isFa ? 'نادیده‌گیری' : 'Ignore'}</span>
-                                </Button>
-                              )}
-                              <Button
-                                type="button"
-                                variant="danger"
-                                size="xs"
-                                disabled={resolveOrphanMutation.isPending}
-                                onClick={() => setConfirmDeleteOrphanId(issue.id)}
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>{isFa ? 'حذف' : 'Delete'}</span>
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <OrphansSection
+            isOpen={isOpen}
+            panels={panels}
+            panelNameById={panelNameById}
+            onNotify={onNotify}
+          />
         )}
 
         {/* Tab 3: Manual Review Intents */}
@@ -1049,7 +842,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                 const pendingConfirm =
                   confirmManualAction?.id === intent.id ? confirmManualAction.resolution : null;
                 return (
-                  <Card key={intent.id} padding="md" className="space-y-2.5">
+                  <Card key={intent.id} plain padding="md" className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2 flex-wrap">
                       <div className="space-y-1 min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap text-xs font-semibold text-ink tnum">
@@ -1130,7 +923,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                             : 'Release reserved funds back to the user wallet?'}
                       </AlertBanner>
                     ) : (
-                      <div className="flex items-center justify-end gap-2 flex-wrap">
+                      <div className="flex items-center justify-end gap-2 flex-wrap pt-2 border-t border-line/70">
                         <Button
                           type="button"
                           variant="secondary"
@@ -1169,7 +962,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
 
         {/* Tab 4: Manual DB Data Pruning */}
         {tab === 'prune' && (
-          <Card padding="md" className="space-y-3">
+          <Card plain padding="md" className="space-y-3.5">
             <AlertBanner tone="info">
               {isFa
                 ? 'رکوردهای منقضی و قدیمی جداول عملیاتی (لاگ‌های تحویل اعلان، نشست‌های قدیمی، سفارش‌های منقضی و...) مطابق سیاست نگهداری پاکسازی می‌شوند. داده‌های مالی، کاربران و سرویس‌های فعال دست‌نخورده باقی می‌مانند.'
@@ -1221,7 +1014,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
             )}
 
             {pruneResult && (
-              <div className="rounded-ctl border border-line bg-surface-2 p-3 space-y-2">
+              <div className="rounded-tile border border-line bg-surface-2 p-3 space-y-2">
                 <div className="flex items-center justify-between border-b border-line pb-2">
                   <span className="text-xs font-semibold text-ink">
                     {isFa ? 'نتیجه پاکسازی' : 'Pruning Result'}

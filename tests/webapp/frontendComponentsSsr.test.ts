@@ -34,6 +34,8 @@ import { UserSearchBar } from '../../webapp/src/features/admin/users/components/
 import { ReceiptCard } from '../../webapp/src/features/admin/receipts/components/ReceiptCard.js';
 import { PanelCard } from '../../webapp/src/features/admin/panels/components/PanelCard.js';
 import { ManageServicesModal } from '../../webapp/src/features/admin/panels/components/ManageServicesModal.js';
+import { CleanupModal } from '../../webapp/src/features/admin/cleanup/CleanupModal.js';
+import { OrphansSection } from '../../webapp/src/features/admin/cleanup/OrphansSection.js';
 import {
   LiquidActionButton,
   LiquidButtonGroup,
@@ -777,5 +779,111 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     );
     expect(headerActionsHtml).toContain('aria-label="ابزارهای سریع"');
     expect(headerActionsHtml).not.toContain('role="toolbar" aria-label="به‌روزرسانی"');
+
+    // Regression guard: glassRuntime disables cross-button COHESION so modal buttons never carve notches over background page buttons
+    const glassRuntimeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/shared/components/ui/glassRuntime.tsx'),
+      'utf8'
+    );
+    expect(glassRuntimeSrc).toContain('COHESION.on = false');
+
+    // Regression guard: BottomNav and DesktopNav use seamless opaque `--rs-nav-pill` without border/rs-glass-lens pop-in
+    const bottomNavHtml = renderWithProviders(
+      React.createElement(BottomNav, {
+        items: [
+          { id: 'overview', label: 'داشبورد', icon: LayoutDashboard },
+          { id: 'receipts', label: 'رسیدها', icon: Receipt },
+        ],
+        activeId: 'overview',
+        onSelect: () => undefined,
+        ariaLabel: 'ناوبری',
+      }),
+      'fa'
+    );
+    expect(bottomNavHtml).toContain('bg-[var(--rs-nav-pill)]');
+    expect(bottomNavHtml).not.toContain('rs-glass-lens');
+    expect(bottomNavHtml).not.toContain('border-brand/20');
+
+    const desktopNavHtml = renderWithProviders(
+      React.createElement(DesktopNav, {
+        items: [
+          { id: 'overview', label: 'داشبورد', icon: LayoutDashboard },
+          { id: 'receipts', label: 'رسیدها', icon: Receipt },
+        ],
+        activeId: 'overview',
+        onSelect: () => undefined,
+        ariaLabel: 'ناوبری',
+      }),
+      'fa'
+    );
+    expect(desktopNavHtml).toContain('bg-[var(--rs-nav-pill)]');
+    expect(desktopNavHtml).not.toContain('rs-glass-lens');
+
+    // Regression guard: SegmentedControl detects horizontal overflow, disables GlassLens when scrolling is needed,
+    // and keeps its root element free of negative vertical margins so parent `space-y-*` bottom gaps are preserved.
+    const segSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/shared/components/ui/SegmentedControl.tsx'),
+      'utf8'
+    );
+    expect(segSrc).toContain('disabled={edges.overflowing}');
+    expect(segSrc).toContain('bg-[var(--rs-seg-pill)]');
+    const segHtml = renderWithProviders(
+      React.createElement(SegmentedControl, {
+        options: [
+          { id: 'a', label: 'الف' },
+          { id: 'b', label: 'ب' },
+        ],
+        value: 'a',
+        onChange: () => undefined,
+      }),
+      'fa'
+    );
+    expect(segHtml).toMatch(/^<div class="(?:inline-)?flex flex-col/);
+    expect(segHtml).not.toMatch(/^<div[^>]*-my-/);
+
+    // Regression guard: ReceiptCard keeps hex receipt short IDs in clean ASCII (no mixed `#۲fbb`)
+    const receiptHtml = renderWithProviders(
+      React.createElement(ReceiptCard, {
+        receipt: {
+          id: 'rec_1791234567890_2fbb',
+          telegramId: 1393719181,
+          amount: 60104,
+          status: 'approved',
+          createdAt: '2026-12-06T12:00:00.000Z',
+          user: { telegramId: 1393719181, firstName: 'Ali', username: 'ali' },
+        } as never,
+        onInspectUser: () => undefined,
+      }),
+      'fa'
+    );
+    expect(receiptHtml).toContain('#2fbb');
+    expect(receiptHtml).not.toContain('#۲fbb');
+
+    // SSR smoke: CleanupModal & redesigned OrphansSection render cleanly in FA and EN
+    for (const loc of ['fa', 'en'] as const) {
+      const cleanupHtml = renderWithProviders(
+        React.createElement(CleanupModal, {
+          isOpen: true,
+          onClose: () => undefined,
+          onNotify: () => undefined,
+        }),
+        loc
+      );
+      expect(cleanupHtml).toContain(
+        loc === 'fa' ? 'مرکز پاکسازی و نگهداری' : 'Cleanup &amp; Maintenance Center'
+      );
+
+      const orphansHtml = renderWithProviders(
+        React.createElement(OrphansSection, {
+          isOpen: true,
+          panels: [],
+          panelNameById: new Map(),
+          onNotify: () => undefined,
+        }),
+        loc
+      );
+      expect(orphansHtml).toContain(loc === 'fa' ? 'پنل بدون مالک' : 'Remote Unbound');
+      expect(orphansHtml).toContain(loc === 'fa' ? 'لوکال بی‌سرور' : 'Missing Remote');
+    }
   });
 });

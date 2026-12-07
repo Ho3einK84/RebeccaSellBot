@@ -96,6 +96,9 @@ import type {
   CleanupExpiredCandidateDto,
   ManualReviewIntentDto,
   OrphanIssueDto,
+  OrphanQueueSummaryDto,
+  OrphanUserSummaryDto,
+  RemoteOrphanSnapshotDto,
   RichInlineButtonDto,
 } from '@/shared/types/admin.js';
 import type {
@@ -1001,19 +1004,58 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getCleanupOrphans: (status = 'open'): Promise<{ issues: OrphanIssueDto[] }> =>
+  getCleanupOrphans: (
+    status = 'open'
+  ): Promise<{ issues: OrphanIssueDto[]; summary?: OrphanQueueSummaryDto }> =>
     request(`/api/admin/cleanup/orphans?status=${encodeURIComponent(status)}`),
 
-  scanCleanupOrphans: (): Promise<{ scanned: number; issues: OrphanIssueDto[] }> =>
-    request('/api/admin/cleanup/orphans/scan', { method: 'POST', timeoutMs: 90_000 }),
+  getCleanupOrphanSnapshot: (
+    id: string
+  ): Promise<{
+    snapshot: RemoteOrphanSnapshotDto | null;
+    noteSuggestedOwner: OrphanUserSummaryDto | null;
+  }> => request(`/api/admin/cleanup/orphans/${encodeURIComponent(id)}/snapshot`),
+
+  scanCleanupOrphans: (): Promise<{
+    scanned: number;
+    issues: OrphanIssueDto[];
+    summary?: OrphanQueueSummaryDto;
+    failedPanels?: string[];
+  }> => request('/api/admin/cleanup/orphans/scan', { method: 'POST', timeoutMs: 90_000 }),
 
   resolveCleanupOrphan: (
     id: string,
-    payload: { action: 'bind' | 'ignore' | 'delete'; targetTelegramId?: number }
+    payload: { action: 'bind' | 'ignore' | 'reopen' | 'delete'; targetTelegramId?: number }
   ): Promise<{ success: boolean }> =>
     request(`/api/admin/cleanup/orphans/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  bulkResolveCleanupOrphans: (payload: {
+    ids: string[];
+    action: 'ignore' | 'reopen' | 'delete';
+  }): Promise<{ succeeded: number; skipped: number; failed: number }> =>
+    request('/api/admin/cleanup/orphans/bulk-resolve', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 90_000,
+    }),
+
+  establishCleanupOrphanBaseline: (): Promise<{
+    remoteTotal: number;
+    alreadyBound: number;
+    ignoredUnbound: number;
+  }> => request('/api/admin/cleanup/orphans/baseline', { method: 'POST', timeoutMs: 90_000 }),
+
+  cleanAllLocalMissingOrphans: (): Promise<{
+    removed: number;
+    reappeared: number;
+    failed: number;
+  }> =>
+    request('/api/admin/cleanup/orphans/clean-local-missing', {
+      method: 'POST',
+      timeoutMs: 90_000,
     }),
 
   getCleanupManualReview: (): Promise<{ intents: ManualReviewIntentDto[] }> =>
