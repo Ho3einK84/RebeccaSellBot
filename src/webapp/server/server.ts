@@ -46,6 +46,7 @@ import { registerAdminAnalyticsRoutes } from './routes/adminAnalyticsRoutes.js';
 import { registerAdminCleanupRoutes } from './routes/adminCleanupRoutes.js';
 import { registerPaymentWebhookRoutes } from './routes/paymentWebhookRoutes.js';
 import { registerUserRoutes } from './routes/userRoutes.js';
+import { registerConnectRedirectRoutes } from './routes/connectRedirectRoutes.js';
 
 export interface WebAppServerHandle {
   server: FastifyInstance;
@@ -1199,6 +1200,8 @@ export async function createWebAppServer(
     contactVerificationService: resolvedContactVerificationService,
     forcedJoinService: resolvedForcedJoinService,
   });
+
+  registerConnectRedirectRoutes(app);
 
   // Static files & SPA fallback
   const staticRoot = options?.staticRoot ?? path.resolve(process.cwd(), 'dist/webapp');

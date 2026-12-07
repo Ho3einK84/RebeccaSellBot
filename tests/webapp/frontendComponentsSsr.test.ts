@@ -847,6 +847,16 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     expect(desktopNavSrc).not.toContain('.scrollWidth');
     expect(desktopNavSrc).not.toContain('-my-');
 
+    const smartConnectSrc = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'webapp/src/features/user-portal/components/SmartConnectButtons.tsx'
+      ),
+      'utf8'
+    );
+    expect(smartConnectSrc).toContain('buildSmartConnectHandoffUrl');
+    expect(smartConnectSrc).toContain('tg.openLink(handoffUrl)');
+
     const segHtml = renderWithProviders(
       React.createElement(SegmentedControl, {
         options: [

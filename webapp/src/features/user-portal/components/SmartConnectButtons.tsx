@@ -2,7 +2,11 @@ import React, { useMemo } from 'react';
 import { ExternalLink, Smartphone, Zap } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
-import { buildClientConnectLinks } from '@/shared/lib/deepLinks.js';
+import {
+  buildClientConnectLinks,
+  buildSmartConnectHandoffUrl,
+  type ClientConnectLink,
+} from '@/shared/lib/deepLinks.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 
@@ -15,7 +19,7 @@ export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
   subUrl,
   configUsername,
 }) => {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const { triggerHaptic } = useHaptic();
 
   const platform = typeof window !== 'undefined' ? window.Telegram?.WebApp?.platform : undefined;
@@ -30,13 +34,46 @@ export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
   const recommendedLink = links.find((item) => item.recommended) ?? null;
   const secondaryLinks = links.filter((item) => item !== recommendedLink);
 
-  const handleOpen = (url: string, isBrowser: boolean) => {
+  const handleOpen = (item: ClientConnectLink) => {
     triggerHaptic('light');
-    if (isBrowser && window.Telegram?.WebApp?.openLink) {
-      window.Telegram.WebApp.openLink(url);
+    if (typeof window === 'undefined') return;
+
+    const tg = window.Telegram?.WebApp;
+    const isTelegramWebApp = Boolean(
+      tg &&
+      typeof tg.openLink === 'function' &&
+      ((typeof tg.initData === 'string' && tg.initData.length > 0) ||
+        (typeof tg.platform === 'string' && tg.platform !== '' && tg.platform !== 'unknown'))
+    );
+
+    if (item.id === 'browser') {
+      if (isTelegramWebApp && tg?.openLink) {
+        tg.openLink(item.url);
+        return;
+      }
+      window.open(item.url, '_blank', 'noopener,noreferrer');
       return;
     }
-    window.location.href = url;
+
+    // Inside Telegram Mini App WebViews (Android/iOS/Desktop), direct navigation to
+    // custom schemes (`happ://`, `v2rayng://`, etc.) fails with `ERR_UNKNOWN_URL_SCHEME`
+    // and replaces the Mini App screen. Hand off via same-origin HTTPS `/open` through
+    // `Telegram.WebApp.openLink` so the system browser opens the native client cleanly.
+    if (isTelegramWebApp && tg?.openLink) {
+      const handoffUrl = buildSmartConnectHandoffUrl({
+        origin: window.location.origin,
+        appId: item.id,
+        subUrl,
+        configUsername,
+        lang: locale,
+      });
+      if (handoffUrl) {
+        tg.openLink(handoffUrl);
+        return;
+      }
+    }
+
+    window.location.href = item.url;
   };
 
   return (
@@ -62,7 +99,7 @@ export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
           variant="primary"
           block
           icon={<Zap />}
-          onClick={() => handleOpen(recommendedLink.url, recommendedLink.id === 'browser')}
+          onClick={() => handleOpen(recommendedLink)}
         >
           {recommendedLink.name}
         </LiquidGlassButton>
@@ -74,7 +111,7 @@ export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
             <button
               key={item.id}
               type="button"
-              onClick={() => handleOpen(item.url, item.id === 'browser')}
+              onClick={() => handleOpen(item)}
               className="min-h-10 px-3 py-2 rounded-tile border border-line bg-surface-2/85 hover:bg-surface-3 hover:border-line-strong text-xs font-medium text-ink-soft hover:text-ink flex items-center justify-between gap-1.5 press rs-focus cursor-pointer transition-colors"
             >
               <span className="truncate font-semibold">{item.name}</span>

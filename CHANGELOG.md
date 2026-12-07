@@ -37,6 +37,8 @@ Hybrid Liquid Glass WebApp UI/UX overhaul — selectively integrates verbatim We
 
 ### Fixed
 
+- **Telegram Mini App `Happ` & Smart-Connect `net::ERR_UNKNOWN_URL_SCHEME` (`connectRedirectRoutes.ts`, `server.ts`, `deepLinks.ts`, `SmartConnectButtons.tsx`):**
+  - Added a strictly validated, nonce-CSP HTTPS handoff endpoint (`GET /open`) and routed custom VPN client schemes (`happ://`, `v2rayng://`, `hiddify://`, `streisand://`, `v2box://`) through `Telegram.WebApp.openLink` inside Telegram Mini Apps so Android/iOS/Desktop WebViews launch the external browser cleanly without replacing the Mini App with `net::ERR_UNKNOWN_URL_SCHEME`, complete with bilingual FA/EN retry, clipboard copy, OS-aware download, and sub-page fallback actions.
 - **Horizontal Scroll Blocking, Lens Clipping & RTL Canvas Bidi on `SegmentedControl` & `DesktopNav` (`SegmentedControl.tsx`, `DesktopNav.tsx`, `BottomNav.tsx`, `glassCapability.ts`, `ShopTab.tsx`, `WalletTab.tsx`):**
   - Replaced `scrollWidth - clientWidth` overflow detection (which was self-poisoned by `GlassLens`'s `-16px/+32px` absolute `<canvas>`, falsely latching non-overflowing bars like `۷ / ۳۰ / ۹۰ روز` into masked overflow mode and disabling `GlassLens`) with direct border-box width comparison (`trackBox.width - scrollBox.width > 1.5`) via `ResizeObserver`.
   - Kept non-overflowing `SegmentedControl` and `DesktopNav` wrappers `overflow-visible` (zero negative margins, zero rectangular clipping of the swollen WebGL2 `GlassLens` rim and drop shadow) while switching overflowing strips cleanly to `overflow-x-auto` (`touch-pan-x`, `overscroll-x-contain`) with a smooth spring-sliding CSS highlight pill, iOS-bounce-safe RTL/LTR directional edge fades, and active-tab horizontal auto-centering.

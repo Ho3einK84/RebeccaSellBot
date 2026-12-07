@@ -145,3 +145,49 @@ export function buildClientConnectLinks(
   // Prioritize recommended apps for the detected platform
   return links.sort((a, b) => Number(b.recommended) - Number(a.recommended));
 }
+
+export type SmartConnectCustomAppId = Exclude<ClientConnectLink['id'], 'browser'>;
+
+export interface SmartConnectHandoffOptions {
+  origin: string;
+  appId: SmartConnectCustomAppId;
+  subUrl: string;
+  configUsername?: string;
+  lang?: 'fa' | 'en';
+}
+
+/**
+ * Builds a same-origin HTTPS `/open` handoff URL for launching native VPN client
+ * custom schemes (`happ://`, `v2rayng://`, `hiddify://`, `streisand://`, `v2box://`)
+ * via `Telegram.WebApp.openLink`. Direct `window.location.href = '<scheme>://...'`
+ * inside Telegram's mobile WebView triggers `net::ERR_UNKNOWN_URL_SCHEME`.
+ */
+export function buildSmartConnectHandoffUrl(options: SmartConnectHandoffOptions): string | null {
+  const cleanOrigin = options.origin.trim().replace(/\/+$/u, '');
+  const cleanSubUrl = options.subUrl.trim();
+  if (!cleanOrigin || !cleanSubUrl) return null;
+
+  try {
+    const originParsed = new URL(cleanOrigin);
+    if (originParsed.protocol !== 'https:' && originParsed.protocol !== 'http:') {
+      return null;
+    }
+    const subParsed = new URL(cleanSubUrl);
+    if (subParsed.protocol !== 'https:' && subParsed.protocol !== 'http:') {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const params = new URLSearchParams();
+  params.set('app', options.appId);
+  params.set('url', cleanSubUrl);
+  const cleanName = (options.configUsername || '').trim();
+  if (cleanName) {
+    params.set('name', cleanName.slice(0, 64));
+  }
+  params.set('lang', options.lang === 'en' ? 'en' : 'fa');
+
+  return `${cleanOrigin}/open?${params.toString()}`;
+}

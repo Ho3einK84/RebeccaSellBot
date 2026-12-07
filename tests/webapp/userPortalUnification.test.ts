@@ -12,6 +12,7 @@ import { api, type ApiClientError } from '../../webapp/src/shared/lib/api.js';
 import { formatTransactionDescription } from '../../webapp/src/shared/lib/transactionFormatters.js';
 import {
   buildClientConnectLinks,
+  buildSmartConnectHandoffUrl,
   parseWebAppDeepLink,
 } from '../../webapp/src/shared/lib/deepLinks.js';
 import { Providers } from '../../webapp/src/app/providers.js';
@@ -742,6 +743,121 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
       expect(androidLinks.filter((l) => l.recommended).map((l) => l.id)).toEqual(
         expect.arrayContaining(['happ', 'v2rayng'])
       );
+    });
+
+    it('builds safe same-origin HTTPS /open handoff URLs for custom VPN schemes', () => {
+      const url = buildSmartConnectHandoffUrl({
+        origin: 'https://rs.netiva.ir/',
+        appId: 'happ',
+        subUrl: 'https://inter.net-highway.ir:2087/sub/abc123',
+        configUsername: 'ho3ein',
+        lang: 'fa',
+      });
+      expect(url).toBe(
+        'https://rs.netiva.ir/open?app=happ&url=https%3A%2F%2Finter.net-highway.ir%3A2087%2Fsub%2Fabc123&name=ho3ein&lang=fa'
+      );
+      expect(
+        buildSmartConnectHandoffUrl({
+          origin: 'https://rs.netiva.ir',
+          appId: 'happ',
+          subUrl: 'javascript:alert(1)',
+        })
+      ).toBeNull();
+      expect(
+        buildSmartConnectHandoffUrl({
+          origin: 'javascript:alert(1)',
+          appId: 'happ',
+          subUrl: 'https://sub.example.com/abc',
+        })
+      ).toBeNull();
+    });
+
+    it('serves GET /open HTTPS smart-connect handoff safely and blocks invalid schemes/XSS', async () => {
+      const base = createMockUserServices();
+      const app = await createWebAppServer(createTestConfig(), base.mockServices, {
+        serveStatic: false,
+      });
+
+      try {
+        // Valid Happ handoff (Android UA, Persian)
+        const happRes = await app.inject({
+          method: 'GET',
+          url: '/open?app=happ&url=https%3A%2F%2Finter.net-highway.ir%3A2087%2Fsub%2Ftok123&name=ho3ein&lang=fa',
+          headers: {
+            'user-agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/126.0.0.0 Mobile',
+          },
+        });
+        expect(happRes.statusCode).toBe(200);
+        expect(happRes.headers['content-type']).toContain('text/html');
+        expect(happRes.headers['cache-control']).toBe('no-store');
+        expect(happRes.headers['referrer-policy']).toBe('no-referrer');
+        expect(happRes.headers['content-security-policy']).toMatch(/script-src 'nonce-[^']+'/);
+        expect(happRes.body).toContain('dir="rtl"');
+        expect(happRes.body).toContain(
+          'href="happ://add/https://inter.net-highway.ir:2087/sub/tok123"'
+        );
+        expect(happRes.body).toContain('play.google.com/store/apps/details?id=com.happproxy');
+
+        // Valid Happ handoff (iOS UA, English)
+        const iosRes = await app.inject({
+          method: 'GET',
+          url: '/open?app=happ&url=https%3A%2F%2Fsub.example.com%2Fabc&lang=en',
+          headers: {
+            'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)',
+          },
+        });
+        expect(iosRes.statusCode).toBe(200);
+        expect(iosRes.body).toContain('dir="ltr"');
+        expect(iosRes.body).toContain('apps.apple.com/app/happ-proxy-utility/id6504287215');
+
+        // Valid v2rayNG, Hiddify, Streisand, V2Box handoffs
+        const v2rayRes = await app.inject({
+          method: 'GET',
+          url: '/open?app=v2rayng&url=https%3A%2F%2Fsub.example.com%2Fabc',
+        });
+        expect(v2rayRes.statusCode).toBe(200);
+        expect(v2rayRes.body).toContain(
+          'href="v2rayng://install-config?url=https%3A%2F%2Fsub.example.com%2Fabc"'
+        );
+
+        const hiddifyRes = await app.inject({
+          method: 'GET',
+          url: '/open?app=hiddify&url=https%3A%2F%2Fsub.example.com%2Fabc&name=srv1',
+        });
+        expect(hiddifyRes.statusCode).toBe(200);
+        expect(hiddifyRes.body).toContain(
+          'href="hiddify://import/https://sub.example.com/abc#srv1"'
+        );
+
+        // Reject unsupported app and dangerous/non-HTTP URLs
+        const badApp = await app.inject({
+          method: 'GET',
+          url: '/open?app=evil&url=https%3A%2F%2Fsub.example.com%2Fabc',
+        });
+        expect(badApp.statusCode).toBe(400);
+
+        const jsScheme = await app.inject({
+          method: 'GET',
+          url: '/open?app=happ&url=javascript%3Aalert(1)',
+        });
+        expect(jsScheme.statusCode).toBe(400);
+
+        const customSchemeInput = await app.inject({
+          method: 'GET',
+          url: '/open?app=happ&url=happ%3A%2F%2Fadd%2Fx',
+        });
+        expect(customSchemeInput.statusCode).toBe(400);
+
+        // Escape HTML metacharacters in label / query
+        const xssRes = await app.inject({
+          method: 'GET',
+          url: `/open?app=v2box&url=${encodeURIComponent('https://sub.example.com/a?x=1&y=2')}&name=${encodeURIComponent('"><script>alert(1)</script>')}`,
+        });
+        expect(xssRes.statusCode).toBe(200);
+        expect(xssRes.body).not.toContain('<script>alert(1)</script>');
+      } finally {
+        await app.close();
+      }
     });
 
     it('renders all new Phase 1-4 UI components cleanly via SSR in both FA and EN', () => {
