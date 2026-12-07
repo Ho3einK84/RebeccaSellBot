@@ -148,6 +148,20 @@ export function wrapGlassLabel(label: ReactNode, dir?: 'rtl' | 'ltr'): ReactNode
   return label;
 }
 
+/**
+ * Wraps RTL tab/option labels in Unicode Right-to-Left Embedding (`U+202B`..`U+202C`)
+ * strictly when a client-side WebGL2 `GlassLens` is active in RTL. Verbatim `glass-lens.tsx`
+ * draws option text into detached offscreen 2D canvases (whose default direction is LTR),
+ * which otherwise flips mixed Persian+number/Latin labels like `"۹۰ روز"` or `"Orphanها"`.
+ * Leaves SSR and CSS fallback strings completely untouched.
+ */
+export function formatGlassLensLabel(label: string, lensRtlActive: boolean): string {
+  if (!lensRtlActive || !label) {
+    return label;
+  }
+  return `\u202B${label}\u202C`;
+}
+
 /** Test-only helper to clear the cached WebGL2 probe between unit test cases. */
 export function resetGlassCapabilityCacheForTest(): void {
   cachedWebGL2Support = null;

@@ -48,6 +48,7 @@ import {
 import {
   detectReducedMotion,
   detectWebGL2Support,
+  formatGlassLensLabel,
   hasComplexScript,
   resetGlassCapabilityCacheForTest,
   wrapGlassLabel,
@@ -819,27 +820,52 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     expect(desktopNavHtml).toContain('bg-[var(--rs-nav-pill)]');
     expect(desktopNavHtml).not.toContain('rs-glass-lens');
 
-    // Regression guard: SegmentedControl detects horizontal overflow, disables GlassLens when scrolling is needed,
-    // and keeps its root element free of negative vertical margins so parent `space-y-*` bottom gaps are preserved.
+    // Regression guard: SegmentedControl & DesktopNav measure border-box widths (immune to GlassLens
+    // absolute <canvas> scrollWidth expansion), keep `overflow-visible` when not overflowing so the
+    // swollen lens/shadow never clips, avoid `-my-*` margins, and wrap RTL GlassLens labels in RLE
+    // (`formatGlassLensLabel`) only when client-side WebGL2 GlassLens is active.
+    expect(formatGlassLensLabel('۹۰ روز', false)).toBe('۹۰ روز');
+    expect(formatGlassLensLabel('۹۰ روز', true)).toBe('\u202B۹۰ روز\u202C');
+    expect(formatGlassLensLabel('Orphanها', true)).toBe('\u202BOrphanها\u202C');
+    expect(formatGlassLensLabel('', true)).toBe('');
+
     const segSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'webapp/src/shared/components/ui/SegmentedControl.tsx'),
       'utf8'
     );
     expect(segSrc).toContain('disabled={edges.overflowing}');
     expect(segSrc).toContain('bg-[var(--rs-seg-pill)]');
+    expect(segSrc).toContain('overflow-visible');
+    expect(segSrc).not.toContain('.scrollWidth');
+    expect(segSrc).not.toContain('-my-');
+
+    const desktopNavSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/shared/components/layout/DesktopNav.tsx'),
+      'utf8'
+    );
+    expect(desktopNavSrc).toContain('overflow-visible');
+    expect(desktopNavSrc).not.toContain('.scrollWidth');
+    expect(desktopNavSrc).not.toContain('-my-');
+
     const segHtml = renderWithProviders(
       React.createElement(SegmentedControl, {
         options: [
-          { id: 'a', label: 'الف' },
-          { id: 'b', label: 'ب' },
+          { id: '7d', label: '۷ روز' },
+          { id: '30d', label: '۳۰ روز' },
+          { id: '90d', label: '۹۰ روز', count: '۱۲' },
         ],
-        value: 'a',
+        value: '7d',
         onChange: () => undefined,
+        fullWidth: false,
       }),
       'fa'
     );
     expect(segHtml).toMatch(/^<div class="(?:inline-)?flex flex-col/);
     expect(segHtml).not.toMatch(/^<div[^>]*-my-/);
+    expect(segHtml).toContain('overflow-visible');
+    expect(segHtml).toContain('۹۰ روز');
+    expect(segHtml).not.toContain('\u202B');
+    expect(segHtml).toContain('<bdi dir="ltr"');
 
     // Regression guard: ReceiptCard keeps hex receipt short IDs in clean ASCII (no mixed `#۲fbb`)
     const receiptHtml = renderWithProviders(

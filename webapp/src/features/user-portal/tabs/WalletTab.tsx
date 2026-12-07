@@ -1861,7 +1861,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
           {historyMode === 'transactions' ? (
             <>
               {/* Category Filter Chips */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar pb-0.5">
                 {(
                   [
                     { id: 'all', label: t('user.wallet.txFilterAll') },
@@ -1879,7 +1879,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                       setTxFilter(chip.id);
                       setPage(1);
                     }}
-                    className={`h-8 px-2.5 rounded-full text-[11px] font-medium border shrink-0 press cursor-pointer transition-colors ${
+                    className={`h-8 px-2.5 rounded-full text-[11px] font-medium border shrink-0 press rs-focus cursor-pointer transition-colors ${
                       txFilter === chip.id
                         ? 'bg-brand border-brand text-brand-ink'
                         : 'bg-surface border-line text-ink-soft hover:border-line-strong'

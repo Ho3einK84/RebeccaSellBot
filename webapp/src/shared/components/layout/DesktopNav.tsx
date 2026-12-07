@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { formatGlassLensLabel, useGlassRuntime } from '@/shared/components/ui/glassCapability.js';
 import { LiquidGlassLens } from '@/shared/components/ui/GlassPrimitives.js';
 import type { BottomNavItem } from './BottomNav.js';
 
@@ -15,8 +16,9 @@ interface DesktopNavProps<T extends string> {
 
 /**
  * Floating Hybrid Liquid Glass pill rail on `md+` screens with WebGL2 spring `GlassLens`
- * travelling between 40px tabs and crisp CSS fallback. Automatically disables `GlassLens`
- * touch capture if items overflow horizontally so trackpad/touch scroll stays unobstructed.
+ * travelling between 40px tabs and crisp CSS fallback. Keeps `overflow-visible` whenever
+ * tabs fit so the lens refraction/shadow never clips or self-poisons `scrollWidth`, and
+ * falls back cleanly to horizontal scroll if tabs ever exceed container width.
  */
 export function DesktopNav<T extends string>({
   items,
@@ -25,40 +27,57 @@ export function DesktopNav<T extends string>({
   ariaLabel,
   badgeTone = 'brand',
 }: DesktopNavProps<T>) {
-  const { locale } = useLanguage();
+  const { locale, isRtl } = useLanguage();
   const { formatNumber } = useFormatters();
   const { triggerHaptic } = useHaptic();
+  const { runtime } = useGlassRuntime();
   const scrollRef = useRef<HTMLElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
 
+  const measure = useCallback(() => {
+    const scrollEl = scrollRef.current;
+    const trackEl = trackRef.current;
+    if (!scrollEl || !trackEl) return;
+    const scrollW = scrollEl.getBoundingClientRect().width;
+    const trackW = trackEl.getBoundingClientRect().width;
+    if (scrollW < 1 || trackW < 1) return;
+    setIsOverflowing(trackW - scrollW > 1.5);
+  }, []);
+
+  const itemsKey = items.map((item) => `${item.id}:${item.label}:${item.count ?? ''}`).join('|');
+
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const measure = () => {
-      setIsOverflowing(el.scrollWidth - el.clientWidth > 2);
-    };
+    const scrollEl = scrollRef.current;
+    const trackEl = trackRef.current;
+    if (!scrollEl) return;
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    ro.observe(scrollEl);
+    if (trackEl) ro.observe(trackEl);
     return () => ro.disconnect();
-  }, [items.length, locale]);
+  }, [measure, itemsKey, locale]);
+
+  const lensRtlActive = Boolean(runtime) && isRtl && !isOverflowing;
 
   return (
-    <div className="hidden md:flex md:flex-col">
+    <div className="hidden md:flex md:flex-col min-w-0 max-w-full">
       <nav
         ref={scrollRef}
         aria-label={ariaLabel}
-        className={`overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x ${
-          isOverflowing ? '' : 'py-2 -my-2'
+        className={`min-w-0 max-w-full ${
+          isOverflowing
+            ? 'overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x'
+            : 'overflow-visible'
         }`}
       >
         <div
+          ref={trackRef}
           role="tablist"
           aria-label={ariaLabel}
           data-glass-host=""
-          className="relative isolate flex items-center gap-1 rounded-full border border-line rs-glass-chrome p-1.5 min-w-full w-max"
+          className="relative isolate flex items-center gap-1 rounded-full border border-line rs-glass-chrome p-1.5 min-w-full w-max shrink-0"
         >
           <LiquidGlassLens value={activeId} disabled={isOverflowing} />
 
@@ -120,13 +139,16 @@ export function DesktopNav<T extends string>({
                       : 'text-ink-muted group-hover:text-ink-soft'
                   }`}
                 />
-                <span className="relative z-20">{item.label}</span>
+                <span className="relative z-20">
+                  {formatGlassLensLabel(item.label, lensRtlActive)}
+                </span>
                 {countStr !== null ? (
-                  <span
+                  <bdi
+                    dir="ltr"
                     className={`relative z-20 tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold ${badgeClass}`}
                   >
                     {countStr}
-                  </span>
+                  </bdi>
                 ) : item.dot ? (
                   <span
                     className={`relative z-20 w-1.5 h-1.5 rounded-full shrink-0 ${dotBg}`}

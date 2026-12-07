@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { formatGlassLensLabel, useGlassRuntime } from '@/shared/components/ui/glassCapability.js';
 import { LiquidGlassLens } from '@/shared/components/ui/GlassPrimitives.js';
 
 export type SegmentedTone = 'default' | 'brand' | 'ok' | 'warn' | 'danger';
@@ -52,6 +54,12 @@ interface ScrollEdgesState {
   canScrollRight: boolean;
 }
 
+interface OverflowPillGeometry {
+  left: number;
+  width: number;
+  animate: boolean;
+}
+
 const INITIAL_SCROLL_EDGES: ScrollEdgesState = {
   overflowing: false,
   canScrollLeft: false,
@@ -60,11 +68,13 @@ const INITIAL_SCROLL_EDGES: ScrollEdgesState = {
 
 /**
  * Unified Hybrid Liquid Glass segmented switcher shared across Admin and User Portal views.
- * Uses verbatim WebGL2 `GlassLens` for spring-physics travelling selection when all options fit
- * within the viewport. Whenever options overflow horizontally (e.g. 4-5 filters on mobile),
- * automatically disables `GlassLens` (which otherwise sets `touch-action: pan-y` and intercepts
- * horizontal drags) so native touch scrolling, subtle edge fades, and active-tab auto-centering
- * work smoothly in both RTL and LTR.
+ * - Non-overflowing bars (`trackWidth <= viewportWidth`): keeps `overflow-visible` so the
+ *   verbatim WebGL2 `GlassLens` swells and casts its refraction rim/shadow without rectangular
+ *   clipping or `<canvas>` `scrollWidth` self-poisoning, and embeds RTL labels in RLE so
+ *   mixed Persian+digit labels (`۷ روز`, `۹۰ روز`, `Orphanها`) never flip on the lens canvas.
+ * - Overflowing bars (4-5 options on mobile): switches cleanly to `overflow-x-auto` with
+ *   `GlassLens` disabled, smooth spring-sliding CSS highlight pill, directional edge fades,
+ *   and auto-centering on active tab selection in both RTL and LTR.
  */
 export function SegmentedControl<T extends string>({
   options,
@@ -76,33 +86,63 @@ export function SegmentedControl<T extends string>({
   className = '',
 }: SegmentedControlProps<T>) {
   const { triggerHaptic } = useHaptic();
+  const { isRtl } = useLanguage();
+  const { runtime } = useGlassRuntime();
   const itemRole = role === 'tablist' ? 'tab' : 'radio';
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
+  const didInitialCenterRef = useRef(false);
+  const prevValueRef = useRef<T>(value);
+
   const [edges, setEdges] = useState<ScrollEdgesState>(INITIAL_SCROLL_EDGES);
+  const [overflowPill, setOverflowPill] = useState<OverflowPillGeometry | null>(null);
+
+  const syncOverflowPill = useCallback((animate: boolean) => {
+    const trackEl = trackRef.current;
+    if (!trackEl) return;
+    const activeBtn = trackEl.querySelector<HTMLElement>('[data-seg-active="true"]');
+    if (!activeBtn || activeBtn.offsetWidth < 1) return;
+    const nextLeft = activeBtn.offsetLeft;
+    const nextWidth = activeBtn.offsetWidth;
+    setOverflowPill((prev) =>
+      prev &&
+      Math.abs(prev.left - nextLeft) < 0.5 &&
+      Math.abs(prev.width - nextWidth) < 0.5 &&
+      prev.animate === animate
+        ? prev
+        : { left: nextLeft, width: nextWidth, animate }
+    );
+  }, []);
 
   const measureEdges = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const maxScroll = el.scrollWidth - el.clientWidth;
-    if (maxScroll <= 2) {
+    const scrollEl = scrollRef.current;
+    const trackEl = trackRef.current;
+    if (!scrollEl || !trackEl) return;
+
+    const scrollW = scrollEl.getBoundingClientRect().width;
+    const trackW = trackEl.getBoundingClientRect().width;
+    if (scrollW < 1 || trackW < 1) return;
+
+    // Compare border-boxes directly (immune to GlassLens's absolute `-16px/+32px` <canvas>)
+    const maxScroll = trackW - scrollW;
+    if (maxScroll <= 1.5) {
       setEdges((prev) => (prev.overflowing ? INITIAL_SCROLL_EDGES : prev));
       return;
     }
 
-    const isRtl =
-      typeof getComputedStyle === 'function' && getComputedStyle(el).direction === 'rtl';
+    const rtl =
+      typeof getComputedStyle === 'function' && getComputedStyle(scrollEl).direction === 'rtl';
     let canScrollLeft: boolean;
     let canScrollRight: boolean;
 
-    if (!isRtl || el.scrollLeft > 0) {
-      canScrollLeft = el.scrollLeft > 2;
-      canScrollRight = el.scrollLeft < maxScroll - 2;
+    if (!rtl) {
+      canScrollLeft = scrollEl.scrollLeft > 2;
+      canScrollRight = scrollEl.scrollLeft < maxScroll - 2;
     } else {
-      // Standard negative RTL scrollLeft: 0 at right (start) edge -> -maxScroll at left (end) edge
-      canScrollRight = el.scrollLeft < -2;
-      canScrollLeft = Math.abs(el.scrollLeft) < maxScroll - 2;
+      // Negative RTL scrollLeft: 0 at physical right (start) -> -maxScroll at physical left (end)
+      canScrollRight = scrollEl.scrollLeft < -2;
+      canScrollLeft = -scrollEl.scrollLeft < maxScroll - 2;
     }
 
     setEdges((prev) =>
@@ -117,13 +157,24 @@ export function SegmentedControl<T extends string>({
   const optionsKey = options.map((o) => `${o.id}:${o.label}:${o.count ?? ''}`).join('|');
 
   useEffect(() => {
-    const el = scrollRef.current;
-    const track = trackRef.current;
-    if (!el) return;
+    const scrollEl = scrollRef.current;
+    const trackEl = trackRef.current;
+    if (!scrollEl) return;
 
-    measureEdges();
+    const handleMeasure = () => {
+      measureEdges();
+      if (trackEl && scrollEl) {
+        const isOver =
+          trackEl.getBoundingClientRect().width - scrollEl.getBoundingClientRect().width > 1.5;
+        if (isOver) {
+          syncOverflowPill(false);
+        }
+      }
+    };
+
+    handleMeasure();
     const rafId =
-      typeof requestAnimationFrame === 'function' ? requestAnimationFrame(measureEdges) : 0;
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame(handleMeasure) : 0;
 
     if (typeof ResizeObserver === 'undefined') {
       return () => {
@@ -131,35 +182,63 @@ export function SegmentedControl<T extends string>({
       };
     }
 
-    const ro = new ResizeObserver(measureEdges);
-    ro.observe(el);
-    if (track) ro.observe(track);
+    const ro = new ResizeObserver(handleMeasure);
+    ro.observe(scrollEl);
+    if (trackEl) ro.observe(trackEl);
 
     return () => {
       ro.disconnect();
       if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
     };
-  }, [measureEdges, optionsKey]);
+  }, [measureEdges, syncOverflowPill, optionsKey, fullWidth]);
 
-  // Smoothly scroll the active option into view horizontally ONLY when overflowing
+  // Manage smooth CSS pill travel & active-tab horizontal auto-centering when overflowing
   useEffect(() => {
-    if (!edges.overflowing) return;
+    if (!edges.overflowing) {
+      didInitialCenterRef.current = false;
+      prevValueRef.current = value;
+      setOverflowPill((prev) => (prev === null ? prev : null));
+      return;
+    }
+
+    const valueChanged = prevValueRef.current !== value;
+    prevValueRef.current = value;
+    syncOverflowPill(valueChanged && didInitialCenterRef.current);
+
     const scrollEl = scrollRef.current;
     const trackEl = trackRef.current;
-    if (!scrollEl || !trackEl || typeof scrollEl.scrollBy !== 'function') return;
+    if (!scrollEl || !trackEl || typeof scrollEl.scrollBy !== 'function') {
+      didInitialCenterRef.current = true;
+      return;
+    }
     const activeBtn = trackEl.querySelector<HTMLElement>('[data-seg-active="true"]');
-    if (!activeBtn) return;
+    if (!activeBtn) {
+      didInitialCenterRef.current = true;
+      return;
+    }
 
     const scrollBox = scrollEl.getBoundingClientRect();
+    const trackBox = trackEl.getBoundingClientRect();
     const btnBox = activeBtn.getBoundingClientRect();
-    if (scrollBox.width < 1 || btnBox.width < 1) return;
+    const maxScroll = trackBox.width - scrollBox.width;
 
-    const pad = 16;
-    if (btnBox.left < scrollBox.left + pad || btnBox.right > scrollBox.right - pad) {
+    if (scrollBox.width >= 1 && btnBox.width >= 1 && maxScroll > 1.5) {
+      const rtl =
+        typeof getComputedStyle === 'function' && getComputedStyle(scrollEl).direction === 'rtl';
+      const canLeft = rtl ? -scrollEl.scrollLeft < maxScroll - 2 : scrollEl.scrollLeft > 2;
+      const canRight = rtl ? scrollEl.scrollLeft < -2 : scrollEl.scrollLeft < maxScroll - 2;
       const delta = btnBox.left + btnBox.width / 2 - (scrollBox.left + scrollBox.width / 2);
-      scrollEl.scrollBy({ left: delta, behavior: 'smooth' });
+
+      if ((delta < -4 && canLeft) || (delta > 4 && canRight)) {
+        scrollEl.scrollBy({
+          left: delta,
+          behavior: didInitialCenterRef.current ? 'smooth' : 'auto',
+        });
+      }
     }
-  }, [value, edges.overflowing]);
+
+    didInitialCenterRef.current = true;
+  }, [value, edges.overflowing, optionsKey, syncOverflowPill]);
 
   const scrollMask =
     edges.overflowing && (edges.canScrollLeft || edges.canScrollRight)
@@ -170,17 +249,25 @@ export function SegmentedControl<T extends string>({
           : 'linear-gradient(to right, black 0, black calc(100% - 20px), transparent 100%)'
       : undefined;
 
+  const activeOption = options.find((o) => o.id === value);
+  const activeTone: SegmentedTone = activeOption?.tone ?? 'default';
+  const lensRtlActive = Boolean(runtime) && isRtl && !edges.overflowing;
+
   return (
     <div
-      className={`${fullWidth ? 'flex flex-col' : 'inline-flex flex-col max-w-full'} ${className}`}
+      className={`${
+        fullWidth ? 'flex flex-col w-full' : 'inline-flex flex-col'
+      } min-w-0 max-w-full ${className}`}
     >
       <div
         ref={scrollRef}
-        onScroll={measureEdges}
+        onScroll={edges.overflowing ? measureEdges : undefined}
         data-seg-overflow={edges.overflowing ? 'true' : 'false'}
         style={scrollMask ? { maskImage: scrollMask, WebkitMaskImage: scrollMask } : undefined}
-        className={`overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x ${
-          edges.overflowing ? '' : 'py-1.5 -my-1.5'
+        className={`min-w-0 max-w-full ${
+          edges.overflowing
+            ? 'overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x'
+            : 'overflow-visible'
         }`}
       >
         <div
@@ -188,11 +275,29 @@ export function SegmentedControl<T extends string>({
           role={role}
           aria-label={ariaLabel}
           data-glass-host=""
-          className={`relative isolate p-1 rounded-full bg-surface-2/90 border border-line shadow-[var(--shadow-inset-track)] flex items-center gap-1 ${
-            fullWidth ? 'min-w-full w-max' : 'inline-flex w-max'
+          className={`relative isolate p-1 rounded-full bg-surface-2/90 border border-line shadow-[var(--shadow-inset-track)] flex items-center gap-1 shrink-0 w-max ${
+            fullWidth ? 'min-w-full' : ''
           }`}
         >
           <LiquidGlassLens value={value} disabled={edges.overflowing} />
+
+          {edges.overflowing && overflowPill ? (
+            <span
+              aria-hidden="true"
+              style={{
+                left: 0,
+                width: `${overflowPill.width}px`,
+                transform: `translate3d(${overflowPill.left}px, 0, 0)`,
+              }}
+              className={`pointer-events-none absolute top-1 bottom-1 rounded-full ${
+                overflowHighlightClasses[activeTone]
+              } ${
+                overflowPill.animate
+                  ? 'transition-[transform,width,border-color] duration-250 ease-[var(--ease-spring)] motion-reduce:transition-none'
+                  : ''
+              }`}
+            />
+          ) : null}
 
           {options.map((opt) => {
             const Icon = opt.icon;
@@ -222,26 +327,31 @@ export function SegmentedControl<T extends string>({
                     : 'text-ink-soft hover:text-ink font-medium'
                 }`}
               >
-                {active ? (
+                {active && (!edges.overflowing || !overflowPill) ? (
                   <span
                     aria-hidden="true"
                     data-glass-highlight=""
                     className={`pointer-events-none absolute inset-0 rounded-full [[data-glass-moving]_&]:opacity-0 ${
-                      edges.overflowing ? overflowHighlightClasses[tone] : 'bg-[var(--rs-seg-pill)]'
+                      edges.overflowing
+                        ? overflowHighlightClasses[tone]
+                        : 'bg-[var(--rs-seg-pill)] shadow-[var(--shadow-xs)]'
                     }`}
                   />
                 ) : null}
 
                 {Icon ? <Icon className="relative z-20 w-3.5 h-3.5 shrink-0" /> : null}
-                <span className="relative z-20 truncate">{opt.label}</span>
+                <span className="relative z-20 truncate">
+                  {formatGlassLensLabel(opt.label, lensRtlActive)}
+                </span>
                 {opt.count !== undefined && opt.count !== null ? (
-                  <span
+                  <bdi
+                    dir="ltr"
                     className={`relative z-20 tnum inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold leading-none shrink-0 ${
                       active ? activeBadgeToneClasses[tone] : 'bg-surface-3 text-ink-muted'
                     }`}
                   >
                     {opt.count}
-                  </span>
+                  </bdi>
                 ) : null}
               </button>
             );

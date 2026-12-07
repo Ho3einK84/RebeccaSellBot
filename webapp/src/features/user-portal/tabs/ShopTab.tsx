@@ -482,7 +482,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
         >
           {/* Category Filter Chips */}
           {visibleCategories.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar pb-3">
               <button
                 type="button"
                 onClick={() => {

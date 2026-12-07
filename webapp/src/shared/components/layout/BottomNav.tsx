@@ -2,6 +2,7 @@ import React from 'react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { formatGlassLensLabel, useGlassRuntime } from '@/shared/components/ui/glassCapability.js';
 import { LiquidGlassLens } from '@/shared/components/ui/GlassPrimitives.js';
 
 export interface BottomNavItem<T extends string> {
@@ -42,10 +43,12 @@ export function BottomNav<T extends string>({
   badgeTone = 'brand',
   className = '',
 }: BottomNavProps<T>) {
-  const { locale } = useLanguage();
+  const { locale, isRtl } = useLanguage();
   const { formatNumber } = useFormatters();
   const { triggerHaptic } = useHaptic();
+  const { runtime } = useGlassRuntime();
   const isDense = items.length >= 6;
+  const lensRtlActive = Boolean(runtime) && isRtl;
 
   return (
     <nav
@@ -137,7 +140,7 @@ export function BottomNav<T extends string>({
                   isDense ? 'text-[10px] sm:text-[11px]' : 'text-[10.5px] sm:text-[11px]'
                 } leading-tight ${active ? 'font-semibold' : 'font-medium'}`}
               >
-                {item.label}
+                {formatGlassLensLabel(item.label, lensRtlActive)}
               </span>
             </button>
           );
