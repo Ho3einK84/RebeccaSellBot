@@ -38,7 +38,7 @@ import {
 } from '@/features/user-portal/components/ServiceStatusTraffic.js';
 import { TransactionItem } from '@/features/user-portal/components/TransactionItem.js';
 import { FreeTrialBanner } from '@/features/user-portal/components/FreeTrialSection.js';
-import { Button } from '@/shared/components/ui/Button.js';
+import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
@@ -213,13 +213,13 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       <div className="lg:col-span-7 flex flex-col gap-4">
         <section
           aria-label={t('user.dashboard.walletBalance')}
-          className="relative overflow-hidden rounded-card rs-hero-obsidian text-obsidian-ink p-4 sm:p-5"
+          className="relative overflow-hidden rounded-card rs-hero-obsidian text-obsidian-ink p-5 sm:p-6"
         >
-          {/* Signature Geometric Orbital Radar Artwork */}
+          {/* Subtle Orbital Radar Artwork */}
           <svg
             aria-hidden="true"
             viewBox="0 0 160 160"
-            className="pointer-events-none absolute -bottom-8 -end-8 w-44 h-44 sm:w-48 sm:h-48 text-white/[0.07]"
+            className="pointer-events-none absolute -bottom-10 -end-10 w-44 h-44 sm:w-52 sm:h-52 text-white/[0.055]"
             fill="none"
           >
             <circle cx="80" cy="80" r="72" stroke="currentColor" strokeWidth="1" />
@@ -288,22 +288,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
 
             {/* Balance Figure */}
-            <div className="my-3.5 text-start">
+            <div className="my-5 text-start">
               <div className="flex items-baseline gap-2 flex-wrap">
                 <bdi
                   dir="ltr"
-                  className={`text-2xl sm:text-3xl font-bold tracking-tight leading-none tnum ${
+                  className={`text-[28px] sm:text-[34px] font-bold tracking-tight leading-none tnum ${
                     availableBalance < 0 ? 'text-rose-300' : 'text-white'
                   }`}
                 >
                   {formatToman(availableBalance)}
                 </bdi>
-                <span className="text-xs sm:text-sm font-medium text-white/65">{currency}</span>
+                <span className="text-xs sm:text-sm font-medium text-white/60">{currency}</span>
               </div>
               {showCreditInfo && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] tnum">
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] tnum">
                   {debtAmount > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-300/35 text-rose-200">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-300/35 text-rose-200">
                       <span>{t('user.wallet.debtLabel')}:</span>
                       <bdi dir="ltr" className="font-semibold">
                         {formatToman(debtAmount)}
@@ -313,14 +313,14 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   )}
                   {creditLimit > 0 && (
                     <>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/85">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/85">
                         <span>{t('user.wallet.creditLimitLabel')}:</span>
                         <bdi dir="ltr" className="font-semibold">
                           {formatToman(creditLimit)}
                         </bdi>
                         <span>{currency}</span>
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-300/30 text-emerald-200">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-300/30 text-emerald-200">
                         <span>{t('user.wallet.purchasingPowerLabel')}:</span>
                         <bdi dir="ltr" className="font-semibold">
                           {formatToman(purchasingPower)}
@@ -333,10 +333,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               )}
             </div>
 
-            {/* Bottom Toolbar: Stacked Referral Code on Right, Top-up CTA on Left */}
-            <div className="flex items-center justify-between gap-2.5 pt-3 border-t border-white/10">
-              <div className="flex flex-col min-w-0 text-start">
-                <span className="text-[11px] text-white/60 leading-tight mb-1">
+            {/* Bottom Toolbar: Compact Referral Strip + Primary & Clear Liquid Glass CTAs (40px row, >= 8px gap) */}
+            <div className="flex flex-col gap-3.5 pt-3.5 border-t border-white/10">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-[11px] text-white/55 truncate">
                   {t('user.referral.yourCode')}
                 </span>
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -351,7 +351,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopyReferral()}
-                      className="w-7 h-7 rounded-ctl bg-white/10 hover:bg-white/16 border border-white/10 flex items-center justify-center press rs-focus text-white/85 shrink-0 cursor-pointer"
+                      className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/18 border border-white/12 flex items-center justify-center press rs-focus text-white/85 shrink-0 cursor-pointer transition-colors"
                       title={t('user.referral.copyLink')}
                       aria-label={t('user.referral.copyLink')}
                     >
@@ -365,15 +365,31 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               </div>
 
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => handleAction('wallet')}
-                className="shrink-0 ms-auto"
-              >
-                <Wallet className="w-3.5 h-3.5 shrink-0" />
-                <span>{t('user.dashboard.quickTopup')}</span>
-              </Button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <LiquidGlassButton
+                  size="md"
+                  variant="primary"
+                  block
+                  icon={<Wallet />}
+                  onClick={() => handleAction('wallet')}
+                >
+                  {t('user.dashboard.quickTopup')}
+                </LiquidGlassButton>
+
+                <LiquidGlassButton
+                  size="md"
+                  variant="clear"
+                  material="clear"
+                  tint={0.76}
+                  block
+                  icon={<ShoppingBag />}
+                  style={{ '--glass-tint': '#121726' } as React.CSSProperties}
+                  className="rs-clear-on-dark text-white"
+                  onClick={() => handleAction('shop')}
+                >
+                  {t('user.dashboard.buyService')}
+                </LiquidGlassButton>
+              </div>
             </div>
           </div>
         </section>
@@ -443,8 +459,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </button>
         )}
 
-        {/* Quick Action Grid (Apple Control Center Liquid Glass Style) */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 anim-stagger">
+        {/* Quick Action Grid (Minimalist Apple Control Center Tiles) */}
+        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 anim-stagger">
           <button
             type="button"
             onClick={() => handleAction('shop')}
@@ -547,9 +563,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               title={t('user.services.emptyTitle')}
               description={t('user.services.emptyDesc')}
               action={
-                <Button size="sm" onClick={() => handleAction('shop')}>
+                <LiquidGlassButton size="md" onClick={() => handleAction('shop')}>
                   {t('user.services.buyFirst')}
-                </Button>
+                </LiquidGlassButton>
               }
             />
           ) : (
@@ -626,18 +642,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     </button>
 
                     {isAttention && onRenewConfig && (
-                      <Button
-                        size="sm"
+                      <LiquidGlassButton
+                        size="md"
                         variant="primary"
                         block
-                        onClick={() => {
-                          triggerHaptic('medium');
-                          onRenewConfig(cfg);
-                        }}
+                        haptic="medium"
+                        icon={<RefreshCw />}
+                        onClick={() => onRenewConfig(cfg)}
                       >
-                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                        <span>{t('user.services.renewQuick')}</span>
-                      </Button>
+                        {t('user.services.renewQuick')}
+                      </LiquidGlassButton>
                     )}
                   </div>
                 );

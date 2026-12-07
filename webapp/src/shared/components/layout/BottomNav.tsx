@@ -1,6 +1,8 @@
 import React from 'react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { LiquidGlassLens } from '@/shared/components/ui/GlassPrimitives.js';
 
 export interface BottomNavItem<T extends string> {
   id: T;
@@ -27,8 +29,10 @@ interface BottomNavProps<T extends string> {
 }
 
 /**
- * Shared floating Apple Liquid Glass bottom dock (`< md`) with sculpted capsule
- * translucency, specular rim catchlight, active glass lens pill, and full safe-area support.
+ * Shared floating Hybrid Liquid Glass bottom dock (`< md`) with sculpted capsule
+ * translucency, WebGL2 spring-physics `GlassLens` travelling across active tabs
+ * (falling back cleanly to CSS Liquid Glass without WebGL2 or under reduced motion),
+ * and full Telegram safe-area support.
  */
 export function BottomNav<T extends string>({
   items,
@@ -40,14 +44,22 @@ export function BottomNav<T extends string>({
 }: BottomNavProps<T>) {
   const { locale } = useLanguage();
   const { formatNumber } = useFormatters();
+  const { triggerHaptic } = useHaptic();
   const isDense = items.length >= 6;
 
   return (
     <nav
       aria-label={ariaLabel}
-      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden pointer-events-none px-3 pb-2.5 safe-bottom ${className}`}
+      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden pointer-events-none px-3 pb-3 safe-bottom ${className}`}
     >
-      <div className="pointer-events-auto mx-auto grid h-[62px] max-w-md grid-flow-col auto-cols-fr items-stretch rounded-[28px] px-1.5 rs-glass-dock">
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        data-glass-host=""
+        className="relative isolate pointer-events-auto mx-auto grid h-[62px] max-w-md grid-flow-col auto-cols-fr items-stretch rounded-[28px] px-1.5 rs-glass-dock"
+      >
+        <LiquidGlassLens value={activeId} />
+
         {items.map((item) => {
           const Icon = item.icon;
           const active = item.id === activeId;
@@ -73,21 +85,31 @@ export function BottomNav<T extends string>({
             <button
               key={item.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               aria-current={active ? 'page' : undefined}
-              onClick={() => onSelect(item.id)}
-              className={`relative my-1 flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 rounded-[22px] px-0.5 rs-focus press cursor-pointer select-none transition-all duration-200 ${
-                active ? 'text-brand-fg' : 'text-ink-soft/80 hover:text-ink'
+              onClick={() => {
+                if (!active) {
+                  triggerHaptic('selection');
+                  onSelect(item.id);
+                }
+              }}
+              className={`relative my-1 flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 rounded-[22px] px-0.5 rs-focus cursor-pointer select-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none ${
+                active
+                  ? 'text-brand-fg [[data-glass-traveling]_&]:text-ink-soft/80'
+                  : 'text-ink-soft/80 hover:text-ink'
               }`}
             >
               {active ? (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-brand/12 dark:bg-brand/22 border border-brand/20 dark:border-white/15 rs-glass-lens anim-pop"
+                  data-glass-highlight=""
+                  className="pointer-events-none absolute inset-0 rounded-[22px] bg-surface dark:bg-surface-3 border border-brand/20 dark:border-white/15 rs-glass-lens [[data-glass-moving]_&]:opacity-0"
                 />
               ) : null}
 
               <span
-                className={`relative flex h-6 ${isDense ? 'w-10' : 'w-11'} items-center justify-center`}
+                className={`relative z-20 flex h-6 ${isDense ? 'w-10' : 'w-11'} items-center justify-center`}
               >
                 <Icon
                   className={`relative w-[19px] h-[19px] transition-transform duration-200 ease-[var(--ease-spring)] ${
@@ -111,7 +133,7 @@ export function BottomNav<T extends string>({
               </span>
 
               <span
-                className={`relative truncate max-w-full ${
+                className={`relative z-20 truncate max-w-full ${
                   isDense ? 'text-[10px] sm:text-[11px]' : 'text-[10.5px] sm:text-[11px]'
                 } leading-tight ${active ? 'font-semibold' : 'font-medium'}`}
               >

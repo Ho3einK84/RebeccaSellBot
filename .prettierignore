@@ -7,3 +7,4 @@ webapp/dist/
 *.tsbuildinfo
 .eslintcache
 .prettiercache
+webapp/src/shared/components/liquid-glass/

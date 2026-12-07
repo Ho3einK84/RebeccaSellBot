@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture (User & Admin Portal)
 
-> **Last synced with version:** `v0.5.7`
+> **Last synced with version:** `v0.6.0`
 
 RebeccaSellBot ships a unified **Telegram Mini App** (`Fastify 5` backend + `React 19` / `Tailwind CSS v4` / `DaisyUI v5` / `TanStack Query` frontend) that achieves full feature parity with the Telegram bot across both customer self-service and administration.
 
@@ -36,7 +36,7 @@ Telegram Mini App Launch (initData + optional start_param / query string)
 - **Support Destination Resolution (`src/domain/services/SupportDestination.ts`):** Normalizes `support_destination` (`@username`, `https://t.me/...`, numeric Telegram ID `tg://user?id=...`), `SUPPORT_URL`, and primary admin fallback into a single canonical destination shared across Telegram keyboards, WebApp headers, and `403 USER_BANNED` screens.
 - **Locale Sync (`POST /api/user/locale`):** Upserts the user row if absent before updating `fa` / `en` preference so first-visit language switches never fail.
 - **Defensive Financial Responses, Timeouts & Session Recovery (`webapp/src/shared/lib/api.ts`):** All API calls enforce a 20s timeout, emit `onSessionExpired` events for clean Admin/User re-auth recovery after failed single-flight `401` refreshes, and surface HTTP `202` pending-settlement states (`manual_review`, `PURCHASE_OUTCOME_PENDING`, `REFUND_OUTCOME_PENDING`) explicitly as `ApiClientError(202)`.
-- **Code-Split Bundles & Telegram WebView Stability (`webapp/vite.config.ts`):** Lazy-loaded tabs/modals (`React.lazy`), on-demand `en` locale & `qrcode` dynamic imports, and vendor chunking keep the main `index-*.js` entry bundle under `50 kB` (`es2020/chrome90/safari14`), paired with `ChunkLoadError` single-reload recovery and `--tg-viewport-stable-height` layout sizing.
+- **Code-Split Bundles, Hybrid Liquid Glass & Telegram WebView Stability (`webapp/vite.config.ts`):** Lazy-loaded tabs/modals (`React.lazy`), on-demand `en` locale & `qrcode` dynamic imports, and strict `vendor-glass` lazy isolation (`includeDependenciesRecursively: false`) keep the main `index-*.js` entry bundle lean (`~16.5 kB` gzipped) while shipping `0 B` of WebGL2 code to non-WebGL2 or `prefers-reduced-motion` WebViews, paired with `ChunkLoadError` single-reload recovery and `--tg-viewport-stable-height` layout sizing.
 
 ---
 
@@ -82,8 +82,9 @@ Every high-value customer action in the Mini App stays synchronized with the use
 webapp/src/
 ├── app/App.tsx                                  (Root bootstrap, locale/theme hydration, portal routing)
 ├── shared/
-│   ├── components/layout/                       (AppShell, responsive TopBar, compact HeaderUtilityActions capsule, Navs)
-│   ├── components/ui/VersionBadge.tsx           (VersionBadge, white-label AppVersionFooter, AdminVersionCard)
+│   ├── components/layout/                       (AppShell, responsive TopBar, LiquidButtonGroup HeaderUtilityActions, GlassLens Navs)
+│   ├── components/liquid-glass/                 (Verbatim bilalgursen/liquid-glass WebGL2 engine & showcase primitives, no Three.js)
+│   ├── components/ui/                           (GlassPrimitives, glassCapability/glassRuntime lazy wrappers, GlassToaster Toast, Card, Modal)
 │   ├── lib/{api.ts,appVersion.ts,deepLinks.ts,queryKeys.ts,transactionFormatters.ts}
 │   ├── hooks/useTelegramContactVerification.ts  (Native Telegram.WebApp.requestContact + polling)
 │   ├── i18n/locales/{fa.ts,en.ts}               (100% key-parity bilingual catalog)

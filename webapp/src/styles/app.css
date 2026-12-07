@@ -113,16 +113,16 @@
   --rs-vh: var(--tg-viewport-stable-height, 100dvh);
   --rs-vvh: var(--rs-vh);
   --rs-kb-offset: 0px;
-  --rs-canvas: #eef1f7;
+  --rs-canvas: #f1f3f8;
   --rs-surface: #ffffff;
-  --rs-surface-2: #f3f5fa;
-  --rs-surface-3: #e4e7f0;
+  --rs-surface-2: #f4f6fb;
+  --rs-surface-3: #e6e9f2;
 
-  /* Liquid Glass Optical Surfaces (Light) */
-  --rs-surface-glass: rgba(255, 255, 255, 0.82);
-  --rs-surface-glass-sub: rgba(244, 246, 252, 0.78);
-  --rs-glass-chrome: rgba(255, 255, 255, 0.7);
-  --rs-glass-dock: rgba(255, 255, 255, 0.58);
+  /* Liquid Glass Optical Surfaces (Light) — calmer matte panels, luminous glass controls */
+  --rs-surface-glass: rgba(255, 255, 255, 0.88);
+  --rs-surface-glass-sub: rgba(244, 246, 251, 0.84);
+  --rs-glass-chrome: rgba(255, 255, 255, 0.76);
+  --rs-glass-dock: rgba(255, 255, 255, 0.64);
   --rs-glass-dock-sheen: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.55) 0%,
@@ -208,16 +208,14 @@
   --ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
 
-  /* Diffuse Apple Liquid Glass Elevation Shadows */
-  --shadow-xs:
-    0 1px 2px rgba(17, 19, 24, 0.045), 0 1px 1px rgba(17, 19, 24, 0.025),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  /* Diffuse Apple Minimalist Elevation Shadows (Light) */
+  --shadow-xs: 0 1px 2px rgba(17, 19, 24, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.78);
   --shadow-card:
-    0 2px 6px -1px rgba(17, 19, 24, 0.04), 0 10px 26px -12px rgba(17, 19, 24, 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 1px 3px rgba(17, 19, 24, 0.035), 0 8px 22px -12px rgba(17, 19, 24, 0.075),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
   --shadow-card-hover:
-    0 4px 12px -2px rgba(17, 19, 24, 0.065), 0 18px 34px -12px rgba(17, 19, 24, 0.13),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    0 3px 10px -2px rgba(17, 19, 24, 0.055), 0 14px 28px -12px rgba(17, 19, 24, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
   --shadow-float:
     0 20px 44px -12px rgba(17, 19, 24, 0.3), 0 4px 14px -4px rgba(17, 19, 24, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
@@ -244,11 +242,11 @@
   --rs-surface-2: #1b1f2c;
   --rs-surface-3: #252a3a;
 
-  /* Liquid Glass Optical Surfaces (Dark) */
-  --rs-surface-glass: rgba(20, 23, 34, 0.78);
-  --rs-surface-glass-sub: rgba(29, 34, 48, 0.72);
-  --rs-glass-chrome: rgba(19, 22, 33, 0.66);
-  --rs-glass-dock: rgba(18, 22, 34, 0.58);
+  /* Liquid Glass Optical Surfaces (Dark) — calmer matte panels, luminous glass controls */
+  --rs-surface-glass: rgba(20, 23, 33, 0.84);
+  --rs-surface-glass-sub: rgba(28, 33, 46, 0.78);
+  --rs-glass-chrome: rgba(19, 22, 33, 0.72);
+  --rs-glass-dock: rgba(18, 22, 34, 0.64);
   --rs-glass-dock-sheen: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.13) 0%,
@@ -318,13 +316,13 @@
   --text-secondary: var(--rs-ink-soft);
   --border-color: var(--rs-line);
 
-  --shadow-xs: 0 1px 3px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --shadow-card:
-    0 2px 10px rgba(0, 0, 0, 0.36), 0 14px 32px -12px rgba(0, 0, 0, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+    0 1px 6px rgba(0, 0, 0, 0.28), 0 12px 26px -12px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
   --shadow-card-hover:
-    0 6px 16px rgba(0, 0, 0, 0.48), 0 20px 38px -12px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    0 4px 14px rgba(0, 0, 0, 0.42), 0 18px 32px -12px rgba(0, 0, 0, 0.64),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
   --shadow-float:
     0 22px 48px -12px rgba(0, 0, 0, 0.8), 0 4px 16px -4px rgba(0, 0, 0, 0.5),
     inset 0 1px 0 rgba(255, 255, 255, 0.18);
@@ -413,18 +411,24 @@ body {
   backdrop-filter: blur(14px) saturate(135%);
 }
 
-/* Primary Liquid Glass Surface for Content Cards */
+/* Primary Surface for Content Cards — calm, fast, lightweight CSS translucency */
 .rs-glass-card {
   background-color: var(--rs-surface-glass);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  backdrop-filter: blur(12px) saturate(145%);
   box-shadow: var(--shadow-card);
 }
 
-/* Recessed Nested Glass Surface (subCard) */
+/* Pure Plain Minimalist Panel (zero blur, ideal for dense tables/lists/forms) */
+.rs-surface-plain {
+  background-color: var(--rs-surface);
+  box-shadow: var(--shadow-xs);
+}
+
+/* Recessed Nested Surface (subCard) */
 .rs-glass-subcard {
   background-color: var(--rs-surface-glass-sub);
-  box-shadow: var(--rs-specular-top);
+  box-shadow: none;
 }
 
 /* Elevated Liquid Glass Navigation Chrome (TopBar, Desktop Pill Bar, Toasts) */
@@ -665,9 +669,26 @@ body {
   display: none;
 }
 
-/* ==========================================================================
-   Accessible Custom Native Controls (Range, Switch, Checkbox)
-   ========================================================================== */
+/* Safe-area harmony for WebGL2 GlassToaster region (subtract env() already applied inline by GlassToaster) */
+.rs-glass-toaster-region {
+  font-family: var(--font-sans);
+  z-index: 1100;
+  margin-top: max(0px, calc(var(--rs-safe-top, 0px) - env(safe-area-inset-top, 0px)));
+}
+
+/* Dark-surface pre-paint & webglcontextlost fallback for clear WebGL2 buttons over obsidian cards.
+   Unlayered without !important: beats @layer utilities bg-white/60 on fallback, yields to [data-glass-ready]. */
+.rs-clear-on-dark {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+.rs-clear-on-dark:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Accessible Custom Native Controls (Range, Switch, Checkbox) */
 .rs-range {
   -webkit-appearance: none;
   appearance: none;
@@ -704,14 +725,15 @@ body {
 .rs-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 9999px;
   background: #ffffff;
-  border: 2.5px solid var(--rs-brand);
+  border: 2px solid var(--rs-brand);
   box-shadow:
-    0 2px 6px rgba(15, 23, 42, 0.22),
-    0 1px 2px rgba(15, 23, 42, 0.14);
+    0 2px 8px rgba(15, 23, 42, 0.2),
+    0 1px 2px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
   transition:
     transform 180ms var(--ease-spring),
     box-shadow 180ms var(--ease-out-calm);
@@ -813,9 +835,12 @@ body {
   border-radius: 9999px;
   background-color: #ffffff;
   box-shadow:
-    0 2px 6px rgba(15, 23, 42, 0.22),
-    0 1px 2px rgba(15, 23, 42, 0.12);
-  transition: transform 240ms var(--ease-spring);
+    0 2px 7px rgba(15, 23, 42, 0.22),
+    0 1px 2px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transition:
+    transform 240ms var(--ease-spring),
+    width 160ms var(--ease-out-calm);
 }
 
 .rs-switch:checked,

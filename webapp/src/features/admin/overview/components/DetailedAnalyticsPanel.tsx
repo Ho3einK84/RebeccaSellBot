@@ -225,7 +225,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
   return (
     <div className="space-y-3.5">
       {/* Daily Trend Chart Card */}
-      <Card padding="lg" className="space-y-3.5 text-start">
+      <Card plain padding="lg" className="space-y-3.5 text-start">
         {/* Card Header + Range Switcher */}
         <div className="flex items-start sm:items-center justify-between gap-2.5 flex-wrap">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -467,16 +467,16 @@ export const DetailedAnalyticsPanel: React.FC = () => {
       {/* Funnel + Top Packages + Payment Methods */}
       {isLoading && !data ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          <Card padding="lg" className="lg:col-span-5 space-y-3">
+          <Card plain padding="lg" className="lg:col-span-5 space-y-3">
             <Skeleton className="h-5 w-36" />
             <Skeleton className="h-28 w-full rounded-tile" />
           </Card>
           <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <Card padding="lg" className="space-y-2.5">
+            <Card plain padding="lg" className="space-y-2.5">
               <Skeleton className="h-5 w-32" />
               <Skeleton className="h-28 w-full rounded-tile" />
             </Card>
-            <Card padding="lg" className="space-y-2.5">
+            <Card plain padding="lg" className="space-y-2.5">
               <Skeleton className="h-5 w-32" />
               <Skeleton className="h-28 w-full rounded-tile" />
             </Card>
@@ -485,7 +485,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
       ) : data ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
           {/* Conversion Funnel Card */}
-          <Card padding="lg" className="lg:col-span-5 space-y-3.5 text-start">
+          <Card plain padding="lg" className="lg:col-span-5 space-y-3.5 text-start">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 min-w-0">
                 <IconTile tone="info" size="sm">
@@ -564,7 +564,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
           {/* Top Packages & Payment Breakdown */}
           <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Top Packages Card */}
-            <Card padding="lg" className="space-y-3 text-start">
+            <Card plain padding="lg" className="space-y-3 text-start">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <IconTile tone="ok" size="sm">
@@ -626,7 +626,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
             </Card>
 
             {/* Payment Methods Breakdown Card */}
-            <Card padding="lg" className="space-y-3 text-start">
+            <Card plain padding="lg" className="space-y-3 text-start">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <IconTile tone="warn" size="sm">

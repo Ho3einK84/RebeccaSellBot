@@ -132,10 +132,10 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => onFilterChange?.(opt.id)}
-                className={`h-8 px-3.5 rounded-full text-xs shrink-0 select-none cursor-pointer border rs-focus press transition-all duration-150 ${
+                className={`h-9 px-3.5 rounded-full text-xs shrink-0 select-none cursor-pointer border rs-focus press transition-colors duration-150 ${
                   isSelected
-                    ? 'bg-brand-soft border-brand/30 text-brand-fg font-semibold shadow-[var(--rs-specular-top)]'
-                    : 'rs-glass-card border-line text-ink-soft hover:border-line-strong hover:text-ink font-medium'
+                    ? 'bg-brand-soft border-brand/30 text-brand-fg font-semibold'
+                    : 'bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink font-medium'
                 }`}
               >
                 {opt.label}

@@ -92,6 +92,7 @@ export const ReceiptCard: React.FC<ReceiptCardProps> = ({
 
   return (
     <Card
+      plain={!isSelected}
       padding="md"
       tone={isSelected ? 'brand' : 'default'}
       className="flex flex-col justify-between gap-3 hover:border-line-strong transition-colors text-start"

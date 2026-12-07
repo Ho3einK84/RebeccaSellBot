@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+Hybrid Liquid Glass WebApp UI/UX overhaul — selectively integrates verbatim WebGL2 Liquid Glass (`bilalgursen/liquid-glass`) on showcase interactive controls paired with a calmer, minimalist CSS surface system across User Portal and Admin Console, full RTL/Persian shaping safety, lazy chunk isolation, and zero-shift CSS fallback.
+
+### Added
+
+- **Hybrid Liquid Glass Infrastructure (`webapp/src/shared/components/liquid-glass/`, `glassCapability.ts`, `glassRuntime.tsx`, `GlassPrimitives.tsx`):**
+  - Vendored 15 verbatim engine and control modules from `bilalgursen/liquid-glass` (shared single WebGL2 context, `live={false}` by default, zero Three.js dependency, excluding `controls/` in favor of polished native `.rs-switch`, `.rs-range`, and `.rs-checkbox`).
+  - Added SSR-safe capability probing (`detectWebGL2Support()`, `detectReducedMotion()`, live `prefers-reduced-motion` subscription via `useGlassCapability()`), strict lazy chunk loading (`useGlassRuntime()` + `vendor-glass` isolated chunk in `webapp/vite.config.ts` with `includeDependenciesRecursively: false` so non-WebGL2 / reduced-motion clients download `0 B` of WebGL2 code), and Persian/Arabic cursive ligature protection (`hasComplexScript()`, `wrapGlassLabel()`).
+  - Built typed, haptic-synced, theme-aware UI wrappers (`LiquidGlassLens`, `LiquidGlassButton`, `LiquidActionButton`, `LiquidButtonGroup` / `Item` / `Separator`, `LiquidSlideToConfirm`) with zero-layout-shift CSS Liquid Glass fallback.
+  - Added localized bilingual strings (`fa.ts`, `en.ts`) for slide-to-confirm payment instructions, notification center labels, and trial status badges, plus SSR, RTL, Three.js-exclusion, and `GlassToaster` queue contract regression tests in `tests/webapp/frontendComponentsSsr.test.ts`.
+
+### Changed
+
+- **Navigation, Feedback & Design System (`app.css`, `BottomNav.tsx`, `DesktopNav.tsx`, `SegmentedControl.tsx`, `HeaderUtilityActions.tsx`, `Toast.tsx`, `providers.tsx`, `ThemeContext.tsx`, `Card.tsx`, `Button.tsx`, `StatCard.tsx`, `TopBar.tsx`):**
+  - Upgraded `BottomNav`, `DesktopNav`, and `SegmentedControl` with the spring-physics travelling WebGL2 `GlassLens` (opaque theme-matched resting pills, vertical scroll headroom to avoid clipping during +35% lens magnification, synchronized `useHaptic()` feedback, and instant theme remounting via `useOptionalTheme()` + synchronous `applyDocumentTheme()`).
+  - Consolidated `HeaderUtilityActions` (theme, language, refresh) into a unified single-lens `LiquidButtonGroup` capsule.
+  - Upgraded `ToastProvider` to render WebGL2 `GlassToaster` (`gather={false}` for Telegram `VisualViewport` stability, top-center safe-area alignment, deduplication, and `ToastContainer` CSS fallback).
+  - Decluttered card materials in `app.css` (calmer matte `.rs-glass-card` with `blur(12px)`, new zero-blur `.rs-surface-plain` / `<Card plain>`, and polished native `.rs-switch` & `.rs-range` thumbs while keeping `-webkit-backdrop-filter` ordered before `backdrop-filter`).
+- **User Portal Minimalist & Showcase Upgrade (`DashboardTab.tsx`, `FreeTrialSection.tsx`, `ServicesTab.tsx`, `SmartConnectButtons.tsx`, `ShopTab.tsx`, `WalletTab.tsx`, `ReferralTab.tsx`, `CheckoutModal.tsx`, `UserPortalHeader.tsx`):**
+  - Streamlined the `DashboardTab` Obsidian hero card with paired 40px `LiquidGlassButton` CTAs (`tinted` primary Top Up + `clear` frosted Buy Service with calibrated dark tint for AAA Light/Dark contrast), upgraded `FreeTrialSection` to `LiquidActionButton` (gooey droplet with RTL-safe label layout), and elevated urgent renew, featured plan, custom volume, top-up, share, and recommended Smart Connect CTAs to `LiquidGlassButton`.
+  - Grouped `ServicesTab` utility actions into `LiquidButtonGroup`, upgraded status filters to `SegmentedControl` with `GlassLens`, and replaced final payment confirmation in `CheckoutModal` with `LiquidSlideToConfirm` (48px track, localized amount prompt, and accessible CSS tap button fallback).
+- **Admin Console Visual Harmony & GPU Hygiene (`AdminHeader.tsx`, `UserSearchBar.tsx`, `UserTable.tsx`, `UserMobileCard.tsx`, `ReceiptCard.tsx`, `PanelCard.tsx`, `PackageCard.tsx`, `OverviewAnalytics.tsx`):**
+  - Unified header/filter control heights (`h-9`) and switched dense list cards, tables, and analytics panels to crisp zero-blur `plain` matte surfaces so long admin lists stay fast with zero GPU overhead.
+
 ## [0.5.7] - 2026-12-06
 
 Apple Liquid Glass WebApp UI overhaul, minimalist sheet & panel-services redesign, true cross-browser `backdrop-filter` blur fix, mobile icon-button fix, and PostgreSQL analytics/admin stability fixes.

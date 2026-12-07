@@ -115,6 +115,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard
+          plain
           label={t('admin.overview.pendingReceipts')}
           value={formatNumber(stats.pendingReceipts)}
           hint={t('admin.overview.pendingReceiptsSub')}
@@ -124,6 +125,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
           index={0}
         />
         <StatCard
+          plain
           label={t('admin.overview.totalUsers')}
           value={formatNumber(stats.totalUsers)}
           hint={t('admin.overview.totalUsersSub')}
@@ -133,6 +135,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
           index={1}
         />
         <StatCard
+          plain
           label={t('admin.overview.totalSales')}
           value={formatMoney(stats.totalSales)}
           unit={t('common.currency')}
@@ -143,6 +146,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
           className="col-span-2 sm:col-span-1"
         />
         <StatCard
+          plain
           label={t('admin.overview.dailyRevenue')}
           value={formatMoney(stats.dailyRevenue)}
           unit={t('common.currency')}
@@ -171,7 +175,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
                 key={item.tab}
                 type="button"
                 onClick={() => onSwitchTab(item.tab)}
-                className="group rs-card-interactive press rs-focus flex items-center gap-2.5 rounded-card border border-line rs-glass-card px-3 py-2.5 text-start cursor-pointer hover:bg-surface-2/80"
+                className="group rs-card-interactive press rs-focus flex items-center gap-2.5 rounded-card border border-line rs-surface-plain px-3 py-2.5 text-start cursor-pointer hover:bg-surface-2/80"
               >
                 <IconTile tone={item.tone} size="sm">
                   <Icon />

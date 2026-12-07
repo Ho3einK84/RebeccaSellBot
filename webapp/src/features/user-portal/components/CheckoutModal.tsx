@@ -29,6 +29,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Skeleton } from '@/shared/components/ui/Skeleton.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { LiquidGlassButton, LiquidSlideToConfirm } from '@/shared/components/ui/GlassPrimitives.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
@@ -507,7 +508,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (!checkout || isProcessing || isCustomNameInvalid || confirmingRef.current) return;
     confirmingRef.current = true;
     dispatch({ type: 'CONFIRM_START' });
-    triggerHaptic('medium');
 
     try {
       let activeCheckoutId = checkout.checkoutId;
@@ -534,8 +534,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       const res = await api.confirmCheckout(activeCheckoutId);
       if (res.success) {
-        triggerHaptic('success');
-
         void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
         void queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
         void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
@@ -570,14 +568,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           void queryClient.invalidateQueries({ queryKey: ['user'] });
           dispatch({ type: 'CONFIRM_VERIFYING' });
         } else {
+          const msg = raw?.error || raw?.message || t('user.shop.checkoutErrorGeneric');
           dispatch({
             type: 'CONFIRM_ERROR',
-            message: raw?.error || raw?.message || t('user.shop.checkoutErrorGeneric'),
+            message: msg,
           });
+          throw new Error(msg);
         }
       }
     } catch (err: unknown) {
-      triggerHaptic('error');
       if (err instanceof ApiClientError) {
         const fjPayload = extractForcedJoinPayload(err);
         if (fjPayload) {
@@ -586,7 +585,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             type: 'CONFIRM_ERROR',
             message: t('user.forcedJoin.purchaseDesc'),
           });
-          return;
+          throw err;
         }
         const errData = err.data as { code?: string; deficit?: number } | undefined;
 
@@ -596,7 +595,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             errData?.code === 'PHONE_VERIFICATION_REQUIRED')
         ) {
           dispatch({ type: 'CONFIRM_PHONE_REQUIRED' });
-          return;
+          throw err;
         }
 
         if (
@@ -617,7 +616,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.packages });
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           dispatch({ type: 'CONFIRM_ERROR', message: resolvedInvError });
-          return;
+          throw err;
         }
 
         if (
@@ -625,7 +624,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           (err.code === 'PURCHASE_IN_PROGRESS' || errData?.code === 'PURCHASE_IN_PROGRESS')
         ) {
           dispatch({ type: 'CONFIRM_ERROR', message: t('user.shop.purchaseInProgress') });
-          return;
+          throw err;
         }
 
         if (
@@ -634,12 +633,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           errData?.code === 'CHECKOUT_EXPIRED'
         ) {
           dispatch({ type: 'CONFIRM_EXPIRED' });
-          return;
+          throw err;
         }
 
         if (err.status === 503 || err.code === 'PANEL_DOWN' || errData?.code === 'PANEL_DOWN') {
           dispatch({ type: 'CONFIRM_ERROR', message: t('user.shop.panelDownError') });
-          return;
+          throw err;
         }
 
         if (
@@ -654,23 +653,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               errData?.deficit ??
               Math.max(0, (checkout?.price ?? effectivePkg?.price ?? 0) - effectiveBalance),
           });
-          return;
+          throw err;
         }
 
         dispatch({
           type: 'CONFIRM_ERROR',
           message: err.message || t('user.shop.checkoutErrorGeneric'),
         });
+        throw err;
       } else if (err instanceof Error) {
         dispatch({
           type: 'CONFIRM_ERROR',
           message: err.message || t('user.shop.checkoutErrorGeneric'),
         });
+        throw err;
       } else {
         dispatch({
           type: 'CONFIRM_ERROR',
           message: t('user.shop.checkoutErrorGeneric'),
         });
+        throw new Error(t('user.shop.checkoutErrorGeneric'), { cause: err });
       }
     } finally {
       confirmingRef.current = false;
@@ -1493,20 +1495,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               );
             })()}
 
-            {/* Action Buttons */}
-            <div className="flex flex-col gap-2 mt-1">
-              <Button
-                type="button"
-                variant="primary"
+            {/* Deliberate Slide-to-Pay Confirmation (WebGL2 GlassSlideToConfirm + RTL & accessible tap fallback) */}
+            <div className="flex flex-col gap-2.5 mt-1">
+              <LiquidSlideToConfirm
                 size="md"
-                block
+                tone="brand"
+                label={t('user.shop.slideToPayAmount')
+                  .replace('{amount}', formatToman(checkout.price))
+                  .replace('{currency}', displayCurrency)}
+                confirmLabel={t('user.shop.confirmOrder')}
+                pendingLabel={t('user.shop.paymentProcessing')}
+                successLabel={t('user.shop.paymentConfirmed')}
                 disabled={isProcessing || isCustomNameInvalid}
                 loading={isProcessing}
-                onClick={() => void handleConfirmCheckout()}
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{t('user.shop.confirmOrder')}</span>
-              </Button>
+                onConfirm={() => handleConfirmCheckout()}
+                onConfirmError={() => undefined}
+              />
 
               <Button
                 type="button"
@@ -1587,12 +1591,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             {/* Promo code input right on shortfall screen so discount can cover small gaps */}
             {renderPromoControls()}
 
-            <div className="w-full flex flex-col gap-2 mt-1">
-              <Button type="button" variant="primary" size="md" block onClick={handleGoToWallet}>
-                <Wallet className="w-4 h-4" />
-                <span>{t('user.shop.goToWallet')}</span>
-                <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
-              </Button>
+            <div className="w-full flex flex-col gap-2.5 mt-1">
+              <LiquidGlassButton
+                type="button"
+                variant="primary"
+                size="md"
+                block
+                icon={<Wallet />}
+                onClick={handleGoToWallet}
+              >
+                {t('user.shop.goToWallet')}
+              </LiquidGlassButton>
 
               {isRenewal && !pkg && (
                 <Button
@@ -1919,11 +1928,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             ) : null}
 
             {/* Action Button: Go to My Services */}
-            <div className="w-full flex flex-col gap-2 mt-2">
-              <Button type="button" variant="primary" size="md" block onClick={handleGoToServices}>
-                <span>{t('user.shop.goToServices')}</span>
-                <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
-              </Button>
+            <div className="w-full flex flex-col gap-2.5 mt-2">
+              <LiquidGlassButton
+                type="button"
+                variant="primary"
+                size="md"
+                block
+                icon={<ArrowRight className="rtl:rotate-180" />}
+                iconPosition="end"
+                onClick={handleGoToServices}
+              >
+                {t('user.shop.goToServices')}
+              </LiquidGlassButton>
 
               <Button type="button" variant="secondary" size="md" block onClick={handleClose}>
                 {t('common.close')}

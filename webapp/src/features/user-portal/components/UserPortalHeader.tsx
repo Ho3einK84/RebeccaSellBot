@@ -107,7 +107,7 @@ export const UserPortalHeader: React.FC<UserPortalHeaderProps> = ({
             <button
               type="button"
               onClick={() => void handleCopyId()}
-              className="press rs-focus inline-flex h-7 items-center gap-1 rounded-full border border-line bg-surface-2/70 shadow-[var(--rs-specular-top)] px-2.5 tnum text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer shrink-0"
+              className="press rs-focus inline-flex h-8 items-center gap-1 rounded-full border border-line bg-surface-2/80 px-2.5 tnum text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer shrink-0 transition-colors"
               title={t('common.copy')}
               aria-label={t('common.copy')}
             >
@@ -128,7 +128,7 @@ export const UserPortalHeader: React.FC<UserPortalHeaderProps> = ({
                   triggerHaptic('selection');
                   onOpenWallet?.();
                 }}
-                className="press rs-focus inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-surface-2/70 shadow-[var(--rs-specular-top)] px-2.5 text-[11px] font-medium text-ink hover:border-line-strong hover:bg-surface-3 cursor-pointer shrink-0"
+                className="press rs-focus inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 px-3 text-[11px] font-medium text-ink hover:border-line-strong hover:bg-surface-3 cursor-pointer shrink-0 transition-colors"
                 title={t('user.dashboard.walletBalance')}
               >
                 <Wallet
@@ -154,7 +154,7 @@ export const UserPortalHeader: React.FC<UserPortalHeaderProps> = ({
                   onSwitchToAdmin();
                 }}
                 title={t('user.backToAdmin')}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft shadow-[var(--rs-specular-top)] px-2.5 text-[11px] font-medium text-brand-fg hover:bg-brand/20 rs-focus press cursor-pointer shrink-0"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-3 text-[11px] font-medium text-brand-fg hover:bg-brand/20 rs-focus press cursor-pointer shrink-0 transition-colors"
               >
                 <Shield className="w-3.5 h-3.5 shrink-0" />
                 {balance !== undefined ? (

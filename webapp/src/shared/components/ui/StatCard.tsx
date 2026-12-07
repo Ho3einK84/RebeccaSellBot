@@ -15,6 +15,8 @@ interface StatCardProps {
   action?: ReactNode;
   /** Optional click handler making the whole stat card interactive. */
   onClick?: () => void;
+  /** Render on a zero-blur matte panel surface (ideal for dense Admin grids). */
+  plain?: boolean;
   /** Stagger index kept for compatibility. */
   index?: number;
   className?: string;
@@ -30,6 +32,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   aside,
   action,
   onClick,
+  plain = false,
   index,
   className = '',
 }) => {
@@ -39,19 +42,20 @@ export const StatCard: React.FC<StatCardProps> = ({
 
   const cardNode = (
     <Card
+      plain={plain}
       padding="md"
       style={!onClick ? staggerStyle : undefined}
-      className={`flex flex-col justify-between gap-2.5 ${
+      className={`flex flex-col justify-between gap-3 ${
         isClickable
           ? 'h-full rs-card-interactive'
           : 'anim-rise transition-shadow duration-200 hover:shadow-[var(--shadow-card-hover)]'
       } ${className}`}
     >
-      <div className="flex items-start justify-between gap-2 min-w-0">
+      <div className="flex items-start justify-between gap-2.5 min-w-0">
         <div className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-medium text-ink-muted">{label}</span>
+          <span className="block truncate text-[11.5px] font-medium text-ink-muted">{label}</span>
           <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap min-w-0">
-            <span className="tnum text-lg sm:text-2xl font-bold text-ink leading-tight">
+            <span className="tnum text-xl sm:text-2xl font-bold tracking-tight text-ink leading-tight">
               {value}
             </span>
             {unit ? <span className="text-[11px] font-normal text-ink-muted">{unit}</span> : null}

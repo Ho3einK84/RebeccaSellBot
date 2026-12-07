@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -10,6 +11,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import { CheckCircle2, AlertCircle, AlertTriangle, X } from 'lucide-react';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { useGlassRuntime } from './glassCapability.js';
 
 export type ToastType = 'success' | 'error' | 'warning';
 
@@ -58,7 +60,7 @@ export const Toast: React.FC<ToastProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className={`pointer-events-auto flex items-center gap-2.5 w-full rounded-card border border-line-strong border-s-4 rs-glass-chrome text-ink px-3.5 py-2.5 text-xs font-medium shadow-[var(--shadow-popover)] anim-toast ${toneConfig.accent} ${className}`}
+      className={`pointer-events-auto flex items-center gap-2.5 w-full rounded-[22px] border border-line-strong border-s-4 rs-glass-chrome text-ink px-3.5 py-2.5 text-xs font-medium shadow-[var(--shadow-popover)] anim-toast ${toneConfig.accent} ${className}`}
     >
       <span
         className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 anim-pop ${toneConfig.badge}`}
@@ -210,29 +212,108 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+export interface ToastProviderProps {
+  children: ReactNode;
+  dismissLabel?: string;
+  notificationsLabel?: string;
+  showLessLabel?: string;
+  clearLabel?: string;
+}
+
 /**
- * Single unified toast provider shared by Admin Console, User Portal, and Auth flows.
- * Always renders above Modal sheets (`z-[1100]`) and respects safe-area insets.
+ * Single unified Hybrid Liquid Glass toast provider shared across Admin Console,
+ * User Portal, and Auth flows. Uses verbatim WebGL2 `GlassToaster` (`gather={false}`
+ * so Telegram VisualViewport never shifts) on WebGL2 devices, and seamlessly falls
+ * back to the CSS Liquid Glass `ToastContainer` on SSR / reduced motion / no WebGL2.
  */
-export const ToastProvider: React.FC<{ children: ReactNode; dismissLabel?: string }> = ({
+export const ToastProvider: React.FC<ToastProviderProps> = ({
   children,
   dismissLabel,
+  notificationsLabel = 'Notifications',
+  showLessLabel = 'Show less',
+  clearLabel = 'Clear',
 }) => {
-  const { toasts, showToast, dismissToast, clearAll } = useToastQueue(3600);
+  const {
+    toasts,
+    showToast,
+    dismissToast: dismissFallbackToast,
+    clearAll: clearFallback,
+  } = useToastQueue(3600);
   const { triggerHaptic } = useHaptic();
+  const { runtime } = useGlassRuntime();
+
+  const glassToaster = useMemo(() => {
+    if (!runtime) return null;
+    return runtime.createToaster({ duration: 3600 });
+  }, [runtime]);
+
+  const recentGlassMapRef = useRef<Map<string, { id: string; at: number }>>(new Map());
 
   const notify = useCallback(
     (message: string, type: ToastType = 'success') => {
       triggerHaptic(type === 'success' ? 'success' : type === 'warning' ? 'warning' : 'error');
+
+      if (glassToaster) {
+        const key = `${type}:${message}`;
+        const now = Date.now();
+        const prev = recentGlassMapRef.current.get(key);
+        if (prev && now - prev.at < 3200) {
+          return prev.id;
+        }
+        const id =
+          type === 'error'
+            ? glassToaster.error(message, { duration: 3600 })
+            : type === 'warning'
+              ? glassToaster.warning(message, { duration: 3600 })
+              : glassToaster.success(message, { duration: 3600 });
+        recentGlassMapRef.current.set(key, { id, at: now });
+        return id;
+      }
+
       return showToast(message, type);
     },
-    [showToast, triggerHaptic]
+    [glassToaster, showToast, triggerHaptic]
   );
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      glassToaster?.dismiss(id);
+      dismissFallbackToast(id);
+    },
+    [glassToaster, dismissFallbackToast]
+  );
+
+  const clearAll = useCallback(() => {
+    recentGlassMapRef.current.clear();
+    glassToaster?.dismiss();
+    clearFallback();
+  }, [glassToaster, clearFallback]);
+
+  const GlassToasterComp = runtime?.GlassToaster;
 
   return (
     <ToastContext.Provider value={{ notify, dismissToast, clearAll }}>
       {children}
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} dismissLabel={dismissLabel} />
+      {GlassToasterComp && glassToaster ? (
+        <GlassToasterComp
+          toaster={glassToaster}
+          side="top"
+          align="center"
+          gather={false}
+          maxVisible={3}
+          offset={14}
+          tint={0.78}
+          blur={14}
+          aria-label={notificationsLabel}
+          labels={{ less: showLessLabel, clear: clearLabel }}
+          className="rs-glass-toaster-region"
+        />
+      ) : null}
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissFallbackToast}
+        dismissLabel={dismissLabel}
+      />
     </ToastContext.Provider>
   );
 };

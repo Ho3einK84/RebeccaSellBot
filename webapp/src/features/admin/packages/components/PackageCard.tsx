@@ -89,6 +89,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
 
   return (
     <Card
+      plain
       padding="md"
       className={`transition-colors text-start ${
         pkg.enabled ? 'hover:border-line-strong' : 'opacity-80 bg-surface-2/60 border-line'

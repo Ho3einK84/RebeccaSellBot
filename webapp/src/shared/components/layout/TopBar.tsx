@@ -52,12 +52,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {actions ? <div className="flex items-center gap-1.5 shrink-0">{actions}</div> : null}
+      {actions ? <div className="flex items-center gap-2 shrink-0">{actions}</div> : null}
     </div>
 
     {footer ? (
       <div
-        className={`mt-2.5 pt-2.5 border-t border-line/80 flex items-center justify-between gap-2 text-xs ${footerClassName}`}
+        className={`mt-2.5 pt-2.5 border-t border-line/70 flex items-center justify-between gap-2 text-xs ${footerClassName}`}
       >
         {footer}
       </div>

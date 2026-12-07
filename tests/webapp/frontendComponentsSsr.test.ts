@@ -34,6 +34,36 @@ import { UserSearchBar } from '../../webapp/src/features/admin/users/components/
 import { ReceiptCard } from '../../webapp/src/features/admin/receipts/components/ReceiptCard.js';
 import { PanelCard } from '../../webapp/src/features/admin/panels/components/PanelCard.js';
 import { ManageServicesModal } from '../../webapp/src/features/admin/panels/components/ManageServicesModal.js';
+import {
+  LiquidActionButton,
+  LiquidButtonGroup,
+  LiquidButtonGroupItem,
+  LiquidButtonGroupSeparator,
+  LiquidGlassButton,
+  LiquidGlassLens,
+  LiquidSlideToConfirm,
+} from '../../webapp/src/shared/components/ui/GlassPrimitives.js';
+import {
+  detectReducedMotion,
+  detectWebGL2Support,
+  hasComplexScript,
+  resetGlassCapabilityCacheForTest,
+  wrapGlassLabel,
+} from '../../webapp/src/shared/components/ui/glassCapability.js';
+import { FreeTrialBanner } from '../../webapp/src/features/user-portal/components/FreeTrialSection.js';
+import { SmartConnectButtons } from '../../webapp/src/features/user-portal/components/SmartConnectButtons.js';
+import { GlassButton } from '../../webapp/src/shared/components/liquid-glass/glass-button.js';
+import { GlassActionButton } from '../../webapp/src/shared/components/liquid-glass/glass-action-button.js';
+import { GlassTabs } from '../../webapp/src/shared/components/liquid-glass/glass-tabs.js';
+import { GlassSlideToConfirm } from '../../webapp/src/shared/components/liquid-glass/glass-slide-to-confirm.js';
+import {
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+} from '../../webapp/src/shared/components/liquid-glass/glass-button-group.js';
+import {
+  createToaster,
+  GlassToaster,
+} from '../../webapp/src/shared/components/liquid-glass/glass-toast.js';
 import type { TelegramWebAppUser } from '../../webapp/src/shared/types/telegram.js';
 import type {
   UserConfigRecord,
@@ -566,5 +596,186 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     expect(appCss).toMatch(
       /\.rs-glass-dock\s*\{[\s\S]*?-webkit-backdrop-filter:[^;]+;[\s\S]*?\bbackdrop-filter:/u
     );
+  });
+
+  it('renders Hybrid Liquid Glass wrappers and verbatim primitives safely under SSR (fa/en), protects Persian cursive shaping, and excludes Three.js', () => {
+    resetGlassCapabilityCacheForTest();
+    expect(detectWebGL2Support()).toBe(false);
+    expect(detectReducedMotion()).toBe(false);
+    expect(hasComplexScript('تأیید و پرداخت')).toBe(true);
+    expect(hasComplexScript('Confirm Order')).toBe(false);
+
+    const wrappedFa = wrapGlassLabel('خرید سرویس', 'rtl');
+    expect(React.isValidElement(wrappedFa)).toBe(true);
+    expect(wrapGlassLabel('Buy Plan', 'ltr')).toBe('Buy Plan');
+    expect(wrapGlassLabel(null, 'rtl')).toBeNull();
+
+    for (const locale of ['fa', 'en'] as const) {
+      const wrapperHtml = renderWithProviders(
+        React.createElement(
+          'div',
+          null,
+          React.createElement(
+            LiquidGlassButton,
+            { variant: 'primary', size: 'md', block: true },
+            locale === 'fa' ? 'شارژ کیف پول' : 'Top Up Wallet'
+          ),
+          React.createElement(
+            LiquidGlassButton,
+            { variant: 'clear', material: 'clear', size: 'md' },
+            locale === 'fa' ? 'خرید سرویس' : 'Buy Service'
+          ),
+          React.createElement(
+            LiquidActionButton,
+            {
+              variant: 'primary',
+              size: 'md',
+              pendingLabel: locale === 'fa' ? 'در حال ساخت...' : 'Creating...',
+              successLabel: locale === 'fa' ? 'آماده شد' : 'Ready',
+              onAction: () => Promise.resolve(),
+            },
+            locale === 'fa' ? 'دریافت تست رایگان' : 'Claim Free Trial'
+          ),
+          React.createElement(
+            LiquidButtonGroup,
+            { size: 'sm', 'aria-label': 'Actions' },
+            React.createElement(LiquidButtonGroupItem, { 'aria-label': 'Sync' }, 'Sync'),
+            React.createElement(LiquidButtonGroupSeparator),
+            React.createElement(LiquidButtonGroupItem, { 'aria-label': 'Claim' }, 'Claim')
+          ),
+          React.createElement(LiquidSlideToConfirm, {
+            label: locale === 'fa' ? 'به راست بکشید · ۱۸۰,۰۰۰ تومان' : 'Slide · 180,000 Toman',
+            confirmLabel: locale === 'fa' ? 'تأیید و پرداخت از کیف پول' : 'Confirm with Wallet',
+            pendingLabel: locale === 'fa' ? 'در حال انجام پرداخت...' : 'Processing...',
+            successLabel: locale === 'fa' ? 'پرداخت تأیید شد' : 'Confirmed',
+            onConfirm: () => Promise.resolve(),
+          }),
+          React.createElement(LiquidGlassLens, { value: 'overview' }),
+          React.createElement(FreeTrialBanner, {
+            trial: { enabled: true, eligible: true, gb: 1, days: 1 },
+            onNotify: () => undefined,
+          }),
+          React.createElement(SmartConnectButtons, {
+            subUrl: 'https://sub.example.com/u100200_vpn1',
+            configUsername: 'u100200_vpn1',
+          })
+        ),
+        locale
+      );
+
+      expect(wrapperHtml).toContain('role="toolbar"');
+      expect(wrapperHtml).toContain(locale === 'fa' ? 'شارژ کیف پول' : 'Top Up Wallet');
+      expect(wrapperHtml).toContain(locale === 'fa' ? 'دریافت تست رایگان' : 'Claim Free Trial');
+      expect(wrapperHtml).toContain(
+        locale === 'fa' ? 'تأیید و پرداخت از کیف پول' : 'Confirm with Wallet'
+      );
+    }
+
+    // Direct SSR safety of verbatim bilalgursen/liquid-glass primitives (must not crash on window/document/WebGL2)
+    const verbatimSsrHtml = renderToStaticMarkup(
+      React.createElement(
+        'div',
+        null,
+        React.createElement(
+          GlassButton,
+          { material: 'tinted', className: 'bg-blue-600 text-white' },
+          'Glass'
+        ),
+        React.createElement(
+          GlassActionButton,
+          { material: 'tinted', onAction: () => Promise.resolve() },
+          React.createElement('span', { dir: 'rtl' }, 'دریافت تست')
+        ),
+        React.createElement(GlassTabs<'a' | 'b'>, {
+          'aria-label': 'Demo tabs',
+          value: 'a',
+          onValueChange: () => undefined,
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ],
+        }),
+        React.createElement(
+          GlassButtonGroup,
+          { 'aria-label': 'Toolbar' },
+          React.createElement(GlassButtonGroupItem, null, 'One')
+        ),
+        React.createElement(
+          GlassSlideToConfirm,
+          { onConfirm: () => Promise.resolve() },
+          'Slide to confirm'
+        )
+      )
+    );
+    expect(verbatimSsrHtml).toContain('data-glass-host');
+    expect(verbatimSsrHtml).toContain('Slide to confirm');
+
+    // Verify GlassToaster queue contract (success/warning/error/dismiss) and SSR safety
+    const glassQueue = createToaster({ duration: 3600 });
+    const okId = glassQueue.success('ذخیره شد');
+    const warnId = glassQueue.warning('هشدار');
+    const errId = glassQueue.error('خطا');
+    expect(glassQueue.toasts().map((item) => item.id)).toEqual([errId, warnId, okId]);
+    glassQueue.dismiss(warnId);
+    expect(glassQueue.toasts().map((item) => item.id)).toEqual([errId, okId]);
+    glassQueue.dismiss();
+    expect(glassQueue.toasts()).toHaveLength(0);
+    const toasterSsrHtml = renderToStaticMarkup(
+      React.createElement(GlassToaster, {
+        toaster: glassQueue,
+        side: 'top',
+        align: 'center',
+        gather: false,
+      })
+    );
+    expect(typeof toasterSsrHtml).toBe('string');
+
+    // Enforce zero Three.js dependency and zero controls/ folder
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(pkgJson.dependencies?.three).toBeUndefined();
+    expect(pkgJson.devDependencies?.three).toBeUndefined();
+    expect(
+      fs.existsSync(
+        path.resolve(process.cwd(), 'webapp/src/shared/components/liquid-glass/controls')
+      )
+    ).toBe(false);
+
+    // Regression guards for iOS safe-area deduplication, dark-surface clear fallback, and semantic toolbar labeling
+    const appCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/styles/app.css'),
+      'utf8'
+    );
+    expect(appCss).toMatch(
+      /\.rs-glass-toaster-region\s*\{[\s\S]*?margin-top:\s*max\(0px,\s*calc\(var\(--rs-safe-top,\s*0px\)\s*-\s*env\(safe-area-inset-top,\s*0px\)\)\)/u
+    );
+    expect(appCss).toMatch(/\.rs-clear-on-dark\s*\{[^}]*background-color:/u);
+    expect(appCss).not.toMatch(/\.rs-clear-on-dark\s*\{[^}]*!important/u);
+
+    // Guard against Tailwind v4 source-order clash when Button receives custom height/radius (e.g. 40px pill beside LiquidGlassButton)
+    const pillBtnHtml = renderWithProviders(
+      React.createElement(
+        Button,
+        { size: 'md', variant: 'secondary', className: 'h-10 min-h-10 rounded-full' },
+        'Paired'
+      ),
+      'fa'
+    );
+    expect(pillBtnHtml).toContain('h-10 min-h-10 rounded-full');
+    expect(pillBtnHtml).not.toMatch(/\bh-11\b|\bmin-h-11\b|\brounded-ctl\b/);
+
+    const headerActionsHtml = renderWithProviders(
+      React.createElement(UserPortalHeader, {
+        user: sampleTelegramUser,
+        onRefresh: () => undefined,
+      }),
+      'fa'
+    );
+    expect(headerActionsHtml).toContain('aria-label="ابزارهای سریع"');
+    expect(headerActionsHtml).not.toContain('role="toolbar" aria-label="به‌روزرسانی"');
   });
 });

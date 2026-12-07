@@ -1,6 +1,6 @@
 {
   "name": "rsbot",
-  "version": "0.5.7",
+  "version": "0.6.0",
   "private": true,
   "description": "RebeccaSellBot - Telegram VPN sales bot for Rebecca Panel (REST API only)",
   "type": "module",
@@ -83,6 +83,8 @@
     "@types/qrcode": "1.5.6",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/react": "0.1.0-beta.13",
     "@vitejs/plugin-react": "6.3.0",
     "@vitest/coverage-v8": "5.1.2",
     "daisyui": "5.8.3",

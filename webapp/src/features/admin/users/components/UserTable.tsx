@@ -30,7 +30,7 @@ export const UserTable: React.FC<UserTableProps> = ({
   const { formatMoney, formatNumber, formatId, sanitizeDisplayName } = useFormatters();
 
   return (
-    <Card className="hidden md:block overflow-x-auto">
+    <Card plain className="hidden md:block overflow-x-auto">
       <table className="w-full text-xs text-start border-collapse">
         <thead className="text-[11px] font-semibold border-b text-ink-muted border-line bg-surface-2">
           <tr>

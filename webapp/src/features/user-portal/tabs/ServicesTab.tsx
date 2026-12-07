@@ -37,9 +37,16 @@ import { ServiceManagementModal } from '@/features/user-portal/components/Servic
 import { ClaimSubLinkModal } from '@/features/user-portal/components/ClaimSubLinkModal.js';
 import { FreeTrialBanner } from '@/features/user-portal/components/FreeTrialSection.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import {
+  LiquidButtonGroup,
+  LiquidButtonGroupItem,
+  LiquidButtonGroupSeparator,
+  LiquidGlassButton,
+} from '@/shared/components/ui/GlassPrimitives.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { EmptyState } from '@/shared/components/ui/EmptyState.js';
 import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
+import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 
 interface ServicesTabProps {
   configs: UserConfigRecord[];
@@ -197,51 +204,65 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
           className="flex-1 min-w-0"
         />
 
-        <div className="flex items-center justify-end gap-1.5 shrink-0">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              triggerHaptic('selection');
-              setIsClaimModalOpen(true);
-            }}
-            title={t('user.services.claimLinkButton')}
-            aria-label={t('user.services.claimLinkButton')}
-            className="w-9 px-0 sm:w-auto sm:px-3.5"
-          >
-            <Link2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-brand-fg shrink-0" />
-            <span className="hidden sm:inline">{t('user.services.claimLinkButton')}</span>
-          </Button>
+        <div className="flex items-center justify-end gap-2 shrink-0">
+          <LiquidButtonGroup size="md" aria-label={t('user.services.title')}>
+            <LiquidButtonGroupItem
+              onClick={() => setIsClaimModalOpen(true)}
+              title={t('user.services.claimLinkButton')}
+              aria-label={t('user.services.claimLinkButton')}
+              haptic="selection"
+              className="!px-2.5 sm:!px-3.5"
+            >
+              <Link2 className="w-4 h-4 text-brand-fg shrink-0" />
+              <span className="hidden sm:inline text-xs font-medium">
+                {t('user.services.claimLinkButton')}
+              </span>
+            </LiquidButtonGroupItem>
+
+            {configs.length > 0 && (
+              <>
+                <LiquidButtonGroupSeparator />
+                <LiquidButtonGroupItem
+                  onClick={() => void handleSyncAll()}
+                  disabled={isSyncingAll}
+                  title={t('user.services.syncAll')}
+                  aria-label={t('user.services.syncAll')}
+                  className="!px-2.5 sm:!px-3.5"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 text-brand-fg shrink-0 ${isSyncingAll ? 'animate-spin' : ''}`}
+                  />
+                  <span className="hidden sm:inline text-xs font-medium">
+                    {t('user.services.syncAll')}
+                  </span>
+                </LiquidButtonGroupItem>
+              </>
+            )}
+          </LiquidButtonGroup>
 
           {configs.length > 0 && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => void handleSyncAll()}
-              disabled={isSyncingAll}
-              title={t('user.services.syncAll')}
-              aria-label={t('user.services.syncAll')}
-              className="w-9 px-0 sm:w-auto sm:px-3.5"
-            >
-              <RefreshCw
-                className={`w-4 h-4 sm:w-3.5 sm:h-3.5 text-brand-fg shrink-0 ${isSyncingAll ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden sm:inline">{t('user.services.syncAll')}</span>
-            </Button>
-          )}
-
-          {configs.length > 0 && (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={onGoToShop}
-              title={t('user.dashboard.buyService')}
-              aria-label={t('user.dashboard.buyService')}
-              className="w-9 px-0 sm:w-auto sm:px-3.5"
-            >
-              <ShoppingBag className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{t('user.dashboard.buyService')}</span>
-            </Button>
+            <>
+              <span className="inline-flex sm:hidden">
+                <LiquidGlassButton
+                  size="md"
+                  variant="primary"
+                  icon={<ShoppingBag />}
+                  onClick={onGoToShop}
+                  title={t('user.dashboard.buyService')}
+                  aria-label={t('user.dashboard.buyService')}
+                />
+              </span>
+              <span className="hidden sm:inline-flex">
+                <LiquidGlassButton
+                  size="md"
+                  variant="primary"
+                  icon={<ShoppingBag />}
+                  onClick={onGoToShop}
+                >
+                  {t('user.dashboard.buyService')}
+                </LiquidGlassButton>
+              </span>
+            </>
           )}
         </div>
       </div>
@@ -270,32 +291,19 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar overscroll-x-contain touch-pan-x">
-            {(
-              [
-                { id: 'all', label: t('user.services.filterAll') },
-                { id: 'active', label: t('user.services.filterActive') },
-                { id: 'attention', label: t('user.services.filterAttention') },
-                { id: 'inactive', label: t('user.services.filterInactive') },
-              ] as const
-            ).map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  setStatusFilter(chip.id);
-                }}
-                className={`h-9 px-3.5 rounded-full text-xs font-medium border shrink-0 press rs-focus cursor-pointer transition-all duration-150 ${
-                  statusFilter === chip.id
-                    ? 'bg-brand-soft border-brand/30 text-brand-fg font-semibold shadow-[var(--rs-specular-top)]'
-                    : 'rs-glass-card border-line text-ink-soft hover:border-line-strong hover:text-ink'
-                }`}
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<ServiceFilterType>
+            value={statusFilter}
+            onChange={setStatusFilter}
+            ariaLabel={t('user.services.title')}
+            fullWidth
+            className="w-full sm:w-auto"
+            options={[
+              { id: 'all', label: t('user.services.filterAll'), tone: 'brand' },
+              { id: 'active', label: t('user.services.filterActive'), tone: 'ok' },
+              { id: 'attention', label: t('user.services.filterAttention'), tone: 'warn' },
+              { id: 'inactive', label: t('user.services.filterInactive'), tone: 'danger' },
+            ]}
+          />
         </div>
       )}
 
@@ -313,12 +321,16 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
             title={t('user.services.emptyTitle')}
             description={t('user.services.emptyDesc')}
             action={
-              <div className="flex items-center gap-2 flex-wrap justify-center">
-                <Button onClick={onGoToShop}>
-                  <ShoppingBag className="w-4 h-4" />
-                  <span>{t('user.services.buyFirst')}</span>
-                </Button>
-                <Button variant="secondary" onClick={() => setIsClaimModalOpen(true)}>
+              <div className="flex items-center gap-2.5 flex-wrap justify-center">
+                <LiquidGlassButton size="md" icon={<ShoppingBag />} onClick={onGoToShop}>
+                  {t('user.services.buyFirst')}
+                </LiquidGlassButton>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  className="h-10 min-h-10 rounded-full"
+                  onClick={() => setIsClaimModalOpen(true)}
+                >
                   <Link2 className="w-4 h-4" />
                   <span>{t('user.services.claimLinkButton')}</span>
                 </Button>
@@ -408,10 +420,16 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
                 {/* Actions: Renew, Copy Link, QR, and Manage Service */}
                 <div className="flex flex-col gap-2 pt-0.5">
                   {onRenewConfig && urgent && (
-                    <Button size="md" variant="primary" block onClick={() => handleRenewClick(c)}>
-                      <RefreshCw className="w-4 h-4 shrink-0" />
-                      <span>{t('user.services.renewQuick')}</span>
-                    </Button>
+                    <LiquidGlassButton
+                      size="md"
+                      variant="primary"
+                      block
+                      haptic="medium"
+                      icon={<RefreshCw />}
+                      onClick={() => handleRenewClick(c)}
+                    >
+                      {t('user.services.renewQuick')}
+                    </LiquidGlassButton>
                   )}
 
                   {c.subUrl && (

@@ -71,8 +71,9 @@ export const PanelCard: React.FC<PanelCardProps> = ({
 
   return (
     <Card
+      plain
       padding="md"
-      className={`space-y-4 hover:border-line-strong text-start ${!isEnabled ? 'opacity-85' : ''}`}
+      className={`space-y-4 hover:border-line-strong transition-colors text-start ${!isEnabled ? 'opacity-85' : ''}`}
     >
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">

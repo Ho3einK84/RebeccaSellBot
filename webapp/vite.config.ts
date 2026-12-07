@@ -24,34 +24,47 @@ export default defineConfig({
     outDir: path.resolve(import.meta.dirname, '../dist/webapp'),
     emptyOutDir: true,
     target: ['es2020', 'chrome90', 'safari14'],
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (
-              id.includes('/react-dom/') ||
-              id.includes('/react/') ||
-              id.includes('/scheduler/')
-            ) {
-              return 'vendor-react';
-            }
-            if (id.includes('/@tanstack/')) {
-              return 'vendor-query';
-            }
-            if (id.includes('/lucide-react/')) {
-              return 'vendor-icons';
-            }
-            if (id.includes('/qrcode/')) {
-              return 'vendor-qr';
-            }
-          }
-          if (id.includes('/shared/i18n/locales/fa.ts')) {
-            return 'locale-fa';
-          }
-          if (id.includes('/shared/i18n/locales/en.ts')) {
-            return 'locale-en';
-          }
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              priority: 40,
+              test: /\/node_modules\/(?:react|react-dom|scheduler)\//,
+            },
+            {
+              name: 'vendor-query',
+              priority: 30,
+              test: /\/node_modules\/@tanstack\//,
+            },
+            {
+              name: 'vendor-icons',
+              priority: 30,
+              test: /\/node_modules\/lucide-react\//,
+            },
+            {
+              name: 'vendor-qr',
+              priority: 30,
+              test: /\/node_modules\/qrcode\//,
+            },
+            {
+              name: 'vendor-glass',
+              priority: 20,
+              includeDependenciesRecursively: false,
+              test: /\/node_modules\/@ui-sdk\/|\/shared\/components\/liquid-glass\//,
+            },
+            {
+              name: 'locale-fa',
+              priority: 20,
+              test: /\/shared\/i18n\/locales\/fa\.ts/,
+            },
+            {
+              name: 'locale-en',
+              priority: 20,
+              test: /\/shared\/i18n\/locales\/en\.ts/,
+            },
+          ],
         },
       },
     },

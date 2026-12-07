@@ -10,6 +10,7 @@ import { useTelegramContactVerification } from '@/shared/hooks/useTelegramContac
 import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { LiquidActionButton, LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
@@ -46,13 +47,21 @@ export const FreeTrialBanner: React.FC<FreeTrialBannerProps> = ({
   const [needsPhoneGate, setNeedsPhoneGate] = useState(false);
   const [forcedJoinChannels, setForcedJoinChannels] = useState<ForcedJoinChannelDto[] | null>(null);
 
-  const executeClaim = async () => {
-    if (isClaiming) return;
+  const executeClaim = async (options?: { fromActionButton?: boolean }) => {
+    const fromActionButton = options?.fromActionButton ?? false;
+    if (isClaiming) {
+      if (fromActionButton) throw new Error('TRIAL_CLAIM_IN_PROGRESS');
+      return;
+    }
     setIsClaiming(true);
-    triggerHaptic('medium');
+    if (!fromActionButton) {
+      triggerHaptic('medium');
+    }
     try {
       const res = await api.claimUserTrial();
-      triggerHaptic('success');
+      if (!fromActionButton) {
+        triggerHaptic('success');
+      }
       await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
       await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
       await queryClient.invalidateQueries({ queryKey: queryKeys.user.trial });
@@ -61,46 +70,56 @@ export const FreeTrialBanner: React.FC<FreeTrialBannerProps> = ({
       onNotify(t('user.trial.modalTitle'), 'success');
       onClaimed?.(res);
     } catch (err: unknown) {
-      triggerHaptic('error');
+      if (!fromActionButton) {
+        triggerHaptic('error');
+      }
       const fjPayload = extractForcedJoinPayload(err);
       if (fjPayload) {
         setForcedJoinChannels(fjPayload.channels);
+        if (fromActionButton) throw err;
         return;
       }
       if (err instanceof ApiClientError) {
         if (err.code === 'PHONE_VERIFICATION_REQUIRED') {
           setNeedsPhoneGate(true);
+          if (fromActionButton) throw err;
           return;
         }
         if (err.code === 'TRIAL_ALREADY_USED') {
           onNotify(t('user.trial.alreadyUsed'), 'error');
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          if (fromActionButton) throw err;
           return;
         }
         if (err.code === 'TRIAL_DISABLED') {
           onNotify(t('user.trial.disabled'), 'error');
+          if (fromActionButton) throw err;
           return;
         }
         if (err.code === 'OUT_OF_STOCK') {
           onNotify(t('user.trial.outOfStock'), 'error');
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.trial });
+          if (fromActionButton) throw err;
           return;
         }
         if (err.code === 'DAILY_LIMIT_REACHED') {
           onNotify(t('user.trial.dailyLimitReached'), 'error');
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.trial });
+          if (fromActionButton) throw err;
           return;
         }
         if (err.code === 'CAPACITY_FULL' || err.code === 'SERVICE_UNAVAILABLE') {
           onNotify(t('user.trial.capacityFull'), 'error');
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.trial });
+          if (fromActionButton) throw err;
           return;
         }
       }
       onNotify(t('user.trial.failed'), 'error');
+      if (fromActionButton) throw err;
     } finally {
       setIsClaiming(false);
     }
@@ -184,54 +203,54 @@ export const FreeTrialBanner: React.FC<FreeTrialBannerProps> = ({
 
       {showPhonePrompt ? (
         <div className="flex flex-col sm:flex-row gap-2.5 pt-0.5">
-          <Button
+          <LiquidGlassButton
             type="button"
             variant="primary"
-            size="md"
+            size="lg"
             loading={phoneVerify.isVerifying || isClaiming}
             disabled={phoneVerify.isVerifying || isClaiming}
+            icon={<Phone />}
             onClick={phoneVerify.startVerification}
-            className="w-full sm:flex-1"
+            className="min-h-11 w-full sm:flex-1"
           >
-            <Phone className="w-4 h-4 shrink-0" />
-            <span>
-              {phoneVerify.isVerifying
-                ? t('user.shop.verifyPhoneWaiting')
-                : t('user.trial.verifyAndClaim')}
-            </span>
-          </Button>
+            {phoneVerify.isVerifying
+              ? t('user.shop.verifyPhoneWaiting')
+              : t('user.trial.verifyAndClaim')}
+          </LiquidGlassButton>
           {phoneVerify.supportsNativeRequestContact && (
             <Button
               type="button"
               variant="secondary"
-              size="md"
+              size="lg"
               onClick={phoneVerify.openBotFallback}
-              className="w-full sm:w-auto shrink-0"
+              className="rounded-full w-full sm:w-auto shrink-0"
             >
               <Send className="w-4 h-4 shrink-0 text-brand-fg" />
               <span>{t('user.shop.verifyPhoneInBot')}</span>
             </Button>
           )}
         </div>
-      ) : (
-        <Button
-          type="button"
-          variant={isCapacityUnavailable ? 'secondary' : 'primary'}
-          size="md"
-          loading={isClaiming}
-          disabled={isClaiming || isCapacityUnavailable}
-          onClick={() => void executeClaim()}
-          block
-        >
+      ) : isCapacityUnavailable ? (
+        <Button type="button" variant="secondary" size="md" disabled block>
           <Sparkles className="w-4 h-4 shrink-0" />
-          <span>
-            {isCapacityUnavailable
-              ? t('user.trial.unavailableBadge')
-              : isClaiming
-                ? t('user.trial.claiming')
-                : t('user.trial.claimCta')}
-          </span>
+          <span>{t('user.trial.unavailableBadge')}</span>
         </Button>
+      ) : (
+        <div className="flex w-full sm:justify-start">
+          <LiquidActionButton
+            variant="primary"
+            size="md"
+            icon={<Sparkles />}
+            pendingLabel={t('user.trial.claiming')}
+            successLabel={t('user.trial.claimedShort')}
+            disabled={isClaiming}
+            onAction={() => executeClaim({ fromActionButton: true })}
+            onActionError={() => undefined}
+            className="w-full justify-center sm:w-auto"
+          >
+            {t('user.trial.claimCta')}
+          </LiquidActionButton>
+        </div>
       )}
       <ForcedJoinModal
         isOpen={Boolean(forcedJoinChannels)}

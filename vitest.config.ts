@@ -51,6 +51,7 @@ export default defineConfig({
         'webapp/src/main.tsx',
         'webapp/src/vite-env.d.ts',
         'webapp/src/index.css',
+        'webapp/src/shared/components/liquid-glass/**',
       ],
       thresholds: {
         // Whole-repository floor. Calibrated in Phase 3 verification; never lower silently.

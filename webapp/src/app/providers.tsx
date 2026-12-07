@@ -15,7 +15,16 @@ interface ProvidersProps {
 
 const LocalizedToastBridge: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { t } = useLanguage();
-  return <ToastProvider dismissLabel={t('common.close')}>{children}</ToastProvider>;
+  return (
+    <ToastProvider
+      dismissLabel={t('common.close')}
+      notificationsLabel={t('common.notifications')}
+      showLessLabel={t('common.showLess')}
+      clearLabel={t('common.clear')}
+    >
+      {children}
+    </ToastProvider>
+  );
 };
 
 export const Providers: React.FC<ProvidersProps> = ({

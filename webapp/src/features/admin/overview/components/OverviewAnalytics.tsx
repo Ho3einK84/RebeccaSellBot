@@ -102,9 +102,13 @@ export const OverviewAnalytics: React.FC<OverviewAnalyticsProps> = ({ stats }) =
   const barWidth = 52;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
       {/* Revenue Horizons Chart */}
-      <Card padding="lg" className="lg:col-span-7 flex flex-col justify-between gap-4 text-start">
+      <Card
+        plain
+        padding="lg"
+        className="lg:col-span-7 flex flex-col justify-between gap-4 text-start"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <IconTile tone="brand" size="md">
@@ -207,7 +211,11 @@ export const OverviewAnalytics: React.FC<OverviewAnalyticsProps> = ({ stats }) =
       </Card>
 
       {/* Subscription Health Ring + Rewards Readout */}
-      <Card padding="lg" className="lg:col-span-5 flex flex-col justify-between gap-4 text-start">
+      <Card
+        plain
+        padding="lg"
+        className="lg:col-span-5 flex flex-col justify-between gap-4 text-start"
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <IconTile tone="ok" size="md">
             <PieChart />

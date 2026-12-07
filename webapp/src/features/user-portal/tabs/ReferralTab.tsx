@@ -7,6 +7,7 @@ import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import type { UserPortalProfile, UserPortalSettings } from '@/shared/types/userPortal.js';
 import { LuckyWheelSection } from '@/features/user-portal/components/LuckyWheelSection.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
@@ -246,6 +247,7 @@ export const ReferralTab: React.FC<ReferralTabProps> = ({ profile, settings, onN
               onClick={() => void handleCopyLink()}
               disabled={!inviteLink}
               block
+              className="h-10 min-h-10 rounded-full"
             >
               {isCopied('referral-link') ? (
                 <>
@@ -260,16 +262,17 @@ export const ReferralTab: React.FC<ReferralTabProps> = ({ profile, settings, onN
               )}
             </Button>
 
-            <Button
+            <LiquidGlassButton
               size="md"
               variant="primary"
+              haptic="medium"
+              icon={<Share2 />}
               onClick={handleShareTelegram}
               disabled={!inviteLink}
               block
             >
-              <Share2 className="w-4 h-4 shrink-0" />
-              <span>{t('user.referral.shareTelegram')}</span>
-            </Button>
+              {t('user.referral.shareTelegram')}
+            </LiquidGlassButton>
           </div>
         </Card>
       </div>

@@ -19,6 +19,7 @@ import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { EmptyState } from '@/shared/components/ui/EmptyState.js';
@@ -554,17 +555,17 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                   <Card
                     key={pkg.id}
                     padding="md"
-                    className={`flex flex-col justify-between gap-4 text-start ${
+                    className={`flex flex-col justify-between gap-4 text-start sm:p-5 ${
                       isUnavailable
                         ? 'opacity-70 bg-surface-2/60'
                         : pkg.featured
-                          ? 'rs-card-interactive border-brand/35 ring-1 ring-brand/15 bg-gradient-to-b from-brand-soft/45 via-surface to-surface shadow-[var(--shadow-card-hover)]'
+                          ? 'rs-card-interactive border-brand/35 ring-1 ring-brand/15 bg-gradient-to-b from-brand-soft/35 via-surface/90 to-surface/90 shadow-[var(--shadow-card-hover)]'
                           : 'rs-card-interactive'
                     }`}
                   >
-                    <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-3">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm sm:text-[15px] font-semibold truncate text-ink m-0">
+                        <h3 className="text-sm sm:text-[15px] font-semibold truncate text-ink m-0 leading-snug">
                           {pkg.name}
                         </h3>
                         <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
@@ -616,14 +617,14 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <Badge variant="primary" size="xs">
+                        <Badge variant="primary" size="xs" className="tnum">
                           <Zap className="w-3 h-3" />
                           <span>
                             {t('user.shop.trafficUnit').replace('{gb}', formatNumber(pkg.gbAmount))}
                           </span>
                         </Badge>
 
-                        <Badge variant="neutral" size="xs">
+                        <Badge variant="neutral" size="xs" className="tnum">
                           {t('user.shop.daysUnit').replace(
                             '{days}',
                             formatNumber(pkg.durationDays)
@@ -638,7 +639,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                         )}
                       </div>
 
-                      <div className="flex flex-col gap-1.5 mt-0.5 text-xs text-ink-muted">
+                      <div className="flex flex-col gap-1 text-xs text-ink-muted">
                         {unitPrice !== null && (
                           <div className="text-[11px] font-medium text-ink-soft tnum">
                             {t('user.shop.pricePerGbUnit').replace(
@@ -658,7 +659,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-end justify-between pt-3 border-t border-line gap-2">
+                    <div className="flex items-center justify-between pt-3.5 border-t border-line/80 gap-2.5">
                       <div className="flex flex-col min-w-0">
                         {hasDiscount && pkg.originalPrice && (
                           <span className="text-[11px] line-through text-ink-muted tnum leading-tight">
@@ -668,7 +669,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                         <div className="flex items-baseline gap-1 min-w-0">
                           <bdi
                             dir="ltr"
-                            className="text-base sm:text-lg tnum font-semibold text-ink"
+                            className="text-lg sm:text-xl tnum font-bold tracking-tight text-ink leading-tight"
                           >
                             {formatToman(pkg.price)}
                           </bdi>
@@ -676,14 +677,34 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                         </div>
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant={isUnavailable ? 'secondary' : 'primary'}
-                        disabled={isUnavailable}
-                        onClick={() => handleSelect(pkg)}
-                      >
-                        {isUnavailable ? t('user.shop.soldOutButton') : t('user.shop.selectPlan')}
-                      </Button>
+                      {isUnavailable ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled
+                          className="h-10 min-h-10 rounded-full"
+                        >
+                          {t('user.shop.soldOutButton')}
+                        </Button>
+                      ) : pkg.featured || hasDiscount ? (
+                        <LiquidGlassButton
+                          size="md"
+                          variant="primary"
+                          haptic="selection"
+                          onClick={() => handleSelect(pkg)}
+                        >
+                          {t('user.shop.selectPlan')}
+                        </LiquidGlassButton>
+                      ) : (
+                        <Button
+                          size="md"
+                          variant="primary"
+                          className="h-10 min-h-10 rounded-full"
+                          onClick={() => handleSelect(pkg)}
+                        >
+                          {t('user.shop.selectPlan')}
+                        </Button>
+                      )}
                     </div>
                   </Card>
                 );
@@ -923,11 +944,12 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 {botUsername && (
                   <Button
                     size="md"
                     variant="secondary"
+                    className="h-10 min-h-10 rounded-full"
                     onClick={handleOpenBotCustom}
                     title={t('user.shop.customVolumeOrderBotButton')}
                     aria-label={t('user.shop.customVolumeOrderBotButton')}
@@ -939,20 +961,19 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                   </Button>
                 )}
 
-                <Button
+                <LiquidGlassButton
                   size="md"
-                  variant={isCustomUnavailable ? 'secondary' : 'primary'}
+                  variant={isCustomUnavailable ? 'surface' : 'primary'}
                   disabled={isCustomUnavailable}
+                  haptic="medium"
+                  icon={<Zap />}
                   onClick={handleOrderCustom}
                   className="flex-1"
                 >
-                  <Zap className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isCustomUnavailable
-                      ? t('user.shop.soldOutButton')
-                      : t('user.shop.customVolumeOrderButton')}
-                  </span>
-                </Button>
+                  {isCustomUnavailable
+                    ? t('user.shop.soldOutButton')
+                    : t('user.shop.customVolumeOrderButton')}
+                </LiquidGlassButton>
               </div>
             </div>
           </Card>

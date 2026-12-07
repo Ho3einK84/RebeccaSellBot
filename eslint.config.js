@@ -18,6 +18,7 @@ export default tseslint.config(
       'node_modules/**',
       'drizzle/**',
       'postinstall.cjs',
+      'webapp/src/shared/components/liquid-glass/**',
     ],
   },
 

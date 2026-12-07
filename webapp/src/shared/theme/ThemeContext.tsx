@@ -24,6 +24,20 @@ const THEME_CHROME_COLORS = {
   },
 } as const;
 
+function applyDocumentTheme(theme: ThemeMode): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.setAttribute('data-theme', theme);
+  root.style.colorScheme = theme;
+  if (theme === 'dark') {
+    root.classList.add('dark');
+    root.classList.remove('light');
+  } else {
+    root.classList.add('light');
+    root.classList.remove('dark');
+  }
+}
+
 export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     // 1. Check local storage
@@ -53,16 +67,7 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Apply theme to document and sync with Telegram native chrome
   useEffect(() => {
-    const root = document.documentElement;
-    root.setAttribute('data-theme', theme);
-    root.style.colorScheme = theme;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-      root.classList.remove('light');
-    } else {
-      root.classList.add('light');
-      root.classList.remove('dark');
-    }
+    applyDocumentTheme(theme);
 
     const tg = window.Telegram?.WebApp;
     if (tg) {
@@ -88,6 +93,7 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (!manual) {
           const newScheme = tg.colorScheme;
           if (newScheme === 'dark' || newScheme === 'light') {
+            applyDocumentTheme(newScheme);
             setThemeState(newScheme);
           }
         }
@@ -103,6 +109,7 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   }, []);
 
   const setTheme = (mode: ThemeMode) => {
+    applyDocumentTheme(mode);
     setThemeState(mode);
     try {
       localStorage.setItem(STORAGE_KEY, mode);
@@ -137,4 +144,10 @@ export const useTheme = (): ThemeContextType => {
     throw new Error('useTheme must be used within a ThemeProvider');
   }
   return context;
+};
+
+/** Safe read-only theme hook usable inside shared UI primitives rendered outside ThemeProvider (e.g. SSR unit tests). */
+export const useOptionalTheme = (): ThemeMode => {
+  const context = useContext(ThemeContext);
+  return context?.theme ?? 'dark';
 };

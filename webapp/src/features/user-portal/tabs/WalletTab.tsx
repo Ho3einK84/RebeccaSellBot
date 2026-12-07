@@ -37,6 +37,7 @@ import { WalletTransferModal } from '@/features/user-portal/components/WalletTra
 import { formatCardNumberSpaced, parseTopupAmountInput } from '@/shared/lib/formatters.js';
 import { useUserReceipts, useUserTransactions } from '../hooks/useUserPortalData.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
@@ -1400,21 +1401,19 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                   </div>
                 )}
 
-                <Button
+                <LiquidGlassButton
                   type="submit"
                   size="md"
                   variant="primary"
                   block
                   loading={isPreparingTopup}
                   disabled={!isAmountValid || isPreparingTopup}
+                  icon={<Coins />}
                 >
-                  <Coins className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isPreparingTopup
-                      ? t('user.wallet.preparingTopup')
-                      : t('user.wallet.cryptoCreateInvoiceBtn')}
-                  </span>
-                </Button>
+                  {isPreparingTopup
+                    ? t('user.wallet.preparingTopup')
+                    : t('user.wallet.cryptoCreateInvoiceBtn')}
+                </LiquidGlassButton>
               </form>
             </Card>
           ) : allCardsCapReached && !preparedTopup ? (
@@ -1533,29 +1532,28 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                   )}
 
                   <div className="flex flex-col sm:flex-row gap-2.5">
-                    <Button
+                    <LiquidGlassButton
                       type="submit"
                       size="md"
                       variant="primary"
                       className="w-full sm:flex-1"
                       loading={isPreparingTopup}
                       disabled={!isAmountValid || isPreparingTopup || Boolean(pendingReceipt)}
+                      icon={<ArrowRight className="rtl:rotate-180" />}
+                      iconPosition="end"
                     >
-                      <span>
-                        {isPreparingTopup
-                          ? t('user.wallet.preparingTopup')
-                          : forappEnabled
-                            ? t('user.wallet.forappCreateOrderBtn')
-                            : t('user.wallet.prepareTopupButton')}
-                      </span>
-                      <ArrowRight className="w-4 h-4 rtl:rotate-180 shrink-0" />
-                    </Button>
+                      {isPreparingTopup
+                        ? t('user.wallet.preparingTopup')
+                        : forappEnabled
+                          ? t('user.wallet.forappCreateOrderBtn')
+                          : t('user.wallet.prepareTopupButton')}
+                    </LiquidGlassButton>
                     <Button
                       type="button"
                       size="md"
                       variant="secondary"
                       onClick={() => handleOpenBotForReceipt()}
-                      className="w-full sm:w-auto shrink-0"
+                      className="h-10 min-h-10 rounded-full w-full sm:w-auto shrink-0"
                     >
                       <Send className="w-4 h-4 shrink-0 text-brand-fg" />
                       <span>{t('user.wallet.topupInBot')}</span>
@@ -1728,22 +1726,20 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                         </div>
                       )}
 
-                      <Button
+                      <LiquidGlassButton
                         type="button"
                         size="md"
                         variant="primary"
                         block
                         loading={isSubmittingReceipt}
                         disabled={!selectedFile || isSubmittingReceipt}
+                        icon={<Upload />}
                         onClick={() => void handleSubmitReceipt()}
                       >
-                        <Upload className="w-4 h-4 shrink-0" />
-                        <span>
-                          {isSubmittingReceipt
-                            ? t('user.wallet.submittingReceipt')
-                            : t('user.wallet.submitReceiptButton')}
-                        </span>
-                      </Button>
+                        {isSubmittingReceipt
+                          ? t('user.wallet.submittingReceipt')
+                          : t('user.wallet.submitReceiptButton')}
+                      </LiquidGlassButton>
                     </div>
                   )}
 

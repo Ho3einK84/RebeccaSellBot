@@ -20,11 +20,25 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
  * xs 32px · sm 36px · md 44px · lg 48px (`md` & `lg` meet Apple 44pt touch target).
  * Explicit `min-h-*` guards prevent flex-basis collapse if placed in column stacks.
  */
-const sizeBaseClasses: Record<ButtonSize, string> = {
-  xs: 'text-xs h-8 min-h-8 rounded-ctl gap-1.5',
-  sm: 'text-xs h-9 min-h-9 rounded-ctl gap-1.5',
-  md: 'text-[13px] h-11 min-h-11 rounded-ctl gap-2',
-  lg: 'text-sm h-12 min-h-12 rounded-tile gap-2',
+const sizeTextGapClasses: Record<ButtonSize, string> = {
+  xs: 'text-xs gap-1.5',
+  sm: 'text-xs gap-1.5',
+  md: 'text-[13px] gap-2',
+  lg: 'text-sm gap-2',
+};
+
+const sizeHeightClasses: Record<ButtonSize, string> = {
+  xs: 'h-8 min-h-8',
+  sm: 'h-9 min-h-9',
+  md: 'h-11 min-h-11',
+  lg: 'h-12 min-h-12',
+};
+
+const sizeRadiusClasses: Record<ButtonSize, string> = {
+  xs: 'rounded-ctl',
+  sm: 'rounded-ctl',
+  md: 'rounded-ctl',
+  lg: 'rounded-tile',
 };
 
 const sizePaddingClasses: Record<ButtonSize, string> = {
@@ -37,16 +51,12 @@ const sizePaddingClasses: Record<ButtonSize, string> = {
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
     'bg-brand hover:bg-brand-hover text-brand-ink border border-white/15 font-semibold rs-btn-primary',
-  tonal:
-    'bg-brand-soft hover:bg-brand/20 text-brand-fg border border-brand/25 shadow-[var(--rs-specular-top)] font-semibold',
-  secondary:
-    'bg-surface-2/80 hover:bg-surface-3/90 border border-line text-ink shadow-[var(--shadow-xs)] font-medium',
-  outline:
-    'bg-surface/80 hover:bg-surface-2/90 border border-line-strong text-ink shadow-[var(--shadow-xs)] font-medium',
+  tonal: 'bg-brand-soft hover:bg-brand/18 text-brand-fg border border-brand/20 font-semibold',
+  secondary: 'bg-surface-2/85 hover:bg-surface-3/90 border border-line text-ink font-medium',
+  outline: 'bg-surface/85 hover:bg-surface-2/90 border border-line-strong text-ink font-medium',
   ghost:
     'bg-transparent hover:bg-surface-2/80 border border-transparent text-ink-soft hover:text-ink font-medium',
-  danger:
-    'bg-danger-soft hover:bg-danger/20 border border-danger/25 text-danger-fg shadow-[var(--rs-specular-top)] font-semibold',
+  danger: 'bg-danger-soft hover:bg-danger/18 border border-danger/20 text-danger-fg font-semibold',
   success: 'bg-ok hover:bg-ok/90 border border-white/15 text-white font-semibold rs-btn-success',
 };
 
@@ -64,6 +74,8 @@ export const Button: React.FC<ButtonProps> = ({
 }) => {
   const { triggerHaptic } = useHaptic();
   const hasCustomHorizontalPadding = /(?:^|\s)(?:!?(?:p|px|ps|pe)-)/.test(className);
+  const hasCustomHeight = /(?:^|\s)!?(?:h|min-h)-/.test(className);
+  const hasCustomRadius = /(?:^|\s)!?rounded-/.test(className);
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (loading || disabled) return;
@@ -75,7 +87,7 @@ export const Button: React.FC<ButtonProps> = ({
     <button
       disabled={disabled || loading}
       onClick={handleClick}
-      className={`inline-flex items-center justify-center [&>svg]:shrink-0 font-medium whitespace-nowrap select-none cursor-pointer transition-all duration-150 press rs-focus disabled:opacity-45 disabled:pointer-events-none ${block ? 'w-full' : ''} ${sizeBaseClasses[size]} ${hasCustomHorizontalPadding ? '' : sizePaddingClasses[size]} ${variantClasses[variant]} ${className}`}
+      className={`inline-flex items-center justify-center [&>svg]:shrink-0 font-medium whitespace-nowrap select-none cursor-pointer press rs-focus disabled:opacity-45 disabled:pointer-events-none ${block ? 'w-full' : ''} ${sizeTextGapClasses[size]} ${hasCustomHeight ? '' : sizeHeightClasses[size]} ${hasCustomRadius ? '' : sizeRadiusClasses[size]} ${hasCustomHorizontalPadding ? '' : sizePaddingClasses[size]} ${variantClasses[variant]} ${className}`}
       {...props}
     >
       {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : null}

@@ -31,7 +31,11 @@ export const UserMobileCard: React.FC<UserMobileCardProps> = ({
   const { displayName } = sanitizeDisplayName(user.firstName, user.lastName, t('user.guestUser'));
 
   return (
-    <Card padding="md" className="space-y-3 hover:border-line-strong transition-colors text-start">
+    <Card
+      plain
+      padding="md"
+      className="space-y-3 hover:border-line-strong transition-colors text-start"
+    >
       <div className="flex justify-between items-start gap-2">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <Avatar name={user.firstName} username={user.username} size="md" />
