@@ -1,12 +1,18 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { validateTelegramInitData, type ValidatedInitData } from '../auth.js';
+import {
+  MAX_TELEGRAM_INIT_DATA_LENGTH,
+  validateTelegramInitData,
+  type ValidatedInitData,
+} from '../auth.js';
 import type { AdminService } from '../../../domain/services/AdminService.js';
+import type { ForcedJoinService } from '../../../domain/services/ForcedJoinService.js';
 import { registrationMode } from '../../../domain/services/FeatureSettings.js';
 import {
   evaluateRegistrationAccess,
   resolveRegistrationBlockedCopy,
   type ReferrerLookup,
 } from '../../../domain/services/RegistrationPolicy.js';
+import { resolveConfiguredSupportPayload } from '../../../domain/services/SupportDestination.js';
 import type { UserService } from '../../../domain/services/UserService.js';
 import type { WalletService } from '../../../domain/services/WalletService.js';
 import type {
@@ -14,6 +20,7 @@ import type {
   TranslationService,
 } from '../../../domain/services/TranslationService.js';
 import { authGuard } from '../middleware/adminGuard.js';
+import { createUserAccessGuard } from '../middleware/userGuard.js';
 import { getAppVersionInfo, toPublicAppVersion } from '../../../infra/appVersion.js';
 import { trackFunnelEvent } from '../../../domain/services/FunnelTelemetry.js';
 
@@ -66,10 +73,19 @@ export function registerAuthRoutes(
     userService: UserService;
     walletService?: WalletService;
     referralService?: ReferrerLookup;
+    forcedJoinService?: ForcedJoinService;
+    supportUrl?: string;
     translationService: TranslationService;
     secureCookies?: boolean;
   }
 ): void {
+  const userAccessGuard = createUserAccessGuard({
+    userService: options.userService,
+    translationService: options.translationService,
+    forcedJoinService: options.forcedJoinService,
+    adminService: options.adminService,
+    supportUrl: options.supportUrl,
+  });
   // Expose the bot username for the non-Telegram guard screen CTA.
   // Outside Telegram there is no initDataUnsafe, so the WebApp cannot derive
   // the bot username from the Telegram context — the backend is the source of truth.
@@ -96,6 +112,7 @@ export function registerAuthRoutes(
   app.post<{ Body: ValidateRequestBody }>(
     '/api/auth/telegram-validate',
     {
+      bodyLimit: 16_384,
       config: {
         rateLimit: {
           max: 10,
@@ -118,7 +135,11 @@ export function registerAuthRoutes(
           type: 'object',
           required: ['initData'],
           properties: {
-            initData: { type: 'string', minLength: 1 },
+            initData: {
+              type: 'string',
+              minLength: 1,
+              maxLength: MAX_TELEGRAM_INIT_DATA_LENGTH,
+            },
           },
         },
       },
@@ -143,6 +164,28 @@ export function registerAuthRoutes(
       const observedLocale = languageSelectionEnabled
         ? resolveObservedLocale(validated.user.language_code, defaultLocale)
         : defaultLocale;
+
+      if (!isAdmin && typeof options.userService.isBanned === 'function') {
+        const banned = await options.userService.isBanned(telegramId);
+        if (banned) {
+          const support = resolveConfiguredSupportPayload({
+            translationService: options.translationService,
+            supportUrl: options.supportUrl,
+            fallbackAdminId: options.adminService?.adminIds?.[0],
+          });
+          return reply.code(403).send({
+            error: 'User is banned',
+            code: 'USER_BANNED',
+            ...(support.supportEnabled && support.supportUrl
+              ? {
+                  supportUrl: support.supportUrl,
+                  supportUsername: support.supportUsername,
+                  supportLabel: support.supportLabel,
+                }
+              : {}),
+          });
+        }
+      }
 
       // Enforce new-user registration policy BEFORE creating a user row or issuing JWT.
       const mode =
@@ -231,10 +274,22 @@ export function registerAuthRoutes(
     }
   );
 
+  app.post('/api/auth/logout', async (_request, reply) => {
+    const isSecureCookie = options.secureCookies ?? process.env.NODE_ENV === 'production';
+    reply.clearCookie('session', {
+      path: '/',
+      httpOnly: true,
+      secure: isSecureCookie,
+      sameSite: isSecureCookie ? 'none' : 'lax',
+      partitioned: isSecureCookie,
+    });
+    return reply.code(200).send({ success: true });
+  });
+
   app.post<{ Body: LocaleRequestBody }>(
     '/api/user/locale',
     {
-      preHandler: authGuard,
+      preHandler: [authGuard, userAccessGuard],
       schema: {
         body: {
           type: 'object',

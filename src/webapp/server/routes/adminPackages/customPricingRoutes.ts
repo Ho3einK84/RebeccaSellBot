@@ -215,17 +215,18 @@ export function registerAdminCustomPricingRoutes(
         );
       }
 
+      if (hasStockUpdate && !deps.inventoryService) {
+        throw new RouteValidationError(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Inventory service is unavailable'
+        );
+      }
+
       if (Object.keys(updates).length > 0) {
         await saveSettingsBatch(ts, updates);
       }
-      if (hasStockUpdate) {
-        if (!deps.inventoryService) {
-          throw new RouteValidationError(
-            503,
-            'SERVICE_UNAVAILABLE',
-            'Inventory service is unavailable'
-          );
-        }
+      if (hasStockUpdate && deps.inventoryService) {
         await deps.inventoryService.setPackageInventory(CUSTOM_VOLUME_INVENTORY_ID, {
           stockRemaining: nextStockRemaining ?? null,
         });

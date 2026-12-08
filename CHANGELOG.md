@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
+Comprehensive backend security hardening, financial/wallet race remediation, SSRF & Telegram injection defense, WebApp auth/handoff sealing, worker/pruning reliability fixes, and CLI/Docker hardening.
+
+### Security
+
+- **Financial, Refund & Automated Payment Integrity (`RefundService.ts`, `WalletService.ts`, `nowPaymentsProcessor.ts`, `forAppProcessor.ts`, `NowPaymentsClient.ts`, `PurchaseCheckoutService.ts`, `0024_v061_security_and_stability.sql`):**
+  - Blocked refunds on `void_receipt` / `admin`-disabled, expired, or banned-user services across `quote()`, `acquireRefundIntent()`, and `executeDeleteWithRefund()`, verified config ownership before crediting on `404`, and guarded `markForReconciliation()` status transitions.
+  - Restricted `WalletService.submitTopupReceipt()` `paymentOrderId` fallback linkage strictly to `forapp_card` orders, added `computeReservedBalanceFloorInTx()` & `TOPUP_VOID_PURCHASE_IN_PROGRESS` protection against voiding receipts mid-purchase, serialized cross-user receipt fingerprint checks with advisory locks, and locked `topup_receipts` before `payment_orders` in NOWPayments settlement to eliminate double-crediting.
+  - Hardened `NowPaymentsClient` (`https:` invoice URL enforcement, finite positive amount checks, depth-capped prototype-safe JSON sorting, `redirect: 'error'`, 2 MiB response body cap) and fail-closed NOWPayments settlement & ForApp bank-card integrity checks.
+  - Added PostgreSQL migration `drizzle/0024_v061_security_and_stability.sql` (plus UTC session timezone & advisory-locked startup migration) adding `user_configs.limited_since`, `forapp_card` one-pending-per-user partial index, `pending_username_grants` partial unique index, `channel_posts` `'publishing'` claim state, and `refund_intents` `'reconciliation_required'` status constraint.
+- **Sealed `/open` Smart-Connect Handoff & WebApp Hardening (`connectRedirectRoutes.ts`, `auth.ts`, `authRoutes.ts`, `server.ts`, `adminRoutes.ts`, `user/*.ts`, `SmartConnectButtons.tsx`, `deploy/caddy/Caddyfile`):**
+  - Replaced unauthenticated `/open?url=...` query parameters with stateless short-lived **AES-256-GCM** sealed handoff tokens (`?app=<id>&t=<sealed>&lang=<fa|en>`), rejecting raw `?url=` with `400`, enforcing `https:`-only public non-SSRF URLs, stripping bidi format characters (`\p{Cf}`), and switching Caddy's `Content-Security-Policy` and `Referrer-Policy` to `?` default headers so `/open`'s per-request nonce CSP and `no-referrer` stay intact.
+  - Hardened `validateTelegramInitData` (8 KiB length / 32-key cap, strict `auth_date`, null-prototype params), pinned Fastify JWT verification to `HS256` with `>=32`-char production secret check, added `POST /api/auth/logout`, applied `userAccessGuard` to `POST /api/user/locale`, enforced cookie-to-Bearer fallback across auth guards & rate-limit identity, and fixed IPv6 loopback/mesh detection and mesh proxy error/hop-by-hop handling.
+  - Masked P2P transfer recipient previews (`buildMaskedRecipientPreview`) with uniform `404` responses, validated `receipt_notify_admins` against active admins (max 50), stopped writing `newSubUrl` to `audit_logs`, added `default-src 'none'; sandbox` CSP & attachment disposition for PDF receipts, and enforced `expectedTelegramId` ownership checks on non-refund deletes.
+- **SSRF, Identity, Admin Registry & Telegram Bot Defense (`rebeccaBaseUrl.ts`, `RebeccaApiClient.ts`, `RebeccaWebhookService.ts`, `AdminService.ts`, `UserService.ts`, `PendingUsernameGrantService.ts`, `richHtml.ts`, `rendering.ts`, `callbackData.ts`, `botRuntime.ts`, `maintenanceRoutes.ts`, `adminPaymentGatewayRoutes.ts`):**
+  - Added 128-bit IPv6 private/ULA/mapped/6to4/Teredo CIDR blocking, expanded IPv4 & single-label hostname SSRF checks, `redirect: 'error'`, response byte caps, and zero post-dispatch retries on `POST` mutations across Rebecca/ExchangeRate/Telegram file clients; migrated Rebecca webhook secret verification to SHA-256 `timingSafeEqual` with multi-panel ambiguity protection.
+  - Protected bootstrap owner administrators (`added_by IS NULL`) from removal by non-owner admins (`BootstrapOwnerRemovalError`) and blocked self-removal (`SelfAdminRemovalError`) and admin banning (`CANNOT_BAN_ADMIN`).
+  - Hardened Telegram `richHtml` placeholder restoration (unique per-call sentinel + single non-recursive pass, safe `href` scheme validation, `\<`/`\>` escaping in `escapeTelegramMarkdown`), rejected `:` smuggling in `callbackData`, capped `actionCooldown` memory at 10,000 entries, enforced fail-closed registration checks when `mode !== 'open'`, intersected `receipt_notify_admins` with live `adminIds`, required explicit two-step target confirmation for `adm:add` / `orp:assign` / `pg_fad_match`, and re-evaluated live prices/discounts/policies after conversation `wait()` steps.
+- **CLI, Docker & Dependency Patching (`scripts/rsbot`, `docker-compose.yml`, `Dockerfile`, `scripts/build.mjs`, `package-lock.json`):**
+  - Fixed `env_value_from_file` last-wins duplicate-key parsing (`tail -n 1`) & atomic in-place env updates, validated ports/hosts & eliminated inline JS string interpolation in `scripts/rsbot`, encrypted `pre_restore` safety backups when passphrase is configured, added `--passphrase-file`, `0700` lock dir, `COPY`-safe SQL comment filtering, and 64 KiB streaming `RSBOTENC1` encryption/decryption.
+  - Required explicit `DB_PASSWORD` in `docker-compose.yml`, dropped Linux capabilities (`cap_drop: [ALL]`) & added `no-new-privileges:true` on the `bot` container, and patched `minimatch` & `cross-spawn` via `npm audit fix` (0 production vulnerabilities).
+
+### Fixed
+
+- **Cleanup, Reconciliation & Background Workers (`CleanupService.ts`, `ConfigReconciliationService.ts`, `ConfigService.ts`, `workerRuntime.ts`, `reconciler.ts`, `expiredConfigCleanup.ts`, `trialCleanup.ts`, `autoRenewal.ts`, `notifier.ts`, `dataPruning.ts`, `healthcheck.ts`, `sessionAdapter.ts`):**
+  - Aborted in-flight background jobs immediately if the PostgreSQL advisory-lock `PoolClient` emits `error`/`end`, eliminating split-brain execution on DB disconnect.
+  - Prevented false-positive config deletion in `reconciler.ts` via targeted `getUser` confirmation before marking deleted, tracked `user_configs.limited_since` accurately across sync/reconciler/cleanup, excluded unactivated `on_hold` configs from auto-renewal, fixed `expire === 0` unlimited-expiry handling, and added immediate escalation when `requireManualReview` triggers.
+  - Preserved matched `forapp_deposits` & FK-referenced `payment_orders` in `dataPruning.ts`, fixed `@username` mention regex in `firstUseNudge.ts`, enforced exact paths & internal-only `/metrics` + redacted external health in `healthcheck.ts`, and added corrupt-JSON recovery + 256 KiB payload cap in `PostgresSessionAdapter`.
+  - Fixed `UserGroupService.deleteGroup()` so expired members are never resurrected, prevented `CatalogDiscountService` / `InventoryService` integer overflows, and fixed `SupportDestination.ts` numeric ID parsing ahead of username validation.
+
 ## [0.6.0] - 2026-12-07
 
 Hybrid Liquid Glass WebApp UI/UX overhaul — selectively integrates verbatim WebGL2 Liquid Glass (`bilalgursen/liquid-glass`) on showcase interactive controls paired with a calmer, minimalist CSS surface system across User Portal and Admin Console, full RTL/Persian shaping safety, lazy chunk isolation, and zero-shift CSS fallback.

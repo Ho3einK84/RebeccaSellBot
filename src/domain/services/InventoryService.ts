@@ -212,8 +212,14 @@ export function normalizeInventoryPackageId(packageId?: string | null): string |
   return trimmed;
 }
 
-export function trialInventoryReferenceId(telegramId: number, configUsername: string): string {
-  return `trial:${telegramId}:${configUsername}`;
+export function trialInventoryReferenceId(
+  telegramId: number,
+  configUsername: string,
+  attemptId?: string
+): string {
+  return attemptId
+    ? `trial:${telegramId}:${configUsername}:${attemptId}`
+    : `trial:${telegramId}:${configUsername}`;
 }
 
 export function validateOptionalInventoryInt(
@@ -1160,7 +1166,7 @@ export class InventoryService {
         .update(packageInventory)
         .set({
           reservedCount: sql`GREATEST(0, ${packageInventory.reservedCount} - 1)`,
-          soldCount: sql`${packageInventory.soldCount} + 1`,
+          soldCount: sql`LEAST(${packageInventory.soldCount}::bigint + 1, 2147483647)::integer`,
           updatedAt: now,
         })
         .where(eq(packageInventory.packageId, res.packageId));
@@ -1195,7 +1201,7 @@ export class InventoryService {
           reservedCreations: sql`GREATEST(0, ${rebeccaPanels.reservedCreations} - 1)`,
           ...(res.panelStockConsumed
             ? {
-                stockRemaining: sql`CASE WHEN ${rebeccaPanels.stockRemaining} IS NOT NULL THEN ${rebeccaPanels.stockRemaining} + 1 ELSE NULL END`,
+                stockRemaining: sql`CASE WHEN ${rebeccaPanels.stockRemaining} IS NOT NULL THEN LEAST(${rebeccaPanels.stockRemaining}::bigint + 1, 2147483647)::integer ELSE NULL END`,
               }
             : {}),
           updatedAt: now,
@@ -1208,7 +1214,7 @@ export class InventoryService {
           reservedCreations: sql`GREATEST(0, ${rebeccaPanelServices.reservedCreations} - 1)`,
           ...(res.serviceStockConsumed
             ? {
-                stockRemaining: sql`CASE WHEN ${rebeccaPanelServices.stockRemaining} IS NOT NULL THEN ${rebeccaPanelServices.stockRemaining} + 1 ELSE NULL END`,
+                stockRemaining: sql`CASE WHEN ${rebeccaPanelServices.stockRemaining} IS NOT NULL THEN LEAST(${rebeccaPanelServices.stockRemaining}::bigint + 1, 2147483647)::integer ELSE NULL END`,
               }
             : {}),
           updatedAt: now,
@@ -1228,7 +1234,7 @@ export class InventoryService {
           reservedCount: sql`GREATEST(0, ${packageInventory.reservedCount} - 1)`,
           ...(res.packageStockConsumed
             ? {
-                stockRemaining: sql`CASE WHEN ${packageInventory.stockRemaining} IS NOT NULL THEN ${packageInventory.stockRemaining} + 1 ELSE NULL END`,
+                stockRemaining: sql`CASE WHEN ${packageInventory.stockRemaining} IS NOT NULL THEN LEAST(${packageInventory.stockRemaining}::bigint + 1, 2147483647)::integer ELSE NULL END`,
               }
             : {}),
           updatedAt: now,
@@ -1265,7 +1271,7 @@ export class InventoryService {
       await tx
         .update(rebeccaPanels)
         .set({
-          stockRemaining: sql`CASE WHEN ${rebeccaPanels.stockRemaining} IS NOT NULL THEN ${rebeccaPanels.stockRemaining} + 1 ELSE NULL END`,
+          stockRemaining: sql`CASE WHEN ${rebeccaPanels.stockRemaining} IS NOT NULL THEN LEAST(${rebeccaPanels.stockRemaining}::bigint + 1, 2147483647)::integer ELSE NULL END`,
           updatedAt: now,
         })
         .where(eq(rebeccaPanels.id, res.panelId));
@@ -1275,7 +1281,7 @@ export class InventoryService {
       await tx
         .update(rebeccaPanelServices)
         .set({
-          stockRemaining: sql`CASE WHEN ${rebeccaPanelServices.stockRemaining} IS NOT NULL THEN ${rebeccaPanelServices.stockRemaining} + 1 ELSE NULL END`,
+          stockRemaining: sql`CASE WHEN ${rebeccaPanelServices.stockRemaining} IS NOT NULL THEN LEAST(${rebeccaPanelServices.stockRemaining}::bigint + 1, 2147483647)::integer ELSE NULL END`,
           updatedAt: now,
         })
         .where(
@@ -1293,7 +1299,7 @@ export class InventoryService {
           soldCount: sql`GREATEST(0, ${packageInventory.soldCount} - 1)`,
           ...(res.packageStockConsumed
             ? {
-                stockRemaining: sql`CASE WHEN ${packageInventory.stockRemaining} IS NOT NULL THEN ${packageInventory.stockRemaining} + 1 ELSE NULL END`,
+                stockRemaining: sql`CASE WHEN ${packageInventory.stockRemaining} IS NOT NULL THEN LEAST(${packageInventory.stockRemaining}::bigint + 1, 2147483647)::integer ELSE NULL END`,
               }
             : {}),
           updatedAt: now,

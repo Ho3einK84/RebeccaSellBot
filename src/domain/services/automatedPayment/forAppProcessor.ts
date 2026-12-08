@@ -6,6 +6,7 @@ import {
   forappDeposits,
   paymentOrders,
   topupReceipts,
+  users,
   type ForAppDepositRow,
   type ForAppDepositStatus,
   type PaymentOrderRow,
@@ -164,9 +165,10 @@ export class ForAppProcessor {
     // orders never falsely block eligible cards with ALL_CARDS_CAP_REACHED.
     await this.deps.expireStaleOrders(now);
 
-    // Account for the upward unique amount offset (+1..+899 Toman) when checking daily card caps.
+    // Account for the maximum upward unique amount offset (primary +1..+899, overflow +900..+2899 Toman)
+    // matching `computeUniquePayableAmount` when checking daily card caps.
     const selectedCard = await this.deps.paymentService.selectCardForTopupWithDailyCaps({
-      amountToman: amount + 899,
+      amountToman: amount + 2_899,
       now,
     });
     if (!selectedCard) {
@@ -187,6 +189,18 @@ export class ForAppProcessor {
 
     const db = getDb();
     return db.transaction(async (tx) => {
+      // Lock the user row FOR UPDATE to serialize concurrent ForApp order creation
+      // for the same user (preventing races against `payment_orders_forapp_one_pending_per_user`).
+      const [user] = await tx
+        .select({ telegramId: users.telegramId })
+        .from(users)
+        .where(eq(users.telegramId, params.telegramId))
+        .for('update')
+        .limit(1);
+      if (!user) {
+        throw new AutomatedPaymentError('USER_NOT_FOUND');
+      }
+
       // Expire overdue orders & cancel user's previous pending ForApp order inside
       // the same transaction so each user occupies at most one pending slot and
       // expired/cancelled rows immediately enter the 45-minute cool-down set.
@@ -261,6 +275,14 @@ export class ForAppProcessor {
             await tx.execute(sql.raw(`ROLLBACK TO SAVEPOINT ${savepoint}`));
           }
           if (isPgUniqueViolation(err)) {
+            if (isPgConstraintViolation(err, 'payment_orders_forapp_one_pending_per_user')) {
+              await this.deps.cancelPendingForAppOrdersForUser(params.telegramId, tx, now);
+              logger.warn(
+                { attempt: attempt + 1, telegramId: params.telegramId },
+                'ForApp one-pending-per-user constraint raced; re-cancelling prior pending order and retrying'
+              );
+              continue;
+            }
             collidedAmounts.add(payableAmount);
             logger.warn(
               { attempt: attempt + 1, payableAmount, telegramId: params.telegramId },
@@ -950,4 +972,17 @@ export class ForAppProcessor {
       return updated;
     });
   }
+}
+
+function isPgConstraintViolation(err: unknown, constraintName: string): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { constraint?: unknown; message?: unknown; cause?: unknown };
+  if (rec.constraint === constraintName) return true;
+  if (typeof rec.message === 'string' && rec.message.includes(constraintName)) return true;
+  if (rec.cause && typeof rec.cause === 'object') {
+    const cause = rec.cause as { constraint?: unknown; message?: unknown };
+    if (cause.constraint === constraintName) return true;
+    if (typeof cause.message === 'string' && cause.message.includes(constraintName)) return true;
+  }
+  return false;
 }

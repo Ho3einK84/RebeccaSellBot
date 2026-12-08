@@ -1086,6 +1086,21 @@ export const FA_TEXTS: Record<string, string> = {
   refund_reason_referral_reward_attached: 'این خرید پاداش دعوت ایجاد کرده و باید مدیر بررسی کند.',
   refund_reason_already_refunded: 'وجه این خرید قبلاً بازگشته است.',
   refund_reason_refund_in_progress: 'بازگشت وجه در حال بررسی است.',
+  refund_reason_service_suspended:
+    'این سرویس توسط مدیریت تعلیق شده و امکان بازگشت خودکار وجه ندارد.',
+  refund_reason_user_banned: 'امکان بازگشت وجه برای حساب‌های مسدود وجود ندارد.',
+  refund_reason_service_expired: 'این سرویس منقضی شده و امکان بازگشت خودکار وجه ندارد.',
+  admin_bootstrap_owner_cannot_remove: 'ادمین اصلی سیستم را فقط ادمین اصلی دیگر می‌تواند حذف کند.',
+  admin_self_cannot_remove: 'نمی‌توانید دسترسی ادمین خودتان را حذف کنید.',
+  admin_topup_void_purchase_in_progress:
+    'کاربر یک خرید در حال پردازش روی این موجودی دارد؛ لطفاً چند لحظه بعد دوباره تلاش کنید.',
+  admin_confirm_target_title: 'تأیید کاربر هدف',
+  admin_confirm_target_subtitle: 'لطفاً قبل از اجرای عملیات، مشخصات کاربر انتخاب‌شده را تأیید کنید.',
+  admin_confirm_target_button: 'تأیید و اجرا',
+  purchase_price_changed_retry:
+    'قیمت یا وضعیت این بسته در حین ثبت تغییر کرده است. لطفاً قیمت جدید را بررسی کرده و دوباره اقدام کنید.',
+  transfer_lookup_limit_exceeded:
+    'تعداد تلاش‌های جستجو به سقف رسید. لطفاً با شناسه عددی یا @username دقیق دوباره تلاش کنید.',
   config_refund_pending: '⏳ نتیجهٔ حذف هنوز نهایی نشده است؛ درخواست ثبت شد و خودکار بررسی می‌شود.',
   config_refund_failed: '❌ حذف و بازگشت وجه انجام نشد. موجودی شما تغییر نکرد.',
   subscription_transfer_button: '⇄ انتقال سرویس',

@@ -174,6 +174,7 @@ const ADMIN_USERS_RECEIPTS_EXACT = new Set([
   'admin_no',
   'admin_banned',
   'admin_active',
+  'admin_topup_void_purchase_in_progress',
 ]);
 
 const ADMIN_SALES_PROMOS_PREFIXES = [
@@ -225,6 +226,7 @@ const ADMIN_SYSTEM_TEXTS_PREFIXES = [
   'admin_cfg_',
   'admin_fj_',
   'admin_registration_',
+  'admin_confirm_target_',
 ] as const;
 
 const ADMIN_SYSTEM_TEXTS_EXACT = new Set([
@@ -232,6 +234,8 @@ const ADMIN_SYSTEM_TEXTS_EXACT = new Set([
   'admin_access_denied',
   'admin_confirm_button',
   'admin_unset_value',
+  'admin_bootstrap_owner_cannot_remove',
+  'admin_self_cannot_remove',
 ]);
 
 const USER_HOME_NAV_PREFIXES = [

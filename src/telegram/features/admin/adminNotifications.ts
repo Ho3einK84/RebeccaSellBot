@@ -78,12 +78,14 @@ export async function sendAdminNewReceiptNotification(
 
   const notifyAdminsSetting =
     typeof ts.getSetting === 'function' ? ts.getSetting('receipt_notify_admins', '').trim() : '';
-  let targetAdminIds = services.adminIds ?? [];
+  const liveAdminIds = services.adminIds ?? [];
+  const liveAdminSet = new Set(liveAdminIds);
+  let targetAdminIds = liveAdminIds;
   if (notifyAdminsSetting && notifyAdminsSetting !== 'all') {
     const configuredIds = notifyAdminsSetting
       .split(',')
       .map((id) => Number(id.trim()))
-      .filter((id) => Number.isSafeInteger(id) && id > 0);
+      .filter((id) => Number.isSafeInteger(id) && id > 0 && liveAdminSet.has(id));
     if (configuredIds.length > 0) {
       targetAdminIds = configuredIds;
     }
@@ -499,12 +501,14 @@ function resolveNotificationAdminIds(services: AdminNotificationServices): numbe
 
   const notifyAdminsSetting =
     typeof ts.getSetting === 'function' ? ts.getSetting('receipt_notify_admins', '').trim() : '';
-  let targetAdminIds = services.adminIds ?? [];
+  const liveAdminIds = services.adminIds ?? [];
+  const liveAdminSet = new Set(liveAdminIds);
+  let targetAdminIds = liveAdminIds;
   if (notifyAdminsSetting && notifyAdminsSetting !== 'all') {
     const configuredIds = notifyAdminsSetting
       .split(',')
       .map((id) => Number(id.trim()))
-      .filter((id) => Number.isSafeInteger(id) && id > 0);
+      .filter((id) => Number.isSafeInteger(id) && id > 0 && liveAdminSet.has(id));
     if (configuredIds.length > 0) {
       targetAdminIds = configuredIds;
     }

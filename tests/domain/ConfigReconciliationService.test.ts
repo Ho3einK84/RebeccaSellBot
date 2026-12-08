@@ -1,24 +1,33 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigReconciliationService } from '../../src/domain/services/ConfigReconciliationService.js';
 import { RebeccaApiError } from '../../src/domain/services/RebeccaService.js';
-import { getDb } from '../../src/infra/db.js';
+import { getDb, getPool } from '../../src/infra/db.js';
 import type { RebeccaPanelRegistry } from '../../src/domain/services/RebeccaPanelRegistry.js';
 import type { RebeccaService } from '../../src/domain/services/RebeccaService.js';
 import { createMockDb } from './_helpers/mockDb.js';
 
-vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn() }));
+vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn(), getPool: vi.fn() }));
 vi.mock('../../src/infra/logger.js', () => ({
   logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
 
 describe('ConfigReconciliationService', () => {
   const getDbMock = vi.mocked(getDb);
+  const getPoolMock = vi.mocked(getPool);
   let panelAService: { getUsers: ReturnType<typeof vi.fn>; getUser: ReturnType<typeof vi.fn> };
   let panelBService: { getUsers: ReturnType<typeof vi.fn>; getUser: ReturnType<typeof vi.fn> };
   let service: ConfigReconciliationService;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    getPoolMock.mockReturnValue({
+      query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      }),
+    } as never);
     panelAService = { getUsers: vi.fn(), getUser: vi.fn() };
     panelBService = { getUsers: vi.fn(), getUser: vi.fn() };
     const registry = {

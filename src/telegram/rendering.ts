@@ -12,9 +12,10 @@ import {
  * open an entity or turn user data into formatting.
  */
 export function escapeTelegramMarkdown(value: string | number): string {
-  // Escape an existing backslash first. Otherwise user input such as `\*`
-  // could neutralize the escape we add for the following Markdown marker.
-  return String(value).replace(/([\\_*[\x60])/gu, '\\$1');
+  // Escape an existing backslash first, and escape `<`/`>` so untrusted values
+  // interpolated into Markdown templates can never smuggle raw Telegram HTML tags
+  // (`<a href=...>`, `<blockquote>`, etc.) past the Markdown-to-HTML upgrader.
+  return String(value).replace(/([\\_*[\x60<>])/gu, '\\$1');
 }
 
 /**

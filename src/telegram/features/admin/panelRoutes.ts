@@ -1304,7 +1304,10 @@ export function registerAdminPanelRoutes(bot: Bot<MenuContext>): void {
   bot.on('message:text', async (ctx, next) => {
     const action = ctx.session.adminPanelAction;
     if (action !== 'await_add_key' && action !== 'await_api_key') return next();
-    if (!ctx.services?.isAdmin(ctx.from.id)) return;
+    if (!ctx.services?.isAdmin(ctx.from.id)) {
+      clearPendingPanelSecret(ctx);
+      return next();
+    }
 
     const actionAt = ctx.session.adminPanelActionAt;
     if (actionAt && Date.now() - actionAt > PANEL_SECRET_INPUT_TIMEOUT_MS) {

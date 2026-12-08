@@ -1,8 +1,15 @@
 import { isIPv4 } from 'node:net';
 import { logger } from './logger.js';
+import {
+  assertPublicDnsResolutionIfLive,
+  isBlockedSsrfHost,
+  readResponseTextWithLimit,
+} from './rebeccaBaseUrl.js';
 
 let cachedPublicIp: { ip: string; expiresAt: number } | null = null;
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const MAX_PUBLIC_IP_RESPONSE_BYTES = 1024;
+const MAX_HEALTH_PROBE_RESPONSE_BYTES = 64 * 1024;
 
 export function clearCachedPublicIpForTesting(): void {
   cachedPublicIp = null;
@@ -32,11 +39,12 @@ export async function fetchServerPublicIp(): Promise<string | null> {
   for (const serviceUrl of PUBLIC_IP_SERVICES) {
     try {
       const res = await fetch(serviceUrl, {
+        redirect: 'error',
         signal: AbortSignal.timeout(2500),
         headers: { Accept: 'text/plain', 'User-Agent': 'RebeccaSellBot-HealthProbe/1.0' },
       });
       if (res.ok) {
-        const text = (await res.text()).trim();
+        const text = (await readResponseTextWithLimit(res, MAX_PUBLIC_IP_RESPONSE_BYTES)).trim();
         if (isIPv4(text)) {
           cachedPublicIp = { ip: text, expiresAt: now + CACHE_TTL_MS };
           return text;
@@ -68,7 +76,17 @@ export async function probeDomainHealth(
 ): Promise<DomainHealthProbeResult> {
   const healthUrl = targetUrl.replace(/\/+$/, '') + '/api/health';
   try {
-    const res = await fetch(healthUrl, {
+    const parsed = new URL(healthUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'Unsupported health probe protocol' };
+    }
+    if (isBlockedSsrfHost(parsed.hostname)) {
+      return { ok: false, error: 'Blocked SSRF target host' };
+    }
+    await assertPublicDnsResolutionIfLive(parsed.hostname);
+
+    const res = await fetch(parsed.toString(), {
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
       headers: { Accept: 'application/json', 'User-Agent': 'RebeccaSellBot-Probe/1.0' },
     });
@@ -82,8 +100,15 @@ export async function probeDomainHealth(
       };
     }
 
-    const json = (await res.json()) as { status?: string; component?: string };
-    if (json.status === 'ok' && json.component === 'webapp') {
+    const rawText = await readResponseTextWithLimit(res, MAX_HEALTH_PROBE_RESPONSE_BYTES);
+    const json: unknown = JSON.parse(rawText);
+    if (
+      json &&
+      typeof json === 'object' &&
+      !Array.isArray(json) &&
+      (json as { status?: unknown }).status === 'ok' &&
+      (json as { component?: unknown }).component === 'webapp'
+    ) {
       return { ok: true, status: res.status, data: json };
     }
 

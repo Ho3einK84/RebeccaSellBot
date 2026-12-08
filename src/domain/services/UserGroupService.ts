@@ -484,7 +484,15 @@ export class UserGroupService {
         return { deleted: false, transferredCount: 0, targetGroupId: null };
       }
 
+      const [defaultRow] = await tx
+        .select({ id: userGroups.id })
+        .from(userGroups)
+        .where(and(eq(userGroups.isDefault, true), ne(userGroups.id, cleanId)))
+        .limit(1);
+      const defaultGroupId = defaultRow?.id ?? null;
+
       let targetGroupId: string | null = null;
+      let targetIsDefault = false;
       if (options?.transferToGroupId !== undefined) {
         if (explicitTarget) {
           const target = lockedGroups.find((g) => g.id === explicitTarget);
@@ -492,14 +500,11 @@ export class UserGroupService {
             throw new Error('TRANSFER_TARGET_NOT_FOUND');
           }
           targetGroupId = target.id;
+          targetIsDefault = target.isDefault;
         }
       } else {
-        const [defaultRow] = await tx
-          .select({ id: userGroups.id })
-          .from(userGroups)
-          .where(and(eq(userGroups.isDefault, true), ne(userGroups.id, cleanId)))
-          .limit(1);
-        targetGroupId = defaultRow?.id ?? null;
+        targetGroupId = defaultGroupId;
+        targetIsDefault = Boolean(defaultGroupId);
       }
 
       // Lock affected users in ascending telegram_id order before updating.
@@ -510,15 +515,33 @@ export class UserGroupService {
         .orderBy(asc(users.telegramId))
         .for('update');
 
+      // Transfer only unexpired members (`group_expires_at IS NULL OR group_expires_at > now`)
+      // to `targetGroupId`, preserving `groupExpiresAt` when targeting a non-default group.
       const transferred = await tx
         .update(users)
         .set({
           groupId: targetGroupId,
+          ...(targetGroupId === null || targetIsDefault ? { groupExpiresAt: null } : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(users.groupId, cleanId),
+            or(isNull(users.groupExpiresAt), gt(users.groupExpiresAt, now))
+          )
+        )
+        .returning({ telegramId: users.telegramId });
+
+      // Reset already-expired memberships (`group_expires_at <= now`) to default group / null
+      // with `groupExpiresAt = null` so expired VIP users are never resurrected into a new group.
+      await tx
+        .update(users)
+        .set({
+          groupId: defaultGroupId,
           groupExpiresAt: null,
           updatedAt: now,
         })
-        .where(eq(users.groupId, cleanId))
-        .returning({ telegramId: users.telegramId });
+        .where(and(eq(users.groupId, cleanId), lte(users.groupExpiresAt, now)));
 
       await tx.delete(userGroups).where(eq(userGroups.id, cleanId));
 

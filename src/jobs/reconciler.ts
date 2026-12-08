@@ -14,7 +14,7 @@
  *   pagination and excluding `deleted` rows.
  */
 
-import { and, asc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import {
   auditLogs,
@@ -235,9 +235,18 @@ export async function reconcilePendingIntents(
     .where(
       and(
         inArray(purchaseIntents.status, NON_TERMINAL_INTENT_STATUSES),
-        lt(purchaseIntents.updatedAt, timeoutCutoff),
-        or(isNull(purchaseIntents.leaseExpiresAt), lte(purchaseIntents.leaseExpiresAt, now)),
-        or(isNull(purchaseIntents.nextRetryAt), lte(purchaseIntents.nextRetryAt, now))
+        or(
+          and(isNull(purchaseIntents.nextRetryAt), lt(purchaseIntents.updatedAt, timeoutCutoff)),
+          and(
+            isNotNull(purchaseIntents.nextRetryAt),
+            lte(purchaseIntents.nextRetryAt, now),
+            lt(
+              sql`COALESCE(${purchaseIntents.operationStartedAt}, ${purchaseIntents.createdAt})`,
+              timeoutCutoff
+            )
+          )
+        ),
+        or(isNull(purchaseIntents.leaseExpiresAt), lte(purchaseIntents.leaseExpiresAt, now))
       )
     );
 
@@ -577,13 +586,40 @@ export async function syncSubscriptionStatuses(
           if (remote) {
             await db
               .update(userConfigs)
-              .set(observedConfigLifecycle(remote, observedAt))
+              .set(observedConfigLifecycle(remote, observedAt, config))
               .where(eq(userConfigs.id, config.id));
             affectedOwners.add(config.telegramId);
             synced += 1;
           } else if (!(
             config.createdAt instanceof Date && config.createdAt.getTime() > syncStartedAt.getTime()
           )) {
+            // Confirm absence with a targeted GET before marking deleted so offset-pagination
+            // drift on the Rebecca panel never permanently marks an active config as deleted.
+            try {
+              const directRemote = await getRebeccaService(panels, config.panelId).getUser(
+                config.configUsername
+              );
+              if (directRemote.status !== 'deleted') {
+                await db
+                  .update(userConfigs)
+                  .set(observedConfigLifecycle(directRemote, observedAt, config))
+                  .where(eq(userConfigs.id, config.id));
+                affectedOwners.add(config.telegramId);
+                synced += 1;
+                return;
+              }
+            } catch (confirmErr) {
+              if (confirmErr instanceof RebeccaApiError && confirmErr.status === 404) {
+                // Confirmed deleted remotely.
+              } else if (confirmErr instanceof RebeccaOriginDownError) {
+                downPanels.add(panelKey);
+                return;
+              } else {
+                // Transient error — leave local row untouched until next cycle.
+                return;
+              }
+            }
+
             await db
               .update(userConfigs)
               .set(deletedConfigLifecycle(observedAt))
@@ -611,7 +647,7 @@ export async function syncSubscriptionStatuses(
           const observedAt = new Date();
           await db
             .update(userConfigs)
-            .set(observedConfigLifecycle(remote, observedAt))
+            .set(observedConfigLifecycle(remote, observedAt, config))
             .where(eq(userConfigs.id, config.id));
           affectedOwners.add(config.telegramId);
           synced += 1;
@@ -708,11 +744,10 @@ export function determineRenewalOutcome(
 ): RenewalOutcome {
   if (!remote || remote.status === 'deleted') return 'not_applied';
 
-  if (
-    intent.expectedStatus === null ||
-    intent.previousStatus === null ||
-    intent.expectedExpire === null
-  ) {
+  if (intent.expectedStatus === null || intent.previousStatus === null) {
+    return 'ambiguous';
+  }
+  if (intent.expectedExpire === null && intent.expectedDataLimit === null) {
     return 'ambiguous';
   }
 
@@ -720,7 +755,10 @@ export function determineRenewalOutcome(
     sameNullableNumber(
       normalizeDataLimit(remote.data_limit) ?? null,
       normalizeDataLimit(intent.expectedDataLimit) ?? null
-    ) && expireWithinTolerance(remote.expire, intent.expectedExpire);
+    ) &&
+    (intent.expectedExpire === null
+      ? remote.expire === null || remote.expire === 0
+      : expireWithinTolerance(remote.expire, intent.expectedExpire));
   const matchesPrevious =
     sameNullableNumber(
       normalizeDataLimit(remote.data_limit) ?? null,
@@ -817,7 +855,7 @@ async function completePendingIntent(
       await tx
         .insert(userConfigs)
         .values({
-          id: `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          id: `uc_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
           telegramId: intent.telegramId,
           panelId: intent.panelId,
           serviceId: intent.serviceId,
@@ -1166,7 +1204,7 @@ export async function resolveManualReviewIntent(params: {
         const inserted = await tx
           .insert(userConfigs)
           .values({
-            id: `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            id: `uc_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
             telegramId: intent.telegramId,
             panelId: intent.panelId,
             serviceId: remoteUser?.service_id ?? intent.serviceId,
@@ -1223,7 +1261,8 @@ export async function resolveManualReviewIntent(params: {
           .where(
             and(
               eq(userConfigs.panelId, intent.panelId),
-              eq(userConfigs.configUsername, intent.configUsername)
+              eq(userConfigs.configUsername, intent.configUsername),
+              eq(userConfigs.telegramId, intent.telegramId)
             )
           );
       }
@@ -1375,7 +1414,8 @@ async function deferIntentRetry(
   }
 
   const nextRetryCount = currentRetryCount + 1;
-  const exhausted = nextRetryCount >= MAX_INTENT_RECONCILIATION_RETRIES;
+  const exhausted =
+    Boolean(options.requireManualReview) || nextRetryCount >= MAX_INTENT_RECONCILIATION_RETRIES;
 
   if (exhausted) {
     await db
@@ -1545,11 +1585,13 @@ let statusSyncTimer: NodeJS.Timeout | null = null;
 let statusSyncBootTimer: NodeJS.Timeout | null = null;
 let lastOrphanScanAt = 0;
 
-async function runReconciliationStep(step: string, fn: () => Promise<unknown>): Promise<void> {
+async function runReconciliationStep(step: string, fn: () => Promise<unknown>): Promise<unknown> {
   try {
     await fn();
+    return undefined;
   } catch (err) {
     logger.error({ err, step }, 'Reconciliation sweep step failed');
+    return err;
   }
 }
 
@@ -1565,9 +1607,12 @@ export async function runReconciliationCycle(
   const signal = services.signal;
   if (signal?.aborted) return;
 
-  await runReconciliationStep('reconcile_pending_intents', () =>
+  const criticalErrors: unknown[] = [];
+
+  const pendingErr = await runReconciliationStep('reconcile_pending_intents', () =>
     reconcilePendingIntents(panels, services)
   );
+  if (pendingErr !== undefined) criticalErrors.push(pendingErr);
   if (signal?.aborted) return;
 
   if (services.purchaseCheckoutService) {
@@ -1581,9 +1626,10 @@ export async function runReconciliationCycle(
   if (signal?.aborted) return;
 
   if (services.refundService) {
-    await runReconciliationStep('reconcile_pending_refunds', () =>
+    const refundErr = await runReconciliationStep('reconcile_pending_refunds', () =>
       services.refundService!.reconcilePendingRefunds()
     );
+    if (refundErr !== undefined) criticalErrors.push(refundErr);
   }
   if (signal?.aborted) return;
 
@@ -1602,6 +1648,10 @@ export async function runReconciliationCycle(
     await runReconciliationStep('reconcile_trial_claims', () =>
       services.trialService!.reconcilePendingClaims()
     );
+  }
+
+  if (criticalErrors.length > 0) {
+    throw criticalErrors[0];
   }
 }
 

@@ -8,10 +8,10 @@ export function escapeTelegramMarkdown(value: string | number): string {
   return String(value).replace(/([\\_*[\x60])/gu, '\\$1');
 }
 
-/** Strip backticks from values embedded inside Telegram Markdown inline-code spans. */
+/** Strip backticks and trailing backslashes from values embedded inside Telegram Markdown inline-code spans. */
 export function sanitizeTelegramInlineCode(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
-  return String(value).replace(/`/gu, '');
+  return String(value).replace(/`/gu, '').replace(/\\+$/u, '');
 }
 
 /**

@@ -221,7 +221,9 @@ export class ScheduledMessageDeletionService {
         processedAt: nextProcessedExpr,
         updatedAt: now,
       })
-      .where(eq(scheduledMessageDeletions.id, id))
+      .where(
+        and(eq(scheduledMessageDeletions.id, id), eq(scheduledMessageDeletions.status, 'pending'))
+      )
       .returning({ status: scheduledMessageDeletions.status });
 
     return updated?.status === 'failed' ? 'failed' : 'pending';

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { sealSmartConnectToken } from '../connectRedirectRoutes.js';
 import {
   detectIranianBankName,
   normalizeCardNumber,
@@ -725,6 +726,13 @@ export function registerUserProfileRoutes(
         success: true,
         configUsername: configName,
         subUrl: result.subUrl ?? '',
+        handoffToken:
+          result.subUrl && options.sessionSecret
+            ? sealSmartConnectToken(
+                { subUrl: result.subUrl, label: configName },
+                options.sessionSecret
+              )
+            : null,
         gb: trialGb,
         days: trialDays,
       });

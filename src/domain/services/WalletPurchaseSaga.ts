@@ -130,24 +130,29 @@ export class WalletPurchaseSaga {
               telegramId: number;
               balance: number;
               reservedBalance: number;
+              isBanned: boolean;
               groupId: string | null;
               groupExpiresAt: Date | null;
             }
           | undefined;
 
+        const [foundUser] = await tx
+          .select({
+            telegramId: users.telegramId,
+            balance: users.balance,
+            reservedBalance: users.reservedBalance,
+            isBanned: users.isBanned,
+            groupId: users.groupId,
+            groupExpiresAt: users.groupExpiresAt,
+          })
+          .from(users)
+          .where(eq(users.telegramId, params.telegramId))
+          .for('update')
+          .limit(1);
+        if (foundUser?.isBanned) {
+          throw new Error('USER_BANNED');
+        }
         if (this.userGroupService) {
-          const [foundUser] = await tx
-            .select({
-              telegramId: users.telegramId,
-              balance: users.balance,
-              reservedBalance: users.reservedBalance,
-              groupId: users.groupId,
-              groupExpiresAt: users.groupExpiresAt,
-            })
-            .from(users)
-            .where(eq(users.telegramId, params.telegramId))
-            .for('update')
-            .limit(1);
           if (!foundUser) throw new Error('INSUFFICIENT_BALANCE');
           lockedUser = foundUser;
 
@@ -162,6 +167,8 @@ export class WalletPurchaseSaga {
           effectiveCreditLimit = effectivePolicy.creditLimit;
           allowCashback = effectivePolicy.allowCashback;
           allowPromoCodes = effectivePolicy.allowPromoCodes;
+        } else if (foundUser) {
+          lockedUser = foundUser;
         }
 
         // Insert a provisional intent first. Promo reservation can safely add
@@ -253,6 +260,7 @@ export class WalletPurchaseSaga {
           })
           .where(
             sql`${users.telegramId} = ${params.telegramId}
+              AND ${users.isBanned} = false
               AND ${users.balance} - ${users.reservedBalance} + ${effectiveCreditLimit} >= ${final.amount}`
           )
           .returning({ telegramId: users.telegramId });

@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb } from '../../src/infra/db.js';
+import { getDb, getPool } from '../../src/infra/db.js';
 import { RebeccaApiError, type RebeccaService } from '../../src/domain/services/RebeccaService.js';
 import { TrialService } from '../../src/domain/services/TrialService.js';
 import type { TranslationService } from '../../src/domain/services/TranslationService.js';
 import { createMockDb } from './_helpers/mockDb.js';
 
-vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn() }));
+vi.mock('../../src/infra/db.js', () => ({ getDb: vi.fn(), getPool: vi.fn() }));
 vi.mock('../../src/infra/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 describe('TrialService', () => {
   const getDbMock = vi.mocked(getDb);
+  const getPoolMock = vi.mocked(getPool);
   let panelService: {
     createUser: ReturnType<typeof vi.fn>;
     getUser: ReturnType<typeof vi.fn>;
@@ -40,6 +41,14 @@ describe('TrialService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    getPoolMock.mockReturnValue({
+      query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+        if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+          return { rows: [{ owner_id: params?.[1] ?? 'owner' }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      }),
+    } as never);
   });
 
   it('rejects disabled trials, invalid config names, missing users, and repeat claimants without remote calls', async () => {

@@ -1,7 +1,7 @@
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { getDb } from '../../infra/db.js';
-import { packageCategories } from '../../infra/schema.js';
+import { catalogDiscounts, packageCategories } from '../../infra/schema.js';
 import type { TranslationService } from './TranslationService.js';
 import { parsePackageOptionsJson, type PackageOption } from './PricingService.js';
 import { logger } from '../../infra/logger.js';
@@ -57,8 +57,15 @@ export class PackageCategoryService {
       throw new Error('INVALID_CATEGORY_NAME');
     }
 
-    const id = (input.id?.trim() || generateCategoryId()).slice(0, 64);
-    const displayOrder = input.displayOrder ?? (await this.getNextDisplayOrder());
+    const rawId = input.id?.trim();
+    if (rawId && !CATEGORY_ID_RE.test(rawId)) {
+      throw new Error('INVALID_CATEGORY_ID');
+    }
+    const id = rawId || generateCategoryId();
+    const displayOrder =
+      input.displayOrder !== undefined
+        ? normalizeCategoryDisplayOrder(input.displayOrder)
+        : normalizeCategoryDisplayOrder(await this.getNextDisplayOrder());
 
     const [created] = await db
       .insert(packageCategories)
@@ -67,7 +74,7 @@ export class PackageCategoryService {
         name: trimmedName,
         description: input.description?.trim() || null,
         icon: input.icon?.trim() || null,
-        displayOrder: Math.max(0, displayOrder),
+        displayOrder,
         enabled: input.enabled ?? true,
       })
       .returning();
@@ -106,7 +113,7 @@ export class PackageCategoryService {
     }
 
     if (input.displayOrder !== undefined) {
-      updates.displayOrder = Math.max(0, input.displayOrder);
+      updates.displayOrder = normalizeCategoryDisplayOrder(input.displayOrder);
     }
 
     if (input.enabled !== undefined) {
@@ -131,10 +138,19 @@ export class PackageCategoryService {
     if (!trimmedId) return false;
     const db = getDb();
 
-    const [deleted] = await db
-      .delete(packageCategories)
-      .where(eq(packageCategories.id, trimmedId))
-      .returning({ id: packageCategories.id });
+    const deleted = await db.transaction(async (tx) => {
+      const [removed] = await tx
+        .delete(packageCategories)
+        .where(eq(packageCategories.id, trimmedId))
+        .returning({ id: packageCategories.id });
+      if (!removed) return null;
+      await tx
+        .delete(catalogDiscounts)
+        .where(
+          and(eq(catalogDiscounts.scope, 'category'), eq(catalogDiscounts.targetId, trimmedId))
+        );
+      return removed;
+    });
 
     if (!deleted) return false;
 
@@ -183,6 +199,16 @@ export class PackageCategoryService {
 
     return (row?.maxOrder ?? -1) + 1;
   }
+}
+
+const CATEGORY_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/u;
+const MAX_DISPLAY_ORDER = 2_147_483_647;
+
+function normalizeCategoryDisplayOrder(value: number): number {
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value > MAX_DISPLAY_ORDER) {
+    throw new Error('INVALID_DISPLAY_ORDER');
+  }
+  return Math.max(0, value);
 }
 
 /**

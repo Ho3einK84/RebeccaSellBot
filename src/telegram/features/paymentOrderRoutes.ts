@@ -19,6 +19,7 @@ import {
   forgetUiMessage,
   rememberArtifactMessage,
   renderScreen,
+  safeAnswerCallbackQuery,
   safelyDeleteMessage,
 } from '../ui.js';
 import {
@@ -197,7 +198,7 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
     const { order, newlyCompleted, balanceAfter } = result;
 
     if (order.status === 'completed') {
-      await ctx.answerCallbackQuery({ text: t(ctx, 'auto_pay_credited_title') });
+      await safeAnswerCallbackQuery(ctx, { text: t(ctx, 'auto_pay_credited_title') });
       // Remove stale pending invoice / reminder message(s); the durable completion receipt below is preserved.
       const callbackMsgId = ctx.callbackQuery?.message?.message_id;
       const trackedIds = extractOrderTelegramMessageIds(order.metadata);
@@ -398,7 +399,7 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
     if (ctx.session?.manualFallbackOrder?.orderId === orderId) {
       delete ctx.session.manualFallbackOrder;
     }
-    await ctx.answerCallbackQuery({ text: t(ctx, 'auto_pay_status_cancelled') });
+    await safeAnswerCallbackQuery(ctx, { text: t(ctx, 'auto_pay_status_cancelled') });
     await renderScreen(ctx, buildUserEmptyState('↩️', t(ctx, 'auto_pay_status_cancelled'), ''), {
       parse_mode: 'Markdown',
       preferEdit: false,
@@ -470,7 +471,7 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
       bankName: order.bankName ?? undefined,
       createdAt: Date.now(),
     };
-    await ctx.answerCallbackQuery();
+    await safeAnswerCallbackQuery(ctx);
     await ctx.conversation.enter('topupConversation');
   });
 }

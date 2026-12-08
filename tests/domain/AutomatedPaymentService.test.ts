@@ -155,6 +155,7 @@ describe('AutomatedPaymentService', () => {
         [], // getTodayCardUsageMap receipts
         [], // getTodayCardUsageMap orders
         [], // getTodayCardUsageMap manual_matched deposits
+        [{ telegramId: 55555 }], // users FOR UPDATE lock
         [], // loadRecentPendingReceiptAmounts receipts
         [], // loadRecentPendingReceiptAmounts orders
       ],
@@ -695,6 +696,8 @@ describe('AutomatedPaymentService', () => {
       status: 'pending',
       requestedAmount: 800_000,
       payableAmount: 800_000,
+      fiatAmountUsd: '10.00',
+      externalId: 'inv_999',
       cashbackAmount: 0,
       metadata: JSON.stringify({ cashbackPercent: 10 }),
       expiresAt: new Date(Date.now() + 3600_000),
@@ -702,7 +705,11 @@ describe('AutomatedPaymentService', () => {
       updatedAt: new Date(),
     };
     const confirmingMock = createMockDb({
-      selectResults: [[pendingOrder], [pendingOrder]],
+      selectResults: [
+        [pendingOrder], // findOrder
+        [], // linked topup_receipts FOR UPDATE
+        [pendingOrder], // payment_orders FOR UPDATE
+      ],
       returningResults: [[{ ...pendingOrder, status: 'confirming' }]],
     });
     getDbMock.mockReturnValue(confirmingMock.db as never);
@@ -720,18 +727,22 @@ describe('AutomatedPaymentService', () => {
       invoiceId: 'inv_999',
       orderId: 'po_np_1',
       paymentStatus: 'finished',
+      priceCurrency: 'usd',
+      priceAmount: 10,
       payCurrency: 'usdttrc20',
       payAmount: '10',
       actuallyPaid: '10',
     });
     const finishedMock = createMockDb({
       selectResults: [
-        [pendingOrder], // findNowPaymentsOrder
-        [pendingOrder], // FOR UPDATE lock
+        [pendingOrder], // findOrder
+        [], // linked topup_receipts FOR UPDATE
+        [pendingOrder], // payment_orders FOR UPDATE
         [{ telegramId: 55555, balance: 50_000 }], // user FOR UPDATE
         [], // wallet_transactions reference check
       ],
       returningResults: [
+        [{ id: 'tx_cb_1' }], // cashback insert returning
         [{ balance: 930_000 }], // 50k + 800k + 80k cashback
         [
           {
@@ -762,6 +773,10 @@ describe('AutomatedPaymentService', () => {
       invoiceId: 'inv_999',
       orderId: 'po_np_1',
       paymentStatus: 'finished',
+      priceCurrency: 'usd',
+      priceAmount: 10,
+      payAmount: '10',
+      actuallyPaid: '10',
     });
     const completedOrder = {
       ...pendingOrder,
@@ -770,7 +785,7 @@ describe('AutomatedPaymentService', () => {
       cashbackAmount: 80_000,
     };
     const replayMock = createMockDb({
-      selectResults: [[completedOrder], [completedOrder]],
+      selectResults: [[completedOrder], [], [completedOrder]],
     });
     getDbMock.mockReturnValue(replayMock.db as never);
     const replayRes = await service.processNowPaymentsIpn({
@@ -787,12 +802,14 @@ describe('AutomatedPaymentService', () => {
       invoiceId: 'inv_999',
       orderId: 'po_np_1',
       paymentStatus: 'partially_paid',
+      priceCurrency: 'usd',
+      priceAmount: 10,
       payCurrency: 'usdttrc20',
       payAmount: '10',
       actuallyPaid: '6.5',
     });
     const partialMock = createMockDb({
-      selectResults: [[pendingOrder], [pendingOrder]],
+      selectResults: [[pendingOrder], [], [pendingOrder]],
       returningResults: [[{ ...pendingOrder, status: 'partially_paid' }]],
     });
     getDbMock.mockReturnValue(partialMock.db as never);
@@ -828,6 +845,7 @@ describe('AutomatedPaymentService', () => {
         [], // getTodayCardUsageMap receipts
         [], // getTodayCardUsageMap orders
         [], // getTodayCardUsageMap manual_matched deposits
+        [{ telegramId: 55555 }], // users FOR UPDATE lock
         [], // attempt 1 receipts
         [], // attempt 1 orders
         [], // attempt 2 receipts
@@ -1212,7 +1230,7 @@ describe('AutomatedPaymentService', () => {
       updatedAt: new Date(),
     };
     const dupPartialMock = createMockDb({
-      selectResults: [[existingPartialOrder], [existingPartialOrder]],
+      selectResults: [[existingPartialOrder], [], [existingPartialOrder]],
     });
     getDbMock.mockReturnValue(dupPartialMock.db as never);
 

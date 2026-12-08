@@ -357,7 +357,7 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       expect(toggleDb.state.updateCalls.some((c) => c.set.panelStatus === 'active')).toBe(true);
 
       // Regression: resetUsage updates local panelUsedTraffic to 0 and promotes 'limited' -> 'active'
-      const resetDb = createMockDb({ selectResults: [[localConfig]] });
+      const resetDb = createMockDb({ selectResults: [[localConfig], [localConfig]] });
       getDbMock.mockReturnValue(resetDb.db as never);
       rebeccaService.getUser.mockResolvedValue(
         remoteUser('alice', OPAQUE_SUB_URL, { status: 'limited', used_traffic: 9_999 })
@@ -408,8 +408,13 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       expect(staleDb.state.updateCalls.some((c) => c.set.panelStatus === 'deleted')).toBe(true);
 
       // Legacy NULL fingerprint fails closed if unverified, or backfills when subUrl matches
+      const legacyUnverifiedRow = {
+        ...localConfig,
+        remoteCreatedAt: null,
+        subUrl: 'https://old/sub',
+      };
       const legacyUnverifiedDb = createMockDb({
-        selectResults: [[{ ...localConfig, remoteCreatedAt: null, subUrl: 'https://old/sub' }], []],
+        selectResults: [[legacyUnverifiedRow], [legacyUnverifiedRow], []],
       });
       getDbMock.mockReturnValue(legacyUnverifiedDb.db as never);
       rebeccaService.getUser.mockResolvedValue(
@@ -426,7 +431,7 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
         subUrl: 'https://sub.example/sub/same-secret',
       };
       const backfillDb = createMockDb({
-        selectResults: [[legacyMatch]],
+        selectResults: [[legacyMatch], [legacyMatch]],
         returningResults: [[{ remoteCreatedAt: 'created:2026-01-01T00:00:00Z' }]],
       });
       getDbMock.mockReturnValue(backfillDb.db as never);
@@ -800,7 +805,7 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       const otherCfg = { ...selfCfg, telegramId: 1001 };
       getDbMock.mockReturnValue(
         createMockDb({
-          selectResults: [[{ telegramId: 2002, isBanned: false }], [otherCfg]],
+          selectResults: [[{ telegramId: 2002, isBanned: false }], [otherCfg], [otherCfg]],
         }).db as never
       );
       await expect(
@@ -818,7 +823,7 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       );
       getDbMock.mockReturnValue(
         createMockDb({
-          selectResults: [[{ telegramId: 2002, isBanned: false }], [otherCfg]],
+          selectResults: [[{ telegramId: 2002, isBanned: false }], [otherCfg], [otherCfg]],
         }).db as never
       );
       await expect(

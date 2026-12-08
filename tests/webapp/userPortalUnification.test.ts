@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWebAppServer } from '../../src/webapp/server/server.js';
+import { sealSmartConnectToken } from '../../src/webapp/server/routes/connectRedirectRoutes.js';
 import { resolveSupportDestination } from '../../src/domain/services/SupportDestination.js';
 import { RefundOutcomePendingError } from '../../src/domain/services/RefundService.js';
 import {
@@ -633,7 +634,8 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         expect(txPreview.statusCode).toBe(200);
         expect(txPreview.json().recipient).toMatchObject({
           telegramId: 77777,
-          displayName: 'Sara',
+          displayName: 'S***a',
+          username: '@fr***d',
         });
 
         const txExec = await app.inject({
@@ -745,44 +747,48 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
       );
     });
 
-    it('builds safe same-origin HTTPS /open handoff URLs for custom VPN schemes', () => {
+    it('builds safe same-origin HTTPS /open handoff URLs using sealed handoff tokens', () => {
+      const sampleToken = 'A'.repeat(64);
       const url = buildSmartConnectHandoffUrl({
         origin: 'https://rs.netiva.ir/',
         appId: 'happ',
-        subUrl: 'https://inter.net-highway.ir:2087/sub/abc123',
-        configUsername: 'ho3ein',
+        handoffToken: sampleToken,
         lang: 'fa',
       });
-      expect(url).toBe(
-        'https://rs.netiva.ir/open?app=happ&url=https%3A%2F%2Finter.net-highway.ir%3A2087%2Fsub%2Fabc123&name=ho3ein&lang=fa'
-      );
+      expect(url).toBe(`https://rs.netiva.ir/open?app=happ&t=${sampleToken}&lang=fa`);
       expect(
         buildSmartConnectHandoffUrl({
           origin: 'https://rs.netiva.ir',
           appId: 'happ',
-          subUrl: 'javascript:alert(1)',
+          handoffToken: 'too-short',
         })
       ).toBeNull();
       expect(
         buildSmartConnectHandoffUrl({
           origin: 'javascript:alert(1)',
           appId: 'happ',
-          subUrl: 'https://sub.example.com/abc',
+          handoffToken: sampleToken,
         })
       ).toBeNull();
     });
 
-    it('serves GET /open HTTPS smart-connect handoff safely and blocks invalid schemes/XSS', async () => {
+    it('serves GET /open HTTPS smart-connect handoff safely with sealed tokens and blocks raw URLs/XSS', async () => {
       const base = createMockUserServices();
-      const app = await createWebAppServer(createTestConfig(), base.mockServices, {
+      const testCfg = createTestConfig();
+      const sessionSecret = testCfg.ADMIN_SESSION_SECRET!;
+      const app = await createWebAppServer(testCfg, base.mockServices, {
         serveStatic: false,
       });
 
       try {
+        const seal = (subUrl: string, label?: string) =>
+          sealSmartConnectToken({ subUrl, label }, sessionSecret)!;
+
         // Valid Happ handoff (Android UA, Persian)
+        const happTok = seal('https://inter.net-highway.ir:2087/sub/tok123', 'ho3ein');
         const happRes = await app.inject({
           method: 'GET',
-          url: '/open?app=happ&url=https%3A%2F%2Finter.net-highway.ir%3A2087%2Fsub%2Ftok123&name=ho3ein&lang=fa',
+          url: `/open?app=happ&t=${encodeURIComponent(happTok)}&lang=fa`,
           headers: {
             'user-agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/126.0.0.0 Mobile',
           },
@@ -799,9 +805,10 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         expect(happRes.body).toContain('play.google.com/store/apps/details?id=com.happproxy');
 
         // Valid Happ handoff (iOS UA, English)
+        const iosTok = seal('https://sub.example.com/abc');
         const iosRes = await app.inject({
           method: 'GET',
-          url: '/open?app=happ&url=https%3A%2F%2Fsub.example.com%2Fabc&lang=en',
+          url: `/open?app=happ&t=${encodeURIComponent(iosTok)}&lang=en`,
           headers: {
             'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)',
           },
@@ -813,48 +820,70 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         // Valid v2rayNG, Hiddify, Streisand, V2Box handoffs
         const v2rayRes = await app.inject({
           method: 'GET',
-          url: '/open?app=v2rayng&url=https%3A%2F%2Fsub.example.com%2Fabc',
+          url: `/open?app=v2rayng&t=${encodeURIComponent(iosTok)}`,
         });
         expect(v2rayRes.statusCode).toBe(200);
         expect(v2rayRes.body).toContain(
           'href="v2rayng://install-config?url=https%3A%2F%2Fsub.example.com%2Fabc"'
         );
 
+        const hiddifyTok = seal('https://sub.example.com/abc', 'srv1');
         const hiddifyRes = await app.inject({
           method: 'GET',
-          url: '/open?app=hiddify&url=https%3A%2F%2Fsub.example.com%2Fabc&name=srv1',
+          url: `/open?app=hiddify&t=${encodeURIComponent(hiddifyTok)}`,
         });
         expect(hiddifyRes.statusCode).toBe(200);
         expect(hiddifyRes.body).toContain(
           'href="hiddify://import/https://sub.example.com/abc#srv1"'
         );
 
-        // Reject unsupported app and dangerous/non-HTTP URLs
+        // Reject unauthenticated raw ?url= (prevents open redirect / untrusted subscription import)
+        const rawUrlRejected = await app.inject({
+          method: 'GET',
+          url: '/open?app=happ&url=https%3A%2F%2Fevil.example.com%2Fsub%2Fabc',
+        });
+        expect(rawUrlRejected.statusCode).toBe(400);
+
+        // Reject unsupported app and tampered/expired token
         const badApp = await app.inject({
           method: 'GET',
-          url: '/open?app=evil&url=https%3A%2F%2Fsub.example.com%2Fabc',
+          url: `/open?app=evil&t=${encodeURIComponent(iosTok)}`,
         });
         expect(badApp.statusCode).toBe(400);
 
-        const jsScheme = await app.inject({
+        const tamperedTok = await app.inject({
           method: 'GET',
-          url: '/open?app=happ&url=javascript%3Aalert(1)',
+          url: `/open?app=happ&t=${encodeURIComponent(`${iosTok.slice(0, -4)}AAAA`)}`,
         });
-        expect(jsScheme.statusCode).toBe(400);
+        expect(tamperedTok.statusCode).toBe(400);
 
-        const customSchemeInput = await app.inject({
-          method: 'GET',
-          url: '/open?app=happ&url=happ%3A%2F%2Fadd%2Fx',
-        });
-        expect(customSchemeInput.statusCode).toBe(400);
+        // Reject dangerous/non-HTTPS/SSRF/fragment/userinfo URLs at seal time
+        expect(sealSmartConnectToken({ subUrl: 'javascript:alert(1)' }, sessionSecret)).toBeNull();
+        expect(
+          sealSmartConnectToken({ subUrl: 'http://sub.example.com/abc' }, sessionSecret)
+        ).toBeNull();
+        expect(
+          sealSmartConnectToken({ subUrl: 'https://127.0.0.1/sub' }, sessionSecret)
+        ).toBeNull();
+        expect(
+          sealSmartConnectToken({ subUrl: 'https://sub.example.com/abc#frag' }, sessionSecret)
+        ).toBeNull();
+        expect(
+          sealSmartConnectToken({ subUrl: 'https://user:pass@sub.example.com/abc' }, sessionSecret)
+        ).toBeNull();
 
-        // Escape HTML metacharacters in label / query
+        // Escape HTML metacharacters & strip Unicode bidi overrides in label
+        const xssTok = seal(
+          'https://sub.example.com/a?x=1&y=2',
+          '\u202e"><script>alert(1)</script>'
+        );
         const xssRes = await app.inject({
           method: 'GET',
-          url: `/open?app=v2box&url=${encodeURIComponent('https://sub.example.com/a?x=1&y=2')}&name=${encodeURIComponent('"><script>alert(1)</script>')}`,
+          url: `/open?app=v2box&t=${encodeURIComponent(xssTok)}`,
         });
         expect(xssRes.statusCode).toBe(200);
         expect(xssRes.body).not.toContain('<script>alert(1)</script>');
+        expect(xssRes.body).not.toContain('\u202e');
       } finally {
         await app.close();
       }

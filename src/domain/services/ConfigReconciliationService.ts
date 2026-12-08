@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
-import { and, asc, count, eq, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
   configReconciliationIssues,
   notificationDeliveries,
+  pendingUsernameGrants,
+  purchaseIntents,
+  rebeccaPanelServices,
+  refundIntents,
+  trialClaims,
   userConfigs,
   users,
 } from '../../infra/schema.js';
@@ -21,6 +26,7 @@ import {
   deletedConfigLifecycle,
   observedConfigLifecycle,
 } from './ConfigLifecycle.js';
+import { withConfigLock } from './ConfigLock.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import {
   ConfigIncarnationMismatchError,
@@ -281,6 +287,68 @@ export class ConfigReconciliationService {
     return issue;
   }
 
+  private async assertNoActiveConfigReferences(
+    panelId: string,
+    configUsername: string
+  ): Promise<void> {
+    const db = getDb();
+    const [activePurchase] = await db
+      .select({ id: purchaseIntents.id })
+      .from(purchaseIntents)
+      .where(
+        and(
+          eq(purchaseIntents.panelId, panelId),
+          eq(purchaseIntents.configUsername, configUsername),
+          inArray(purchaseIntents.status, [
+            'pending',
+            'reconciliation_required',
+            'needs_manual_review',
+          ])
+        )
+      )
+      .limit(1);
+    if (activePurchase) throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+
+    const [activeRefund] = await db
+      .select({ id: refundIntents.id })
+      .from(refundIntents)
+      .where(
+        and(
+          eq(refundIntents.panelId, panelId),
+          eq(refundIntents.configUsername, configUsername),
+          inArray(refundIntents.status, ['pending', 'reconciliation_required'])
+        )
+      )
+      .limit(1);
+    if (activeRefund) throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+
+    const [activeTrial] = await db
+      .select({ telegramId: trialClaims.telegramId })
+      .from(trialClaims)
+      .where(
+        and(
+          eq(trialClaims.panelId, panelId),
+          eq(trialClaims.configUsername, configUsername),
+          inArray(trialClaims.status, ['pending', 'compensating', 'review_required'])
+        )
+      )
+      .limit(1);
+    if (activeTrial) throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+
+    const [unclaimedGrant] = await db
+      .select({ id: pendingUsernameGrants.id })
+      .from(pendingUsernameGrants)
+      .where(
+        and(
+          eq(pendingUsernameGrants.assignedConfigPanelId, panelId),
+          eq(pendingUsernameGrants.assignedConfigUsername, configUsername),
+          isNull(pendingUsernameGrants.claimedAt)
+        )
+      )
+      .limit(1);
+    if (unclaimedGrant) throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+  }
+
   async removeLocalMissing(issueId: string, actorTelegramId: number): Promise<boolean> {
     const db = getDb();
     const [issue] = await db
@@ -296,51 +364,54 @@ export class ConfigReconciliationService {
       .limit(1);
     if (!issue) return false;
 
-    // Re-check immediately before removing the local binding. A remote account
-    // with the same username only cancels the issue when it is provably the
-    // SAME incarnation; a recreated username must not keep a stale local owner.
-    try {
-      const remote = await this.panels.getService(issue.panelId).getUser(issue.configUsername);
-      if (remote.status !== 'deleted') {
-        const [local] = await db
-          .select()
-          .from(userConfigs)
-          .where(
-            issue.localConfigId
-              ? eq(userConfigs.id, issue.localConfigId)
-              : and(
-                  eq(userConfigs.panelId, issue.panelId),
-                  eq(userConfigs.configUsername, issue.configUsername)
-                )
-          )
-          .limit(1);
-        if (local) {
-          try {
-            await verifyOrEstablishConfigIncarnation(local, remote);
-            await db
-              .update(configReconciliationIssues)
-              .set({ status: 'resolved', resolvedAt: new Date(), lastSeenAt: new Date() })
-              .where(eq(configReconciliationIssues.id, issue.id));
-            throw new Error('ORPHAN_REMOTE_REAPPEARED');
-          } catch (err) {
-            if (
-              err instanceof ConfigIncarnationMismatchError ||
-              err instanceof ConfigIncarnationUnverifiedError
-            ) {
-              // This is exactly the stale/recreated case the issue represents;
-              // continue and remove only the local binding below.
-            } else {
-              throw err;
+    const removed = await withConfigLock(issue.panelId, issue.configUsername, async (lease) => {
+      await this.assertNoActiveConfigReferences(issue.panelId, issue.configUsername);
+
+      // Re-check immediately before removing the local binding. A remote account
+      // with the same username only cancels the issue when it is provably the
+      // SAME incarnation; a recreated username must not keep a stale local owner.
+      try {
+        const remote = await this.panels.getService(issue.panelId).getUser(issue.configUsername);
+        if (remote.status !== 'deleted') {
+          const [local] = await db
+            .select()
+            .from(userConfigs)
+            .where(
+              issue.localConfigId
+                ? eq(userConfigs.id, issue.localConfigId)
+                : and(
+                    eq(userConfigs.panelId, issue.panelId),
+                    eq(userConfigs.configUsername, issue.configUsername)
+                  )
+            )
+            .limit(1);
+          if (local) {
+            try {
+              await verifyOrEstablishConfigIncarnation(local, remote);
+              await db
+                .update(configReconciliationIssues)
+                .set({ status: 'resolved', resolvedAt: new Date(), lastSeenAt: new Date() })
+                .where(eq(configReconciliationIssues.id, issue.id));
+              throw new Error('ORPHAN_REMOTE_REAPPEARED');
+            } catch (err) {
+              if (
+                err instanceof ConfigIncarnationMismatchError ||
+                err instanceof ConfigIncarnationUnverifiedError
+              ) {
+                // This is exactly the stale/recreated case the issue represents;
+                // continue and remove only the local binding below.
+              } else {
+                throw err;
+              }
             }
           }
         }
+      } catch (err) {
+        if (!(err instanceof RebeccaApiError && err.status === 404)) throw err;
       }
-    } catch (err) {
-      if (!(err instanceof RebeccaApiError && err.status === 404)) throw err;
-    }
 
-    return db
-      .transaction(async (tx) => {
+      lease.assertLeaseHeld();
+      return db.transaction(async (tx) => {
         const deleteCondition = issue.localConfigId
           ? and(
               eq(userConfigs.id, issue.localConfigId),
@@ -403,13 +474,13 @@ export class ConfigReconciliationService {
           }),
         });
         return true;
-      })
-      .then((removed) => {
-        if (removed && issue.localOwnerTelegramId) {
-          this.notifyInvalidation(issue.localOwnerTelegramId);
-        }
-        return removed;
       });
+    });
+
+    if (removed && issue.localOwnerTelegramId) {
+      this.notifyInvalidation(issue.localOwnerTelegramId);
+    }
+    return removed;
   }
 
   async assignRemoteUnbound(
@@ -430,33 +501,55 @@ export class ConfigReconciliationService {
       )
       .limit(1);
     if (!issue) return null;
-    const [target] = await db
-      .select({ telegramId: users.telegramId, isBanned: users.isBanned })
-      .from(users)
-      .where(eq(users.telegramId, targetTelegramId))
-      .limit(1);
-    if (!target) throw new Error('ORPHAN_TARGET_NOT_FOUND');
-    if (target.isBanned) throw new Error('ORPHAN_TARGET_BANNED');
 
-    const remote = await this.panels.getService(issue.panelId).getUser(issue.configUsername);
-    if (remote.status === 'deleted') throw new Error('ORPHAN_REMOTE_DELETED');
-    const remoteCreatedAt = remoteFingerprint(remote);
-    if (issue.remoteCreatedAt && issue.remoteCreatedAt !== remoteCreatedAt) {
-      await this.upsertIssue({
-        panelId: issue.panelId,
-        kind: 'remote_unbound',
-        configUsername: issue.configUsername,
-        remoteCreatedAt,
-        seenAt: new Date(),
-      });
-      throw new Error('ORPHAN_REMOTE_CHANGED');
-    }
-    const configId = `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-    const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
-    const observedAt = new Date();
+    const assigned = await withConfigLock(issue.panelId, issue.configUsername, async (lease) => {
+      const [target] = await db
+        .select({ telegramId: users.telegramId, isBanned: users.isBanned })
+        .from(users)
+        .where(eq(users.telegramId, targetTelegramId))
+        .limit(1);
+      if (!target) throw new Error('ORPHAN_TARGET_NOT_FOUND');
+      if (target.isBanned) throw new Error('ORPHAN_TARGET_BANNED');
 
-    return db
-      .transaction(async (tx) => {
+      await this.assertNoActiveConfigReferences(issue.panelId, issue.configUsername);
+
+      const remote = await this.panels.getService(issue.panelId).getUser(issue.configUsername);
+      if (remote.status === 'deleted') throw new Error('ORPHAN_REMOTE_DELETED');
+      const remoteCreatedAt = remoteFingerprint(remote);
+      if (issue.remoteCreatedAt && issue.remoteCreatedAt !== remoteCreatedAt) {
+        await this.upsertIssue({
+          panelId: issue.panelId,
+          kind: 'remote_unbound',
+          configUsername: issue.configUsername,
+          remoteCreatedAt,
+          seenAt: new Date(),
+        });
+        throw new Error('ORPHAN_REMOTE_CHANGED');
+      }
+
+      let resolvedServiceId = (await this.panels.resolveTarget(issue.panelId)).serviceId;
+      if (remote.service_id && remote.service_id !== resolvedServiceId) {
+        const [knownService] = await db
+          .select({ serviceId: rebeccaPanelServices.serviceId })
+          .from(rebeccaPanelServices)
+          .where(
+            and(
+              eq(rebeccaPanelServices.panelId, issue.panelId),
+              eq(rebeccaPanelServices.serviceId, remote.service_id)
+            )
+          )
+          .limit(1);
+        if (knownService) {
+          resolvedServiceId = knownService.serviceId;
+        }
+      }
+
+      const configId = `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
+      const observedAt = new Date();
+
+      lease.assertLeaseHeld();
+      return db.transaction(async (tx) => {
         const [existing] = await tx
           .select({ id: userConfigs.id })
           .from(userConfigs)
@@ -473,8 +566,7 @@ export class ConfigReconciliationService {
           id: configId,
           telegramId: targetTelegramId,
           panelId: issue.panelId,
-          serviceId:
-            remote.service_id ?? (await this.panels.resolveTarget(issue.panelId)).serviceId,
+          serviceId: resolvedServiceId,
           configUsername: issue.configUsername,
           subUrl,
           isClaimed: true,
@@ -507,11 +599,11 @@ export class ConfigReconciliationService {
           }),
         });
         return { configId, configUsername: issue.configUsername };
-      })
-      .then((result) => {
-        this.notifyInvalidation(targetTelegramId);
-        return result;
       });
+    });
+
+    this.notifyInvalidation(targetTelegramId);
+    return assigned;
   }
 
   async ignoreIssue(issueId: string, actorTelegramId: number): Promise<boolean> {
@@ -619,8 +711,10 @@ export class ConfigReconciliationService {
     let alreadyBound = 0;
     let ignoredUnbound = 0;
     for (const panelId of this.panels.getEnabledPanelIds()) {
+      if (options.signal?.aborted) break;
       const establishedAt = new Date();
       const remoteUsers = await this.listAllRemoteUsers(panelId, options.signal);
+      if (options.signal?.aborted) break;
       const allowedServiceIds = this.resolveAllowedServiceIds(panelId, serviceScoped);
       // Legacy-incarnation verification needs the old local subscription URL
       // and owner metadata as continuity evidence. Load the complete binding
@@ -646,6 +740,13 @@ export class ConfigReconciliationService {
             remote
           );
         } catch (err) {
+          if (isRemoteIncarnationUnavailableError(err)) {
+            logger.warn(
+              { panelId, configUsername: local.configUsername },
+              'Skipping baseline incarnation check for remote user without incarnation fingerprint'
+            );
+            continue;
+          }
           if (
             !(err instanceof ConfigIncarnationMismatchError) &&
             !(err instanceof ConfigIncarnationUnverifiedError)
@@ -666,14 +767,29 @@ export class ConfigReconciliationService {
         }
         return true;
       });
-      const unbound = currentRemote.filter((remote) => {
+      const unbound: Array<{ remote: RebeccaUsersResponse['users'][number]; fingerprint: string }> =
+        [];
+      for (const remote of currentRemote) {
+        let fingerprint: string;
+        try {
+          fingerprint = remoteFingerprint(remote);
+        } catch (err) {
+          if (isRemoteIncarnationUnavailableError(err)) {
+            logger.warn(
+              { panelId, configUsername: remote.username },
+              'Skipping baseline record because remote incarnation fingerprint is unavailable'
+            );
+            continue;
+          }
+          throw err;
+        }
         const local = bound.get(remote.username);
-        return (
-          !local ||
-          local.remoteCreatedAt == null ||
-          local.remoteCreatedAt !== remoteFingerprint(remote)
-        );
-      });
+        if (!local || local.remoteCreatedAt == null || local.remoteCreatedAt !== fingerprint) {
+          unbound.push({ remote, fingerprint });
+        }
+      }
+
+      if (options.signal?.aborted) break;
 
       await getDb().transaction(async (tx) => {
         for (let i = 0; i < unbound.length; i += UPSERT_BATCH_SIZE) {
@@ -681,11 +797,11 @@ export class ConfigReconciliationService {
           await tx
             .insert(configReconciliationIssues)
             .values(
-              chunk.map((remote) => ({
+              chunk.map(({ remote, fingerprint }) => ({
                 panelId,
                 kind: 'remote_unbound' as const,
                 configUsername: remote.username,
-                remoteCreatedAt: remoteFingerprint(remote),
+                remoteCreatedAt: fingerprint,
                 status: 'ignored' as const,
                 firstSeenAt: establishedAt,
                 lastSeenAt: establishedAt,
@@ -725,6 +841,8 @@ export class ConfigReconciliationService {
         });
       });
 
+      if (options.signal?.aborted) break;
+
       // Close stale open remote-only observations that were not part of this
       // complete Rebecca snapshot. Local→missing observations are untouched here.
       await this.resolveStaleObservations(panelId, establishedAt, { includeLocalMissing: false });
@@ -740,7 +858,7 @@ export class ConfigReconciliationService {
     panelId: string,
     signal?: AbortSignal
   ): Promise<RebeccaUsersResponse['users']> {
-    const users: RebeccaUsersResponse['users'] = [];
+    const byUsername = new Map<string, RebeccaUsersResponse['users'][number]>();
     let offset = 0;
     const limit = 200;
     for (;;) {
@@ -748,11 +866,13 @@ export class ConfigReconciliationService {
       const page = await this.panels
         .getService(panelId)
         .getUsers(offset, limit, undefined, undefined, false);
-      users.push(...page.users);
+      for (const user of page.users) {
+        byUsername.set(user.username, user);
+      }
       offset += page.users.length;
       if (page.users.length === 0 || offset >= page.total) break;
     }
-    return users;
+    return Array.from(byUsername.values());
   }
 
   private async reconcileLocalBindings(
@@ -770,6 +890,7 @@ export class ConfigReconciliationService {
     for (const config of localConfigs) {
       const remote = remoteByUsername.get(config.configUsername);
       let isVerified = false;
+      let skipUnavailableIncarnation = false;
       if (remote && remote.status !== 'deleted') {
         try {
           config.remoteCreatedAt = await this.verifyReconciliationIncarnation(
@@ -779,7 +900,13 @@ export class ConfigReconciliationService {
           );
           isVerified = true;
         } catch (err) {
-          if (
+          if (isRemoteIncarnationUnavailableError(err)) {
+            logger.warn(
+              { panelId, configUsername: config.configUsername },
+              'Skipping local reconciliation record because remote incarnation fingerprint is unavailable'
+            );
+            skipUnavailableIncarnation = true;
+          } else if (
             !(err instanceof ConfigIncarnationMismatchError) &&
             !(err instanceof ConfigIncarnationUnverifiedError)
           ) {
@@ -787,6 +914,7 @@ export class ConfigReconciliationService {
           }
         }
       }
+      if (skipUnavailableIncarnation) continue;
       if (!remote || remote.status === 'deleted' || !isVerified) {
         // Protect purchases created AFTER remote pagination started from being
         // falsely marked `deleted` simply because their page was fetched earlier.
@@ -802,7 +930,12 @@ export class ConfigReconciliationService {
         await db
           .update(userConfigs)
           .set(deletedConfigLifecycle(scanStartedAt))
-          .where(eq(userConfigs.id, config.id));
+          .where(
+            and(
+              eq(userConfigs.id, config.id),
+              or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
+            )
+          );
         missingIssuesToUpsert.push({
           panelId,
           kind: 'local_missing_remote',
@@ -819,10 +952,15 @@ export class ConfigReconciliationService {
       await db
         .update(userConfigs)
         .set({
-          ...observedConfigLifecycle(remote, scanStartedAt),
+          ...observedConfigLifecycle(remote, scanStartedAt, config),
           subUrl: remote.subscription_url || config.subUrl,
         })
-        .where(eq(userConfigs.id, config.id));
+        .where(
+          and(
+            eq(userConfigs.id, config.id),
+            or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
+          )
+        );
     }
 
     if (missingIssuesToUpsert.length > 0) {
@@ -879,11 +1017,22 @@ export class ConfigReconciliationService {
       ) {
         continue;
       }
+      let fingerprint: string;
+      try {
+        fingerprint = remoteFingerprint(remote);
+      } catch (err) {
+        if (isRemoteIncarnationUnavailableError(err)) {
+          logger.warn(
+            { panelId, configUsername: remote.username },
+            'Skipping remote reconciliation record because incarnation fingerprint is unavailable'
+          );
+          continue;
+        }
+        throw err;
+      }
       const local = bound.get(remote.username);
       const isBoundMatch =
-        local &&
-        local.remoteCreatedAt != null &&
-        local.remoteCreatedAt === remoteFingerprint(remote);
+        local && local.remoteCreatedAt != null && local.remoteCreatedAt === fingerprint;
       if (isBoundMatch) {
         resolvedRemoteUsernames.push(remote.username);
         continue;
@@ -892,7 +1041,7 @@ export class ConfigReconciliationService {
         panelId,
         kind: 'remote_unbound',
         configUsername: remote.username,
-        remoteCreatedAt: remoteFingerprint(remote),
+        remoteCreatedAt: fingerprint,
         seenAt: scanStartedAt,
       });
     }
@@ -1059,3 +1208,7 @@ type UpsertIssueInput = {
   remoteCreatedAt?: string | null;
   seenAt: Date;
 };
+
+function isRemoteIncarnationUnavailableError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'REMOTE_INCARNATION_UNAVAILABLE';
+}

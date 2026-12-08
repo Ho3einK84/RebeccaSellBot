@@ -172,7 +172,7 @@ describe('BackupService', () => {
       const client: BackupTelegramClient = { sendDocument };
       const trickyService = new BackupService(mockTs, {
         databaseUrl: 'postgres://user:pass@localhost:5432/testdb',
-        instanceName: 'shop`prod_1',
+        instanceName: 'shop_prod_1',
         createDocumentInput: (filePath, fileName) => ({ wrappedPath: filePath, fileName }),
       });
 
@@ -181,10 +181,20 @@ describe('BackupService', () => {
       expect(sendDocument).toHaveBeenCalledTimes(1);
       const [, doc, opts] = sendDocument.mock.calls[0]!;
       expect(doc).toMatchObject({ fileName: expect.stringMatching(/\.tar\.gz$/) });
-      expect(opts?.caption).toContain('`shopprod_1`');
+      expect(opts?.caption).toContain('`shop_prod_1`');
       expect(opts?.parse_mode).toBe('Markdown');
       expect(mockTs.updateSettings).toHaveBeenCalledWith(
         expect.objectContaining({ backup_last_status: 'success' })
+      );
+
+      // Unsafe instance names (e.g. containing backticks or traversal chars) are rejected fail-closed
+      const unsafeService = new BackupService(mockTs, {
+        databaseUrl: 'postgres://user:pass@localhost:5432/testdb',
+        instanceName: 'shop`prod_1',
+        createDocumentInput: (filePath, fileName) => ({ wrappedPath: filePath, fileName }),
+      });
+      await expect(unsafeService.createBackupBundle()).rejects.toThrow(
+        'INVALID_BACKUP_INSTANCE_NAME'
       );
     });
 

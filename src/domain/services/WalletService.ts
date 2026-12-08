@@ -22,7 +22,7 @@
 import { and, count, desc, eq, gte, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { logger } from '../../infra/logger.js';
 import { trackFunnelEvent } from './FunnelTelemetry.js';
-import { getDb } from '../../infra/db.js';
+import { getDb, type DbTransaction } from '../../infra/db.js';
 import {
   users,
   walletTransactions,
@@ -67,8 +67,63 @@ import {
 import {
   assertAdminBalanceAdjustment,
   assertPositiveSafeInteger,
+  isUniqueViolation,
   sanitizeRegistrationSource,
 } from './WalletSupport.js';
+
+const NON_TERMINAL_RESERVATION_INTENT_STATUSES = [
+  'pending',
+  'reconciliation_required',
+  'needs_manual_review',
+] as const;
+
+/**
+ * Compute the strict minimum wallet balance floor required while `reservedBalance > 0`
+ * so every active non-terminal purchase intent retains `balance + intent.creditLimit >= intent.amount`
+ * both individually and across the total reserved amount.
+ */
+async function computeReservedBalanceFloorInTx(
+  tx: Pick<DbTransaction, 'select'>,
+  telegramId: number,
+  reservedBalance: number
+): Promise<number> {
+  const safeReserved = Math.max(0, reservedBalance);
+  if (safeReserved <= 0) return Number.NEGATIVE_INFINITY;
+
+  const activeIntents = await tx
+    .select({
+      amount: purchaseIntents.amount,
+      creditLimit: purchaseIntents.creditLimit,
+    })
+    .from(purchaseIntents)
+    .where(
+      and(
+        eq(purchaseIntents.telegramId, telegramId),
+        inArray(purchaseIntents.status, NON_TERMINAL_RESERVATION_INTENT_STATUSES)
+      )
+    );
+
+  if (activeIntents.length === 0) {
+    // Conservative floor when reservedBalance > 0 without readable intent rows.
+    return safeReserved;
+  }
+
+  let totalIntentAmount = 0;
+  let minSnapshottedCreditLimit = Number.POSITIVE_INFINITY;
+  let maxSingleIntentFloor = Number.NEGATIVE_INFINITY;
+  for (const intent of activeIntents) {
+    const amt = Math.max(0, Number(intent.amount ?? 0));
+    const cl = Math.max(0, Number(intent.creditLimit ?? 0));
+    totalIntentAmount += amt;
+    if (cl < minSnapshottedCreditLimit) minSnapshottedCreditLimit = cl;
+    const singleFloor = amt - cl;
+    if (singleFloor > maxSingleIntentFloor) maxSingleIntentFloor = singleFloor;
+  }
+
+  const totalReserved = Math.max(safeReserved, totalIntentAmount);
+  const aggregateFloor = totalReserved - minSnapshottedCreditLimit;
+  return Math.max(aggregateFloor, maxSingleIntentFloor);
+}
 
 export class PaymentOrderAlreadyCompletedError extends Error {
   readonly code = 'ORDER_ALREADY_COMPLETED';
@@ -141,7 +196,11 @@ export interface WalletBalanceSummary {
 export class WalletService {
   private readonly purchaseSaga: WalletPurchaseSaga;
   private pendingUsernameGrantService?: {
-    claimGrantForUser: (telegramId: number, username?: string | null) => Promise<unknown>;
+    claimGrantForUser: (
+      telegramId: number,
+      username?: string | null,
+      options?: { isNewUser?: boolean }
+    ) => Promise<unknown>;
   };
   private readonly userCache = new Map<
     number,
@@ -175,7 +234,11 @@ export class WalletService {
   }
 
   public setPendingUsernameGrantService(service: {
-    claimGrantForUser: (telegramId: number, username?: string | null) => Promise<unknown>;
+    claimGrantForUser: (
+      telegramId: number,
+      username?: string | null,
+      options?: { isNewUser?: boolean }
+    ) => Promise<unknown>;
   }): void {
     this.pendingUsernameGrantService = service;
   }
@@ -265,11 +328,50 @@ export class WalletService {
       if (locale && !current.localeManual && current.locale !== locale) changes.locale = locale;
       if (shouldUpdateLastSeen) changes.lastSeenAt = new Date(now);
 
-      const [updated] = await db
-        .update(users)
-        .set(changes)
-        .where(eq(users.telegramId, telegramId))
-        .returning();
+      const targetUsername =
+        'username' in changes && typeof changes.username === 'string' && changes.username.trim()
+          ? changes.username.trim()
+          : null;
+
+      let updated: typeof users.$inferSelect | undefined;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (targetUsername) {
+          await db
+            .update(users)
+            .set({ username: null, updatedAt: new Date(now) })
+            .where(
+              and(
+                ne(users.telegramId, telegramId),
+                sql`lower(${users.username}) = lower(${targetUsername})`
+              )
+            );
+        }
+        try {
+          const [row] = await db
+            .update(users)
+            .set(changes)
+            .where(eq(users.telegramId, telegramId))
+            .returning();
+          updated = row;
+          break;
+        } catch (err) {
+          if (targetUsername && isUniqueViolation(err)) {
+            if (attempt === 0) continue;
+            // Under an extreme concurrent username handoff race, persist non-username
+            // profile fields cleanly instead of failing user login.
+            const fallbackChanges = { ...changes };
+            delete fallbackChanges.username;
+            const [row] = await db
+              .update(users)
+              .set(fallbackChanges)
+              .where(eq(users.telegramId, telegramId))
+              .returning();
+            updated = row;
+            break;
+          }
+          throw err;
+        }
+      }
       let finalUser = updated ?? current;
       if (
         finalUser.username &&
@@ -277,7 +379,7 @@ export class WalletService {
         this.pendingUsernameGrantService
       ) {
         const claimed = await this.pendingUsernameGrantService
-          .claimGrantForUser(telegramId, finalUser.username)
+          .claimGrantForUser(telegramId, finalUser.username, { isNewUser: false })
           .catch((err) => {
             logger.warn({ err, telegramId }, 'Failed to claim pending username grant on update');
             return null;
@@ -301,27 +403,49 @@ export class WalletService {
 
     // Multiple /start updates can arrive concurrently. The primary-key
     // conflict is handled by selecting the winner; the highly unlikely random
-    // referral-code collision is retried without ever changing its referrer.
+    // referral-code collision or stale username conflict is retried cleanly.
+    const trimmedNewUsername =
+      typeof username === 'string' && username.trim() ? username.trim() : null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (trimmedNewUsername) {
+        await db
+          .update(users)
+          .set({ username: null, updatedAt: new Date(now) })
+          .where(
+            and(
+              ne(users.telegramId, telegramId),
+              sql`lower(${users.username}) = lower(${trimmedNewUsername})`
+            )
+          );
+      }
       const refCode = `ref_${telegramId}_${crypto.randomBytes(8).toString('hex')}`;
-      const [newUser] = await db
-        .insert(users)
-        .values({
-          telegramId,
-          username: username ?? null,
-          firstName: firstName ?? null,
-          lastName: lastName ?? null,
-          balance: 0,
-          // Telegram does not always supply a language code on a user's first
-          // update. Persist the configured product default in that case so
-          // background notifications use the same locale as the live UI.
-          locale: locale ?? this.translationService.resolveLocale(),
-          registrationSource: sanitizeRegistrationSource(registrationSource),
-          referralCode: refCode,
-          referrerId: validReferrer ?? null,
-        })
-        .onConflictDoNothing()
-        .returning();
+      let newUser: typeof users.$inferSelect | undefined;
+      try {
+        const [inserted] = await db
+          .insert(users)
+          .values({
+            telegramId,
+            username: username ?? null,
+            firstName: firstName ?? null,
+            lastName: lastName ?? null,
+            balance: 0,
+            // Telegram does not always supply a language code on a user's first
+            // update. Persist the configured product default in that case so
+            // background notifications use the same locale as the live UI.
+            locale: locale ?? this.translationService.resolveLocale(),
+            registrationSource: sanitizeRegistrationSource(registrationSource),
+            referralCode: refCode,
+            referrerId: validReferrer ?? null,
+          })
+          .onConflictDoNothing()
+          .returning();
+        newUser = inserted;
+      } catch (err) {
+        if (isUniqueViolation(err) && attempt < 2) {
+          continue;
+        }
+        throw err;
+      }
       if (newUser) {
         if (validReferrer) {
           trackFunnelEvent('referral_signup');
@@ -329,7 +453,7 @@ export class WalletService {
         let finalUser = newUser;
         if (newUser.username && this.pendingUsernameGrantService) {
           const claimed = await this.pendingUsernameGrantService
-            .claimGrantForUser(telegramId, newUser.username)
+            .claimGrantForUser(telegramId, newUser.username, { isNewUser: true })
             .catch((err) => {
               logger.warn({ err, telegramId }, 'Failed to claim pending username grant on signup');
               return null;
@@ -503,7 +627,8 @@ export class WalletService {
       }
 
       // Increasing balance (e.g., settling or reducing negative VIP debt) is always safe.
-      // Reducing balance must respect active reserved funds (factoring in VIP credit limits).
+      // Reducing balance must respect active reserved funds using each in-flight intent's
+      // snapshotted creditLimit so commit/reconciliation invariants can never break.
       if (targetBalance < user.balance) {
         let effectiveCreditLimit = 0;
         if (this.userGroupService && (targetBalance < 0 || targetBalance < user.reservedBalance)) {
@@ -514,9 +639,15 @@ export class WalletService {
           );
           effectiveCreditLimit = Math.max(0, policy.creditLimit);
         }
-        const reservedFloor = user.reservedBalance - effectiveCreditLimit;
-        if (user.reservedBalance > 0 && targetBalance < reservedFloor) {
-          throw new Error('ADMIN_BALANCE_BELOW_RESERVED');
+        if (user.reservedBalance > 0) {
+          const reservedFloor = await computeReservedBalanceFloorInTx(
+            tx,
+            params.telegramId,
+            user.reservedBalance
+          );
+          if (targetBalance < reservedFloor) {
+            throw new Error('ADMIN_BALANCE_BELOW_RESERVED');
+          }
         }
         if (params.operation === 'deduct' && targetBalance < -effectiveCreditLimit) {
           throw new Error('ADMIN_BALANCE_BELOW_RESERVED');
@@ -723,6 +854,7 @@ export class WalletService {
         | {
             id: string;
             telegramId: number;
+            provider: string;
             status: string;
             creditedAmount: number | null;
             payableAmount: number;
@@ -734,6 +866,7 @@ export class WalletService {
           .select({
             id: paymentOrders.id,
             telegramId: paymentOrders.telegramId,
+            provider: paymentOrders.provider,
             status: paymentOrders.status,
             creditedAmount: paymentOrders.creditedAmount,
             payableAmount: paymentOrders.payableAmount,
@@ -747,11 +880,21 @@ export class WalletService {
         if (!orderRow || orderRow.telegramId !== telegramId) {
           throw new Error('PAYMENT_ORDER_NOT_FOUND');
         }
+        if (orderRow.provider !== 'forapp_card') {
+          throw new Error('PAYMENT_ORDER_NOT_FORAPP');
+        }
         if (orderRow.status === 'completed') {
           throw new PaymentOrderAlreadyCompletedError(
             orderRow.id,
             orderRow.creditedAmount ?? orderRow.payableAmount
           );
+        }
+        if (
+          orderRow.status === 'confirming' ||
+          orderRow.status === 'partially_paid' ||
+          orderRow.status === 'failed'
+        ) {
+          throw new Error('PAYMENT_ORDER_NOT_ELIGIBLE');
         }
 
         const [alreadyApprovedReceipt] = await tx
@@ -789,6 +932,24 @@ export class WalletService {
 
       let matchedDuplicateId: string | null = null;
       if (hasFingerprint) {
+        // Acquire deterministic transaction-scoped advisory locks on each non-null
+        // fingerprint key in sorted order to close cross-user concurrent replay TOCTOU.
+        if (typeof (tx as { execute?: unknown }).execute === 'function') {
+          const lockKeys: string[] = [];
+          if (normalizedFileUniqueId) {
+            lockKeys.push(`uid:${normalizedFileUniqueId}`);
+          }
+          if (normalizedFileSha256) {
+            lockKeys.push(`sha:${normalizedFileSha256}`);
+          }
+          lockKeys.sort();
+          for (const key of lockKeys) {
+            await (tx as { execute: (query: SQL) => Promise<unknown> }).execute(
+              sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`
+            );
+          }
+        }
+
         const matchConditions: SQL[] = [];
         if (normalizedFileUniqueId) {
           matchConditions.push(eq(topupReceipts.fileUniqueId, normalizedFileUniqueId));
@@ -972,6 +1133,18 @@ export class WalletService {
       }
 
       const reserved = Math.max(0, user.reservedBalance ?? 0);
+      let reservedFloor = Number.NEGATIVE_INFINITY;
+      if (reserved > 0) {
+        // Refuse to permanently void a receipt with partial/zero deduction while
+        // a purchase saga holds reserved funds; admin can retry once the saga settles.
+        if (user.balance - reserved < receipt.amount) {
+          throw new Error('TOPUP_VOID_PURCHASE_IN_PROGRESS');
+        }
+        reservedFloor = await computeReservedBalanceFloorInTx(tx, receipt.telegramId, reserved);
+        if (user.balance - receipt.amount < reservedFloor) {
+          throw new Error('TOPUP_VOID_PURCHASE_IN_PROGRESS');
+        }
+      }
       let allowedDebtFloor = 0;
       if (this.userGroupService && user.balance - reserved < receipt.amount) {
         const policy = await this.userGroupService.getEffectiveUserPolicyInTx(
@@ -1000,7 +1173,9 @@ export class WalletService {
         const priorDebt = balanceBeforeTopup < 0 ? -balanceBeforeTopup : 0;
         allowedDebtFloor = -Math.max(creditLimit, priorDebt);
       }
-      const availableBalance = Math.max(0, user.balance - reserved - allowedDebtFloor);
+      const effectiveFloor =
+        reserved > 0 ? Math.max(allowedDebtFloor + reserved, reservedFloor) : allowedDebtFloor;
+      const availableBalance = Math.max(0, user.balance - effectiveFloor);
       const deductedAmount = Math.min(availableBalance, receipt.amount);
       const shortfallAmount = receipt.amount - deductedAmount;
       const balanceAfter = user.balance - deductedAmount;

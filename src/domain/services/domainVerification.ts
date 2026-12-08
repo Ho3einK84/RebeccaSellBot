@@ -1,5 +1,7 @@
 import dns from 'node:dns/promises';
+import net from 'node:net';
 import { fetchServerPublicIp, probeDomainHealth } from '../../infra/networkProbe.js';
+import { isBlockedSsrfHost } from '../../infra/rebeccaBaseUrl.js';
 import { logger } from '../../infra/logger.js';
 
 export interface NormalizedDomainResult {
@@ -7,6 +9,10 @@ export interface NormalizedDomainResult {
   hostname: string;
   url: string;
   error?: string;
+}
+
+export interface NormalizeDomainOptions {
+  allowLocalhost?: boolean;
 }
 
 export interface DomainDnsCheckResult {
@@ -24,7 +30,10 @@ export interface DomainDnsCheckResult {
  * - "http://app.example.com/"
  * - "sub.domain.co.uk:443/path"
  */
-export function normalizeDomainInput(raw: string): NormalizedDomainResult {
+export function normalizeDomainInput(
+  raw: string,
+  options?: NormalizeDomainOptions
+): NormalizedDomainResult {
   const trimmed = raw.trim();
   if (!trimmed) {
     return { valid: false, hostname: '', url: '', error: 'Domain input cannot be empty' };
@@ -56,7 +65,15 @@ export function normalizeDomainInput(raw: string): NormalizedDomainResult {
   }
 
   if (sanitized === 'localhost') {
-    return { valid: true, hostname: 'localhost', url: 'https://localhost' };
+    if (options?.allowLocalhost === true) {
+      return { valid: true, hostname: 'localhost', url: 'https://localhost' };
+    }
+    return { valid: false, hostname: '', url: '', error: 'Localhost is not allowed' };
+  }
+
+  // Reject raw IPv4 / IPv6 literals and internal SSRF hostnames.
+  if (net.isIP(sanitized.replace(/^\[|\]$/gu, '')) !== 0) {
+    return { valid: false, hostname: '', url: '', error: 'IP address literals are not allowed' };
   }
 
   // RFC 1123 hostname validation:
@@ -73,6 +90,20 @@ export function normalizeDomainInput(raw: string): NormalizedDomainResult {
 
   if (!hostnameRegex.test(sanitized)) {
     return { valid: false, hostname: '', url: '', error: 'Invalid domain name format' };
+  }
+
+  const tld = sanitized.split('.').at(-1) ?? '';
+  if (/^\d+$/u.test(tld)) {
+    return { valid: false, hostname: '', url: '', error: 'Invalid domain TLD' };
+  }
+
+  if (isBlockedSsrfHost(sanitized)) {
+    return {
+      valid: false,
+      hostname: '',
+      url: '',
+      error: 'Internal or reserved domain is not allowed',
+    };
   }
 
   return {

@@ -577,7 +577,7 @@ export function registerBankCardsRoutes(): void {
           ctx,
           list.map((c) => (c.id === id ? { ...c, dailyCapToman: null } : c))
         );
-      } else if (/^\d+$/u.test(norm) && Number(norm) > 0) {
+      } else if (/^\d+$/u.test(norm) && Number.isSafeInteger(Number(norm)) && Number(norm) > 0) {
         await persistBankCards(
           ctx,
           list.map((c) => (c.id === id ? { ...c, dailyCapToman: Number(norm) } : c))

@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { getDb } from '../../../infra/db.js';
 import {
   auditLogs,
   paymentOrders,
+  topupReceipts,
   type PaymentOrderRow,
   type PaymentOrderStatus,
 } from '../../../infra/schema.js';
@@ -282,8 +283,11 @@ export class NowPaymentsProcessor {
     }
 
     const resolvedRate = await this.resolveUsdToTomanRate();
-    const usdRaw = amount / resolvedRate.rateToman;
-    const usdAmount = Math.round(usdRaw * 100) / 100;
+    // Round USD strictly upward to the next cent using exact BigInt division
+    // so fractional Toman/USD rates never undercharge invoices (avoiding IEEE-754 jitter).
+    const rateBig = BigInt(resolvedRate.rateToman);
+    const usdCents = (BigInt(amount) * 100n + rateBig - 1n) / rateBig;
+    const usdAmount = Number(usdCents) / 100;
     if (!Number.isFinite(usdAmount) || usdAmount < MIN_NOWPAYMENTS_USD) {
       throw new AutomatedPaymentError('AMOUNT_TOO_SMALL_USD');
     }
@@ -447,6 +451,22 @@ export class NowPaymentsProcessor {
       return { statusCode: 409, outcome: 'sandbox_mismatch', order, paymentDetail: verified };
     }
 
+    // Authoritative binding check: reject if NOWPayments' verified payment belongs to
+    // a different order or invoice, or if neither verified identifier matches `order`.
+    if (!doesVerifiedPaymentMatchOrder(order, verified)) {
+      logger.warn(
+        {
+          orderId: order.id,
+          orderExternalId: order.externalId,
+          paymentId: verified.paymentId,
+          verifiedOrderId: verified.orderId,
+          verifiedInvoiceId: verified.invoiceId,
+        },
+        'Rejected NOWPayments IPN due to authoritative order/invoice mismatch'
+      );
+      return { statusCode: 409, outcome: 'payment_id_conflict', order, paymentDetail: verified };
+    }
+
     return this.settleOrder(order.id, verified);
   }
 
@@ -468,6 +488,19 @@ export class NowPaymentsProcessor {
       apiKey,
       orderSandbox
     );
+    if (!doesVerifiedPaymentMatchOrder(order, detail)) {
+      logger.warn(
+        {
+          orderId: order.id,
+          orderExternalId: order.externalId,
+          paymentId: detail.paymentId,
+          verifiedOrderId: detail.orderId,
+          verifiedInvoiceId: detail.invoiceId,
+        },
+        'Rejected NOWPayments inquiry settlement due to authoritative order/invoice mismatch'
+      );
+      return { statusCode: 409, outcome: 'payment_id_conflict', order, paymentDetail: detail };
+    }
     return this.settleOrder(order.id, detail);
   }
 
@@ -477,26 +510,44 @@ export class NowPaymentsProcessor {
     paymentId: string;
   }): Promise<PaymentOrderRow | null> {
     const db = getDb();
-    const conditions = [];
-    if (lookup.orderId) {
-      conditions.push(eq(paymentOrders.id, lookup.orderId));
-    }
-    if (lookup.invoiceId) {
-      conditions.push(eq(paymentOrders.externalId, lookup.invoiceId));
-    }
-    conditions.push(eq(paymentOrders.externalPaymentId, lookup.paymentId));
 
-    const [found] = await db
+    // Deterministic strict precedence: externalPaymentId -> orderId -> invoiceId.
+    const [byPaymentId] = await db
       .select()
       .from(paymentOrders)
       .where(
         and(
           eq(paymentOrders.provider, 'nowpayments'),
-          conditions.length === 1 ? conditions[0]! : or(...conditions)!
+          eq(paymentOrders.externalPaymentId, lookup.paymentId)
         )
       )
       .limit(1);
-    return found ?? null;
+    if (byPaymentId) return byPaymentId;
+
+    if (lookup.orderId) {
+      const [byOrderId] = await db
+        .select()
+        .from(paymentOrders)
+        .where(and(eq(paymentOrders.provider, 'nowpayments'), eq(paymentOrders.id, lookup.orderId)))
+        .limit(1);
+      if (byOrderId) return byOrderId;
+    }
+
+    if (lookup.invoiceId) {
+      const [byInvoiceId] = await db
+        .select()
+        .from(paymentOrders)
+        .where(
+          and(
+            eq(paymentOrders.provider, 'nowpayments'),
+            eq(paymentOrders.externalId, lookup.invoiceId)
+          )
+        )
+        .limit(1);
+      if (byInvoiceId) return byInvoiceId;
+    }
+
+    return null;
   }
 
   async settleOrder(
@@ -510,6 +561,17 @@ export class NowPaymentsProcessor {
     let txResult: NowPaymentsIpnProcessResult;
     try {
       txResult = await db.transaction(async (tx): Promise<NowPaymentsIpnProcessResult> => {
+        // Strict canonical lock order: `topup_receipts` -> `payment_orders` -> `users`,
+        // matching `WalletService.approveTopup` to prevent AB-BA deadlocks and 2x credits.
+        const linkedReceipts = await tx
+          .select({
+            id: topupReceipts.id,
+            status: topupReceipts.status,
+          })
+          .from(topupReceipts)
+          .where(eq(topupReceipts.paymentOrderId, orderId))
+          .for('update');
+
         const [order] = await tx
           .select()
           .from(paymentOrders)
@@ -519,6 +581,23 @@ export class NowPaymentsProcessor {
 
         if (!order) {
           return { statusCode: 404, outcome: 'order_not_found', paymentDetail: verified };
+        }
+
+        if (order.externalPaymentId && order.externalPaymentId !== verified.paymentId) {
+          logger.warn(
+            {
+              orderId: order.id,
+              existingPaymentId: order.externalPaymentId,
+              incomingPaymentId: verified.paymentId,
+            },
+            'Rejected NOWPayments settlement: order is already bound to a different payment_id'
+          );
+          return {
+            statusCode: 409,
+            outcome: 'payment_id_conflict',
+            order,
+            paymentDetail: verified,
+          };
         }
 
         if (order.status === 'completed') {
@@ -533,8 +612,34 @@ export class NowPaymentsProcessor {
           };
         }
 
+        if (linkedReceipts.some((receipt) => receipt.status === 'approved')) {
+          logger.warn(
+            { orderId: order.id, paymentId: verified.paymentId },
+            'Rejected NOWPayments settlement because an approved manual receipt already credited this order'
+          );
+          await tx.insert(auditLogs).values({
+            id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            actorTelegramId: null,
+            action: 'nowpayments_settlement_rejected_receipt_approved',
+            entityType: 'payment_order',
+            entityId: order.id,
+            targetTelegramId: order.telegramId,
+            metadata: JSON.stringify({
+              reason: 'already_credited_by_receipt',
+              paymentId: verified.paymentId,
+            }),
+          });
+          return {
+            statusCode: 409,
+            outcome: 'already_completed',
+            order,
+            paymentDetail: verified,
+            newlyCompleted: false,
+          };
+        }
+
         // Reject attempts to bind a different external_payment_id if one is already pinned to this order
-        // only when it belongs to another order (enforced by unique index 23505 below as well).
+        // (enforced above and by unique index 23505 below).
         const trackingFields = {
           externalPaymentId: verified.paymentId,
           payCurrency: verified.payCurrency ?? order.payCurrency,
@@ -630,6 +735,7 @@ export class NowPaymentsProcessor {
             },
             now,
           });
+          const actualCashback = credit.cashbackApplied ?? cashbackAmount;
 
           const [completedOrder] = await tx
             .update(paymentOrders)
@@ -637,12 +743,38 @@ export class NowPaymentsProcessor {
               ...trackingFields,
               status: 'completed',
               creditedAmount: creditAmount,
-              cashbackAmount,
+              cashbackAmount: actualCashback,
               walletTransactionId: credit.walletTransactionId,
               completedAt: now,
             })
             .where(eq(paymentOrders.id, order.id))
             .returning();
+
+          // Supersede any pending receipts linked to this order so an admin cannot
+          // approve one later and double-credit the user's wallet.
+          for (const pendingReceipt of linkedReceipts.filter((r) => r.status === 'pending')) {
+            const [superseded] = await tx
+              .update(topupReceipts)
+              .set({ status: 'rejected', updatedAt: now })
+              .where(
+                and(eq(topupReceipts.id, pendingReceipt.id), eq(topupReceipts.status, 'pending'))
+              )
+              .returning({ id: topupReceipts.id });
+            if (superseded) {
+              await tx.insert(auditLogs).values({
+                id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+                actorTelegramId: null,
+                action: 'topup_receipt_superseded_by_nowpayments',
+                entityType: 'topup_receipt',
+                entityId: superseded.id,
+                targetTelegramId: order.telegramId,
+                metadata: JSON.stringify({
+                  paymentOrderId: order.id,
+                  paymentId: verified.paymentId,
+                }),
+              });
+            }
+          }
 
           return {
             statusCode: 200,
@@ -652,11 +784,11 @@ export class NowPaymentsProcessor {
               ...trackingFields,
               status: 'completed',
               creditedAmount: creditAmount,
-              cashbackAmount,
+              cashbackAmount: actualCashback,
             },
             paymentDetail: verified,
             creditedAmount: creditAmount,
-            cashbackAmount,
+            cashbackAmount: actualCashback,
             balanceAfter: credit.balanceAfter,
             newlyCompleted: !credit.alreadyProcessed,
           };
@@ -763,4 +895,24 @@ export class NowPaymentsProcessor {
     }
     return txResult;
   }
+}
+
+function doesVerifiedPaymentMatchOrder(
+  order: Pick<PaymentOrderRow, 'id' | 'externalId'>,
+  verified: Pick<NowPaymentsPaymentDetail, 'orderId' | 'invoiceId'>
+): boolean {
+  const verifiedOrderId = verified.orderId?.trim() || null;
+  const verifiedInvoiceId = verified.invoiceId?.trim() || null;
+  const orderIdConflicts = Boolean(verifiedOrderId && verifiedOrderId !== order.id);
+  const invoiceIdConflicts = Boolean(
+    verifiedInvoiceId && order.externalId && verifiedInvoiceId !== order.externalId
+  );
+  if (orderIdConflicts || invoiceIdConflicts) {
+    return false;
+  }
+  const orderIdMatches = Boolean(verifiedOrderId && verifiedOrderId === order.id);
+  const invoiceIdMatches = Boolean(
+    verifiedInvoiceId && order.externalId && verifiedInvoiceId === order.externalId
+  );
+  return orderIdMatches || invoiceIdMatches;
 }

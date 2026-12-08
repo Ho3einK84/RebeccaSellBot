@@ -169,6 +169,13 @@
       "when": 1796510000000,
       "tag": "0023_v055_channels_analytics_grants_broadcast",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796750000000,
+      "tag": "0024_v061_security_and_stability",
+      "breakpoints": true
     }
   ]
 }

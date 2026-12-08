@@ -153,12 +153,12 @@ export function resolveNudgeSupportUrl(
 ): string | undefined {
   const dest = translationService.getSetting('support_destination', '').trim();
   if (dest) {
-    if (dest.startsWith('@') || /^[a-zA-Z0-9_]{5,32}$/u.test(dest)) {
-      const username = dest.replace(/^@/u, '');
-      return `https://t.me/${username}`;
-    }
     if (/^[1-9]\d{4,16}$/u.test(dest)) {
       return `tg://user?id=${dest}`;
+    }
+    const candidateUsername = dest.startsWith('@') ? dest.slice(1) : dest;
+    if (/^[a-zA-Z][a-zA-Z0-9_]{4,31}$/u.test(candidateUsername)) {
+      return `https://t.me/${candidateUsername}`;
     }
   }
   const trimmedFallback = supportUrl?.trim();

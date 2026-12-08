@@ -2,6 +2,9 @@ export const TELEGRAM_CALLBACK_MAX_BYTES = 64;
 
 /** Build callback data and fail during rendering rather than at Telegram API time. */
 export function callbackData(...parts: Array<string | number>): string {
+  if (parts.some((part) => String(part).includes(':'))) {
+    throw new Error('TELEGRAM_CALLBACK_DATA_INVALID');
+  }
   const value = parts.join(':');
   if (Buffer.byteLength(value, 'utf8') > TELEGRAM_CALLBACK_MAX_BYTES) {
     throw new Error('TELEGRAM_CALLBACK_DATA_TOO_LONG');

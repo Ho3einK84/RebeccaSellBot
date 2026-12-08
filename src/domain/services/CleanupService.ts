@@ -4,8 +4,10 @@ import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
   configReconciliationIssues,
+  pendingUsernameGrants,
   purchaseIntents,
   refundIntents,
+  trialClaims,
   userConfigs,
   userGroups,
   users,
@@ -110,18 +112,24 @@ export class CleanupService {
       inArray(userConfigs.panelStatus, effectiveStatuses),
       // Respect active cleanup holds
       or(isNull(userConfigs.cleanupHoldUntil), lte(userConfigs.cleanupHoldUntil, now)),
-      // Never offer configs that have active pending/manual-review financial intents
+      // Never offer configs that have active pending/manual-review financial intents or trials
       sql`NOT EXISTS (
         SELECT 1 FROM ${purchaseIntents}
         WHERE ${purchaseIntents.panelId} = ${userConfigs.panelId}
           AND ${purchaseIntents.configUsername} = ${userConfigs.configUsername}
-          AND ${purchaseIntents.status} IN ('pending', 'needs_manual_review')
+          AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required', 'needs_manual_review')
       )`,
       sql`NOT EXISTS (
         SELECT 1 FROM ${refundIntents}
         WHERE ${refundIntents.panelId} = ${userConfigs.panelId}
           AND ${refundIntents.configUsername} = ${userConfigs.configUsername}
-          AND ${refundIntents.status} IN ('pending', 'needs_manual_review')
+          AND ${refundIntents.status} IN ('pending', 'reconciliation_required')
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${trialClaims}
+        WHERE ${trialClaims.panelId} = ${userConfigs.panelId}
+          AND ${trialClaims.configUsername} = ${userConfigs.configUsername}
+          AND ${trialClaims.status} IN ('pending', 'compensating')
       )`,
       ...(params.panelId ? [eq(userConfigs.panelId, params.panelId)] : []),
     ];
@@ -137,12 +145,15 @@ export class CleanupService {
     }
 
     if (minDays > 0) {
-      // Apply minDays to expired (via panelExpire) AND non-expired statuses (via panelExpire when in past, otherwise updatedAt)
+      // Apply minDays to expired (via panelExpire), limited (via limitedSince with updatedAt fallback),
+      // and non-expired statuses (via panelExpire when in past, otherwise updatedAt)
       whereClauses.push(
         sql`(
           CASE
             WHEN ${userConfigs.panelStatus} = 'expired' THEN
               ${userConfigs.panelExpire} IS NOT NULL AND ${userConfigs.panelExpire} <= ${minCutoffSec}
+            WHEN ${userConfigs.panelStatus} = 'limited' THEN
+              EXTRACT(EPOCH FROM (COALESCE(${userConfigs.limitedSince}, ${userConfigs.updatedAt}) AT TIME ZONE 'UTC')) <= ${minCutoffSec}
             WHEN ${userConfigs.panelExpire} IS NOT NULL AND ${userConfigs.panelExpire} <= ${nowSec} THEN
               ${userConfigs.panelExpire} <= ${minCutoffSec}
             ELSE
@@ -163,6 +174,7 @@ export class CleanupService {
         panelExpire: userConfigs.panelExpire,
         panelDataLimit: userConfigs.panelDataLimit,
         panelUsedTraffic: userConfigs.panelUsedTraffic,
+        limitedSince: userConfigs.limitedSince,
         updatedAt: userConfigs.updatedAt,
         userGroupId: users.groupId,
       })
@@ -178,9 +190,11 @@ export class CleanupService {
 
     for (const r of rows) {
       const anchorSec =
-        r.panelExpire && r.panelExpire > 0 && r.panelExpire <= nowSec
-          ? r.panelExpire
-          : Math.floor(new Date(r.updatedAt).getTime() / 1000);
+        r.panelStatus === 'limited' && r.limitedSince
+          ? Math.floor(new Date(r.limitedSince).getTime() / 1000)
+          : r.panelExpire && r.panelExpire > 0 && r.panelExpire <= nowSec
+            ? r.panelExpire
+            : Math.floor(new Date(r.updatedAt).getTime() / 1000);
       const daysExpired = anchorSec <= nowSec ? Math.floor((nowSec - anchorSec) / 86_400) : null;
       candidates.push({
         id: r.id,
@@ -230,6 +244,10 @@ export class CleanupService {
         skipped += 1;
         continue;
       }
+      if (cfg.panelStatus === 'active') {
+        skipped += 1;
+        continue;
+      }
       const now = new Date();
       const nowSec = Math.floor(now.getTime() / 1000);
       if (cfg.cleanupHoldUntil && cfg.cleanupHoldUntil.getTime() > now.getTime()) {
@@ -238,7 +256,7 @@ export class CleanupService {
       }
 
       try {
-        // Skip configs with active financial intents
+        // Fast pre-check before acquiring the per-config lock (re-verified atomically inside lock)
         const [activeIntent] = await db
           .select({ id: purchaseIntents.id })
           .from(purchaseIntents)
@@ -246,7 +264,11 @@ export class CleanupService {
             and(
               eq(purchaseIntents.panelId, cfg.panelId),
               eq(purchaseIntents.configUsername, cfg.configUsername),
-              inArray(purchaseIntents.status, ['pending', 'needs_manual_review'])
+              inArray(purchaseIntents.status, [
+                'pending',
+                'reconciliation_required',
+                'needs_manual_review',
+              ])
             )
           )
           .limit(1);
@@ -261,7 +283,7 @@ export class CleanupService {
             and(
               eq(refundIntents.panelId, cfg.panelId),
               eq(refundIntents.configUsername, cfg.configUsername),
-              inArray(refundIntents.status, ['pending', 'needs_manual_review'])
+              inArray(refundIntents.status, ['pending', 'reconciliation_required'])
             )
           )
           .limit(1);
@@ -269,29 +291,54 @@ export class CleanupService {
           skipped += 1;
           continue;
         }
+        const [activeTrial] = await db
+          .select({ telegramId: trialClaims.telegramId })
+          .from(trialClaims)
+          .where(
+            and(
+              eq(trialClaims.panelId, cfg.panelId),
+              eq(trialClaims.configUsername, cfg.configUsername),
+              inArray(trialClaims.status, ['pending', 'compensating'])
+            )
+          )
+          .limit(1);
+        if (activeTrial) {
+          skipped += 1;
+          continue;
+        }
 
-        // Fail-closed, lock-protected live guard evaluated atomically inside withConfigLock
+        // Fail-closed, lock-protected local + active-intent + live guards evaluated atomically inside withConfigLock
         const wasDeleted = await this.deps.configService.deleteConfigCompletely(
           cfg.configUsername,
           cfg.panelId,
-          verifyLive
-            ? {
-                abortIfRemote: (live) => {
-                  if (live.status === 'active') return true;
-                  // Guard against expired/limited/disabled configs that were renewed into on_hold,
-                  // while still allowing admins who explicitly selected `on_hold` configs to delete them.
-                  if (live.status === 'on_hold' && cfg.panelStatus !== 'on_hold') return true;
-                  if (
-                    cfg.panelStatus === 'expired' &&
-                    live.expire !== null &&
-                    live.expire > nowSec
-                  ) {
-                    return true;
-                  }
-                  return false;
-                },
+          {
+            checkActiveIntents: true,
+            abortIfLocal: (local) => {
+              if (local.panelStatus === 'active') return true;
+              if (local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > Date.now()) {
+                return true;
               }
-            : undefined
+              return false;
+            },
+            ...(verifyLive
+              ? {
+                  abortIfRemote: (live) => {
+                    if (live.status === 'active') return true;
+                    // Guard against expired/limited/disabled configs that were renewed into on_hold,
+                    // while still allowing admins who explicitly selected `on_hold` configs to delete them.
+                    if (live.status === 'on_hold' && cfg.panelStatus !== 'on_hold') return true;
+                    if (
+                      cfg.panelStatus === 'expired' &&
+                      live.expire !== null &&
+                      live.expire > nowSec
+                    ) {
+                      return true;
+                    }
+                    return false;
+                  },
+                }
+              : {}),
+          }
         );
         if (wasDeleted) {
           deleted += 1;
@@ -611,6 +658,9 @@ export class CleanupService {
       if (!this.deps.panelRegistry) {
         throw new Error('PANEL_REGISTRY_UNAVAILABLE');
       }
+      if (!issue.remoteCreatedAt?.trim()) {
+        throw new Error('CONFIG_INCARNATION_UNVERIFIED');
+      }
       await withConfigLock(issue.panelId, issue.configUsername, async (lease) => {
         // Re-check inside lock that the config wasn't bound locally since the scan
         const [existingLocal] = await db
@@ -627,12 +677,77 @@ export class CleanupService {
           throw new Error('CONFIG_ALREADY_BOUND');
         }
 
+        // Block deletion if any non-terminal intent, trial claim, or unclaimed grant references this config
+        const [activePurchase] = await db
+          .select({ id: purchaseIntents.id })
+          .from(purchaseIntents)
+          .where(
+            and(
+              eq(purchaseIntents.panelId, issue.panelId),
+              eq(purchaseIntents.configUsername, issue.configUsername),
+              inArray(purchaseIntents.status, [
+                'pending',
+                'reconciliation_required',
+                'needs_manual_review',
+              ])
+            )
+          )
+          .limit(1);
+        if (activePurchase) {
+          throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+        }
+        const [activeRefund] = await db
+          .select({ id: refundIntents.id })
+          .from(refundIntents)
+          .where(
+            and(
+              eq(refundIntents.panelId, issue.panelId),
+              eq(refundIntents.configUsername, issue.configUsername),
+              inArray(refundIntents.status, ['pending', 'reconciliation_required'])
+            )
+          )
+          .limit(1);
+        if (activeRefund) {
+          throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+        }
+        const [activeTrial] = await db
+          .select({ telegramId: trialClaims.telegramId })
+          .from(trialClaims)
+          .where(
+            and(
+              eq(trialClaims.panelId, issue.panelId),
+              eq(trialClaims.configUsername, issue.configUsername),
+              inArray(trialClaims.status, ['pending', 'compensating', 'review_required'])
+            )
+          )
+          .limit(1);
+        if (activeTrial) {
+          throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+        }
+        const [unclaimedGrant] = await db
+          .select({ id: pendingUsernameGrants.id })
+          .from(pendingUsernameGrants)
+          .where(
+            and(
+              eq(pendingUsernameGrants.assignedConfigPanelId, issue.panelId),
+              eq(pendingUsernameGrants.assignedConfigUsername, issue.configUsername),
+              isNull(pendingUsernameGrants.claimedAt)
+            )
+          )
+          .limit(1);
+        if (unclaimedGrant) {
+          throw new Error('ORPHAN_CONFIG_HAS_ACTIVE_REFERENCES');
+        }
+
         const service = this.deps.panelRegistry!.getService(issue.panelId);
         let deleteRemote = true;
         try {
           const remote = await service.getUser(issue.configUsername);
           const observedFp = remoteFingerprint(remote);
-          if (issue.remoteCreatedAt && observedFp && observedFp !== issue.remoteCreatedAt) {
+          if (!observedFp) {
+            throw new Error('CONFIG_INCARNATION_UNVERIFIED');
+          }
+          if (observedFp !== issue.remoteCreatedAt) {
             throw new Error('CONFIG_INCARNATION_MISMATCH');
           }
         } catch (err) {

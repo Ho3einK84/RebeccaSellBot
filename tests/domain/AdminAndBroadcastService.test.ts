@@ -62,13 +62,19 @@ describe('AdminService & BroadcastService', () => {
     });
 
     it('protects the last remaining admin from removal and writes audit logs when removing non-last admin', async () => {
-      const lastMock = createMockDb({ selectResults: [[{ value: 1 }]] });
+      const lastMock = createMockDb({ selectResults: [[{ telegramId: 1001, addedBy: null }]] });
       getDbMock.mockReturnValue(lastMock.db as never);
       const service = new AdminService();
       await expect(service.removeAdmin(1001, 1001)).rejects.toBeInstanceOf(LastAdminRemovalError);
 
       const removeMock = createMockDb({
-        selectResults: [[{ value: 2 }], [{ telegramId: 1001 }]],
+        selectResults: [
+          [
+            { telegramId: 1001, addedBy: null },
+            { telegramId: 2002, addedBy: 1001 },
+          ],
+          [{ telegramId: 1001 }],
+        ],
         returningResults: [[{ telegramId: 2002 }]],
       });
       getDbMock.mockReturnValue(removeMock.db as never);

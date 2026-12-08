@@ -274,7 +274,11 @@ export function isForAppCardCompatible(
       const last4 = maskedMatch[2]!;
       if (!expectedDigits.endsWith(last4)) return false;
       if (prefix && !expectedDigits.startsWith(prefix)) return false;
+      continue;
     }
+
+    // Fail closed when an explicit non-empty card string has an unrecognized format.
+    return false;
   }
   return true;
 }
@@ -364,43 +368,55 @@ export function verifyNowPaymentsSettlementIntegrity(
 ): SettlementVerificationResult {
   const rawCurrency =
     typeof verified.priceCurrency === 'string' ? verified.priceCurrency.trim().toLowerCase() : '';
-  if (rawCurrency && rawCurrency !== 'usd') {
-    return { valid: false, reason: `unexpected_price_currency:${rawCurrency}` };
+  if (rawCurrency !== 'usd') {
+    return {
+      valid: false,
+      reason: rawCurrency
+        ? `unexpected_price_currency:${rawCurrency}`
+        : 'missing_usd_price_currency',
+    };
   }
 
-  if (order.fiatAmountUsd !== null && order.fiatAmountUsd !== undefined) {
-    const expectedUsd = Number(order.fiatAmountUsd);
-    if (Number.isFinite(expectedUsd) && expectedUsd > 0) {
-      if (rawCurrency !== 'usd') {
-        return { valid: false, reason: 'missing_usd_price_currency' };
-      }
-      const actualPrice = Number(verified.priceAmount);
-      if (!Number.isFinite(actualPrice) || actualPrice + 0.01 < expectedUsd) {
-        return {
-          valid: false,
-          reason: `price_amount_below_expected:${String(verified.priceAmount)}<${order.fiatAmountUsd}`,
-        };
-      }
-    }
+  const rawExpectedUsd =
+    order.fiatAmountUsd !== null && order.fiatAmountUsd !== undefined
+      ? String(order.fiatAmountUsd).trim()
+      : '';
+  const expectedUsd = rawExpectedUsd ? Number(rawExpectedUsd) : Number.NaN;
+  if (!Number.isFinite(expectedUsd) || expectedUsd <= 0) {
+    return { valid: false, reason: 'missing_or_invalid_expected_usd' };
   }
 
-  if (
-    verified.payAmount !== null &&
-    verified.payAmount !== undefined &&
-    verified.actuallyPaid !== null &&
-    verified.actuallyPaid !== undefined
-  ) {
-    const expectedPay = Number(verified.payAmount);
-    const actualPaid = Number(verified.actuallyPaid);
-    if (Number.isFinite(expectedPay) && expectedPay > 0) {
-      // Allow up to 0.5% tolerance for minor network fee/rounding dust, matching NOWPayments fixed-rate settlement.
-      if (!Number.isFinite(actualPaid) || actualPaid < expectedPay * 0.995) {
-        return {
-          valid: false,
-          reason: `actually_paid_below_pay_amount:${verified.actuallyPaid}<${verified.payAmount}`,
-        };
-      }
-    }
+  const actualPrice = Number(verified.priceAmount);
+  if (!Number.isFinite(actualPrice) || actualPrice <= 0 || actualPrice + 0.01 < expectedUsd) {
+    return {
+      valid: false,
+      reason: `price_amount_below_expected:${String(verified.priceAmount)}<${String(order.fiatAmountUsd)}`,
+    };
+  }
+
+  const rawPayAmount =
+    verified.payAmount !== null && verified.payAmount !== undefined
+      ? String(verified.payAmount).trim()
+      : '';
+  const rawActuallyPaid =
+    verified.actuallyPaid !== null && verified.actuallyPaid !== undefined
+      ? String(verified.actuallyPaid).trim()
+      : '';
+  if (!rawPayAmount || !rawActuallyPaid) {
+    return { valid: false, reason: 'missing_crypto_pay_amounts' };
+  }
+
+  const expectedPay = Number(rawPayAmount);
+  const actualPaid = Number(rawActuallyPaid);
+  if (!Number.isFinite(expectedPay) || expectedPay <= 0) {
+    return { valid: false, reason: `invalid_pay_amount:${rawPayAmount}` };
+  }
+  // Allow up to 0.5% tolerance for minor network fee/rounding dust, matching NOWPayments fixed-rate settlement.
+  if (!Number.isFinite(actualPaid) || actualPaid <= 0 || actualPaid < expectedPay * 0.995) {
+    return {
+      valid: false,
+      reason: `actually_paid_below_pay_amount:${rawActuallyPaid}<${rawPayAmount}`,
+    };
   }
 
   return { valid: true };

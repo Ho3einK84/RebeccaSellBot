@@ -15,6 +15,43 @@ export async function adminGuard(request: FastifyRequest, reply: FastifyReply): 
   await adminGuardWithCheck(request, reply);
 }
 
+function extractBearerToken(authorization: string | undefined): string | undefined {
+  if (!authorization) return undefined;
+  const parts = authorization.split(' ');
+  if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer' && parts[1]) {
+    return parts[1];
+  }
+  return undefined;
+}
+
+/**
+ * Verifies the session cookie first, falling back to `Authorization: Bearer` if
+ * the cookie is absent, expired, or pre-rotation. Query-string `?token=` is
+ * intentionally unsupported to prevent token leaks in logs/Referrer.
+ */
+async function verifyRequestSession(request: FastifyRequest): Promise<WebAppSession | null> {
+  const candidates: string[] = [];
+  if (typeof request.cookies?.session === 'string' && request.cookies.session.length > 0) {
+    candidates.push(request.cookies.session);
+  }
+  const bearer = extractBearerToken(request.headers.authorization);
+  if (bearer && bearer !== candidates[0]) {
+    candidates.push(bearer);
+  }
+
+  for (const token of candidates) {
+    try {
+      const decoded = (await request.server.jwt.verify(token)) as WebAppSession;
+      if (decoded && Number.isSafeInteger(decoded.telegramId) && decoded.telegramId > 0) {
+        return decoded;
+      }
+    } catch {
+      // Try next candidate token (e.g. fresh Bearer after stale cookie)
+    }
+  }
+  return null;
+}
+
 /**
  * Admin guard with live registry re-validation.
  * The JWT `role` is only a hint: a removed admin keeps a valid signature for
@@ -25,32 +62,8 @@ export async function adminGuardWithCheck(
   reply: FastifyReply,
   isAdmin?: (telegramId: number) => boolean
 ): Promise<void> {
-  let token: string | undefined = request.cookies?.session;
-
-  if (!token && request.headers.authorization) {
-    const parts = request.headers.authorization.split(' ');
-    if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer') {
-      token = parts[1];
-    }
-  }
-
-  // Missing or expired/invalid JWTs return 401 Unauthorized so frontend auto-refresh
-  // in `api.ts` can seamlessly re-authenticate via Telegram initData. Query-string
-  // `?token=` is intentionally unsupported to prevent token leaks in logs/Referrer.
-  if (!token) {
-    await reply.code(401).send({ error: 'Unauthorized' });
-    return;
-  }
-
-  let decoded: WebAppSession;
-  try {
-    decoded = (await request.server.jwt.verify(token)) as WebAppSession;
-  } catch {
-    await reply.code(401).send({ error: 'Unauthorized' });
-    return;
-  }
-
-  if (!decoded || !Number.isSafeInteger(decoded.telegramId)) {
+  const decoded = await verifyRequestSession(request);
+  if (!decoded) {
     await reply.code(401).send({ error: 'Unauthorized' });
     return;
   }
@@ -64,29 +77,11 @@ export async function adminGuardWithCheck(
 }
 
 export async function authGuard(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-  try {
-    let token: string | undefined = request.cookies?.session;
-
-    if (!token && request.headers.authorization) {
-      const parts = request.headers.authorization.split(' ');
-      if (parts.length === 2 && parts[0]?.toLowerCase() === 'bearer') {
-        token = parts[1];
-      }
-    }
-
-    if (!token) {
-      await reply.code(401).send({ error: 'Unauthorized' });
-      return;
-    }
-
-    const decoded = (await request.server.jwt.verify(token)) as WebAppSession;
-    if (!decoded || !Number.isSafeInteger(decoded.telegramId)) {
-      await reply.code(401).send({ error: 'Unauthorized' });
-      return;
-    }
-
-    request.userSession = decoded;
-  } catch {
+  const decoded = await verifyRequestSession(request);
+  if (!decoded) {
     await reply.code(401).send({ error: 'Unauthorized' });
+    return;
   }
+
+  request.userSession = decoded;
 }

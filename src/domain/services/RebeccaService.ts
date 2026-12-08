@@ -544,7 +544,9 @@ export class RebeccaService {
 
   /**
    * Scans all usernames on the panel matching a given prefix pattern and returns
-   * the highest numeric suffix found. Used by ConfigService.syncCounters() on startup.
+   * the highest plausible sequential numeric suffix found. Ignores suffixes
+   * >= 9 digits (e.g. Telegram IDs) or exceeding int4 MAX_COUNTER to prevent
+   * counter poisoning.
    *
    * Example: prefix="shop" matches "shop_0042", "shop_0137" → returns 137
    */
@@ -559,8 +561,8 @@ export class RebeccaService {
       for (const u of res.users) {
         const m = u.username.match(pattern);
         if (m && m[1]) {
-          const n = parseInt(m[1], 10);
-          if (n > highest) highest = n;
+          const parsed = parsePlausibleCounter(m[1]);
+          if (parsed !== null && parsed > highest) highest = parsed;
         }
       }
       offset += limit;
@@ -588,8 +590,8 @@ export class RebeccaService {
           const match = user.username.match(pattern);
           const counter = match?.groups?.counter;
           if (!counter) continue;
-          const parsed = Number.parseInt(counter, 10);
-          if (Number.isSafeInteger(parsed) && parsed > (highest[name] ?? 0)) {
+          const parsed = parsePlausibleCounter(counter);
+          if (parsed !== null && parsed > (highest[name] ?? 0)) {
             highest[name] = parsed;
           }
         }
@@ -603,6 +605,22 @@ export class RebeccaService {
     const result = await this.getHighestCounters({ counter: pattern });
     return result.counter ?? 0;
   }
+}
+
+const MAX_REBECCA_COUNTER = 2_147_483_647;
+/** Ignore implausibly large non-sequential numeric suffixes (>= 9 digits, e.g. Telegram IDs). */
+const MAX_COUNTER_DIGITS = 8;
+
+function parsePlausibleCounter(rawDigits: string): number | null {
+  const canonical = rawDigits.replace(/^0+(?=\d)/u, '');
+  if (canonical.length === 0 || canonical.length > MAX_COUNTER_DIGITS) {
+    return null;
+  }
+  const parsed = Number.parseInt(canonical, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_REBECCA_COUNTER) {
+    return null;
+  }
+  return parsed;
 }
 
 function escapeRegExp(s: string): string {

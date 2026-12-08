@@ -253,6 +253,7 @@ describe('WalletService', () => {
             {
               id: 'po_race_1',
               telegramId: 1001,
+              provider: 'forapp_card',
               status: 'pending',
               creditedAmount: null,
               payableAmount: 100_321,
@@ -291,6 +292,7 @@ describe('WalletService', () => {
             {
               id: 'po_done_1',
               telegramId: 1001,
+              provider: 'forapp_card',
               status: 'completed',
               creditedAmount: 100_321,
               payableAmount: 100_321,
@@ -324,6 +326,7 @@ describe('WalletService', () => {
             {
               id: 'po_foreign',
               telegramId: 9999,
+              provider: 'forapp_card',
               status: 'pending',
               creditedAmount: null,
               payableAmount: 50_111,

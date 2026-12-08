@@ -527,21 +527,21 @@ export function registerAdminPackageCrudRoutes(
           ...(nextRolloverQuota !== undefined ? { rolloverQuota: nextRolloverQuota } : {}),
         };
 
+        const needsInventoryWrite =
+          hasInventoryField && (stockRemaining !== undefined || maxPurchasesPerUser !== undefined);
+        if (needsInventoryWrite && !deps.inventoryService) {
+          throw new RouteValidationError(
+            503,
+            'SERVICE_UNAVAILABLE',
+            'Inventory service is unavailable'
+          );
+        }
+
         const nextPackages = snapshot.packages.map((pkg, i) => (i === index ? updatedPkg : pkg));
         if (hasPackageJsonField) {
           await saveSettingSingle(ts, 'packages_json', JSON.stringify(nextPackages));
         }
-        if (
-          hasInventoryField &&
-          (stockRemaining !== undefined || maxPurchasesPerUser !== undefined)
-        ) {
-          if (!deps.inventoryService) {
-            throw new RouteValidationError(
-              503,
-              'SERVICE_UNAVAILABLE',
-              'Inventory service is unavailable'
-            );
-          }
+        if (needsInventoryWrite && deps.inventoryService) {
           await deps.inventoryService.setPackageInventory(existing.id, {
             ...(stockRemaining !== undefined ? { stockRemaining } : {}),
             ...(maxPurchasesPerUser !== undefined ? { maxPurchasesPerUser } : {}),

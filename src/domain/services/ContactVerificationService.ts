@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { users } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
@@ -182,20 +182,40 @@ export class ContactVerificationService {
     }
 
     const now = new Date();
+    let updated: Array<{ telegramId: number; phoneHash: string | null }>;
     try {
-      await db
+      updated = await db
         .update(users)
         .set({
           phoneHash,
           phoneVerifiedAt: now,
           updatedAt: now,
         })
-        .where(eq(users.telegramId, params.telegramId));
+        .where(and(eq(users.telegramId, params.telegramId), isNull(users.phoneVerifiedAt)))
+        .returning({
+          telegramId: users.telegramId,
+          phoneHash: users.phoneHash,
+        });
     } catch (err) {
       if (isUniqueConstraintError(err)) {
         return { ok: false, reason: 'already_bound' };
       }
       throw err;
+    }
+
+    if (updated.length === 0) {
+      const [current] = await db
+        .select({
+          phoneHash: users.phoneHash,
+          phoneVerifiedAt: users.phoneVerifiedAt,
+        })
+        .from(users)
+        .where(eq(users.telegramId, params.telegramId))
+        .limit(1);
+      if (current?.phoneVerifiedAt && current.phoneHash === phoneHash) {
+        return { ok: true, phoneHash, alreadyVerified: true };
+      }
+      return { ok: false, reason: 'already_bound' };
     }
 
     logger.info({ telegramId: params.telegramId }, 'User phone verified via HMAC-SHA256 hash');

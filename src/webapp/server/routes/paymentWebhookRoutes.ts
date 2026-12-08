@@ -14,6 +14,7 @@ import type { TranslationService } from '../../../domain/services/TranslationSer
 import type { UserService } from '../../../domain/services/UserService.js';
 import type { AdminService } from '../../../domain/services/AdminService.js';
 import { logger } from '../../../infra/logger.js';
+import { NowPaymentsApiError } from '../../../infra/NowPaymentsClient.js';
 import {
   sendAdminAutomatedTopupReport,
   sendAdminForAppUnmatchedDepositAlert,
@@ -36,10 +37,13 @@ export function registerPaymentWebhookRoutes(
 ): void {
   const resolveAdminIds = () => options.adminService?.adminIds ?? options.adminIds ?? [];
 
+  const WEBHOOK_BODY_LIMIT_BYTES = 65_536;
+
   // POST /api/webhooks/forapp
   app.post(
     FORAPP_WEBHOOK_PATH,
     {
+      bodyLimit: WEBHOOK_BODY_LIMIT_BYTES,
       config: {
         rateLimit: {
           max: 120,
@@ -109,6 +113,7 @@ export function registerPaymentWebhookRoutes(
   app.post(
     NOWPAYMENTS_WEBHOOK_PATH,
     {
+      bodyLimit: WEBHOOK_BODY_LIMIT_BYTES,
       config: {
         rateLimit: {
           max: 120,
@@ -128,8 +133,15 @@ export function registerPaymentWebhookRoutes(
           signatureHeader: request.headers['x-nowpayments-sig'],
         });
       } catch (err) {
-        logger.error({ err }, 'NOWPayments IPN processing failed during API verification');
-        return reply.code(502).send({ error: 'Failed to verify payment with NOWPayments API' });
+        if (
+          err instanceof NowPaymentsApiError ||
+          (err instanceof TypeError && /fetch/i.test(err.message))
+        ) {
+          logger.error({ err }, 'NOWPayments IPN processing failed during API verification');
+          return reply.code(502).send({ error: 'Failed to verify payment with NOWPayments API' });
+        }
+        logger.error({ err }, 'Unexpected error while processing NOWPayments IPN');
+        return reply.code(500).send({ error: 'Internal Server Error' });
       }
 
       if (options.botApi && options.translationService && result.order) {

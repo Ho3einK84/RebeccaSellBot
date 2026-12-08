@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
+  botAdmins,
   purchaseIntents,
   topupReceipts,
   userConfigs,
@@ -186,7 +187,7 @@ export class UserService {
     const telegramId =
       Number.isSafeInteger(parsedTelegramId) && parsedTelegramId > 0 ? parsedTelegramId : null;
 
-    const [user] = await db
+    const rows = await db
       .select()
       .from(users)
       .where(
@@ -194,10 +195,10 @@ export class UserService {
           ? eq(users.telegramId, telegramId)
           : sql`LOWER(${users.username}) = LOWER(${clean})`
       )
-      .limit(1);
+      .limit(telegramId !== null ? 1 : 2);
 
-    if (!user) return null;
-    return this.hydrateUserProfile(user);
+    if (rows.length !== 1) return null;
+    return this.hydrateUserProfile(rows[0]!);
   }
 
   private async hydrateUserProfile(user: typeof users.$inferSelect): Promise<LocalUserProfile> {
@@ -258,7 +259,7 @@ export class UserService {
     const db = getDb();
     const query = cleanUserSearchQuery(rawQuery);
     if (!query) return [];
-    limit = Math.max(1, Math.min(Math.trunc(limit) || 8, 50));
+    limit = Math.max(1, Math.min(Math.trunc(limit) || 8, 200));
 
     const parsedTelegramId = /^\d+$/.test(query) ? Number(query) : Number.NaN;
     const telegramId =
@@ -467,6 +468,16 @@ export class UserService {
   ): Promise<boolean> {
     const db = getDb();
     const updated = await db.transaction(async (tx) => {
+      if (isBanned) {
+        const [adminRow] = await tx
+          .select({ telegramId: botAdmins.telegramId })
+          .from(botAdmins)
+          .where(eq(botAdmins.telegramId, telegramId))
+          .limit(1);
+        if (adminRow) {
+          throw new Error('CANNOT_BAN_ADMIN');
+        }
+      }
       const [row] = await tx
         .update(users)
         .set({ isBanned, updatedAt: new Date() })
@@ -821,7 +832,7 @@ export class UserService {
       return null;
     }
 
-    const [row] = await db
+    const rows = await db
       .select({
         telegramId: users.telegramId,
         username: users.username,
@@ -831,8 +842,9 @@ export class UserService {
       })
       .from(users)
       .where(sql`LOWER(${users.username}) = LOWER(${query})`)
-      .limit(1);
-    return row ?? null;
+      .limit(2);
+    if (rows.length !== 1) return null;
+    return rows[0]!;
   }
 
   async listRecipientIds(): Promise<number[]> {
@@ -940,7 +952,7 @@ function escapeLikePattern(value: string): string {
 }
 
 const SENSITIVE_METADATA_KEY_RE =
-  /(?:api[_-]?key|pass(?:word|phrase)?|secret|token|auth(?:orization)?|cookie|credential)/iu;
+  /(?:api[_-]?key|pass(?:word|phrase)?|secret|token|auth(?:orization)?|cookie|credential|sub[_-]?url)/iu;
 
 function redactSensitiveValue(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;

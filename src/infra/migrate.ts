@@ -1,14 +1,17 @@
 import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closeDatabase, getDb, initDatabase } from './db.js';
+import { closeDatabase, getDb, getPool, initDatabase, isDatabaseInitialized } from './db.js';
 import { logger } from './logger.js';
 import dotenv from 'dotenv';
-import type { drizzle } from 'drizzle-orm/node-postgres';
-import type * as schema from './schema.js';
+import * as schema from './schema.js';
 
 dotenv.config();
+
+// Deterministic 64-bit advisory lock key for serializing startup migrations across replicas.
+const MIGRATION_ADVISORY_LOCK_KEY = '7391502482910461823';
 
 const MIGRATIONS_FOLDER = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -587,19 +590,31 @@ END $$;`,
   `CREATE INDEX IF NOT EXISTS "inventory_reservations_panel_service_created_idx" ON "inventory_reservations" USING btree ("panel_id", "service_id", "created_at") WHERE "inventory_reservations"."status" IN ('reserved', 'committed');`,
   `CREATE INDEX IF NOT EXISTS "inventory_reservations_pkg_created_idx" ON "inventory_reservations" USING btree ("package_id", "created_at") WHERE "inventory_reservations"."status" IN ('reserved', 'committed');`,
   `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "referral_bonus_paid_at" timestamp;`,
-  `UPDATE "users" u
-SET "referral_bonus_paid_at" = sub.paid_at
-FROM (
-	SELECT pi."telegram_id" AS invited_id, MIN(wt."created_at") AS paid_at
-	FROM "wallet_transactions" wt
-	JOIN "purchase_intents" pi
-		ON wt."reference_id" = 'ref_bonus_' || pi."id"
-		OR wt."reference_id" = 'ref_' || pi."id"
-	WHERE wt."type" = 'referral_bonus'
-	GROUP BY pi."telegram_id"
-) sub
-WHERE u."telegram_id" = sub.invited_id
-	AND u."referral_bonus_paid_at" IS NULL;`,
+  `DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM "users" u
+    WHERE u."referral_bonus_paid_at" IS NULL
+      AND EXISTS (
+        SELECT 1 FROM "wallet_transactions" wt
+        WHERE wt."type" = 'referral_bonus'
+          AND wt."reference_id" IS NOT NULL
+      )
+  ) THEN
+    UPDATE "users" u
+    SET "referral_bonus_paid_at" = sub.paid_at
+    FROM (
+      SELECT pi."telegram_id" AS invited_id, MIN(wt."created_at") AS paid_at
+      FROM "wallet_transactions" wt
+      JOIN "purchase_intents" pi
+        ON wt."reference_id" = 'ref_bonus_' || pi."id"
+        OR wt."reference_id" = 'ref_' || pi."id"
+      WHERE wt."type" = 'referral_bonus'
+      GROUP BY pi."telegram_id"
+    ) sub
+    WHERE u."telegram_id" = sub.invited_id
+      AND u."referral_bonus_paid_at" IS NULL;
+  END IF;
+END $$;`,
   `DO $$ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_indexes
@@ -782,6 +797,146 @@ END $$;`,
   END IF;
 END $$;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "payment_orders_external_payment_id_unique_idx" ON "payment_orders" USING btree ("external_payment_id") WHERE "payment_orders"."external_payment_id" IS NOT NULL;`,
+  // v0.6.1: limited_since, case-insensitive username uniqueness, unclaimed grant uniqueness & TTL,
+  // one pending ForApp order per user, forapp_message_id uniqueness, channel_posts publishing claim.
+  `ALTER TABLE "user_configs" ADD COLUMN IF NOT EXISTS "limited_since" timestamp;`,
+  `UPDATE "user_configs" SET "limited_since" = COALESCE("updated_at", now()) WHERE "panel_status" = 'limited' AND "limited_since" IS NULL;`,
+  `CREATE INDEX IF NOT EXISTS "user_configs_limited_cleanup_idx" ON "user_configs" USING btree ("panel_status", "limited_since", "cleanup_hold_until") WHERE "user_configs"."panel_status" = 'limited';`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = current_schema()
+      AND indexname = 'users_lower_username_unique'
+  ) THEN
+    WITH ranked AS (
+      SELECT "telegram_id",
+        ROW_NUMBER() OVER (
+          PARTITION BY lower("username")
+          ORDER BY COALESCE("last_seen_at", "updated_at", "created_at") DESC, "telegram_id" DESC
+        ) AS rn
+      FROM "users"
+      WHERE "username" IS NOT NULL AND length(btrim("username")) > 0
+    )
+    UPDATE "users" u
+    SET "username" = NULL, "updated_at" = now()
+    FROM ranked
+    WHERE u."telegram_id" = ranked."telegram_id" AND ranked.rn > 1;
+  END IF;
+END $$;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "users_lower_username_unique" ON "users" USING btree (lower("username")) WHERE "users"."username" IS NOT NULL AND length(btrim("users"."username")) > 0;`,
+  `ALTER TABLE "pending_username_grants" ADD COLUMN IF NOT EXISTS "expires_at" timestamp;`,
+  `UPDATE "pending_username_grants" SET "assigned_config_panel_id" = NULL, "assigned_config_username" = NULL, "updated_at" = now() WHERE ("assigned_config_panel_id" IS NULL) <> ("assigned_config_username" IS NULL) OR ("assigned_config_username" IS NOT NULL AND length(btrim("assigned_config_username")) = 0);`,
+  `ALTER TABLE "pending_username_grants" DROP CONSTRAINT IF EXISTS "pending_username_grants_username_lower_key";`,
+  `DROP INDEX IF EXISTS "pending_username_grants_unclaimed_idx";`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "pending_username_grants_unclaimed_unique" ON "pending_username_grants" USING btree ("username_lower") WHERE "pending_username_grants"."claimed_at" IS NULL;`,
+  `DO $$ BEGIN
+  ALTER TABLE "pending_username_grants" ADD CONSTRAINT "pending_username_grants_config_pair_consistent" CHECK (("assigned_config_panel_id" IS NULL AND "assigned_config_username" IS NULL) OR ("assigned_config_panel_id" IS NOT NULL AND "assigned_config_username" IS NOT NULL AND length(btrim("assigned_config_username")) > 0));
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = current_schema()
+      AND indexname = 'payment_orders_forapp_one_pending_per_user'
+  ) THEN
+    UPDATE "payment_orders"
+    SET "status" = 'expired', "updated_at" = now()
+    WHERE "provider" = 'forapp_card' AND "status" = 'pending' AND "expires_at" <= now();
+    WITH ranked AS (
+      SELECT "id",
+        ROW_NUMBER() OVER (PARTITION BY "telegram_id" ORDER BY "created_at" DESC, "id" DESC) AS rn
+      FROM "payment_orders"
+      WHERE "provider" = 'forapp_card' AND "status" = 'pending'
+    )
+    UPDATE "payment_orders" po
+    SET "status" = 'cancelled', "updated_at" = now()
+    FROM ranked
+    WHERE po."id" = ranked."id" AND ranked.rn > 1;
+  END IF;
+END $$;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "payment_orders_forapp_one_pending_per_user" ON "payment_orders" USING btree ("telegram_id") WHERE "payment_orders"."provider" = 'forapp_card' AND "payment_orders"."status" = 'pending';`,
+  `DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = current_schema()
+      AND indexname = 'forapp_deposits_message_id_unique'
+  ) THEN
+    WITH ranked AS (
+      SELECT "id",
+        ROW_NUMBER() OVER (
+          PARTITION BY "forapp_message_id"
+          ORDER BY CASE WHEN "status" IN ('matched', 'manual_matched') THEN 0 ELSE 1 END, "created_at" ASC, "id" ASC
+        ) AS rn
+      FROM "forapp_deposits"
+      WHERE "forapp_message_id" IS NOT NULL AND length(btrim("forapp_message_id")) > 0
+    )
+    UPDATE "forapp_deposits" fd
+    SET "forapp_message_id" = NULL, "updated_at" = now()
+    FROM ranked
+    WHERE fd."id" = ranked."id" AND ranked.rn > 1;
+  END IF;
+END $$;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "forapp_deposits_message_id_unique" ON "forapp_deposits" USING btree ("forapp_message_id") WHERE "forapp_deposits"."forapp_message_id" IS NOT NULL AND length(btrim("forapp_deposits"."forapp_message_id")) > 0;`,
+  `DO $$
+DECLARE
+  idx_def text;
+  has_multi boolean;
+BEGIN
+  SELECT indexdef INTO idx_def
+  FROM pg_indexes
+  WHERE schemaname = current_schema()
+    AND indexname = 'purchase_intents_one_pending_per_user';
+  IF idx_def IS NULL OR idx_def NOT LIKE '%reconciliation_required%' THEN
+    SELECT EXISTS (
+      SELECT 1 FROM "purchase_intents"
+      WHERE "status" IN ('pending', 'reconciliation_required')
+      GROUP BY "telegram_id" HAVING count(*) > 1
+    ) INTO has_multi;
+    IF NOT has_multi THEN
+      DROP INDEX IF EXISTS "purchase_intents_one_pending_per_user";
+      CREATE UNIQUE INDEX "purchase_intents_one_pending_per_user"
+        ON "purchase_intents" USING btree ("telegram_id")
+        WHERE "purchase_intents"."status" IN ('pending', 'reconciliation_required');
+    END IF;
+  END IF;
+END $$;`,
+  `DO $$
+DECLARE
+  current_def text;
+BEGIN
+  SELECT pg_get_constraintdef(c.oid) INTO current_def
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE n.nspname = current_schema()
+    AND t.relname = 'channel_posts'
+    AND c.conname = 'channel_posts_status_supported';
+  IF current_def IS NULL OR current_def NOT LIKE '%publishing%' THEN
+    ALTER TABLE "channel_posts" DROP CONSTRAINT IF EXISTS "channel_posts_status_supported";
+    ALTER TABLE "channel_posts" ADD CONSTRAINT "channel_posts_status_supported" CHECK ("channel_posts"."status" IN ('draft', 'scheduled', 'publishing', 'published', 'failed', 'deleted'));
+  END IF;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
+  `DO $$ BEGIN
+  ALTER TABLE "inventory_reservations" DROP CONSTRAINT IF EXISTS "inventory_reservations_panel_id_rebecca_panels_id_fk";
+  ALTER TABLE "inventory_reservations" ADD CONSTRAINT "inventory_reservations_panel_id_rebecca_panels_id_fk" FOREIGN KEY ("panel_id") REFERENCES "rebecca_panels"("id") ON DELETE NO ACTION ON UPDATE NO ACTION;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
+  `DO $$ BEGIN
+  ALTER TABLE "lucky_wheel_spins" DROP CONSTRAINT IF EXISTS "lucky_wheel_spins_telegram_id_users_telegram_id_fk";
+  ALTER TABLE "lucky_wheel_spins" ADD CONSTRAINT "lucky_wheel_spins_telegram_id_users_telegram_id_fk" FOREIGN KEY ("telegram_id") REFERENCES "users"("telegram_id") ON DELETE NO ACTION ON UPDATE NO ACTION;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
+  `DO $$ BEGIN
+  ALTER TABLE "pending_username_grants" DROP CONSTRAINT IF EXISTS "pending_username_grants_assigned_config_panel_id_rebecca_panels_id_fk";
+  ALTER TABLE "pending_username_grants" ADD CONSTRAINT "pending_username_grants_assigned_config_panel_id_rebecca_panels_id_fk" FOREIGN KEY ("assigned_config_panel_id") REFERENCES "rebecca_panels"("id") ON DELETE RESTRICT ON UPDATE NO ACTION;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
 ];
 
 export async function ensureFeatureSchemaMigrations(
@@ -799,13 +954,53 @@ export async function autoMigrate(
   dbInstance: ReturnType<typeof drizzle<typeof schema>>
 ): Promise<void> {
   logger.info('Auto-checking & running database migrations...');
+  let lockClient:
+    | {
+        query: (text: string, values?: unknown[]) => Promise<unknown>;
+        release: (err?: Error | boolean) => void;
+      }
+    | undefined;
+  let lockAcquired = false;
+  let releaseErr: Error | undefined;
   try {
-    await migrate(dbInstance, { migrationsFolder: MIGRATIONS_FOLDER });
-    await ensureFeatureSchemaMigrations(dbInstance);
+    if (isDatabaseInitialized()) {
+      const pool = getPool();
+      if (typeof pool.connect === 'function') {
+        const connected = await pool.connect();
+        if (connected && typeof connected.query === 'function') {
+          lockClient = connected;
+        }
+      }
+    }
+
+    let targetDb = dbInstance;
+    if (lockClient) {
+      await lockClient.query('SELECT pg_advisory_lock($1::bigint)', [MIGRATION_ADVISORY_LOCK_KEY]);
+      lockAcquired = true;
+      await lockClient.query('SET statement_timeout = 0');
+      targetDb = drizzle(lockClient as never, { schema });
+    }
+
+    await migrate(targetDb, { migrationsFolder: MIGRATIONS_FOLDER });
+    await ensureFeatureSchemaMigrations(targetDb);
     logger.info('Database migrations applied successfully');
   } catch (err: unknown) {
+    releaseErr = err instanceof Error ? err : new Error(String(err));
     logger.error({ err }, 'Failed to run database migrations');
     throw err;
+  } finally {
+    if (lockClient) {
+      try {
+        await lockClient.query('RESET statement_timeout').catch(() => undefined);
+        if (lockAcquired) {
+          await lockClient
+            .query('SELECT pg_advisory_unlock($1::bigint)', [MIGRATION_ADVISORY_LOCK_KEY])
+            .catch(() => undefined);
+        }
+      } finally {
+        lockClient.release(releaseErr);
+      }
+    }
   }
 }
 

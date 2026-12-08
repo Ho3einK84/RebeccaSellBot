@@ -1,5 +1,10 @@
+import crypto from 'node:crypto';
 import { InlineKeyboard, type Bot } from 'grammy';
-import { LastAdminRemovalError } from '../../../domain/services/AdminService.js';
+import {
+  BootstrapOwnerRemovalError,
+  LastAdminRemovalError,
+  SelfAdminRemovalError,
+} from '../../../domain/services/AdminService.js';
 import type {
   OrphanIssueFilter,
   OrphanQueueSummary,
@@ -7,13 +12,7 @@ import type {
 } from '../../../domain/services/ConfigReconciliationService.js';
 import type { LocalUserProfile } from '../../../domain/services/UserService.js';
 import type { ConversationContext, MenuContext } from '../../types.js';
-import {
-  localizedDate,
-  localizedNumber,
-  normalizeInputDigits,
-  resolveContextLocale,
-  t,
-} from '../../locale.js';
+import { localizedDate, localizedNumber, resolveContextLocale, t } from '../../locale.js';
 import {
   buildAdminEmptyState,
   buildAdminPromptScreen,
@@ -317,9 +316,30 @@ async function enrichOrphanIssuesPage(
   );
 }
 
+function normalizeIdentifierQuery(raw: string): string {
+  // Convert Persian/Arabic digits to ASCII and strip bidi marks while preserving `_` and `@`.
+  return raw
+    .replace(/[\u06F0-\u06F9]/gu, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0660-\u0669]/gu, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '')
+    .trim();
+}
+
+function formatAdminConfirmTarget(profile: {
+  telegramId: number;
+  username?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+}): string {
+  const fullName = [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim();
+  const handle = profile.username ? `@${escapeTelegramMarkdown(profile.username)}` : '';
+  const namePart = fullName ? escapeTelegramMarkdown(fullName) : '';
+  return [namePart, handle, `\`${profile.telegramId}\``].filter(Boolean).join(' · ');
+}
+
 function registerMaintenanceInputHandlers(): void {
   registerAdminInputHandler('orp:search', async (ctx, rawText) => {
-    const normalizedSearch = normalizeInputDigits(rawText).trim();
+    const normalizedSearch = normalizeIdentifierQuery(rawText);
     if (ctx.session) {
       ctx.session.adminOrphanView = {
         filter: ctx.session.adminOrphanView?.filter ?? 'all',
@@ -334,14 +354,13 @@ function registerMaintenanceInputHandlers(): void {
     if (!ctx.services || !ctx.from) return { status: 'done' };
     const issueId = String(state.payload?.issueId ?? '');
     const configUsername = String(state.payload?.configUsername ?? '');
-    const query = normalizeInputDigits(rawText).trim();
+    const query = normalizeIdentifierQuery(rawText);
 
     const userSvc = ctx.services.userService;
-    let target = await userSvc.findProfile(query);
-    if (!target && typeof userSvc.searchProfiles === 'function') {
-      const candidates = await userSvc.searchProfiles(query, 2);
-      if (candidates.length === 1) target = candidates[0] ?? null;
-    }
+    const target =
+      typeof userSvc.findExactProfileByIdentifier === 'function'
+        ? await userSvc.findExactProfileByIdentifier(query)
+        : await userSvc.findProfile(query);
 
     if (!target) {
       return {
@@ -360,51 +379,66 @@ function registerMaintenanceInputHandlers(): void {
       };
     }
 
-    try {
-      const assigned = await ctx.services.configReconciliationService.assignRemoteUnbound(
-        issueId,
-        target.telegramId,
-        ctx.from.id
-      );
-      if (!assigned) {
-        return {
-          status: 'done',
-          redirectRoute: 'adm:orp:back',
-          notice: { tone: 'warning', text: t(ctx, 'admin_orphan_issue_missing') },
-        };
-      }
-      delete ctx.session.adminInput;
-      pushAdminNav(ctx.session, 'adm:orp:back');
-      await renderMaintenanceScreen(
-        ctx,
-        buildOrphanAssignedScreen(ctx, assigned.configUsername, target),
-        buildOrphanAssignedKeyboard(ctx, target.telegramId)
-      );
-      return { status: 'handled' };
-    } catch (err) {
-      return {
-        status: 'retry',
-        promptText: buildAdminPromptScreen(
-          '👤',
-          t(ctx, 'admin_orphan_detail_title'),
-          t(ctx, 'admin_orphan_assign_prompt'),
+    const token = crypto.randomBytes(6).toString('hex');
+    const targetLabel = formatAdminConfirmTarget(target);
+    ctx.session.adminTargetConfirm = {
+      token,
+      kind: 'orp_assign',
+      targetTelegramId: target.telegramId,
+      targetLabel,
+      issueId,
+      configUsername,
+      createdAt: Date.now(),
+    };
+    delete ctx.session.adminInput;
+    await renderMaintenanceScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '⚠️',
+        title: t(ctx, 'admin_confirm_target_title'),
+        breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+        subtitle: t(ctx, 'admin_confirm_target_subtitle'),
+        sections: [
           {
-            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
-            currentLabel: t(ctx, 'admin_orphan_service_label'),
-            currentValue: `\`${sanitizeTelegramInlineCode(configUsername)}\``,
-            error: t(ctx, resolveOrphanAssignErrorKey(err)),
-          }
-        ),
-      };
-    }
+            fields: [
+              {
+                label: t(ctx, 'admin_orphan_service_label'),
+                value: `\`${sanitizeTelegramInlineCode(configUsername)}\``,
+              },
+              {
+                label: t(ctx, 'admin_registry_id_label'),
+                value: targetLabel,
+              },
+            ],
+          },
+        ],
+      }),
+      buildAdminConfirmKeyboard(ctx, {
+        confirmCallback: callbackData('adm', 'cfmt', token),
+        confirmLabel: t(ctx, 'admin_confirm_target_button'),
+        cancelCallback: 'adm:orp:back',
+      })
+    );
+    return { status: 'handled' };
   });
 
   registerAdminInputHandler('adm:add', async (ctx, rawText) => {
     if (!ctx.services || !ctx.from) return { status: 'done' };
-    const normalized = normalizeInputDigits(rawText.trim());
-    let telegramId = /^[1-9]\d*$/u.test(normalized) ? Number(normalized) : undefined;
-    if (!telegramId || !Number.isSafeInteger(telegramId)) {
-      const profile = await ctx.services.userService.findProfile(rawText.trim());
+    const query = normalizeIdentifierQuery(rawText);
+    const numericId = /^[1-9]\d*$/u.test(query) ? Number(query) : undefined;
+    let telegramId = numericId && Number.isSafeInteger(numericId) ? numericId : undefined;
+    let profile: LocalUserProfile | null;
+    const userSvc = ctx.services.userService;
+    if (telegramId) {
+      profile =
+        typeof userSvc.findExactProfileByIdentifier === 'function'
+          ? await userSvc.findExactProfileByIdentifier(String(telegramId))
+          : await userSvc.findProfile(String(telegramId));
+    } else {
+      profile =
+        typeof userSvc.findExactProfileByIdentifier === 'function'
+          ? await userSvc.findExactProfileByIdentifier(query)
+          : await userSvc.findProfile(query);
       telegramId = profile?.telegramId;
     }
     if (!telegramId) {
@@ -421,17 +455,40 @@ function registerMaintenanceInputHandlers(): void {
         ),
       };
     }
-    const added = await ctx.services.adminService.addAdmin(telegramId, ctx.from.id);
-    return {
-      status: 'done',
-      redirectRoute: 'adm:cfg:adm',
-      notice: {
-        tone: added ? 'success' : 'info',
-        text: t(ctx, added ? 'admin_admin_added' : 'admin_admin_already_exists', {
-          telegram_id: telegramId,
-        }),
-      },
+    const token = crypto.randomBytes(6).toString('hex');
+    const targetLabel = profile ? formatAdminConfirmTarget(profile) : `\`${telegramId}\``;
+    ctx.session.adminTargetConfirm = {
+      token,
+      kind: 'adm_add',
+      targetTelegramId: telegramId,
+      targetLabel,
+      createdAt: Date.now(),
     };
+    delete ctx.session.adminInput;
+    await renderMaintenanceScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '⚠️',
+        title: t(ctx, 'admin_confirm_target_title'),
+        breadcrumb: buildBreadcrumb(
+          t(ctx, 'admin_home_title'),
+          t(ctx, 'admin_menu_settings'),
+          t(ctx, 'admin_registry_title')
+        ),
+        subtitle: t(ctx, 'admin_confirm_target_subtitle'),
+        primary: {
+          label: t(ctx, 'admin_registry_id_label'),
+          value: targetLabel,
+          inline: true,
+        },
+      }),
+      buildAdminConfirmKeyboard(ctx, {
+        confirmCallback: callbackData('adm', 'cfmt', token),
+        confirmLabel: t(ctx, 'admin_confirm_target_button'),
+        cancelCallback: 'adm:cfg:adm',
+      })
+    );
+    return { status: 'handled' };
   });
 }
 
@@ -1132,7 +1189,13 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
   adminCallback(/^admin:admins:remove_confirm:(\d+)$/u, async (ctx) => {
     if (!ctx.services) return;
     const target = Number(ctx.match[1]);
-    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    if (target === ctx.from?.id) {
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'admin_self_cannot_remove'), show_alert: true })
+        .catch(() => undefined);
+      return;
+    }
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => undefined);
     try {
       const removed = await ctx.services.adminService.removeAdmin(target, ctx.from.id);
       await renderAdminRegistry(ctx, {
@@ -1142,15 +1205,88 @@ export function registerAdminMaintenanceRoutes(bot: Bot<MenuContext>): void {
           : t(ctx, 'admin_admin_not_found', { telegram_id: target }),
       });
     } catch (err) {
+      const errKey =
+        err instanceof LastAdminRemovalError
+          ? 'admin_last_admin_cannot_remove'
+          : err instanceof BootstrapOwnerRemovalError
+            ? 'admin_bootstrap_owner_cannot_remove'
+            : err instanceof SelfAdminRemovalError
+              ? 'admin_self_cannot_remove'
+              : 'operation_failed';
       await renderAdminRegistry(ctx, {
         tone: 'error',
-        text: t(
-          ctx,
-          err instanceof LastAdminRemovalError
-            ? 'admin_last_admin_cannot_remove'
-            : 'operation_failed'
-        ),
+        text: t(ctx, errKey),
       });
+    }
+  });
+
+  // Confirmed target-user execution for `adm:add` and `orp:assign`
+  registerAdminRoute(/^adm:cfmt:([a-f0-9]{12})$/u, async (ctx, match) => {
+    if (!ctx.services || !ctx.from) return;
+    const token = match?.[1];
+    if (!token) return;
+    const pending = ctx.session.adminTargetConfirm;
+    if (!pending || pending.token !== token || Date.now() - pending.createdAt > 5 * 60_000) {
+      delete ctx.session.adminTargetConfirm;
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'purchase_confirmation_expired'), show_alert: true })
+        .catch(() => undefined);
+      return;
+    }
+    delete ctx.session.adminTargetConfirm;
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => undefined);
+
+    if (pending.kind === 'adm_add') {
+      const added = await ctx.services.adminService.addAdmin(pending.targetTelegramId, ctx.from.id);
+      await renderAdminRegistry(ctx, {
+        tone: added ? 'success' : 'info',
+        text: t(ctx, added ? 'admin_admin_added' : 'admin_admin_already_exists', {
+          telegram_id: pending.targetTelegramId,
+        }),
+      });
+      return;
+    }
+
+    if (pending.kind === 'orp_assign' && pending.issueId) {
+      try {
+        const assigned = await ctx.services.configReconciliationService.assignRemoteUnbound(
+          pending.issueId,
+          pending.targetTelegramId,
+          ctx.from.id
+        );
+        if (!assigned) {
+          await renderOrphanIssues(ctx, 1, {
+            notice: {
+              tone: 'warning',
+              text: t(ctx, 'admin_orphan_issue_missing'),
+            },
+          });
+          return;
+        }
+        const targetProfile =
+          typeof ctx.services.userService.findExactProfileByIdentifier === 'function'
+            ? await ctx.services.userService.findExactProfileByIdentifier(
+                String(pending.targetTelegramId)
+              )
+            : await ctx.services.userService.findProfile(String(pending.targetTelegramId));
+        pushAdminNav(ctx.session, 'adm:orp:back');
+        await renderMaintenanceScreen(
+          ctx,
+          buildOrphanAssignedScreen(
+            ctx,
+            assigned.configUsername,
+            targetProfile ?? ({ telegramId: pending.targetTelegramId } as LocalUserProfile)
+          ),
+          buildOrphanAssignedKeyboard(ctx, pending.targetTelegramId)
+        );
+      } catch (err) {
+        await renderOrphanIssues(ctx, 1, {
+          notice: {
+            tone: 'error',
+            text: t(ctx, resolveOrphanAssignErrorKey(err)),
+          },
+        });
+      }
     }
   });
 

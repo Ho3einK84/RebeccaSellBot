@@ -1,3 +1,5 @@
+import { readResponseBufferWithLimit, readResponseTextWithLimit } from './rebeccaBaseUrl.js';
+
 /**
  * Telegram file-URL resolution and download (infrastructure boundary).
  *
@@ -7,6 +9,9 @@
  */
 const DEFAULT_TELEGRAM_FILE_TIMEOUT_MS = 10_000;
 const DEFAULT_TELEGRAM_FILE_MAX_BYTES = 20 * 1024 * 1024;
+const MAX_TELEGRAM_GETFILE_JSON_BYTES = 64 * 1024;
+const SAFE_BOT_TOKEN_RE = /^[A-Za-z0-9:_-]{1,128}$/u;
+const SAFE_FILE_PATH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/u;
 
 const ALLOWED_INLINE_TYPES = new Set([
   'image/jpeg',
@@ -58,15 +63,22 @@ async function cancelBodySafely(res: Response): Promise<void> {
   }
 }
 
-function isSafeTelegramFilePath(filePath: string | undefined): filePath is string {
+export function isSafeTelegramFilePath(filePath: string | undefined): filePath is string {
   if (!filePath || typeof filePath !== 'string') return false;
   const trimmed = filePath.trim();
-  if (!trimmed || trimmed.startsWith('/')) return false;
+  if (!trimmed || trimmed.startsWith('/') || trimmed.endsWith('/')) return false;
   const segments = trimmed.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return false;
-  }
-  return !/[\s\0]/.test(trimmed);
+  return segments.every(
+    (segment) =>
+      segment !== '' &&
+      segment !== '.' &&
+      segment !== '..' &&
+      SAFE_FILE_PATH_SEGMENT_RE.test(segment)
+  );
+}
+
+function isSafeBotToken(token: string): boolean {
+  return SAFE_BOT_TOKEN_RE.test(token);
 }
 
 function resolveSafeContentType(headerValue: string | null, buffer: Buffer): string {
@@ -114,20 +126,24 @@ export async function getTelegramFileUrl(
 ): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
   const token = botToken.trim();
   const id = fileId.trim();
-  if (!token || !id) {
+  if (!token || !id || !isSafeBotToken(token)) {
     return { ok: false, error: 'Could not load receipt photo from Telegram' };
   }
 
   try {
     const fileRes = await fetch(
-      `https://api.telegram.org/bot${encodeURIComponent(token)}/getFile?file_id=${encodeURIComponent(id)}`,
-      { signal: AbortSignal.timeout(normalizeTimeoutMs(options?.timeoutMs)) }
+      `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(id)}`,
+      {
+        redirect: 'error',
+        signal: AbortSignal.timeout(normalizeTimeoutMs(options?.timeoutMs)),
+      }
     );
     if (!fileRes.ok) {
       await cancelBodySafely(fileRes);
       return { ok: false, error: 'Could not load receipt photo from Telegram' };
     }
-    const fileData = (await fileRes.json()) as {
+    const rawText = await readResponseTextWithLimit(fileRes, MAX_TELEGRAM_GETFILE_JSON_BYTES);
+    const fileData = JSON.parse(rawText) as {
       ok?: boolean;
       result?: { file_path?: string };
     };
@@ -137,7 +153,7 @@ export async function getTelegramFileUrl(
     }
     return {
       ok: true,
-      url: `https://api.telegram.org/file/bot${encodeURIComponent(token)}/${filePath}`,
+      url: `https://api.telegram.org/file/bot${token}/${filePath}`,
     };
   } catch {
     return { ok: false, error: 'Could not load receipt photo from Telegram' };
@@ -158,6 +174,7 @@ export async function downloadTelegramFile(
       return resolved;
     }
     const res = await fetch(resolved.url, {
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
@@ -165,17 +182,7 @@ export async function downloadTelegramFile(
       return { ok: false, error: 'Failed to download receipt from Telegram' };
     }
 
-    const declaredLength = Number(res.headers.get('content-length'));
-    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-      await cancelBodySafely(res);
-      return { ok: false, error: 'Failed to download receipt from Telegram' };
-    }
-
-    const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.byteLength > maxBytes) {
-      return { ok: false, error: 'Failed to download receipt from Telegram' };
-    }
-
+    const buffer = await readResponseBufferWithLimit(res, maxBytes);
     const contentType = resolveSafeContentType(res.headers.get('content-type'), buffer);
     return { ok: true, buffer, contentType };
   } catch {

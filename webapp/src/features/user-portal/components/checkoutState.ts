@@ -21,6 +21,7 @@ export interface CheckoutState {
   successData: {
     configUsername: string;
     subUrl?: string;
+    handoffToken?: string | null;
     kind?: 'new_config' | 'renew_config';
     startOnFirstUse?: boolean;
     availableBalanceAfter?: number;
@@ -43,6 +44,7 @@ export type CheckoutAction =
       data: {
         configUsername: string;
         subUrl?: string;
+        handoffToken?: string | null;
         kind?: 'new_config' | 'renew_config';
         startOnFirstUse?: boolean;
         availableBalanceAfter?: number;

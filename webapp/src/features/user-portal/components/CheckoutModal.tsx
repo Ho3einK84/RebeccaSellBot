@@ -544,6 +544,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           data: {
             configUsername: res.configUsername,
             subUrl: res.subUrl,
+            handoffToken: res.handoffToken,
             kind: res.kind ?? (isRenewal ? 'renew_config' : 'new_config'),
             startOnFirstUse: res.startOnFirstUse ?? checkout.startOnFirstUse,
             availableBalanceAfter: res.availableBalanceAfter,
@@ -1908,6 +1909,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <SmartConnectButtons
                     subUrl={successData.subUrl}
                     configUsername={successData.configUsername}
+                    handoffToken={successData.handoffToken}
                   />
                 </div>
               </div>

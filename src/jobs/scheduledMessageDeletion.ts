@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import type { ScheduledMessageDeletionService } from '../domain/services/ScheduledMessageDeletionService.js';
 import { logger } from '../infra/logger.js';
+import { extractRetryAfterSeconds, sleepWithSignal } from './telegramErrors.js';
 import { jobRunner, type JobRunner } from './workerRuntime.js';
 
 export interface ScheduledMessageDeletionApi {
@@ -125,6 +126,18 @@ export async function runScheduledMessageDeletionPass(
           'Scheduled message deletion: message cannot be deleted permanently'
         );
       } else {
+        const retryAfter = extractRetryAfterSeconds(err);
+        if (retryAfter !== undefined) {
+          logger.warn(
+            { chatId: row.chatId, messageId: row.messageId, retryAfter },
+            'Scheduled message deletion: Telegram 429 rate limit; pausing batch without burning attempts'
+          );
+          if (retryAfter <= 30) {
+            const continued = await sleepWithSignal(retryAfter * 1000, signal);
+            if (!continued) break;
+          }
+          break;
+        }
         const nextStatus = await deps.service
           .markAttemptFailed(row.id, classified.summary, { retryable: true, now: attemptNow })
           .catch(() => 'pending' as const);

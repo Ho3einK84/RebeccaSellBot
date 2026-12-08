@@ -59,6 +59,7 @@ export async function transferConfigConversation(
 
   let target;
   let targetError: string | undefined;
+  let lookupAttempts = 0;
   while (!target) {
     const promptBody = targetError
       ? `⚠️ ${targetError}\n\n${t(ctx, 'transfer_target_hint')}`
@@ -71,19 +72,24 @@ export async function transferConfigConversation(
     );
     const targetInput = await waitForTextInput(conversation);
     if (targetInput === undefined) return;
-    const found = await conversation.external((outsideCtx) =>
-      (outsideCtx?.services ?? ctx.services)!.userService.findProfile(targetInput)
-    );
-    if (!found) {
+    lookupAttempts += 1;
+    const found = await conversation.external((outsideCtx) => {
+      const userSvc = (outsideCtx?.services ?? ctx.services)!.userService;
+      if (typeof userSvc.findExactProfileByIdentifier === 'function') {
+        return userSvc.findExactProfileByIdentifier(targetInput);
+      }
+      return userSvc.findProfile(targetInput);
+    });
+    if (!found || found.isBanned) {
+      if (lookupAttempts >= 5) {
+        await replyInConversation(conversation, ctx, t(ctx, 'transfer_lookup_limit_exceeded'));
+        return;
+      }
       targetError = t(ctx, 'transfer_target_not_found');
       continue;
     }
     if (found.telegramId === ownerTelegramId) {
       targetError = t(ctx, 'transfer_target_same_user');
-      continue;
-    }
-    if (found.isBanned) {
-      targetError = t(ctx, 'transfer_target_banned');
       continue;
     }
     target = found;
@@ -331,8 +337,13 @@ export async function editConfigLabelConversation(
     if (input.type === 'callback' && input.data === 'label:clear') {
       const cleared = await conversation.external(async (outsideCtx) => {
         const services = (outsideCtx ?? ctx).services!;
+        const liveIsAdmin =
+          typeof services.isAdmin === 'function' && services.isAdmin(actorTelegramId);
+        if (config.telegramId !== actorTelegramId && !liveIsAdmin) {
+          return null;
+        }
         return services.configService.setUserLabel(config.telegramId, config.id, null, {
-          allowAdminOverride: initial.isAdmin,
+          allowAdminOverride: liveIsAdmin,
         });
       });
       if (!cleared) {
@@ -395,8 +406,13 @@ export async function editConfigLabelConversation(
 
     const saved = await conversation.external(async (outsideCtx) => {
       const services = (outsideCtx ?? ctx).services!;
+      const liveIsAdmin =
+        typeof services.isAdmin === 'function' && services.isAdmin(actorTelegramId);
+      if (config.telegramId !== actorTelegramId && !liveIsAdmin) {
+        return null;
+      }
       return services.configService.setUserLabel(config.telegramId, config.id, sanitized.value, {
-        allowAdminOverride: initial.isAdmin,
+        allowAdminOverride: liveIsAdmin,
       });
     });
 

@@ -11,7 +11,8 @@ FROM node:24.18.0-alpine AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev --no-audit --no-fund
+    npm ci --omit=dev --no-audit --no-fund && \
+    chmod -R g-w,o-w /app/node_modules /app/package.json /app/package-lock.json
 
 # 3. Builder stage (compiles TypeScript source code with esbuild in <1s)
 FROM node:24.18.0-alpine AS builder
@@ -36,7 +37,8 @@ ENV APP_GIT_BRANCH=${APP_GIT_BRANCH} \
     APP_GIT_DIRTY=${APP_GIT_DIRTY} \
     APP_BUILD_TIME=${APP_BUILD_TIME} \
     APP_RELEASE_CHANNEL=${APP_RELEASE_CHANNEL}
-RUN npm run build
+RUN NODE_ENV=production npm run build && \
+    chmod -R g-w,o-w /app/dist /app/drizzle
 
 # 4. Final runtime container
 FROM base AS runner
@@ -46,13 +48,16 @@ LABEL com.rebeccasellbot.managed="true"
 WORKDIR /app
 ENV NODE_ENV=production
 
-COPY --from=prod-deps --chown=node:node /app/package.json ./package.json
-COPY --from=prod-deps --chown=node:node /app/package-lock.json ./package-lock.json
-COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
-COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --from=prod-deps --chown=root:node /app/package.json ./package.json
+COPY --from=prod-deps --chown=root:node /app/package-lock.json ./package-lock.json
+COPY --from=prod-deps --chown=root:node /app/node_modules ./node_modules
+COPY --from=builder --chown=root:node /app/dist ./dist
 # The application's compiled migrator consumes the SQL migration set directly.
-COPY --from=builder --chown=node:node /app/drizzle ./drizzle
-COPY --from=builder --chown=node:node /app/docker-compose.yml ./docker-compose.yml
+COPY --from=builder --chown=root:node /app/drizzle ./drizzle
+
+RUN mkdir -p /app/data/registry && \
+    chown -R node:node /app/data && \
+    chmod 0750 /app/data /app/data/registry
 
 USER node
 

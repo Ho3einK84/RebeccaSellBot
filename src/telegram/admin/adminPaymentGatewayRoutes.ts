@@ -7,6 +7,7 @@
  * non-blocking `startAdminInput` handlers whose middleware deletes the admin's message
  * immediately and never passes secrets through grammY Conversation replay storage.
  */
+import crypto from 'node:crypto';
 import { InlineKeyboard } from 'grammy';
 import {
   AutomatedPaymentError,
@@ -26,7 +27,13 @@ import {
   type AdminScreenNotice,
 } from '../ui.js';
 import type { MenuContext } from '../types.js';
-import { appendAdminFooterNav, appendAdminPagination, markAdminContext } from './adminNav.js';
+import {
+  appendAdminFooterNav,
+  appendAdminPagination,
+  buildAdminConfirmKeyboard,
+  markAdminContext,
+} from './adminNav.js';
+import { callbackData } from '../callbackData.js';
 import { registerAdminRoute } from './adminRouter.js';
 import {
   adminInputCancelKeyboard,
@@ -766,31 +773,34 @@ export function registerAdminPaymentGatewayRoutes(): void {
     };
   });
 
-  registerAdminInputHandler('pg_fad_match', async (ctx, rawText, state) => {
+  registerAdminRoute(/^adm:pg:fad_cfmt:([a-f0-9]{12})$/u, async (ctx, match) => {
     const svc = ctx.services?.automatedPaymentService;
     const adminId = ctx.from?.id;
-    const depositId = typeof state.payload?.depositId === 'string' ? state.payload.depositId : '';
-    if (!svc || !adminId || !depositId) {
-      return { status: 'done', redirectRoute: 'adm:pg:fad:1' };
+    const token = match?.[1];
+    if (!token) return;
+    const pending = ctx.session.adminTargetConfirm;
+    if (
+      !svc ||
+      !adminId ||
+      !pending ||
+      pending.kind !== 'pg_fad_match' ||
+      pending.token !== token ||
+      !pending.depositId ||
+      Date.now() - pending.createdAt > 5 * 60_000
+    ) {
+      delete ctx.session.adminTargetConfirm;
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'purchase_confirmation_expired'), show_alert: true })
+        .catch(() => undefined);
+      return;
     }
-
-    const query = normalizeInputDigits(rawText).trim();
-    const profile = await ctx.services?.userService?.findProfile?.(query);
-    if (!profile) {
-      return {
-        status: 'retry',
-        promptText: buildAdminPromptScreen({
-          emoji: '⚠️',
-          title: t(ctx, 'admin_forapp_deposit_match_button'),
-          body: t(ctx, 'admin_user_not_found'),
-        }),
-      };
-    }
+    delete ctx.session.adminTargetConfirm;
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => undefined);
 
     try {
       const matched = await svc.manualMatchForAppDeposit({
-        depositId,
-        targetTelegramId: profile.telegramId,
+        depositId: pending.depositId,
+        targetTelegramId: pending.targetTelegramId,
         adminId,
       });
       if (ctx.services?.botApi) {
@@ -812,29 +822,101 @@ export function registerAdminPaymentGatewayRoutes(): void {
           orderMetadata: matched.relatedOrder?.metadata,
         });
       }
-      return {
-        status: 'done',
-        redirectRoute: 'adm:pg:fad:1',
-        notice: {
-          tone: 'success',
-          text: t(ctx, 'admin_forapp_deposit_matched_notice', {
-            amount: localizedNumber(matched.creditedAmount, ctx),
-            currency: t(ctx, 'currency_toman'),
-            telegram_id: String(matched.telegramId),
-          }),
-        },
-      };
+      await renderForAppUnmatchedListScreen(ctx, 1, {
+        tone: 'success',
+        text: t(ctx, 'admin_forapp_deposit_matched_notice', {
+          amount: localizedNumber(matched.creditedAmount, ctx),
+          currency: t(ctx, 'currency_toman'),
+          telegram_id: String(matched.telegramId),
+        }),
+      });
     } catch (err) {
       const msg =
         err instanceof AutomatedPaymentError
           ? localizeAutomatedPaymentError(ctx, err.code)
           : t(ctx, 'operation_failed');
+      await renderForAppUnmatchedListScreen(ctx, 1, { tone: 'warning', text: msg });
+    }
+  });
+
+  registerAdminInputHandler('pg_fad_match', async (ctx, rawText, state) => {
+    const svc = ctx.services?.automatedPaymentService;
+    const adminId = ctx.from?.id;
+    const depositId = typeof state.payload?.depositId === 'string' ? state.payload.depositId : '';
+    if (!svc || !adminId || !depositId) {
+      return { status: 'done', redirectRoute: 'adm:pg:fad:1' };
+    }
+
+    // Preserve underscores and `@` while converting Persian/Arabic digits to ASCII.
+    const query = rawText
+      .replace(/[\u06F0-\u06F9]/gu, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+      .replace(/[\u0660-\u0669]/gu, (ch) => String(ch.charCodeAt(0) - 0x0660))
+      .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '')
+      .trim();
+    const userSvc = ctx.services?.userService;
+    const profile =
+      typeof userSvc?.findExactProfileByIdentifier === 'function'
+        ? await userSvc.findExactProfileByIdentifier(query)
+        : await userSvc?.findProfile?.(query);
+    if (!profile) {
       return {
-        status: 'done',
-        redirectRoute: 'adm:pg:fad:1',
-        notice: { tone: 'warning', text: msg },
+        status: 'retry',
+        promptText: buildAdminPromptScreen({
+          emoji: '⚠️',
+          title: t(ctx, 'admin_forapp_deposit_match_button'),
+          body: t(ctx, 'admin_user_not_found'),
+        }),
       };
     }
+
+    const token = crypto.randomBytes(6).toString('hex');
+    const fullName = [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim();
+    const handle = profile.username ? `@${escapeTelegramMarkdown(profile.username)}` : '';
+    const targetLabel = [
+      fullName ? escapeTelegramMarkdown(fullName) : '',
+      handle,
+      `\`${profile.telegramId}\``,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    ctx.session.adminTargetConfirm = {
+      token,
+      kind: 'pg_fad_match',
+      targetTelegramId: profile.telegramId,
+      targetLabel,
+      depositId,
+      createdAt: Date.now(),
+    };
+    delete ctx.session.adminInput;
+    markAdminContext(ctx);
+    await renderScreen(
+      ctx,
+      buildAdminScreen({
+        emoji: '⚠️',
+        title: t(ctx, 'admin_confirm_target_title'),
+        breadcrumb: buildBreadcrumb(
+          t(ctx, 'admin_cfg_payment_button'),
+          t(ctx, 'admin_forapp_title'),
+          t(ctx, 'admin_forapp_unmatched_title')
+        ),
+        subtitle: t(ctx, 'admin_confirm_target_subtitle'),
+        primary: {
+          label: t(ctx, 'admin_registry_id_label'),
+          value: targetLabel,
+          inline: true,
+        },
+      }),
+      {
+        parse_mode: 'Markdown',
+        reply_markup: buildAdminConfirmKeyboard(ctx, {
+          confirmCallback: callbackData('adm', 'pg', 'fad_cfmt', token),
+          confirmLabel: t(ctx, 'admin_confirm_target_button'),
+          cancelCallback: 'adm:pg:fad:1',
+        }),
+      }
+    );
+    return { status: 'handled' };
   });
 
   registerAdminInputHandler('pg_np_edit', async (ctx, rawText, state) => {

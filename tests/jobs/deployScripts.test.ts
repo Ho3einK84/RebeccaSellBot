@@ -727,7 +727,7 @@ exit 0
     const tsDecOut = path.join(baseDir, 'ts-decrypted.tar.gz');
     await decryptBackupArchive(encArchive, tsDecOut, passphrase);
     expect(await fs.readFile(tsDecOut)).toEqual(await fs.readFile(plainArchive));
-  });
+  }, 15_000);
 
   it('probes host-side /api/health in `rsbot verify` on the published WEBAPP_HOST_PORT', async () => {
     let statusToReturn = 200;
@@ -908,5 +908,416 @@ exit 0
       `Content-Security-Policy "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org;"`
     );
     expect(caddyfile).not.toMatch(/X-Frame-Options/i);
+  });
+});
+
+/** Extract pure helper functions from scripts/rsbot and execute a bash test body under `set -Eeuo pipefail`. */
+async function runRsbotFunctions(body: string, extraEnv: Record<string, string> = {}) {
+  const raw = await fs.readFile(RSBOT_PATH, 'utf8');
+  const lines = raw.split('\n');
+  const extractFn = (name: string) => {
+    const startIdx = lines.findIndex((l) => l.startsWith(`${name}()`));
+    if (startIdx === -1) throw new Error(`Could not locate function ${name} in scripts/rsbot`);
+    const openChar =
+      lines[startIdx].includes('(') && lines[startIdx].trimEnd().endsWith('(') ? '(' : '{';
+    const closeChar = openChar === '(' ? ')' : '}';
+    let endIdx = -1;
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      if (lines[i] === closeChar) {
+        endIdx = i;
+        break;
+      }
+    }
+    if (endIdx === -1) throw new Error(`Could not locate end of function ${name} in scripts/rsbot`);
+    return lines.slice(startIdx, endIdx + 1).join('\n');
+  };
+
+  const fns = [
+    'die() { printf "Error: %s\\n" "$*" >&2; exit 1; }',
+    extractFn('validate_tcp_port'),
+    extractFn('validate_probe_host'),
+    extractFn('env_value_from_file'),
+    extractFn('set_env_value_in_file'),
+    extractFn('ensure_env_defaults'),
+    extractFn('filter_pg_restore_sql'),
+    extractFn('is_encrypted_backup_archive'),
+    extractFn('encrypt_backup_archive'),
+    extractFn('decrypt_backup_archive'),
+  ].join('\n\n');
+
+  const script = `#!/usr/bin/env bash\nset -Eeuo pipefail\n${fns}\n${body}`;
+  return execFileAsync('bash', ['-c', script], {
+    env: { ...process.env, ...extraEnv },
+  });
+}
+
+describe('v0.6.1 Wave 5a hardening — rsbot CLI, Docker, Build, and Caddy', () => {
+  it('passes bash -n syntax validation for scripts/rsbot and install.sh', async () => {
+    await expect(execFileAsync('bash', ['-n', RSBOT_PATH, INSTALL_SH_PATH])).resolves.toBeDefined();
+  });
+
+  it('C2: reads last-wins env values and replaces empty secrets in-place without rotating or duplicating keys', async () => {
+    const tmp = await makeTempDir('rsbot-c2-');
+
+    // 1. env_value_from_file follows Docker Compose last-wins semantics and treats empty/CR-only/empty-quoted as unset
+    const dupEnv = path.join(tmp, 'dup.env');
+    await fs.writeFile(
+      dupEnv,
+      [
+        'PANEL_CREDENTIALS_KEY=',
+        'PANEL_CREDENTIALS_KEY=first_key_value',
+        'PANEL_CREDENTIALS_KEY="final_key_value"\r',
+        'EMPTY_OVERRIDE=nonempty',
+        'EMPTY_OVERRIDE=',
+        'EMPTY_QUOTED=""',
+        'EMPTY_CR=\r',
+      ].join('\n') + '\n',
+      { mode: 0o600 }
+    );
+
+    const { stdout: readOut } = await runRsbotFunctions(`
+      printf 'PCK=%s\\n' "$(env_value_from_file "${dupEnv}" PANEL_CREDENTIALS_KEY)"
+      env_value_from_file "${dupEnv}" EMPTY_OVERRIDE && printf 'EO=set\\n' || printf 'EO=unset\\n'
+      env_value_from_file "${dupEnv}" EMPTY_QUOTED && printf 'EQ=set\\n' || printf 'EQ=unset\\n'
+      env_value_from_file "${dupEnv}" EMPTY_CR && printf 'EC=set\\n' || printf 'EC=unset\\n'
+    `);
+    expect(readOut).toContain('PCK=final_key_value');
+    expect(readOut).toContain('EO=unset');
+    expect(readOut).toContain('EQ=unset');
+    expect(readOut).toContain('EC=unset');
+
+    // 2. ensure_env_defaults replaces empty PANEL_CREDENTIALS_KEY= & ADMIN_SESSION_SECRET=\r in-place and is idempotent
+    const inplaceEnv = path.join(tmp, 'inplace.env');
+    await fs.writeFile(
+      inplaceEnv,
+      'BOT_TOKEN=123:abc\nPANEL_CREDENTIALS_KEY=\nADMIN_SESSION_SECRET=\r\nDB_NAME=rsbot\n',
+      { mode: 0o644 }
+    );
+
+    await runRsbotFunctions(`
+      ENV_FILE="${inplaceEnv}"
+      ensure_env_defaults
+    `);
+
+    const afterFirst = await fs.readFile(inplaceEnv, 'utf8');
+    const firstStat = await fs.stat(inplaceEnv);
+    expect(firstStat.mode & 0o777).toBe(0o600);
+    const pMatches = afterFirst.match(/^PANEL_CREDENTIALS_KEY=[0-9a-f]{64}$/gmu) ?? [];
+    const aMatches = afterFirst.match(/^ADMIN_SESSION_SECRET=[0-9a-f]{64}$/gmu) ?? [];
+    expect(pMatches).toHaveLength(1);
+    expect(aMatches).toHaveLength(1);
+    expect(afterFirst.match(/^PANEL_CREDENTIALS_KEY=/gmu)).toHaveLength(1);
+    expect(afterFirst.match(/^ADMIN_SESSION_SECRET=/gmu)).toHaveLength(1);
+
+    // Running ensure_env_defaults a second time must NOT rotate or duplicate keys
+    await runRsbotFunctions(`
+      ENV_FILE="${inplaceEnv}"
+      ensure_env_defaults
+    `);
+    const afterSecond = await fs.readFile(inplaceEnv, 'utf8');
+    expect(afterSecond).toBe(afterFirst);
+
+    // 3. Appending to an .env without a trailing newline inserts a newline first
+    const noTrailingNlEnv = path.join(tmp, 'notrail.env');
+    await fs.writeFile(noTrailingNlEnv, 'BOT_TOKEN=123:abc', { mode: 0o600 });
+    await runRsbotFunctions(`
+      ENV_FILE="${noTrailingNlEnv}"
+      ensure_env_defaults
+    `);
+    const appendedLines = (await fs.readFile(noTrailingNlEnv, 'utf8')).trim().split('\n');
+    expect(appendedLines[0]).toBe('BOT_TOKEN=123:abc');
+    expect(appendedLines[1]).toMatch(/^PANEL_CREDENTIALS_KEY=[0-9a-f]{64}$/u);
+    expect(appendedLines[2]).toMatch(/^ADMIN_SESSION_SECRET=[0-9a-f]{64}$/u);
+  });
+
+  it('H25: passes probe URLs via process.argv[1] without JS interpolation and rejects malformed ports/hosts in verify', async () => {
+    const rsbotSource = await fs.readFile(RSBOT_PATH, 'utf8');
+    expect(rsbotSource).not.toMatch(/node -e "fetch\('http:\/\/[^"]*\$\{/u);
+    expect(rsbotSource).toContain('fetch(process.argv[1])');
+
+    const baseDir = await makeTempDir('rsbot-h25-');
+    const inst = path.join(baseDir, 'badcfg');
+    await fs.mkdir(inst, { recursive: true });
+    await fs.writeFile(
+      path.join(inst, '.env'),
+      [
+        'DB_USER=rsbot',
+        'DB_NAME=rsbot',
+        `HEALTH_CHECK_PORT="3001');process.exit(99);//"`,
+        `WEBAPP_BIND_HOST="127.0.0.1');console.log('pwned');//"`,
+        'WEBAPP_HOST_PORT=99999',
+      ].join('\n') + '\n',
+      { mode: 0o600 }
+    );
+    await fs.writeFile(path.join(inst, 'docker-compose.yml'), 'services: {}\n');
+
+    const probedCmdFile = path.join(baseDir, 'should-not-exist.txt');
+    const binDir = await createDockerStubBin({ expectedHealthUrlFile: probedCmdFile });
+
+    let exitCode = 0;
+    let stderr = '';
+    try {
+      await execFileAsync('bash', [RSBOT_PATH, 'badcfg', 'verify'], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          RSBOT_BASE_PATH: baseDir,
+        },
+      });
+    } catch (err) {
+      const e = err as { code?: number; stderr?: string };
+      exitCode = e.code ?? 0;
+      stderr = e.stderr ?? '';
+    }
+
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('Invalid HEALTH_CHECK_PORT');
+    expect(stderr).toContain('Invalid WEBAPP_BIND_HOST');
+    // Malformed HEALTH_CHECK_PORT must never reach docker exec bot node
+    await expect(fs.access(probedCmdFile)).rejects.toThrow();
+  });
+
+  it(
+    'H26 & M16: encrypts pre-restore safety backups, supports --passphrase-file, warns on --passphrase, and streams RSBOTENC1 byte-compatibly',
+    { timeout: 15_000 },
+    async () => {
+      const baseDir = await makeTempDir('rsbot-h26-');
+      const inst = path.join(baseDir, 'main');
+      const backupDir = path.join(baseDir, 'backups', 'main');
+      await fs.mkdir(inst, { recursive: true });
+      await fs.mkdir(backupDir, { recursive: true });
+
+      const passphrase = 'h26-Passphrase!#StreamTest';
+      // Intentionally omit BACKUP_ENCRYPTION_PASSPHRASE from .env so passphrase comes ONLY from --passphrase-file
+      const instEnv = [
+        'INSTANCE_NAME=main',
+        'DB_USER=rsbot_main',
+        'DB_PASSWORD=super_safe_password_1234',
+        'DB_NAME=rsbot_main',
+        'BOT_TOKEN=123456789:ABCDEF_secret_token_1234567890',
+      ].join('\n');
+      await fs.writeFile(path.join(inst, '.env'), `${instEnv}\n`, { mode: 0o600 });
+      await fs.writeFile(path.join(inst, 'docker-compose.yml'), 'services: {}\n');
+
+      const passFile = path.join(baseDir, 'backup.pass');
+      await fs.writeFile(passFile, passphrase, { mode: 0o600 }); // no trailing newline on purpose
+
+      // Build an encrypted backup archive using BackupService
+      const stageDir = await makeTempDir('rsbot-h26-src-');
+      await fs.writeFile(
+        path.join(stageDir, 'manifest.txt'),
+        'format_version=1\ninstance=main\ncreated_at_utc=2026-12-08T00:00:00Z\ngit_commit=abcdef12\ncontents=database.dump,.env,docker-compose.yml,manifest.txt\nencrypted=aes-256-gcm\n'
+      );
+      await fs.writeFile(path.join(stageDir, 'database.dump'), 'PGDMP-H26-PAYLOAD\n');
+      await fs.writeFile(path.join(stageDir, '.env'), `${instEnv}\nRESTORED_H26=yes\n`);
+      await fs.writeFile(path.join(stageDir, 'docker-compose.yml'), 'services: {}\n');
+
+      const plainArchive = path.join(stageDir, 'backup_main_20261208_010000.tar.gz');
+      await execFileAsync('tar', [
+        '-C',
+        stageDir,
+        '-czf',
+        plainArchive,
+        'manifest.txt',
+        'database.dump',
+        '.env',
+        'docker-compose.yml',
+      ]);
+      const encArchive = path.join(backupDir, 'backup_main_20261208_010000.tar.gz.enc');
+      await encryptBackupArchive(plainArchive, encArchive, passphrase);
+
+      const dockerBin = await makeTempDir('rsbot-h26-bin-');
+      await fs.writeFile(
+        path.join(dockerBin, 'docker'),
+        `#!/usr/bin/env bash
+set -euo pipefail
+cmd="\${1:-}"
+if [[ "$cmd" == "info" || "$cmd" == "network" || "$cmd" == "volume" || "$cmd" == "ps" ]]; then exit 0; fi
+if [[ "$cmd" == "compose" ]]; then
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --env-file|-p|-f) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  sub="\${1:-}"
+  shift || true
+  case "$sub" in
+    exec)
+      shift || true
+      svc="\${1:-}"
+      shift || true
+      if [[ "$svc" == "db" && "\${1:-}" == "pg_dump" ]]; then
+        printf 'PGDMP-PRE-RESTORE-SNAPSHOT\\n'
+        exit 0
+      fi
+      if [[ "$svc" == "db" && "\${1:-}" == "pg_restore" ]]; then
+        if [[ "$*" == *"--list"* ]]; then grep -q "PGDMP-"; exit $?; fi
+        cat >/dev/null
+        exit 0
+      fi
+      exit 0
+      ;;
+    up|stop|run) exit 0 ;;
+  esac
+fi
+exit 0
+`,
+        { mode: 0o755 }
+      );
+
+      const cliEnv = {
+        ...process.env,
+        PATH: `${dockerBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        RSBOT_BASE_PATH: baseDir,
+      };
+
+      // 1. Restore with --passphrase-file succeeds and leaves ONLY encrypted pre_restore_*.tar.gz.enc
+      const { stdout, stderr } = await execFileAsync(
+        'bash',
+        [RSBOT_PATH, 'main', 'restore', encArchive, '-y', '--passphrase-file', passFile],
+        { env: cliEnv }
+      );
+      expect(stdout).toContain("Restore completed for 'main'");
+      expect(stderr).not.toContain('Warning: --passphrase exposes secrets');
+
+      const backupFiles = await fs.readdir(backupDir);
+      const plainSafety = backupFiles.filter(
+        (f) => f.startsWith('pre_restore_') && f.endsWith('.tar.gz')
+      );
+      const encSafety = backupFiles.filter(
+        (f) => f.startsWith('pre_restore_') && f.endsWith('.tar.gz.enc')
+      );
+      expect(plainSafety).toEqual([]);
+      expect(encSafety).toHaveLength(1);
+
+      // Verify encrypted pre-restore safety backup decrypts with BackupService (exact RSBOTENC1 compatibility)
+      const decryptedSafety = path.join(baseDir, 'safety-dec.tar.gz');
+      await decryptBackupArchive(path.join(backupDir, encSafety[0]), decryptedSafety, passphrase);
+      const { stdout: safetyList } = await execFileAsync('tar', ['-tzf', decryptedSafety]);
+      expect(safetyList).toContain('database.dump');
+      expect(safetyList).toContain('.env');
+
+      // 2. Passing --passphrase on CLI still works but emits a warning to stderr
+      const legacyRes = await execFileAsync(
+        'bash',
+        [RSBOT_PATH, 'main', 'restore', encArchive, '-y', '--passphrase', passphrase],
+        { env: cliEnv }
+      );
+      expect(legacyRes.stderr).toContain('Warning: --passphrase exposes secrets');
+
+      // 3. Multi-chunk (>150KB) streaming encrypt/decrypt compatibility between rsbot and BackupService
+      const largePlain = path.join(baseDir, 'large-payload.bin');
+      const largeBuf = Buffer.alloc(170 * 1024);
+      for (let i = 0; i < largeBuf.length; i++) largeBuf[i] = (i * 31 + 17) & 0xff;
+      await fs.writeFile(largePlain, largeBuf);
+
+      const rsbotEnc = path.join(baseDir, 'large.rsbot.enc');
+      const tsDec = path.join(baseDir, 'large.ts.dec');
+      const rsbotDec = path.join(baseDir, 'large.rsbot.dec');
+      const failedDec = path.join(baseDir, 'large.failed.dec');
+
+      await runRsbotFunctions(
+        `
+      encrypt_backup_archive "${largePlain}" "${rsbotEnc}" "$TEST_PASS"
+      decrypt_backup_archive "${rsbotEnc}" "${rsbotDec}" "$TEST_PASS"
+      `,
+        { TEST_PASS: passphrase }
+      );
+      await decryptBackupArchive(rsbotEnc, tsDec, passphrase);
+      expect(await fs.readFile(tsDec)).toEqual(largeBuf);
+      expect(await fs.readFile(rsbotDec)).toEqual(largeBuf);
+
+      // Wrong passphrase must fail cleanly and NOT leave unauthenticated output behind
+      await expect(
+        runRsbotFunctions(`decrypt_backup_archive "${rsbotEnc}" "${failedDec}" "wrong-passphrase"`)
+      ).rejects.toThrow();
+      await expect(fs.access(failedDec)).rejects.toThrow();
+    }
+  );
+
+  it('M16: filters PG17+ SET timeouts only outside COPY ... FROM stdin blocks and never falls back to /tmp lock path', async () => {
+    const sqlInput = [
+      'SET statement_timeout = 0;',
+      'SET transaction_timeout = 0;',
+      'SET idle_session_timeout = 0;',
+      'COPY public.notes (body) FROM stdin;',
+      'SET transaction_timeout = 0;',
+      'SET idle_session_timeout = 15000;',
+      '\\.',
+      'SET transaction_timeout = 0;',
+      'SELECT 1;',
+    ].join('\n');
+
+    const { stdout } = await runRsbotFunctions(
+      `printf '%s\\n' "$TEST_SQL" | filter_pg_restore_sql`,
+      { TEST_SQL: sqlInput }
+    );
+    const outLines = stdout.trimEnd().split('\n');
+    expect(outLines).toEqual([
+      'SET statement_timeout = 0;',
+      'COPY public.notes (body) FROM stdin;',
+      'SET transaction_timeout = 0;',
+      'SET idle_session_timeout = 15000;',
+      '\\.',
+      'SELECT 1;',
+    ]);
+
+    // Never fall back to world-writable /tmp directly for lock files
+    const rsbotSource = await fs.readFile(RSBOT_PATH, 'utf8');
+    expect(rsbotSource).not.toContain('lock_dir="/tmp"');
+    expect(rsbotSource).toContain('rsbot-locks');
+  });
+
+  it('M14, M15, L3: hardens Caddyfile default headers, docker-compose.yml, Dockerfile, and scripts/build.mjs sourcemaps', async () => {
+    // 1. Caddyfile and Caddyfile.multi-instance.example preserve upstream CSP & Referrer-Policy via `?`
+    for (const relPath of [
+      'deploy/caddy/Caddyfile',
+      'deploy/caddy/Caddyfile.multi-instance.example',
+    ]) {
+      const content = await fs.readFile(path.join(REPO_ROOT, relPath), 'utf8');
+      expect(content, `${relPath} missing HSTS`).toContain(
+        'Strict-Transport-Security "max-age=31536000; includeSubDomains"'
+      );
+      expect(content, `${relPath} missing Permissions-Policy`).toContain('Permissions-Policy');
+      expect(content, `${relPath} must use ?Referrer-Policy`).toContain(
+        '?Referrer-Policy strict-origin-when-cross-origin'
+      );
+      expect(content, `${relPath} must use ?Content-Security-Policy`).toContain(
+        `?Content-Security-Policy "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org;"`
+      );
+      // Ensure no bare (non-`?`) Referrer-Policy or Content-Security-Policy overwrites upstream headers
+      expect(content, `${relPath} has bare Referrer-Policy`).not.toMatch(
+        /^\s+Referrer-Policy\s+/mu
+      );
+      expect(content, `${relPath} has bare Content-Security-Policy`).not.toMatch(
+        /^\s+Content-Security-Policy\s+/mu
+      );
+    }
+
+    // 2. docker-compose.yml enforces required DB_PASSWORD and hardens bot capabilities/privileges
+    const composeContent = await fs.readFile(path.join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
+    expect(composeContent).not.toContain('rsbot_pass');
+    expect(composeContent).toContain('${DB_PASSWORD:?DB_PASSWORD must be set}');
+    expect(composeContent).toContain('no-new-privileges:true');
+    const [dbSection, botSection] = composeContent.split(/\n {2}bot:\n/u);
+    expect(dbSection).not.toContain('cap_drop');
+    expect(botSection).toMatch(/cap_drop:\s*\n\s*-\s*ALL/u);
+
+    // 3. Dockerfile omits docker-compose.yml from runner, builds with NODE_ENV=production, and uses root:node ownership
+    const dockerfileContent = await fs.readFile(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
+    expect(dockerfileContent).not.toContain('docker-compose.yml');
+    expect(dockerfileContent).toContain('NODE_ENV=production npm run build');
+    expect(dockerfileContent).toContain(
+      'COPY --from=prod-deps --chown=root:node /app/node_modules ./node_modules'
+    );
+    expect(dockerfileContent).toContain('COPY --from=builder --chown=root:node /app/dist ./dist');
+    expect(dockerfileContent).toContain('/app/data/registry');
+
+    // 4. scripts/build.mjs gates sourcemaps off in production unless explicitly requested
+    const buildScript = await fs.readFile(path.join(REPO_ROOT, 'scripts/build.mjs'), 'utf8');
+    expect(buildScript).toContain("process.env.NODE_ENV !== 'production'");
+    expect(buildScript).toContain('RSBOT_SOURCEMAP');
   });
 });

@@ -16,18 +16,20 @@ export interface ResolvedSupportDestination {
   kind: 'username' | 'telegram_id' | 'url' | 'none';
 }
 
+const SUPPORT_USERNAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{4,31}$/u;
+
 export function normalizeSupportUsername(raw: string | undefined | null): string {
   if (!raw) return '';
   let str = raw.trim();
   if (!str) return '';
-  // Numeric Telegram IDs are not usernames
-  if (/^[1-9]\d{4,16}$/u.test(str)) return '';
+  // Numeric Telegram IDs (positive or negative) are not usernames
+  if (/^-?\d+$/u.test(str)) return '';
   str = str.replace(/^https?:\/\//i, '');
   str = str.replace(/^(?:www\.)?(?:t\.me|telegram\.me)\//i, '');
   str = str.replace(/^@+/, '');
   str = str.split('?')[0].split('#')[0];
   str = str.split('/')[0].trim();
-  if (/^[1-9]\d{4,16}$/u.test(str)) return '';
+  if (!SUPPORT_USERNAME_RE.test(str)) return '';
   return str;
 }
 
@@ -60,7 +62,7 @@ export function resolveSupportDestination(params: {
     }
 
     const tgLinkMatch =
-      /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z0-9_]{3,32})(?:[/?#].*)?$/iu.exec(
+      /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z][a-zA-Z0-9_]{4,31})(?:[/?#].*)?$/iu.exec(
         dest
       );
     if (tgLinkMatch) {
@@ -91,26 +93,29 @@ export function resolveSupportDestination(params: {
       }
     }
 
-    const stripped = dest.replace(/^@+/u, '').trim();
-    if (/^[a-zA-Z][a-zA-Z0-9_]{2,31}$/u.test(stripped)) {
-      return {
-        url: `https://t.me/${stripped}`,
-        username: stripped,
-        label: `@${stripped}`,
-        isConfigured: true,
-        kind: 'username',
-      };
-    }
+    // Negative group/channel chat IDs are not valid t.me/<username> URLs.
+    if (!/^-\d+$/u.test(dest)) {
+      const stripped = dest.replace(/^@+/u, '').trim();
+      if (SUPPORT_USERNAME_RE.test(stripped)) {
+        return {
+          url: `https://t.me/${stripped}`,
+          username: stripped,
+          label: `@${stripped}`,
+          isConfigured: true,
+          kind: 'username',
+        };
+      }
 
-    const fallbackNormalized = normalizeSupportUsername(dest);
-    if (fallbackNormalized) {
-      return {
-        url: `https://t.me/${fallbackNormalized}`,
-        username: fallbackNormalized,
-        label: `@${fallbackNormalized}`,
-        isConfigured: true,
-        kind: 'username',
-      };
+      const fallbackNormalized = normalizeSupportUsername(dest);
+      if (fallbackNormalized) {
+        return {
+          url: `https://t.me/${fallbackNormalized}`,
+          username: fallbackNormalized,
+          label: `@${fallbackNormalized}`,
+          isConfigured: true,
+          kind: 'username',
+        };
+      }
     }
   }
 
@@ -216,7 +221,7 @@ export function normalizeSupportDestinationInput(rawValue: string): string | und
   if (value === '') return '';
 
   const tgLinkMatch =
-    /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z0-9_]{5,32})(?:[/?#].*)?$/iu.exec(
+    /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([a-zA-Z][a-zA-Z0-9_]{4,31})(?:[/?#].*)?$/iu.exec(
       value
     );
   if (tgLinkMatch) {
@@ -228,18 +233,22 @@ export function normalizeSupportDestinationInput(rawValue: string): string | und
     return tgUserMatch[1]!;
   }
 
-  if (value.startsWith('@') || /^[a-zA-Z0-9_]{5,32}$/u.test(value)) {
-    const username = value.replace(/^@/u, '');
-    return /^[a-zA-Z0-9_]{5,32}$/u.test(username) ? `@${username}` : undefined;
+  // Check numeric Telegram IDs BEFORE username matching so ASCII digits like
+  // "123456789" are normalized as numeric IDs rather than "@123456789".
+  if (!value.startsWith('@')) {
+    const isNegative = value.startsWith('-');
+    const digitsOnly = (isNegative ? value.slice(1) : value)
+      .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[,_،٬\s]/gu, '');
+    if (/^[1-9]\d{3,19}$/u.test(digitsOnly)) {
+      return isNegative ? `-${digitsOnly}` : digitsOnly;
+    }
   }
 
-  const isNegative = value.startsWith('-');
-  const digitsOnly = (isNegative ? value.slice(1) : value)
-    .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
-    .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[,_،٬\s]/gu, '');
-  if (/^\d{4,20}$/u.test(digitsOnly)) {
-    return isNegative ? `-${digitsOnly}` : digitsOnly;
+  const username = value.startsWith('@') ? value.slice(1) : value;
+  if (SUPPORT_USERNAME_RE.test(username)) {
+    return `@${username}`;
   }
 
   return undefined;

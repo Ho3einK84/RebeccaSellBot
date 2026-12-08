@@ -44,12 +44,23 @@ Commands:
   backup             Create a complete compressed backup (database + .env)
   backups            List existing backups for this instance
   prune-backups [N]  Retain only the most recent N backups (default: 14)
-  restore <file>     Safely restore a backup (.tar.gz / .tar.gz.enc) or legacy .dump (-y, --passphrase <p>)
+  restore <file>     Safely restore a backup (.tar.gz / .tar.gz.enc) or legacy .dump (-y, --passphrase-file <path>)
   uninstall          Permanently remove only this instance and its volume
 HELP
 }
 
 validate_instance() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; }
+
+validate_tcp_port() {
+  local port="${1:-}"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+  (( port >= 1 && port <= 65535 ))
+}
+
+validate_probe_host() {
+  local host="${1:-}"
+  [[ -n "$host" && "$host" =~ ^[A-Za-z0-9.:_-]+$ ]]
+}
 
 is_known_command() {
   case "${1:-}" in
@@ -79,15 +90,63 @@ discover_installed_instances() {
 env_value_from_file() {
   local file="$1" key="$2" raw_value value cr=$'\r' sq="'"
   [[ -f "$file" ]] || return 1
-  raw_value="$(sed -n "s/^${key}=//p" "$file" | head -n 1)"
-  [[ -n "$raw_value" ]] || return 1
+  raw_value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
   value="${raw_value%"$cr"}"
   if [[ "$value" =~ ^\"(.*)\"$ ]]; then
     value="${BASH_REMATCH[1]}"
   elif [[ "$value" =~ ^$sq(.*)$sq$ ]]; then
     value="${BASH_REMATCH[1]}"
   fi
+  [[ -n "$value" ]] || return 1
   printf '%s' "$value"
+}
+
+set_env_value_in_file() {
+  local file="$1" key="$2" value="$3"
+  [[ -f "$file" && -w "$file" ]] || return 1
+  local dir tmp_file cr=$'\r'
+  dir="$(dirname "$file")"
+
+  if grep -Eq "^${key}=(\"\"|'')?${cr}?$" "$file"; then
+    tmp_file="$(mktemp "${dir}/.env.rsbot.XXXXXX")" || return 1
+    if ! RSBOT_ENV_KEY="$key" RSBOT_ENV_VAL="$value" awk '
+      BEGIN {
+        k = ENVIRON["RSBOT_ENV_KEY"]
+        v = ENVIRON["RSBOT_ENV_VAL"]
+        sq = sprintf("%c", 39)
+        last_empty = 0
+      }
+      {
+        lines[NR] = $0
+        line = $0
+        sub(/\r$/, "", line)
+        if (line == k "=" || line == k "=\"\"" || line == k "=" sq sq) {
+          is_empty[NR] = 1
+          last_empty = NR
+        }
+      }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if (i == last_empty) {
+            print k "=" v
+          } else if (!is_empty[i]) {
+            print lines[i]
+          }
+        }
+      }
+    ' "$file" > "$tmp_file"; then
+      rm -f -- "$tmp_file"
+      return 1
+    fi
+    chmod 0600 "$tmp_file"
+    mv -f -- "$tmp_file" "$file"
+  else
+    if [[ -s "$file" && "$(tail -c 1 "$file" | wc -l)" -eq 0 ]]; then
+      printf '\n' >> "$file"
+    fi
+    printf '%s=%s\n' "$key" "$value" >> "$file"
+    chmod 0600 "$file" 2>/dev/null || true
+  fi
 }
 
 if [[ $# -eq 0 || "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" ]]; then
@@ -214,10 +273,21 @@ acquire_instance_lock() {
   command -v flock >/dev/null 2>&1 || return 0
 
   local lock_dir="${RSBOT_LOCK_DIR:-$BASE_PATH/.locks}"
-  if ! mkdir -p "$lock_dir" 2>/dev/null || [[ ! -w "$lock_dir" ]]; then
-    lock_dir="/tmp"
+  if ! mkdir -p -m 0700 "$lock_dir" 2>/dev/null || [[ ! -w "$lock_dir" || -L "$lock_dir" ]]; then
+    local runtime_base="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [[ -d "$runtime_base" && ! -L "$runtime_base" && -O "$runtime_base" && -w "$runtime_base" ]]; then
+      lock_dir="${runtime_base}/rsbot-locks"
+      mkdir -p -m 0700 "$lock_dir" 2>/dev/null ||
+        die "Unable to create private lock directory '$lock_dir'. Set RSBOT_LOCK_DIR to a writable 0700 directory."
+      chmod 0700 "$lock_dir" 2>/dev/null || true
+    else
+      die "Unable to create lock directory '$lock_dir' (and no writable per-UID runtime directory '$runtime_base'). Set RSBOT_LOCK_DIR to a writable 0700 directory."
+    fi
   fi
+  [[ -d "$lock_dir" && ! -L "$lock_dir" && -w "$lock_dir" ]] ||
+    die "Lock directory '$lock_dir' is invalid or not writable."
   local lock_file="$lock_dir/rsbot-${INSTANCE}.lock"
+  [[ ! -L "$lock_file" ]] || die "Refusing to use symlink lock file: $lock_file"
   exec 9>"$lock_file"
   if ! flock -n 9; then
     die "Another rsbot operation is already running for instance '${INSTANCE}' (lock: $lock_file)."
@@ -279,11 +349,11 @@ ensure_env_defaults() {
   local p_key a_key
   p_key="$(env_value_from_file "$ENV_FILE" PANEL_CREDENTIALS_KEY 2>/dev/null || true)"
   if [[ -z "$p_key" ]] && command -v openssl >/dev/null 2>&1; then
-    printf 'PANEL_CREDENTIALS_KEY=%s\n' "$(openssl rand -hex 32)" >> "$ENV_FILE"
+    set_env_value_in_file "$ENV_FILE" PANEL_CREDENTIALS_KEY "$(openssl rand -hex 32)"
   fi
   a_key="$(env_value_from_file "$ENV_FILE" ADMIN_SESSION_SECRET 2>/dev/null || true)"
   if [[ -z "$a_key" ]] && command -v openssl >/dev/null 2>&1; then
-    printf 'ADMIN_SESSION_SECRET=%s\n' "$(openssl rand -hex 32)" >> "$ENV_FILE"
+    set_env_value_in_file "$ENV_FILE" ADMIN_SESSION_SECRET "$(openssl rand -hex 32)"
   fi
   chmod 0600 "$ENV_FILE" 2>/dev/null || true
 }
@@ -411,6 +481,29 @@ terminate_db_backends() {
   " >/dev/null 2>&1 || true
 }
 
+filter_pg_restore_sql() {
+  awk '
+    !in_copy && /^COPY[[:space:]].*[[:space:]]FROM[[:space:]]+stdin;[[:space:]]*$/ {
+      in_copy = 1
+      print
+      next
+    }
+    in_copy {
+      print
+      if ($0 == "\\.") {
+        in_copy = 0
+      }
+      next
+    }
+    /^SET (transaction_timeout|idle_session_timeout) =/ {
+      next
+    }
+    {
+      print
+    }
+  '
+}
+
 restore_database_dump() {
   local dump_file="$1" db_user="$2" db_name="$3"
   terminate_db_backends "$db_user" "$db_name"
@@ -430,14 +523,14 @@ restore_database_dump() {
 
   # Strategy 2: If direct restore failed (e.g. dump created by newer pg_dump client with
   # unsupported format version or unrecognized PG17+ parameters like transaction_timeout),
-  # render SQL via bot container, strip incompatible GUCs, and pipe into psql in a single transaction.
+  # render SQL via bot container, strip incompatible GUCs outside COPY payloads, and pipe into psql.
   terminate_db_backends "$db_user" "$db_name"
   if dc run --rm --no-deps -T bot pg_restore -f - \
     --clean \
     --if-exists \
     --no-owner \
     --no-privileges < "$dump_file" 2>/dev/null | \
-    sed -E '/^SET (transaction_timeout|idle_session_timeout) =/d' | \
+    filter_pg_restore_sql | \
     dc exec -T db psql -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 --single-transaction >/dev/null 2>&1; then
     return 0
   fi
@@ -472,14 +565,44 @@ encrypt_backup_archive() {
     const magic = Buffer.from("RSBOTENC1", "ascii");
     const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
     if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
-    const plaintext = fs.readFileSync(process.argv[1]);
+    const inPath = process.argv[1];
+    const outPath = process.argv[2];
+    const tmpPath = `${outPath}.part.${process.pid}`;
     const salt = crypto.randomBytes(16);
     const iv = crypto.randomBytes(12);
     const key = crypto.scryptSync(pass, salt, 32);
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-    fs.writeFileSync(process.argv[2], Buffer.concat([magic, salt, iv, authTag, ciphertext]), { mode: 0o600 });
+    const writeAll = (fd, buf, pos) => {
+      let off = 0;
+      while (off < buf.length) {
+        off += fs.writeSync(fd, buf, off, buf.length - off, pos === null ? null : pos + off);
+      }
+    };
+    let inFd = -1, outFd = -1;
+    try {
+      inFd = fs.openSync(inPath, "r");
+      outFd = fs.openSync(tmpPath, "w", 0o600);
+      writeAll(outFd, Buffer.concat([magic, salt, iv, Buffer.alloc(16)]), null);
+      const chunk = Buffer.allocUnsafe(65536);
+      for (;;) {
+        const n = fs.readSync(inFd, chunk, 0, chunk.length, null);
+        if (n === 0) break;
+        const enc = cipher.update(chunk.subarray(0, n));
+        if (enc.length > 0) writeAll(outFd, enc, null);
+      }
+      const fin = cipher.final();
+      if (fin.length > 0) writeAll(outFd, fin, null);
+      const authTag = cipher.getAuthTag();
+      writeAll(outFd, authTag, magic.length + 16 + 12);
+      fs.closeSync(outFd); outFd = -1;
+      fs.closeSync(inFd); inFd = -1;
+      fs.renameSync(tmpPath, outPath);
+    } catch (err) {
+      if (outFd !== -1) { try { fs.closeSync(outFd); } catch {} }
+      if (inFd !== -1) { try { fs.closeSync(inFd); } catch {} }
+      try { fs.unlinkSync(tmpPath); } catch {}
+      throw err;
+    }
   '
   local node_stdio_script='
     const fs = require("node:fs");
@@ -517,23 +640,58 @@ decrypt_backup_archive() {
     const magic = Buffer.from("RSBOTENC1", "ascii");
     const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
     if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
-    const buf = fs.readFileSync(process.argv[1]);
+    const inPath = process.argv[1];
+    const outPath = process.argv[2];
+    const tmpPath = `${outPath}.part.${process.pid}`;
     const headerLen = magic.length + 16 + 12 + 16;
-    if (buf.length < headerLen || !buf.subarray(0, magic.length).equals(magic)) {
-      process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
-      process.exit(3);
-    }
-    const salt = buf.subarray(9, 25);
-    const iv = buf.subarray(25, 37);
-    const tag = buf.subarray(37, 53);
-    const ct = buf.subarray(53);
-    const key = crypto.scryptSync(pass, salt, 32);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAuthTag(tag);
+    const writeAll = (fd, buf) => {
+      let off = 0;
+      while (off < buf.length) {
+        off += fs.writeSync(fd, buf, off, buf.length - off, null);
+      }
+    };
+    const readExact = (fd, buf) => {
+      let off = 0;
+      while (off < buf.length) {
+        const n = fs.readSync(fd, buf, off, buf.length - off, null);
+        if (n === 0) break;
+        off += n;
+      }
+      return off;
+    };
+    let inFd = -1, outFd = -1;
     try {
-      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
-      fs.writeFileSync(process.argv[2], out, { mode: 0o600 });
+      inFd = fs.openSync(inPath, "r");
+      const header = Buffer.allocUnsafe(headerLen);
+      const readLen = readExact(inFd, header);
+      if (readLen < headerLen || !header.subarray(0, magic.length).equals(magic)) {
+        fs.closeSync(inFd); inFd = -1;
+        process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
+        process.exit(3);
+      }
+      const salt = header.subarray(9, 25);
+      const iv = header.subarray(25, 37);
+      const tag = header.subarray(37, 53);
+      const key = crypto.scryptSync(pass, salt, 32);
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      outFd = fs.openSync(tmpPath, "w", 0o600);
+      const chunk = Buffer.allocUnsafe(65536);
+      for (;;) {
+        const n = fs.readSync(inFd, chunk, 0, chunk.length, null);
+        if (n === 0) break;
+        const dec = decipher.update(chunk.subarray(0, n));
+        if (dec.length > 0) writeAll(outFd, dec);
+      }
+      const fin = decipher.final();
+      if (fin.length > 0) writeAll(outFd, fin);
+      fs.closeSync(outFd); outFd = -1;
+      fs.closeSync(inFd); inFd = -1;
+      fs.renameSync(tmpPath, outPath);
     } catch {
+      if (outFd !== -1) { try { fs.closeSync(outFd); } catch {} }
+      if (inFd !== -1) { try { fs.closeSync(inFd); } catch {} }
+      try { fs.unlinkSync(tmpPath); } catch {}
       process.stderr.write("Decryption failed: wrong passphrase or corrupted archive\n");
       process.exit(4);
     }
@@ -581,12 +739,17 @@ create_backup_bundle() (
   set -Eeuo pipefail
   local label="${1:-backup}"
   local allow_encrypt="${2:-true}"
+  local explicit_passphrase="${3:-}"
   local db_user db_name timestamp output_file temp_dir temp_archive temp_encrypted git_commit enc_pass=""
 
   db_user="$(env_value DB_USER)"
   db_name="$(env_value DB_NAME)"
   if [[ "$allow_encrypt" == true ]]; then
-    enc_pass="$(env_value_from_file "$ENV_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || printf '%s' "${BACKUP_ENCRYPTION_PASSPHRASE:-}")"
+    if [[ -n "$explicit_passphrase" ]]; then
+      enc_pass="$explicit_passphrase"
+    else
+      enc_pass="$(env_value_from_file "$ENV_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || printf '%s' "${BACKUP_ENCRYPTION_PASSPHRASE:-}")"
+    fi
   fi
   mkdir -p "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR" 2>/dev/null || true
@@ -917,15 +1080,21 @@ verify_instance() {
   printf "\n[5/6] Probing internal (/readyz) and host-side (/api/health) endpoints...\n"
   local health_port health_code
   health_port="$(env_value_from_file "$ENV_FILE" HEALTH_CHECK_PORT 2>/dev/null || env_value_from_file "$ENV_FILE" PORT 2>/dev/null || printf '3001')"
-  health_code="$(dc exec -T bot node -e "fetch('http://127.0.0.1:${health_port}/readyz').then(r=>console.log(r.status)).catch(()=>console.log('err'))" 2>/dev/null || printf 'err')"
-  if [[ "$health_code" == "200" ]]; then
-    printf "  ✔ Bot health endpoint responded HTTP 200 (healthy)\n"
+  if ! validate_tcp_port "$health_port"; then
+    printf "  ✘ Invalid HEALTH_CHECK_PORT value in .env: %s\n" "$health_port" >&2
+    errors=$((errors + 1))
   else
-    printf "  ! Bot health endpoint responded: %s (bot may be initializing or stopped)\n" "$health_code"
-    warnings=$((warnings + 1))
+    local readyz_url="http://127.0.0.1:${health_port}/readyz"
+    health_code="$(dc exec -T bot node -e 'fetch(process.argv[1]).then((r)=>console.log(r.status)).catch(()=>console.log("err"))' "$readyz_url" 2>/dev/null || printf 'err')"
+    if [[ "$health_code" == "200" ]]; then
+      printf "  ✔ Bot health endpoint responded HTTP 200 (healthy)\n"
+    else
+      printf "  ! Bot health endpoint responded: %s (bot may be initializing or stopped)\n" "$health_code"
+      warnings=$((warnings + 1))
+    fi
   fi
 
-  local webapp_bind webapp_host_port webapp_url probe_host host_health_code
+  local webapp_bind webapp_host_port webapp_url probe_host probe_url_host host_health_url host_health_code
   webapp_bind="$(env_value_from_file "$ENV_FILE" WEBAPP_BIND_HOST 2>/dev/null || printf '127.0.0.1')"
   webapp_host_port="$(env_value_from_file "$ENV_FILE" WEBAPP_HOST_PORT 2>/dev/null || env_value_from_file "$ENV_FILE" WEBAPP_PORT 2>/dev/null || printf '3002')"
   webapp_url="$(env_value_from_file "$ENV_FILE" WEBAPP_URL 2>/dev/null || true)"
@@ -933,21 +1102,34 @@ verify_instance() {
   if [[ -z "$probe_host" || "$probe_host" == "0.0.0.0" || "$probe_host" == "::" ]]; then
     probe_host="127.0.0.1"
   fi
-  host_health_code="err"
-  if command -v curl >/dev/null 2>&1; then
-    if ! host_health_code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 "http://${probe_host}:${webapp_host_port}/api/health" 2>/dev/null)"; then
-      host_health_code="err"
-    fi
-  elif command -v node >/dev/null 2>&1; then
-    host_health_code="$(node -e "fetch('http://${probe_host}:${webapp_host_port}/api/health').then(r=>console.log(r.status)).catch(()=>console.log('err'))" 2>/dev/null || printf 'err')"
-  fi
-  if [[ "$host_health_code" == "200" ]]; then
-    printf "  ✔ Host Mini App health endpoint responded HTTP 200 (http://%s:%s/api/health)\n" "$probe_host" "$webapp_host_port"
-  elif [[ -n "$webapp_url" ]]; then
-    printf "  ! Host Mini App health endpoint responded: %s (http://%s:%s/api/health)\n" "$host_health_code" "$probe_host" "$webapp_host_port"
-    warnings=$((warnings + 1))
+  if ! validate_probe_host "$probe_host"; then
+    printf "  ✘ Invalid WEBAPP_BIND_HOST value in .env: %s\n" "$probe_host" >&2
+    errors=$((errors + 1))
+  elif ! validate_tcp_port "$webapp_host_port"; then
+    printf "  ✘ Invalid WEBAPP_HOST_PORT value in .env: %s\n" "$webapp_host_port" >&2
+    errors=$((errors + 1))
   else
-    printf "  • Host Mini App health endpoint not listening on http://%s:%s/api/health (WEBAPP_URL not set)\n" "$probe_host" "$webapp_host_port"
+    probe_url_host="$probe_host"
+    if [[ "$probe_url_host" == *:* ]]; then
+      probe_url_host="[${probe_url_host}]"
+    fi
+    host_health_url="http://${probe_url_host}:${webapp_host_port}/api/health"
+    host_health_code="err"
+    if command -v curl >/dev/null 2>&1; then
+      if ! host_health_code="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 -- "$host_health_url" 2>/dev/null)"; then
+        host_health_code="err"
+      fi
+    elif command -v node >/dev/null 2>&1; then
+      host_health_code="$(node -e 'fetch(process.argv[1]).then((r)=>console.log(r.status)).catch(()=>console.log("err"))' "$host_health_url" 2>/dev/null || printf 'err')"
+    fi
+    if [[ "$host_health_code" == "200" ]]; then
+      printf "  ✔ Host Mini App health endpoint responded HTTP 200 (%s)\n" "$host_health_url"
+    elif [[ -n "$webapp_url" ]]; then
+      printf "  ! Host Mini App health endpoint responded: %s (%s)\n" "$host_health_code" "$host_health_url"
+      warnings=$((warnings + 1))
+    else
+      printf "  • Host Mini App health endpoint not listening on %s (WEBAPP_URL not set)\n" "$host_health_url"
+    fi
   fi
 
   # 6. Multi-instance isolation and port collision audit
@@ -1085,6 +1267,8 @@ case "$COMMAND" in
   restore)
     restore_file=""
     restore_passphrase=""
+    restore_passphrase_file=""
+    decrypt_passphrase=""
     assume_yes=false
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -1092,14 +1276,26 @@ case "$COMMAND" in
           assume_yes=true
           shift
           ;;
+        --passphrase-file)
+          [[ $# -ge 2 && -n "${2:-}" ]] || die "Missing value for --passphrase-file."
+          restore_passphrase_file="$2"
+          shift 2
+          ;;
+        --passphrase-file=*)
+          restore_passphrase_file="${1#--passphrase-file=}"
+          [[ -n "$restore_passphrase_file" ]] || die "Missing value for --passphrase-file."
+          shift
+          ;;
         --passphrase)
           [[ $# -ge 2 && -n "${2:-}" ]] || die "Missing value for --passphrase."
+          printf 'Warning: --passphrase exposes secrets in process listings; prefer --passphrase-file or BACKUP_ENCRYPTION_PASSPHRASE.\n' >&2
           restore_passphrase="$2"
           shift 2
           ;;
         --passphrase=*)
           restore_passphrase="${1#--passphrase=}"
           [[ -n "$restore_passphrase" ]] || die "Missing value for --passphrase."
+          printf 'Warning: --passphrase exposes secrets in process listings; prefer --passphrase-file or BACKUP_ENCRYPTION_PASSPHRASE.\n' >&2
           shift
           ;;
         *)
@@ -1111,8 +1307,17 @@ case "$COMMAND" in
       esac
     done
 
+    if [[ -n "$restore_passphrase_file" ]]; then
+      [[ -r "$restore_passphrase_file" && ! -d "$restore_passphrase_file" ]] ||
+        die "Passphrase file '$restore_passphrase_file' was not found or is not readable."
+      IFS= read -r restore_passphrase < "$restore_passphrase_file" || true
+      restore_passphrase="${restore_passphrase%$'\r'}"
+      [[ -n "$restore_passphrase" ]] ||
+        die "Passphrase file '$restore_passphrase_file' is empty."
+    fi
+
     [[ -n "$restore_file" ]] ||
-      die "Usage: rsbot $INSTANCE restore /path/to/backup.tar.gz[.enc] [-y|--yes] [--passphrase <secret>]"
+      die "Usage: rsbot $INSTANCE restore /path/to/backup.tar.gz[.enc] [-y|--yes] [--passphrase-file <path>]"
 
     if [[ -r "$restore_file" ]]; then
       restore_file="$(realpath "$restore_file")"
@@ -1148,7 +1353,7 @@ case "$COMMAND" in
         fi
       fi
       [[ -n "$decrypt_passphrase" ]] ||
-        die "Encrypted backup '$restore_file' requires BACKUP_ENCRYPTION_PASSPHRASE (in $ENV_FILE, environment, or --passphrase)."
+        die "Encrypted backup '$restore_file' requires BACKUP_ENCRYPTION_PASSPHRASE (in $ENV_FILE, environment, --passphrase-file, or --passphrase)."
       printf "Decrypting RSBOTENC1 backup archive...\n"
       decrypted_archive="$restore_workspace/decrypted_backup.tar.gz"
       decrypt_backup_archive "$restore_file" "$decrypted_archive" "$decrypt_passphrase"
@@ -1193,9 +1398,21 @@ case "$COMMAND" in
     fi
 
     printf "Creating automatic pre-restore safety backup...\n"
-    safety_backup="$(create_backup_bundle pre_restore false)"
-    extract_complete_backup_bundle "$safety_backup" "$rollback_workspace" ||
-      die "Could not prepare the automatic rollback snapshot."
+    safety_enc_pass="$(env_value_from_file "$ENV_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || true)"
+    if [[ -z "$safety_enc_pass" ]]; then
+      safety_enc_pass="${restore_passphrase:-${decrypt_passphrase:-${BACKUP_ENCRYPTION_PASSPHRASE:-}}}"
+    fi
+    safety_backup="$(create_backup_bundle pre_restore true "$safety_enc_pass")"
+    if is_encrypted_backup_archive "$safety_backup"; then
+      rollback_plain_archive="$rollback_workspace/.pre_restore_decrypted.tar.gz"
+      decrypt_backup_archive "$safety_backup" "$rollback_plain_archive" "$safety_enc_pass"
+      extract_complete_backup_bundle "$rollback_plain_archive" "$rollback_workspace" ||
+        die "Could not prepare the automatic rollback snapshot."
+      rm -f -- "$rollback_plain_archive"
+    else
+      extract_complete_backup_bundle "$safety_backup" "$rollback_workspace" ||
+        die "Could not prepare the automatic rollback snapshot."
+    fi
     rollback_db_user="$(env_value_from_file "$rollback_workspace/.env" DB_USER)"
     rollback_db_name="$(env_value_from_file "$rollback_workspace/.env" DB_NAME)"
 

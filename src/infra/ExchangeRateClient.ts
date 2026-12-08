@@ -4,6 +4,7 @@
  * sanity bounds, and multi-source fallback for NOWPayments USD conversion.
  */
 import { logger } from './logger.js';
+import { readResponseTextWithLimit } from './rebeccaBaseUrl.js';
 
 export interface LiveUsdRateResult {
   rateToman: number;
@@ -29,6 +30,7 @@ const DEFAULT_TIMEOUT_MS = 6_000;
 const DEFAULT_FAILURE_BACKOFF_MS = 2 * 60 * 1000; // 2 minutes
 const DEFAULT_STALE_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 const DEFAULT_MAX_DEVIATION_RATIO = 0.35; // ±35%
+const MAX_EXCHANGE_RATE_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MiB
 
 function isSaneTomanRate(rate: number): boolean {
   return Number.isSafeInteger(rate) && rate >= MIN_SANE_RATE_TOMAN && rate <= MAX_SANE_RATE_TOMAN;
@@ -209,14 +211,19 @@ export class ExchangeRateClient {
     try {
       const response = await fetch(url, {
         method: 'GET',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           'User-Agent': 'RebeccaSellBot/1.0',
         },
         signal: controller.signal,
       });
-      if (!response.ok) return null;
-      return await response.json();
+      if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
+        return null;
+      }
+      const text = await readResponseTextWithLimit(response, MAX_EXCHANGE_RATE_RESPONSE_BYTES);
+      return JSON.parse(text) as unknown;
     } finally {
       clearTimeout(timer);
     }

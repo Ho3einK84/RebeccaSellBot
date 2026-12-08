@@ -10,6 +10,20 @@ export class LastAdminRemovalError extends Error {
   }
 }
 
+export class SelfAdminRemovalError extends Error {
+  constructor() {
+    super('CANNOT_REMOVE_SELF_ADMIN');
+    this.name = 'SelfAdminRemovalError';
+  }
+}
+
+export class BootstrapOwnerRemovalError extends Error {
+  constructor() {
+    super('BOOTSTRAP_OWNER_CANNOT_BE_REMOVED');
+    this.name = 'BootstrapOwnerRemovalError';
+  }
+}
+
 /**
  * Database-backed administrator registry.
  *
@@ -70,26 +84,44 @@ export class AdminService {
     return inserted;
   }
 
-  async removeAdmin(telegramId: number, actorTelegramId: number): Promise<boolean> {
+  async removeAdmin(telegramId: number, actorTelegramId?: number): Promise<boolean> {
     assertTelegramId(telegramId);
+    if (actorTelegramId !== undefined) {
+      assertTelegramId(actorTelegramId);
+    }
     const db = getDb();
     const removed = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(72623859790382856)`);
-      const [row] = await tx.select({ value: count() }).from(botAdmins);
-      if ((row?.value ?? 0) <= 1) throw new LastAdminRemovalError();
+      const admins = await tx
+        .select({ telegramId: botAdmins.telegramId, addedBy: botAdmins.addedBy })
+        .from(botAdmins);
+      if (admins.length <= 1) throw new LastAdminRemovalError();
+      if (actorTelegramId !== undefined && actorTelegramId === telegramId) {
+        throw new SelfAdminRemovalError();
+      }
+      const target = admins.find((admin) => admin.telegramId === telegramId);
+      if (!target) return false;
+      if (target.addedBy === null && actorTelegramId !== undefined) {
+        const actor = admins.find((admin) => admin.telegramId === actorTelegramId);
+        if (!actor || actor.addedBy !== null) {
+          throw new BootstrapOwnerRemovalError();
+        }
+      }
       const [deleted] = await tx
         .delete(botAdmins)
         .where(eq(botAdmins.telegramId, telegramId))
         .returning({ telegramId: botAdmins.telegramId });
       if (!deleted) return false;
-      await tx.insert(auditLogs).values({
-        id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-        actorTelegramId,
-        action: 'admin_removed',
-        entityType: 'bot_admin',
-        entityId: String(telegramId),
-        targetTelegramId: telegramId,
-      });
+      if (actorTelegramId !== undefined) {
+        await tx.insert(auditLogs).values({
+          id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId,
+          action: 'admin_removed',
+          entityType: 'bot_admin',
+          entityId: String(telegramId),
+          targetTelegramId: telegramId,
+        });
+      }
       return true;
     });
     if (removed) await this.refreshCache();

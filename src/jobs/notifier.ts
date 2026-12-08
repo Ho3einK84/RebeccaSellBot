@@ -8,7 +8,7 @@
  */
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { RebeccaUserDetail } from '../domain/services/RebeccaService.js';
 import { RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
 import { normalizeDataLimit } from '../domain/services/TrafficLimit.js';
@@ -79,36 +79,57 @@ export interface NotificationDeliveryStore {
     notificationTypes: NotificationType[],
     now: Date
   ): Promise<void>;
+  suppressPermanently?(
+    recipient: ConfigNotificationRecipient,
+    notificationTypes: NotificationType[],
+    now: Date
+  ): Promise<void>;
 }
+
+const PERMANENT_SUPPRESSION_UNTIL = new Date('2099-01-01T00:00:00.000Z');
 
 /** PostgreSQL-backed dedupe state, shared across process restarts. */
 export class PostgresNotificationDeliveryStore implements NotificationDeliveryStore {
   /** Only returns user configs that are NOT managed by auto-renew (autoRenewEnabled = false). */
   async listConfigs(): Promise<ConfigNotificationRecipient[]> {
-    const rows = await getDb()
-      .select({
-        configId: userConfigs.id,
-        panelId: userConfigs.panelId,
-        serviceId: userConfigs.serviceId,
-        configUsername: userConfigs.configUsername,
-        userLabel: userConfigs.userLabel,
-        telegramId: userConfigs.telegramId,
-        locale: users.locale,
-        autoRenewEnabled: userConfigs.autoRenewEnabled,
-      })
-      .from(userConfigs)
-      .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
-      .where(
-        and(
-          eq(userConfigs.autoRenewEnabled, false),
-          eq(users.isBanned, false),
-          or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
+    const PAGE_SIZE = 500;
+    const all: ConfigNotificationRecipient[] = [];
+    let cursor = '';
+    for (;;) {
+      const rows = await getDb()
+        .select({
+          configId: userConfigs.id,
+          panelId: userConfigs.panelId,
+          serviceId: userConfigs.serviceId,
+          configUsername: userConfigs.configUsername,
+          userLabel: userConfigs.userLabel,
+          telegramId: userConfigs.telegramId,
+          locale: users.locale,
+          autoRenewEnabled: userConfigs.autoRenewEnabled,
+        })
+        .from(userConfigs)
+        .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
+        .where(
+          and(
+            eq(userConfigs.autoRenewEnabled, false),
+            eq(users.isBanned, false),
+            or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted')),
+            ...(cursor ? [gt(userConfigs.id, cursor)] : [])
+          )
         )
-      );
-    return rows.map(({ locale, ...recipient }) => ({
-      ...recipient,
-      locale: locale === 'en' || locale === 'fa' ? locale : undefined,
-    }));
+        .orderBy(asc(userConfigs.id))
+        .limit(PAGE_SIZE);
+      if (rows.length === 0) break;
+      for (const { locale, ...recipient } of rows) {
+        all.push({
+          ...recipient,
+          locale: locale === 'en' || locale === 'fa' ? locale : undefined,
+        });
+      }
+      if (rows.length < PAGE_SIZE) break;
+      cursor = rows[rows.length - 1]!.configId;
+    }
+    return all;
   }
 
   async reserve(
@@ -180,6 +201,25 @@ export class PostgresNotificationDeliveryStore implements NotificationDeliverySt
     await getDb()
       .update(notificationDeliveries)
       .set({ conditionActive: false, updatedAt: now })
+      .where(
+        and(
+          eq(notificationDeliveries.telegramId, recipient.telegramId),
+          eq(notificationDeliveries.panelId, recipient.panelId),
+          eq(notificationDeliveries.configUsername, recipient.configUsername),
+          inArray(notificationDeliveries.notificationType, notificationTypes)
+        )
+      );
+  }
+
+  async suppressPermanently(
+    recipient: ConfigNotificationRecipient,
+    notificationTypes: NotificationType[],
+    now: Date
+  ): Promise<void> {
+    if (notificationTypes.length === 0) return;
+    await getDb()
+      .update(notificationDeliveries)
+      .set({ conditionActive: true, lastSentAt: PERMANENT_SUPPRESSION_UNTIL, updatedAt: now })
       .where(
         and(
           eq(notificationDeliveries.telegramId, recipient.telegramId),
@@ -333,6 +373,10 @@ export async function runNotifierSweep(
         const permanent = isPermanentTelegramDeliveryError(err);
         if (!permanent) {
           await deliveryStore.release(cfg, notificationTypes, now);
+        } else if (deliveryStore.suppressPermanently) {
+          await deliveryStore
+            .suppressPermanently(cfg, notificationTypes, now)
+            .catch(() => undefined);
         }
         logger.warn(
           {
@@ -373,6 +417,7 @@ export function assessNotificationConditions(
   }: { thresholdGb: number; expiryWarningDays: number; now: Date }
 ): NotificationAssessment {
   const renewable = RENEWABLE_STATUSES.has(apiUser.status);
+  const isActive = apiUser.status === 'active';
   const dataLimit = normalizeDataLimit(apiUser.data_limit) ?? null;
   const usedTraffic = apiUser.used_traffic;
   const limitedData = typeof dataLimit === 'number' && Number.isFinite(dataLimit) && dataLimit > 0;
@@ -380,15 +425,15 @@ export function assessNotificationConditions(
   const remainingBytes = limitedData && validUsage ? dataLimit - usedTraffic : null;
   const thresholdBytes = thresholdGb * BYTES_PER_GB;
   const lowTraffic =
-    renewable && thresholdBytes > 0 && remainingBytes !== null && remainingBytes < thresholdBytes;
+    isActive && thresholdBytes > 0 && remainingBytes !== null && remainingBytes < thresholdBytes;
 
   const expiry = apiUser.expire;
   const secondsToExpiry =
-    typeof expiry === 'number' && Number.isFinite(expiry)
+    typeof expiry === 'number' && Number.isFinite(expiry) && expiry > 0
       ? expiry - Math.floor(now.getTime() / 1000)
       : null;
   const nearExpiry =
-    renewable &&
+    isActive &&
     expiryWarningDays > 0 &&
     secondsToExpiry !== null &&
     secondsToExpiry > 0 &&

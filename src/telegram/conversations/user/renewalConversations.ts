@@ -371,7 +371,17 @@ export async function renewConfigConversation(
   }
 
   const currency = t(ctx, 'currency_toman');
-  const balanceAfter = balance - checkout.quotedAmount;
+  const balanceAfter = await conversation.external(async (outsideCtx) => {
+    const ws = (outsideCtx?.services ?? ctx.services)?.walletService;
+    if (typeof ws?.getAvailableBalance === 'function') {
+      try {
+        return await ws.getAvailableBalance(config.telegramId);
+      } catch {
+        // Fallback below
+      }
+    }
+    return balance - checkout.quotedAmount;
+  });
   const renewalSuccessText = buildUserScreen({
     emoji: '✅',
     title: t(ctx, 'renewal_success_title'),
@@ -538,15 +548,55 @@ export async function autoRenewCustomConversation(
     return;
   }
 
-  await conversation.external((outsideCtx) =>
-    outsideCtx.services!.configService.setAutoRenew(
+  // Re-verify live authorization (guards against mid-conversation admin demotion),
+  // custom-volume availability, and current price after wait().
+  const commitCheck = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    const liveIsAdmin = typeof services.isAdmin === 'function' && services.isAdmin(actorTelegramId);
+    if (config.telegramId !== actorTelegramId && !liveIsAdmin) {
+      return { ok: false as const, reason: 'access_denied' as const };
+    }
+    const cvEnabled =
+      typeof services.translationService?.getSetting !== 'function' ||
+      services.translationService
+        .getSetting('custom_volume_enabled', 'true')
+        .trim()
+        .toLowerCase() !== 'false';
+    if (!cvEnabled) {
+      return { ok: false as const, reason: 'disabled' as const };
+    }
+    const freshPolicy = await safeGetEffectiveUserPolicy(
+      services.userGroupService,
+      config.telegramId
+    );
+    const livePrice = services.pricingService.getCustomPriceQuote(
+      gbAmount,
+      durationDays,
+      freshPolicy
+    ).totalPrice;
+    if (livePrice > approvedPrice) {
+      return { ok: false as const, reason: 'price_changed' as const };
+    }
+    await services.configService.setAutoRenew(
       config.telegramId,
       config.id,
       true,
       customPackageId,
-      approvedPrice
-    )
-  );
+      livePrice
+    );
+    return { ok: true as const };
+  });
+
+  if (!commitCheck.ok) {
+    const errKey =
+      commitCheck.reason === 'access_denied'
+        ? 'access_denied'
+        : commitCheck.reason === 'price_changed'
+          ? 'purchase_price_changed_retry'
+          : 'custom_volume_disabled';
+    await replyInConversation(conversation, ctx, t(ctx, errKey));
+    return;
+  }
 
   const backKeyboard = new InlineKeyboard().text(t(ctx, 'menu_back'), `config:view:${config.id}`);
   await replyInConversation(

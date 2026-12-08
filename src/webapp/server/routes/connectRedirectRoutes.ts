@@ -1,7 +1,43 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { isBlockedSsrfHost } from '../../../infra/rebeccaBaseUrl.js';
 
 export type SmartConnectAppId = 'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box';
+
+export interface ConnectRedirectRoutesOptions {
+  /** WebApp session secret used to derive the AES-256-GCM sealing key for `/open?t=...`. */
+  sessionSecret: string;
+}
+
+export interface SealSmartConnectTokenInput {
+  subUrl: string;
+  label?: string | null;
+  ttlSec?: number;
+}
+
+export interface UnsealedSmartConnectPayload {
+  subUrl: string;
+  label: string;
+  expiresAt: number;
+}
+
+const SMART_CONNECT_HKDF_INFO = Buffer.from('rsbot-smart-connect-handoff-v1', 'utf8');
+const SMART_CONNECT_IV_BYTES = 12;
+const SMART_CONNECT_TAG_BYTES = 16;
+const DEFAULT_SMART_CONNECT_TTL_SEC = 600;
+const MAX_SMART_CONNECT_TOKEN_LEN = 4096;
+
+function deriveSmartConnectKey(sessionSecret: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(sessionSecret, 'utf8'),
+      Buffer.alloc(0),
+      SMART_CONNECT_HKDF_INFO,
+      32
+    )
+  );
+}
 
 interface ClientAppDescriptor {
   id: SmartConnectAppId;
@@ -22,11 +58,14 @@ function hasControlChars(value: string): boolean {
 }
 
 function stripControlChars(value: string): string {
+  // Strip ASCII control characters (0x00-0x1F, 0x7F) and Unicode Cf/bidi override
+  // format controls (e.g. U+202E RLO, U+2066-U+2069 isolates) to prevent display spoofing.
+  const withoutFormat = value.replace(/\p{Cf}/gu, '');
   let out = '';
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
+  for (let i = 0; i < withoutFormat.length; i += 1) {
+    const code = withoutFormat.charCodeAt(i);
     if (code > 0x1f && code !== 0x7f) {
-      out += value[i];
+      out += withoutFormat[i];
     }
   }
   return out;
@@ -94,8 +133,8 @@ export function isSmartConnectAppId(value: string): value is SmartConnectAppId {
 }
 
 /**
- * Validates that a candidate subscription URL is a clean HTTP(S) URL without
- * control characters or dangerous schemes.
+ * Validates that a candidate subscription URL is a clean public HTTPS URL without
+ * control characters, embedded credentials, fragments, or private/SSRF hosts.
  */
 export function sanitizeSubscriptionHttpUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -105,11 +144,16 @@ export function sanitizeSubscriptionHttpUrl(raw: unknown): string | null {
 
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    if (parsed.protocol !== 'https:') {
       return null;
     }
-    if (!parsed.hostname) return null;
-    return trimmed;
+    if (!parsed.hostname || parsed.username || parsed.password || parsed.hash) {
+      return null;
+    }
+    if (isBlockedSsrfHost(parsed.hostname)) {
+      return null;
+    }
+    return parsed.href;
   } catch {
     return null;
   }
@@ -119,6 +163,92 @@ export function sanitizeConnectLabel(raw: unknown): string {
   if (typeof raw !== 'string') return 'VPN';
   const cleaned = stripControlChars(raw).trim().slice(0, MAX_LABEL_LENGTH);
   return cleaned || 'VPN';
+}
+
+/**
+ * Seals a validated subscription URL + label into a short-lived, stateless
+ * AES-256-GCM token so `GET /open` never accepts arbitrary unauthenticated URLs
+ * and never logs raw bearer subscription URLs in proxy access logs or browser history.
+ */
+export function sealSmartConnectToken(
+  input: SealSmartConnectTokenInput,
+  sessionSecret: string
+): string | null {
+  if (!sessionSecret || typeof sessionSecret !== 'string') return null;
+  const cleanUrl = sanitizeSubscriptionHttpUrl(input.subUrl);
+  if (!cleanUrl) return null;
+
+  const label = sanitizeConnectLabel(input.label);
+  const ttlSec =
+    typeof input.ttlSec === 'number' && Number.isFinite(input.ttlSec) && input.ttlSec > 0
+      ? Math.min(Math.floor(input.ttlSec), 3600)
+      : DEFAULT_SMART_CONNECT_TTL_SEC;
+  const expiresAt = Math.floor(Date.now() / 1000) + ttlSec;
+
+  const key = deriveSmartConnectKey(sessionSecret);
+  const iv = crypto.randomBytes(SMART_CONNECT_IV_BYTES);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, {
+    authTagLength: SMART_CONNECT_TAG_BYTES,
+  });
+  const plaintext = Buffer.from(JSON.stringify({ u: cleanUrl, l: label, e: expiresAt }), 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, ciphertext]).toString('base64url');
+}
+
+/**
+ * Decrypts and validates a sealed SmartConnect handoff token.
+ */
+export function unsealSmartConnectToken(
+  token: unknown,
+  sessionSecret: string,
+  nowSec = Math.floor(Date.now() / 1000)
+): UnsealedSmartConnectPayload | null {
+  if (
+    typeof token !== 'string' ||
+    !token ||
+    token.length > MAX_SMART_CONNECT_TOKEN_LEN ||
+    !sessionSecret
+  ) {
+    return null;
+  }
+  try {
+    const raw = Buffer.from(token, 'base64url');
+    if (raw.length <= SMART_CONNECT_IV_BYTES + SMART_CONNECT_TAG_BYTES) {
+      return null;
+    }
+    const iv = raw.subarray(0, SMART_CONNECT_IV_BYTES);
+    const tag = raw.subarray(
+      SMART_CONNECT_IV_BYTES,
+      SMART_CONNECT_IV_BYTES + SMART_CONNECT_TAG_BYTES
+    );
+    const ciphertext = raw.subarray(SMART_CONNECT_IV_BYTES + SMART_CONNECT_TAG_BYTES);
+
+    const key = deriveSmartConnectKey(sessionSecret);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, {
+      authTagLength: SMART_CONNECT_TAG_BYTES,
+    });
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString(
+      'utf8'
+    );
+    const parsed = JSON.parse(decrypted) as { u?: unknown; l?: unknown; e?: unknown };
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.e !== 'number' ||
+      !Number.isSafeInteger(parsed.e) ||
+      parsed.e < nowSec
+    ) {
+      return null;
+    }
+    const cleanUrl = sanitizeSubscriptionHttpUrl(parsed.u);
+    if (!cleanUrl) return null;
+    const label = sanitizeConnectLabel(parsed.l);
+    return { subUrl: cleanUrl, label, expiresAt: parsed.e };
+  } catch {
+    return null;
+  }
 }
 
 function escapeHtml(value: string): string {
@@ -392,7 +522,10 @@ export function renderSmartConnectHandoffHtml(params: SmartConnectHandoffParams)
  * inside Telegram Mini Apps to launch native VPN clients without triggering
  * `net::ERR_UNKNOWN_URL_SCHEME` inside Telegram's mobile WebView.
  */
-export function registerConnectRedirectRoutes(app: FastifyInstance): void {
+export function registerConnectRedirectRoutes(
+  app: FastifyInstance,
+  options: ConnectRedirectRoutesOptions
+): void {
   app.get(
     '/open',
     {
@@ -406,8 +539,7 @@ export function registerConnectRedirectRoutes(app: FastifyInstance): void {
     async (req, reply) => {
       const query = (req.query ?? {}) as {
         app?: unknown;
-        url?: unknown;
-        name?: unknown;
+        t?: unknown;
         lang?: unknown;
       };
 
@@ -416,12 +548,11 @@ export function registerConnectRedirectRoutes(app: FastifyInstance): void {
         return reply.code(400).send({ error: 'Unsupported client app' });
       }
 
-      const cleanUrl = sanitizeSubscriptionHttpUrl(query.url);
-      if (!cleanUrl) {
-        return reply.code(400).send({ error: 'Invalid subscription URL' });
+      const unsealed = unsealSmartConnectToken(query.t, options.sessionSecret);
+      if (!unsealed) {
+        return reply.code(400).send({ error: 'Invalid or expired handoff token' });
       }
 
-      const label = sanitizeConnectLabel(query.name);
       const lang: 'fa' | 'en' =
         typeof query.lang === 'string' && query.lang.trim().toLowerCase() === 'en' ? 'en' : 'fa';
       const userAgent =
@@ -430,8 +561,8 @@ export function registerConnectRedirectRoutes(app: FastifyInstance): void {
 
       const html = renderSmartConnectHandoffHtml({
         appId: rawApp,
-        subUrl: cleanUrl,
-        label,
+        subUrl: unsealed.subUrl,
+        label: unsealed.label,
         lang,
         userAgent,
         nonce,

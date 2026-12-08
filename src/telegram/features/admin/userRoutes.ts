@@ -1184,12 +1184,14 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
         telegramId: pending.targetTelegramId,
         newBalance,
       });
-      await ctx.answerCallbackQuery({
-        text: t(ctx, 'admin_user_quick_topup_success', {
-          amount: localizedNumber(pending.amount, ctx),
-        }),
-        show_alert: false,
-      });
+      await ctx
+        .answerCallbackQuery({
+          text: t(ctx, 'admin_user_quick_topup_success', {
+            amount: localizedNumber(pending.amount, ctx),
+          }),
+          show_alert: false,
+        })
+        .catch(() => undefined);
       if (ctx.session.adminQuickTopup?.token === token) {
         delete ctx.session.adminQuickTopup;
       }

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lte } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { logger } from '../../infra/logger.js';
 import {
@@ -35,6 +35,29 @@ function normalizeChannelChatId(raw: string): string {
     return `@${trimmed.slice(1).toLowerCase()}`;
   }
   return trimmed;
+}
+
+function validateChannelInviteLink(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('INVALID_INVITE_LINK');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('INVALID_INVITE_LINK');
+  }
+  return trimmed;
+}
+
+function sanitizeOptionalInviteLink(raw: string | null | undefined): string | null {
+  try {
+    return validateChannelInviteLink(raw);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -99,6 +122,8 @@ export class ChannelPostService {
       throw new Error('INVALID_CHANNEL_CHAT_ID');
     }
     const cleanTitle = (params.title?.trim() || cleanChatId).slice(0, 200);
+    const cleanInviteLink =
+      params.inviteLink !== undefined ? validateChannelInviteLink(params.inviteLink) : undefined;
     const now = new Date();
     const id = `ch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
@@ -110,7 +135,7 @@ export class ChannelPostService {
         chatId: cleanChatId,
         title: cleanTitle,
         username: params.username?.trim() || null,
-        inviteLink: params.inviteLink?.trim() || null,
+        inviteLink: cleanInviteLink ?? null,
         canPost: Boolean(params.canPost),
         lastCheckedAt: params.canPost !== undefined ? now : null,
         createdAt: now,
@@ -121,9 +146,7 @@ export class ChannelPostService {
         set: {
           title: cleanTitle,
           ...(params.username !== undefined ? { username: params.username?.trim() || null } : {}),
-          ...(params.inviteLink !== undefined
-            ? { inviteLink: params.inviteLink?.trim() || null }
-            : {}),
+          ...(cleanInviteLink !== undefined ? { inviteLink: cleanInviteLink } : {}),
           ...(params.canPost !== undefined
             ? { canPost: Boolean(params.canPost), lastCheckedAt: now }
             : {}),
@@ -159,7 +182,7 @@ export class ChannelPostService {
       await this.upsertChannel({
         chatId: normId,
         title: ch.title || normId,
-        inviteLink: ch.inviteLink ?? null,
+        inviteLink: sanitizeOptionalInviteLink(ch.inviteLink),
         actorTelegramId,
       });
       if (isNew) {
@@ -186,7 +209,10 @@ export class ChannelPostService {
         .set({
           title: info.title || channel.title,
           username: info.username ?? channel.username,
-          inviteLink: info.inviteLink ?? channel.inviteLink,
+          inviteLink:
+            info.inviteLink !== undefined
+              ? sanitizeOptionalInviteLink(info.inviteLink)
+              : channel.inviteLink,
           canPost: info.canPost,
           lastCheckedAt: now,
           updatedAt: now,
@@ -320,53 +346,94 @@ export class ChannelPostService {
     this.publishingPostIds.add(id);
     try {
       const db = getDb();
-      const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
-      if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
-      if (post.status === 'published') throw new Error('POST_ALREADY_PUBLISHED');
-      if (post.status === 'deleted') throw new Error('POST_DELETED');
+      const claimTime = new Date();
+      // Atomically claim the post row as 'publishing' in PostgreSQL so concurrent
+      // workers or double-clicks can never dispatch duplicate channel messages.
+      const [claimed] = await db
+        .update(channelPosts)
+        .set({ status: 'publishing', updatedAt: claimTime })
+        .where(
+          and(
+            eq(channelPosts.id, id),
+            inArray(channelPosts.status, ['draft', 'scheduled', 'failed'])
+          )
+        )
+        .returning();
 
-      const channel = await this.getChannel(post.channelId);
-      if (!channel) throw new Error('CHANNEL_NOT_FOUND');
+      if (!claimed) {
+        const [existing] = await db
+          .select({ status: channelPosts.status })
+          .from(channelPosts)
+          .where(eq(channelPosts.id, id))
+          .limit(1);
+        if (!existing) throw new Error('CHANNEL_POST_NOT_FOUND');
+        if (existing.status === 'published') throw new Error('POST_ALREADY_PUBLISHED');
+        if (existing.status === 'deleted') throw new Error('POST_DELETED');
+        if (existing.status === 'publishing') throw new Error('POST_PUBLISH_IN_PROGRESS');
+        throw new Error('CHANNEL_POST_STATUS_CHANGED');
+      }
 
-      const now = new Date();
-      try {
-        const sent = await transport.sendPost({
-          chatId: channel.chatId,
-          text: post.text,
-          parseMode: post.parseMode as BroadcastParseMode,
-          mediaType: post.mediaType as BroadcastMediaType,
-          mediaFileId: post.mediaFileId,
-          buttons: parseRichButtons(post.buttonsJson),
-          disableNotification: post.disableNotification,
-          pinMessage: post.pinMessage,
-        });
-
-        const [updated] = await db
+      const channel = await this.getChannel(claimed.channelId);
+      if (!channel) {
+        await db
           .update(channelPosts)
-          .set({
-            status: 'published',
-            publishedAt: now,
-            telegramMessageId: sent.messageId,
-            lastError: null,
-            updatedAt: now,
-          })
-          .where(eq(channelPosts.id, post.id))
-          .returning();
-        return updated ?? post;
+          .set({ status: 'failed', lastError: 'CHANNEL_NOT_FOUND', updatedAt: new Date() })
+          .where(and(eq(channelPosts.id, claimed.id), eq(channelPosts.status, 'publishing')));
+        throw new Error('CHANNEL_NOT_FOUND');
+      }
+
+      let sent: { messageId: number };
+      try {
+        sent = await transport.sendPost({
+          chatId: channel.chatId,
+          text: claimed.text,
+          parseMode: claimed.parseMode as BroadcastParseMode,
+          mediaType: claimed.mediaType as BroadcastMediaType,
+          mediaFileId: claimed.mediaFileId,
+          buttons: parseRichButtons(claimed.buttonsJson),
+          disableNotification: claimed.disableNotification,
+          pinMessage: claimed.pinMessage,
+        });
       } catch (err: unknown) {
         const errText = err instanceof Error ? err.message.slice(0, 500) : 'Publish failed';
+        const failedAt = new Date();
         const [failed] = await db
           .update(channelPosts)
           .set({
             status: 'failed',
             lastError: errText,
-            updatedAt: now,
+            updatedAt: failedAt,
           })
-          .where(eq(channelPosts.id, post.id))
+          .where(and(eq(channelPosts.id, claimed.id), eq(channelPosts.status, 'publishing')))
           .returning();
         if (failed) return failed;
         throw err;
       }
+
+      // Telegram send succeeded — persist 'published' outside the sendPost catch
+      // block so a transient DB error never downgrades a live message to 'failed'.
+      const publishedAt = new Date();
+      const [updated] = await db
+        .update(channelPosts)
+        .set({
+          status: 'published',
+          publishedAt,
+          telegramMessageId: sent.messageId,
+          lastError: null,
+          updatedAt: publishedAt,
+        })
+        .where(and(eq(channelPosts.id, claimed.id), eq(channelPosts.status, 'publishing')))
+        .returning();
+      return (
+        updated ?? {
+          ...claimed,
+          status: 'published',
+          publishedAt,
+          telegramMessageId: sent.messageId,
+          lastError: null,
+          updatedAt: publishedAt,
+        }
+      );
     } finally {
       this.publishingPostIds.delete(id);
     }
@@ -381,6 +448,7 @@ export class ChannelPostService {
     const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
     if (!post) throw new Error('CHANNEL_POST_NOT_FOUND');
     if (post.status === 'deleted') throw new Error('POST_DELETED');
+    if (post.status === 'publishing') throw new Error('POST_PUBLISH_IN_PROGRESS');
 
     const cleanText = updates.text.trim();
     const parseMode = (post.parseMode as BroadcastParseMode) || 'HTML';
@@ -421,9 +489,10 @@ export class ChannelPostService {
         buttonsJson,
         updatedAt: new Date(),
       })
-      .where(eq(channelPosts.id, post.id))
+      .where(and(eq(channelPosts.id, post.id), eq(channelPosts.status, post.status)))
       .returning();
-    return updated ?? post;
+    if (!updated) throw new Error('CHANNEL_POST_STATUS_CHANGED');
+    return updated;
   }
 
   async deletePost(
@@ -434,6 +503,7 @@ export class ChannelPostService {
     const db = getDb();
     const [post] = await db.select().from(channelPosts).where(eq(channelPosts.id, id)).limit(1);
     if (!post) return false;
+    if (post.status === 'publishing') throw new Error('POST_PUBLISH_IN_PROGRESS');
 
     let telegramDeleted = false;
     if (
@@ -456,10 +526,12 @@ export class ChannelPostService {
       }
     }
 
-    await db
+    const [deleted] = await db
       .update(channelPosts)
       .set({ status: 'deleted', updatedAt: new Date() })
-      .where(eq(channelPosts.id, post.id));
+      .where(and(eq(channelPosts.id, post.id), eq(channelPosts.status, post.status)))
+      .returning({ id: channelPosts.id });
+    if (!deleted) throw new Error('CHANNEL_POST_STATUS_CHANGED');
 
     await db.insert(auditLogs).values({
       id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,

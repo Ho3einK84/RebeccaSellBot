@@ -6,7 +6,12 @@ import { InlineKeyboard } from 'grammy';
 import type { Bot } from 'grammy';
 import type { BotServices, MenuContext } from '../types.js';
 import { localizedNumber, t } from '../locale.js';
-import { buildUserScreen, isChatScreenRevisionCurrent, renderScreen } from '../ui.js';
+import {
+  buildUserScreen,
+  isChatScreenRevisionCurrent,
+  renderScreen,
+  safeAnswerCallbackQuery,
+} from '../ui.js';
 import { acquireUserActionCooldown } from '../middleware/actionCooldown.js';
 import {
   createDetachedTaskSnapshot,
@@ -125,7 +130,6 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
     let result;
     try {
       result = await services.luckyWheelService.spin(telegramId);
-      await ctx.answerCallbackQuery();
     } catch (error: unknown) {
       logger.error({ error, telegramId }, 'Failed to spin lucky wheel');
       const errCode = error instanceof Error ? error.message : undefined;
@@ -135,16 +139,17 @@ export function registerLuckyWheelRoutes(bot: Bot<MenuContext>, services: BotSer
         errCode === 'LUCKY_WHEEL_DISABLED' ||
         errCode === 'USER_BANNED'
       ) {
-        await ctx.answerCallbackQuery();
+        await safeAnswerCallbackQuery(ctx);
         await renderLuckyWheelScreen(ctx);
       } else {
-        await ctx.answerCallbackQuery({
+        await safeAnswerCallbackQuery(ctx, {
           text: t(ctx, 'wheel_error'),
           show_alert: true,
         });
       }
       return;
     }
+    await safeAnswerCallbackQuery(ctx);
 
     // Step 2: Build frames & final win screen upfront, then run the slot
     // animation detached so the per-chat update loop returns immediately.

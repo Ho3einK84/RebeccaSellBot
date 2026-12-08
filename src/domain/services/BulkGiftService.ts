@@ -569,7 +569,7 @@ export class BulkGiftService {
 
   async requestCancel(jobId: string, actorTelegramId: number): Promise<boolean> {
     const db = getDb();
-    return db.transaction(async (tx) => {
+    const cancelled = await db.transaction(async (tx) => {
       const [job] = await tx
         .update(bulkGiftJobs)
         .set({ status: 'cancel_requested', updatedAt: new Date() })
@@ -585,6 +585,10 @@ export class BulkGiftService {
       });
       return true;
     });
+    if (cancelled) {
+      this.notifyJobQueued(jobId);
+    }
+    return cancelled;
   }
 
   async requeueStaleClaims(now = new Date()): Promise<number> {
@@ -657,7 +661,7 @@ export class BulkGiftService {
    */
   async applyGiftToItem(job: BulkGiftJob, item: BulkGiftItem): Promise<ApplyBulkGiftItemOutcome> {
     try {
-      return await withConfigLock(item.panelId, item.configUsername, async () => {
+      return await withConfigLock(item.panelId, item.configUsername, async (lease) => {
         const db = getDb();
         // Guard against concurrent cancellation race before mutating remote panel.
         const [liveJob] = await db
@@ -668,6 +672,32 @@ export class BulkGiftService {
         if (!liveJob || liveJob.status === 'cancel_requested' || liveJob.status === 'cancelled') {
           return { status: 'skipped', reason: 'JOB_CANCELLED' };
         }
+
+        // Verify local config still exists & check current owner before mutating remote user.
+        const [localConfig] = await db
+          .select()
+          .from(userConfigs)
+          .where(eq(userConfigs.id, item.configId))
+          .limit(1);
+        if (!localConfig) {
+          await this.finishItem(job, item, 'skipped', { lastError: 'LOCAL_CONFIG_DELETED' });
+          return { status: 'skipped', reason: 'LOCAL_CONFIG_DELETED' };
+        }
+
+        const [owner] = await db
+          .select({ telegramId: users.telegramId, isBanned: users.isBanned })
+          .from(users)
+          .where(eq(users.telegramId, localConfig.telegramId))
+          .limit(1);
+        if (!owner || owner.isBanned) {
+          await this.finishItem(job, item, 'skipped', { lastError: 'OWNER_BANNED' });
+          return { status: 'skipped', reason: 'OWNER_BANNED' };
+        }
+
+        // Keep item owner synchronized if the config was transferred after job creation
+        // so downstream notifications, counts, and audit logs target the live owner.
+        const liveTelegramId = localConfig.telegramId;
+        item.telegramId = liveTelegramId;
 
         const rebeccaService = this.panels.getService(item.panelId);
         let remote: RebeccaUserDetail;
@@ -683,26 +713,19 @@ export class BulkGiftService {
 
         // Verify local config binding & incarnation before mutating remote user so
         // a deleted-and-recreated username on Rebecca never gifts the wrong customer.
-        const [localConfig] = await db
-          .select()
-          .from(userConfigs)
-          .where(eq(userConfigs.id, item.configId))
-          .limit(1);
-        if (localConfig) {
-          try {
-            await verifyOrEstablishConfigIncarnation(localConfig, remote);
-          } catch (err) {
-            if (
-              err instanceof ConfigIncarnationMismatchError ||
-              err instanceof ConfigIncarnationUnverifiedError
-            ) {
-              await this.finishItem(job, item, 'skipped', {
-                lastError: 'CONFIG_INCARNATION_MISMATCH',
-              });
-              return { status: 'skipped', reason: 'CONFIG_INCARNATION_MISMATCH' };
-            }
-            throw err;
+        try {
+          await verifyOrEstablishConfigIncarnation(localConfig, remote);
+        } catch (err) {
+          if (
+            err instanceof ConfigIncarnationMismatchError ||
+            err instanceof ConfigIncarnationUnverifiedError
+          ) {
+            await this.finishItem(job, item, 'skipped', {
+              lastError: 'CONFIG_INCARNATION_MISMATCH',
+            });
+            return { status: 'skipped', reason: 'CONFIG_INCARNATION_MISMATCH' };
           }
+          throw err;
         }
 
         const plan = computeBulkGiftMutation(
@@ -712,7 +735,7 @@ export class BulkGiftService {
         );
 
         if (plan.action === 'already_applied') {
-          await this.syncLocalConfigAndCompleteItem(job, item, remote, {
+          await this.syncLocalConfigAndCompleteItem(job, item, localConfig, remote, {
             alreadyApplied: true,
             newDataLimit: item.newDataLimit,
             newExpire: item.newExpire,
@@ -737,6 +760,7 @@ export class BulkGiftService {
         const [planned] = await db
           .update(bulkGiftItems)
           .set({
+            telegramId: liveTelegramId,
             previousDataLimit: plan.previousDataLimit,
             newDataLimit: plan.newDataLimit,
             previousExpire: plan.previousExpire,
@@ -757,9 +781,10 @@ export class BulkGiftService {
           return { status: 'skipped', reason: 'ITEM_NO_LONGER_PROCESSING' };
         }
 
+        lease.assertLeaseHeld();
         const updatedRemote = await rebeccaService.updateUser(item.configUsername, plan.payload);
 
-        await this.syncLocalConfigAndCompleteItem(job, item, updatedRemote, {
+        await this.syncLocalConfigAndCompleteItem(job, item, localConfig, updatedRemote, {
           alreadyApplied: false,
           newDataLimit: plan.newDataLimit,
           newExpire: plan.newExpire,
@@ -775,6 +800,28 @@ export class BulkGiftService {
         };
       });
     } catch (err) {
+      if (err instanceof ConfigMutationBusyError && item.attempts < 5) {
+        await getDb()
+          .update(bulkGiftItems)
+          .set({
+            status: 'pending',
+            claimedAt: null,
+            lastError: 'CONFIG_MUTATION_BUSY',
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(bulkGiftItems.jobId, job.id),
+              eq(bulkGiftItems.configId, item.configId),
+              eq(bulkGiftItems.status, 'processing')
+            )
+          );
+        logger.debug(
+          { jobId: job.id, configId: item.configId, attempts: item.attempts },
+          'Bulk gift item deferred back to pending because config lock was busy'
+        );
+        return { status: 'skipped', reason: 'CONFIG_MUTATION_BUSY_REQUEUED' };
+      }
       const reason =
         err instanceof ConfigMutationBusyError ? 'CONFIG_MUTATION_BUSY' : errorMessage(err);
       await this.finishItem(job, item, 'failed', { lastError: reason });
@@ -907,6 +954,7 @@ export class BulkGiftService {
   private async syncLocalConfigAndCompleteItem(
     job: BulkGiftJob,
     item: BulkGiftItem,
+    localConfig: typeof userConfigs.$inferSelect,
     updatedRemote: RebeccaUserDetail,
     meta: {
       alreadyApplied: boolean;
@@ -917,12 +965,14 @@ export class BulkGiftService {
   ): Promise<boolean> {
     const db = getDb();
     const observedAt = new Date();
+    const liveTelegramId = localConfig.telegramId;
 
     return db
       .transaction(async (tx) => {
         const [finished] = await tx
           .update(bulkGiftItems)
           .set({
+            telegramId: liveTelegramId,
             status: 'applied',
             appliedAt: observedAt,
             claimedAt: null,
@@ -941,16 +991,16 @@ export class BulkGiftService {
 
         await tx
           .update(userConfigs)
-          .set(observedConfigLifecycle(updatedRemote, observedAt))
+          .set(observedConfigLifecycle(updatedRemote, observedAt, localConfig))
           .where(eq(userConfigs.id, item.configId));
 
         await tx
           .update(users)
           .set({
-            activeSubscriptionCount: activeConfigCountSql(item.telegramId),
+            activeSubscriptionCount: activeConfigCountSql(liveTelegramId),
             updatedAt: observedAt,
           })
-          .where(eq(users.telegramId, item.telegramId));
+          .where(eq(users.telegramId, liveTelegramId));
 
         await tx
           .update(bulkGiftJobs)
@@ -966,7 +1016,7 @@ export class BulkGiftService {
           action: 'bulk_gift_applied',
           entityType: 'bulk_gift_item',
           entityId: `${job.id}:${item.configId}`,
-          targetTelegramId: item.telegramId,
+          targetTelegramId: liveTelegramId,
           metadata: JSON.stringify({
             jobId: job.id,
             configId: item.configId,
@@ -986,7 +1036,7 @@ export class BulkGiftService {
       })
       .then((completed) => {
         if (completed) {
-          this.notifyInvalidation(item.telegramId);
+          this.notifyInvalidation(liveTelegramId);
         }
         return completed;
       });

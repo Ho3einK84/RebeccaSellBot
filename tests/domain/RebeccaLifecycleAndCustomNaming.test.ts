@@ -355,6 +355,16 @@ describe('Native Rebecca Panel Features & Purchase/Renewal Lifecycle', () => {
           [],
           [
             {
+              telegramId: 1001,
+              balance: 150_000,
+              reservedBalance: 0,
+              isBanned: false,
+              groupId: null,
+              groupExpiresAt: null,
+            },
+          ],
+          [
+            {
               id: `uc_${username}`,
               telegramId: 1001,
               panelId: 'legacy',

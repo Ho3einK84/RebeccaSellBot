@@ -88,9 +88,7 @@ export function applyGroupDiscount(
   if (safeAmount === 0 || pct === 0) {
     return { finalAmount: safeAmount, discountAmount: 0, discountPercent: 0 };
   }
-  const quotient = Math.floor(safeAmount / 100);
-  const remainder = safeAmount % 100;
-  const discountAmount = Math.min(safeAmount, quotient * pct + Math.floor((remainder * pct) / 100));
+  const discountAmount = Math.min(safeAmount, Number((BigInt(safeAmount) * BigInt(pct)) / 100n));
   return {
     finalAmount: Math.max(0, safeAmount - discountAmount),
     discountAmount,
@@ -183,9 +181,7 @@ export function applyPendingPromoPrice(
   if (pendingPromo.type === 'discount_percent') {
     const safePrice = Number.isSafeInteger(basePrice) && basePrice > 0 ? basePrice : 0;
     const pct = Math.max(0, Math.min(100, Math.trunc(pendingPromo.value)));
-    const q = Math.floor(safePrice / 100);
-    const r = safePrice % 100;
-    let discount = q * pct + Math.floor((r * pct) / 100);
+    let discount = Number((BigInt(safePrice) * BigInt(pct)) / 100n);
     if (
       pendingPromo.maxDiscountAmount !== undefined &&
       pendingPromo.maxDiscountAmount !== null &&
@@ -412,10 +408,12 @@ export class PricingService {
     assertAmountRange(durationDays, 1, MAX_DURATION_DAYS, 'INVALID_CUSTOM_DURATION_DAYS');
 
     const basePerGb = nonNegativeSetting(
-      this.translationService.getSettingNum('price_per_gb', 5000)
+      this.translationService.getSettingNum('price_per_gb', 5000),
+      5000
     );
     const basePerDay = nonNegativeSetting(
-      this.translationService.getSettingNum('price_per_day', 0)
+      this.translationService.getSettingNum('price_per_day', 0),
+      0
     );
 
     const hasGroupCustomRate =
@@ -433,11 +431,11 @@ export class PricingService {
     if (hasGroupCustomRate) {
       pricePerGb =
         userPolicy?.customPricePerGb !== null && userPolicy?.customPricePerGb !== undefined
-          ? nonNegativeSetting(userPolicy.customPricePerGb)
+          ? nonNegativeSetting(userPolicy.customPricePerGb, basePerGb)
           : basePerGb;
       pricePerDay =
         userPolicy?.customPricePerDay !== null && userPolicy?.customPricePerDay !== undefined
-          ? nonNegativeSetting(userPolicy.customPricePerDay)
+          ? nonNegativeSetting(userPolicy.customPricePerDay, basePerDay)
           : basePerDay;
       volumePrice = checkedMultiply(gbAmount, pricePerGb);
       durationPrice = checkedMultiply(durationDays, pricePerDay);
@@ -895,7 +893,8 @@ function matchesOverride(
 
 function tierPricePerGb(tier: VolumePricingTier, basePerGb: number): number {
   if (tier.pricePerGb !== undefined) return tier.pricePerGb;
-  return Math.floor((basePerGb * (100 - (tier.discountPercent ?? 0))) / 100);
+  const discountPct = Math.max(0, Math.min(100, Math.trunc(tier.discountPercent ?? 0)));
+  return Number((BigInt(basePerGb) * BigInt(100 - discountPct)) / 100n);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -918,8 +917,8 @@ function integerInRange(value: unknown, minimum: number, maximum: number): value
   );
 }
 
-function nonNegativeSetting(value: number): number {
-  return nonNegativeSafeInteger(value) ? value : 0;
+function nonNegativeSetting(value: number, fallback: number): number {
+  return nonNegativeSafeInteger(value) ? value : fallback;
 }
 
 function assertAmountRange(value: number, minimum: number, maximum: number, code: string): void {

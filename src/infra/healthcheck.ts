@@ -1,9 +1,41 @@
 import http from 'node:http';
+import net from 'node:net';
 import { sql } from 'drizzle-orm';
-import { getAppVersionInfo } from './appVersion.js';
+import { getAppVersionInfo, toPublicAppVersion } from './appVersion.js';
 import { logger } from './logger.js';
 import { getDb } from './db.js';
 import { metrics } from './metrics.js';
+
+function isInternalHealthPeer(rawAddr: string | undefined): boolean {
+  if (!rawAddr || typeof rawAddr !== 'string') return false;
+  const trimmed = rawAddr.trim().toLowerCase();
+  const normalized = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+  if (normalized === '::1' || normalized === 'localhost') return true;
+  if (net.isIPv6(normalized)) {
+    const first = Number.parseInt(normalized.split(':')[0] ?? '', 16);
+    if (Number.isInteger(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80)) {
+      return true;
+    }
+    return false;
+  }
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(normalized);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+function isInternalUnproxiedRequest(req: http.IncomingMessage): boolean {
+  const isProxied = Boolean(
+    req.headers['x-forwarded-for'] ||
+    req.headers['x-forwarded-host'] ||
+    req.headers['x-forwarded-proto']
+  );
+  return !isProxied && isInternalHealthPeer(req.socket?.remoteAddress);
+}
 
 type HealthState = 'starting' | 'ready' | 'stopping' | 'failed';
 
@@ -128,34 +160,35 @@ async function handleHealthRequest(
   try {
     const rawUrl = req.url ?? '/';
     const pathname = rawUrl.split('?')[0].replace(/\/+$/, '') || '/';
+    const internalRequest = isInternalUnproxiedRequest(req);
     const appVersion = getAppVersionInfo();
-    const body = JSON.stringify({
-      ...snapshot,
-      uptime: process.uptime(),
-      version: appVersion.displayVersion,
-      fullVersion: appVersion.fullVersion,
-      channel: appVersion.channel,
-      branch: appVersion.branch,
-      commit: appVersion.commit,
-    });
+    const publicVersion = toPublicAppVersion(appVersion);
+    const body = JSON.stringify(
+      internalRequest
+        ? {
+            ...snapshot,
+            uptime: process.uptime(),
+            version: appVersion.displayVersion,
+            fullVersion: appVersion.fullVersion,
+            channel: appVersion.channel,
+            branch: appVersion.branch,
+            commit: appVersion.commit,
+          }
+        : {
+            state: snapshot.state,
+            uptime: process.uptime(),
+            version: publicVersion.displayVersion,
+            channel: publicVersion.channel,
+          }
+    );
 
-    if (
-      pathname === '/health' ||
-      pathname === '/healthz' ||
-      pathname.endsWith('/health') ||
-      pathname.endsWith('/healthz')
-    ) {
+    if (pathname === '/health' || pathname === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(body);
       return;
     }
 
-    if (
-      pathname === '/ready' ||
-      pathname === '/readyz' ||
-      pathname.endsWith('/ready') ||
-      pathname.endsWith('/readyz')
-    ) {
+    if (pathname === '/ready' || pathname === '/readyz') {
       const databaseReady = snapshot.state === 'ready' && (await probeDatabase());
       res.writeHead(databaseReady ? 200 : 503, {
         'Content-Type': 'application/json',
@@ -165,6 +198,11 @@ async function handleHealthRequest(
     }
 
     if (pathname === '/metrics') {
+      if (!internalRequest) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
       const payload = metrics.renderPrometheus();
       res.writeHead(200, {
         'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',

@@ -681,6 +681,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                 <SmartConnectButtons
                   subUrl={config.subUrl}
                   configUsername={config.configUsername}
+                  handoffToken={config.handoffToken}
                 />
               </div>
             )}

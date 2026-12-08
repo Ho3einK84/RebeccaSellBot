@@ -26,6 +26,9 @@ export interface ValidatedInitData {
  *
  * NOTE: Never log the raw initData, derived secretKey, or tokens.
  */
+export const MAX_TELEGRAM_INIT_DATA_LENGTH = 8_192;
+const MAX_TELEGRAM_INIT_DATA_KEYS = 32;
+
 export function validateTelegramInitData(
   rawInitData: string,
   botToken: string,
@@ -34,6 +37,7 @@ export function validateTelegramInitData(
   if (
     !rawInitData ||
     typeof rawInitData !== 'string' ||
+    rawInitData.length > MAX_TELEGRAM_INIT_DATA_LENGTH ||
     !botToken ||
     typeof botToken !== 'string'
   ) {
@@ -43,6 +47,9 @@ export function validateTelegramInitData(
   try {
     const params = new URLSearchParams(rawInitData);
     const rawKeys = Array.from(params.keys());
+    if (rawKeys.length === 0 || rawKeys.length > MAX_TELEGRAM_INIT_DATA_KEYS) {
+      return null;
+    }
     if (new Set(rawKeys).size !== rawKeys.length) {
       return null;
     }
@@ -75,7 +82,7 @@ export function validateTelegramInitData(
     }
 
     const authDateStr = params.get('auth_date');
-    if (!authDateStr) {
+    if (!authDateStr || !/^\d{1,12}$/u.test(authDateStr)) {
       return null;
     }
 
@@ -105,7 +112,7 @@ export function validateTelegramInitData(
       return null;
     }
 
-    const rawParams: Record<string, string> = {};
+    const rawParams: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const [k, v] of params.entries()) {
       rawParams[k] = v;
     }

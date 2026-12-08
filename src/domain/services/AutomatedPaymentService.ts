@@ -443,7 +443,8 @@ export class AutomatedPaymentService {
         )
         .returning({ id: paymentOrders.id });
       return cancelled.length;
-    } catch {
+    } catch (err) {
+      if (dbClient) throw err;
       return 0;
     }
   }
@@ -474,7 +475,8 @@ export class AutomatedPaymentService {
         )
         .returning({ id: paymentOrders.id });
       return expired.length;
-    } catch {
+    } catch (err) {
+      if (dbClient) throw err;
       return 0;
     }
   }

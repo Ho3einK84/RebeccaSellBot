@@ -170,10 +170,13 @@ export function createRebeccaWebhookRequestHandler(
         const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
         totalBytes += buf.byteLength;
         if (totalBytes > REBECCA_WEBHOOK_MAX_BYTES) {
-          req.destroy();
           if (!res.headersSent) {
-            res.writeHead(413, { 'Content-Type': 'text/plain' });
-            res.end('Payload Too Large');
+            res.writeHead(413, { 'Content-Type': 'text/plain', Connection: 'close' });
+            res.end('Payload Too Large', () => {
+              req.destroy();
+            });
+          } else {
+            req.destroy();
           }
           return true;
         }

@@ -270,8 +270,35 @@ describe('Duplicate Receipt Detection & Payment Void (WalletService)', () => {
       expect(db.state.committedTransactions).toBe(1);
     });
 
-    it('handles shortfall without driving balance negative or below reserved funds and disables post-topup configs', async () => {
+    it('handles shortfall without driving balance negative and disables post-topup configs, while rejecting void when a purchase saga holds reserved funds', async () => {
       const approvalTime = new Date('2026-10-01T12:00:00Z');
+
+      // When reservedBalance > 0 and free balance < receipt.amount, refuse to void permanently while saga is in flight
+      const inFlightDb = createMockDb({
+        selectResults: [
+          [
+            {
+              id: 'rec_shortfall_inflight',
+              telegramId: 5002,
+              amount: 100_000,
+              status: 'approved',
+              createdAt: new Date('2026-10-01T11:55:00Z'),
+              updatedAt: approvalTime,
+            },
+          ],
+          [{ telegramId: 5002, balance: 30_000, reservedBalance: 10_000 }],
+        ],
+      });
+      getDbMock.mockReturnValue(inFlightDb.db as never);
+      await expect(
+        walletService.voidApprovedTopup({
+          receiptId: 'rec_shortfall_inflight',
+          adminId: 9001,
+        })
+      ).rejects.toThrow('TOPUP_VOID_PURCHASE_IN_PROGRESS');
+      expect(inFlightDb.state.updateCalls).toHaveLength(0);
+
+      // Once no purchase is in flight (reservedBalance = 0), deducts remaining 20,000, records 80,000 shortfall, and disables post-topup configs
       const db = createMockDb({
         selectResults: [
           [
@@ -284,8 +311,7 @@ describe('Duplicate Receipt Detection & Payment Void (WalletService)', () => {
               updatedAt: approvalTime,
             },
           ],
-          // User has 30,000 total balance with 10,000 reserved -> only 20,000 free
-          [{ telegramId: 5002, balance: 30_000, reservedBalance: 10_000 }],
+          [{ telegramId: 5002, balance: 20_000, reservedBalance: 0 }],
           // Candidate configs queried post-tx
           [
             {
@@ -331,7 +357,7 @@ describe('Duplicate Receipt Detection & Payment Void (WalletService)', () => {
         originalAmount: 100_000,
         deductedAmount: 20_000,
         shortfallAmount: 80_000,
-        balanceAfter: 10_000,
+        balanceAfter: 0,
         disabledConfigs: ['new_after_topup'],
         alreadyVoided: false,
       });
@@ -874,20 +900,15 @@ describe('Telegram Admin Notifications, Receipt Routes, Conversation & WebApp AP
       'fetch',
       vi.fn(async (url: string | URL) => {
         if (String(url).includes('/getFile')) {
-          return {
-            ok: true,
-            json: async () => ({ ok: true, result: { file_path: 'photos/receipt.jpg' } }),
-          } as Response;
+          return new Response(
+            JSON.stringify({ ok: true, result: { file_path: 'photos/receipt.jpg' } }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
         }
-        return {
-          ok: true,
-          headers: new Headers({ 'content-type': 'image/jpeg' }),
-          arrayBuffer: async () =>
-            sampleBytes.buffer.slice(
-              sampleBytes.byteOffset,
-              sampleBytes.byteOffset + sampleBytes.byteLength
-            ),
-        } as unknown as Response;
+        return new Response(sampleBytes, {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
       })
     );
 

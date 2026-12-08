@@ -36,43 +36,56 @@ export interface LuckyWheelSpinResult {
   effectiveLuckPercent: number;
 }
 
+/** Cryptographically uniform float in [0, 1) with 53 bits of entropy. */
+function cryptoRandomUnit(): number {
+  const hi = crypto.randomInt(0, 1 << 26);
+  const lo = crypto.randomInt(0, 1 << 27);
+  return (hi * 2 ** 27 + lo) / 2 ** 53;
+}
+
 /**
  * Calculates effective luck percentage after applying spin decay.
- * Clamped between 5% and 100%.
+ * Clamped between 5% and 100% and truncated to an integer.
  */
 export function calculateEffectiveLuck(
   baseLuck: number,
   decayPercent: number,
   spinCount: number
 ): number {
-  const safeBase = Math.max(1, Math.min(100, baseLuck));
-  const safeDecay = Math.max(0, Math.min(100, decayPercent));
-  const safeCount = Math.max(0, spinCount);
+  const safeBase = Number.isFinite(baseLuck) ? Math.max(1, Math.min(100, baseLuck)) : 50;
+  const safeDecay = Number.isFinite(decayPercent) ? Math.max(0, Math.min(100, decayPercent)) : 10;
+  const safeCount = Number.isFinite(spinCount) ? Math.max(0, Math.trunc(spinCount)) : 0;
   const decayed = safeBase - safeCount * safeDecay;
-  return Math.max(5, Math.min(100, decayed));
+  return Math.trunc(Math.max(5, Math.min(100, decayed)));
 }
 
 /**
- * Calculates prize within [minAmount, maxAmount] using an inverse power distribution.
- * Higher effective luck shifts the probability density function toward maxAmount.
+ * Calculates prize within [minAmount, maxAmount] using an inverse power distribution
+ * backed by Node's cryptographic RNG. Returns a safe non-negative integer.
  */
 export function calculateLuckyWheelPrize(
   minAmount: number,
   maxAmount: number,
   effectiveLuckPercent: number,
-  randomValue = Math.random()
+  randomValue = cryptoRandomUnit()
 ): number {
-  const safeMin = Math.min(minAmount, maxAmount);
-  const safeMax = Math.max(minAmount, maxAmount);
+  const rawMin = Number.isFinite(minAmount) ? Math.max(0, minAmount) : 0;
+  const rawMax = Number.isFinite(maxAmount) ? Math.max(0, maxAmount) : rawMin;
+  const safeMin = Math.trunc(Math.min(rawMin, rawMax));
+  const safeMax = Math.trunc(Math.max(rawMin, rawMax));
   if (safeMin === safeMax) return safeMin;
 
-  const luck = Math.max(1, Math.min(100, effectiveLuckPercent));
+  const luck = Number.isFinite(effectiveLuckPercent)
+    ? Math.max(1, Math.min(100, effectiveLuckPercent))
+    : 50;
   const exponent = 100 / luck;
-  const clampedRandom = Math.max(0, Math.min(1, randomValue));
+  const clampedRandom = Number.isFinite(randomValue)
+    ? Math.max(0, Math.min(1, randomValue))
+    : cryptoRandomUnit();
   const factor = Math.pow(clampedRandom, exponent);
   const rawPrize = safeMin + (safeMax - safeMin) * factor;
   const roundedPrize = Math.round(rawPrize / 1000) * 1000;
-  return Math.max(safeMin, Math.min(safeMax, roundedPrize));
+  return Math.trunc(Math.max(safeMin, Math.min(safeMax, roundedPrize)));
 }
 
 export class LuckyWheelService {
@@ -107,20 +120,38 @@ export class LuckyWheelService {
    */
   async getStatus(telegramId: number): Promise<LuckyWheelStatus> {
     const enabled = this.isEnabled();
-    const minPrize = clampLuckySetting(
-      this.translationService.getSettingNum('lucky_wheel_min_amount', 1_000),
-      0,
-      MAX_LUCKY_AMOUNT,
-      1_000
+    const minPrize = Math.trunc(
+      clampLuckySetting(
+        this.translationService.getSettingNum('lucky_wheel_min_amount', 1_000),
+        0,
+        MAX_LUCKY_AMOUNT,
+        1_000
+      )
     );
-    const maxPrize = clampLuckySetting(
-      this.translationService.getSettingNum('lucky_wheel_max_amount', 50_000),
-      0,
-      MAX_LUCKY_AMOUNT,
-      50_000
+    const maxPrize = Math.trunc(
+      clampLuckySetting(
+        this.translationService.getSettingNum('lucky_wheel_max_amount', 50_000),
+        0,
+        MAX_LUCKY_AMOUNT,
+        50_000
+      )
     );
-    const baseLuck = this.translationService.getSettingNum('lucky_wheel_base_luck_percent', 50);
-    const decayPercent = this.translationService.getSettingNum('lucky_wheel_decay_percent', 10);
+    const baseLuck = Math.trunc(
+      clampLuckySetting(
+        this.translationService.getSettingNum('lucky_wheel_base_luck_percent', 50),
+        1,
+        100,
+        50
+      )
+    );
+    const decayPercent = Math.trunc(
+      clampLuckySetting(
+        this.translationService.getSettingNum('lucky_wheel_decay_percent', 10),
+        0,
+        100,
+        10
+      )
+    );
     const cooldownHours = clampLuckySetting(
       this.translationService.getSettingNum('lucky_wheel_cooldown_hours', 24),
       0,
@@ -288,20 +319,38 @@ export class LuckyWheelService {
         }
       }
 
-      const minPrize = clampLuckySetting(
-        this.translationService.getSettingNum('lucky_wheel_min_amount', 1_000),
-        0,
-        MAX_LUCKY_AMOUNT,
-        1_000
+      const minPrize = Math.trunc(
+        clampLuckySetting(
+          this.translationService.getSettingNum('lucky_wheel_min_amount', 1_000),
+          0,
+          MAX_LUCKY_AMOUNT,
+          1_000
+        )
       );
-      const maxPrize = clampLuckySetting(
-        this.translationService.getSettingNum('lucky_wheel_max_amount', 50_000),
-        0,
-        MAX_LUCKY_AMOUNT,
-        50_000
+      const maxPrize = Math.trunc(
+        clampLuckySetting(
+          this.translationService.getSettingNum('lucky_wheel_max_amount', 50_000),
+          0,
+          MAX_LUCKY_AMOUNT,
+          50_000
+        )
       );
-      const baseLuck = this.translationService.getSettingNum('lucky_wheel_base_luck_percent', 50);
-      const decayPercent = this.translationService.getSettingNum('lucky_wheel_decay_percent', 10);
+      const baseLuck = Math.trunc(
+        clampLuckySetting(
+          this.translationService.getSettingNum('lucky_wheel_base_luck_percent', 50),
+          1,
+          100,
+          50
+        )
+      );
+      const decayPercent = Math.trunc(
+        clampLuckySetting(
+          this.translationService.getSettingNum('lucky_wheel_decay_percent', 10),
+          0,
+          100,
+          10
+        )
+      );
       const cooldownHours = clampLuckySetting(
         this.translationService.getSettingNum('lucky_wheel_cooldown_hours', 24),
         0,

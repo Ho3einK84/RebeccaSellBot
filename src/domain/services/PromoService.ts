@@ -212,51 +212,54 @@ export class PromoService {
       throw new Error('PROMO_EXPIRY_INVALID');
     }
 
-    const [existing] = await db
-      .select({ currentUses: promoCodes.currentUses, type: promoCodes.type })
-      .from(promoCodes)
-      .where(eq(promoCodes.code, cleanCode))
-      .limit(1);
+    await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({ currentUses: promoCodes.currentUses, type: promoCodes.type })
+        .from(promoCodes)
+        .where(eq(promoCodes.code, cleanCode))
+        .for('update')
+        .limit(1);
 
-    // Changing the meaning of a code after someone has redeemed it corrupts
-    // its audit trail. Admins may still deactivate it by setting max uses or
-    // expiry through a future explicit lifecycle action.
-    if (existing && existing.currentUses > 0 && existing.type !== params.type) {
-      throw new Error('PROMO_CODE_TYPE_IMMUTABLE_AFTER_REDEMPTION');
-    }
-    if (existing && maxUses < existing.currentUses) {
-      throw new Error('PROMO_MAX_USES_BELOW_CURRENT_USAGE');
-    }
+      // Changing the meaning of a code after someone has redeemed it corrupts
+      // its audit trail. Admins may still deactivate it by setting max uses or
+      // expiry through a future explicit lifecycle action.
+      if (existing && existing.currentUses > 0 && existing.type !== params.type) {
+        throw new Error('PROMO_CODE_TYPE_IMMUTABLE_AFTER_REDEMPTION');
+      }
+      if (existing && maxUses < existing.currentUses) {
+        throw new Error('PROMO_MAX_USES_BELOW_CURRENT_USAGE');
+      }
 
-    await db
-      .insert(promoCodes)
-      .values({
-        code: cleanCode,
-        type: params.type,
-        value,
-        maxUses,
-        maxUsesPerUser,
-        currentUses: 0,
-        minPurchaseAmount,
-        maxDiscountAmount,
-        firstPurchaseOnly,
-        expiresAt: params.expiresAt ?? null,
-        active: true,
-      })
-      .onConflictDoUpdate({
-        target: promoCodes.code,
-        set: {
+      await tx
+        .insert(promoCodes)
+        .values({
+          code: cleanCode,
           type: params.type,
           value,
           maxUses,
           maxUsesPerUser,
+          currentUses: 0,
           minPurchaseAmount,
           maxDiscountAmount,
           firstPurchaseOnly,
           expiresAt: params.expiresAt ?? null,
           active: true,
-        },
-      });
+        })
+        .onConflictDoUpdate({
+          target: promoCodes.code,
+          set: {
+            type: params.type,
+            value,
+            maxUses,
+            maxUsesPerUser,
+            minPurchaseAmount,
+            maxDiscountAmount,
+            firstPurchaseOnly,
+            expiresAt: params.expiresAt ?? null,
+            active: true,
+          },
+        });
+    });
 
     logger.info(
       { code: cleanCode, type: params.type, value, maxDiscountAmount, firstPurchaseOnly },
@@ -571,14 +574,14 @@ export class PromoService {
     }
 
     try {
-      await this.redeemGiftCredit(telegramId, selection.code);
+      const creditedValue = await this.redeemGiftCredit(telegramId, selection.code);
       this.notifyInvalidation(telegramId);
       return {
         success: true,
         messageKey: 'promo_gift_credit_success',
         code: selection.code,
         codeType: selection.type,
-        value: selection.value,
+        value: creditedValue,
         minPurchaseAmount: selection.minPurchaseAmount,
         maxDiscountAmount: selection.maxDiscountAmount,
       };
@@ -621,9 +624,9 @@ export class PromoService {
     }
     assertMinimumPurchaseAmount(baseAmount, promo.minPurchaseAmount);
 
-    // This guarded update locks the code row. The per-user count is taken
-    // only after the lock, making a concurrent same-code redemption observe
-    // the prior committed use before it can insert its own reservation.
+    // This guarded update locks the code row. Per-user caps, first-purchase
+    // eligibility, group policy, and ban status are re-verified inside the
+    // transaction against the authoritative locked promo row.
     const [consumed] = await tx
       .update(promoCodes)
       .set({ currentUses: sql`${promoCodes.currentUses} + 1` })
@@ -634,6 +637,7 @@ export class PromoService {
         maxUsesPerUser: promoCodes.maxUsesPerUser,
         minPurchaseAmount: promoCodes.minPurchaseAmount,
         maxDiscountAmount: promoCodes.maxDiscountAmount,
+        firstPurchaseOnly: promoCodes.firstPurchaseOnly,
       });
     if (!consumed) {
       throw await this.getUnavailablePromoError(tx, code);
@@ -646,7 +650,19 @@ export class PromoService {
       throw new PromoValidationError('promo_not_purchase_code');
     }
     assertMinimumPurchaseAmount(baseAmount, consumed.minPurchaseAmount);
+    if (consumed.firstPurchaseOnly) {
+      await this.assertFirstPurchaseEligible(tx, params.telegramId);
+    }
     await this.assertUserUsageAvailable(tx, code, params.telegramId, consumed.maxUsesPerUser);
+
+    const [userRow] = await tx
+      .select({ isBanned: users.isBanned })
+      .from(users)
+      .where(eq(users.telegramId, params.telegramId))
+      .limit(1);
+    if (userRow?.isBanned) {
+      throw new PromoValidationError('user_banned');
+    }
 
     await tx.insert(codeRedemptions).values({
       id: redemptionId(),
@@ -730,9 +746,11 @@ export class PromoService {
     return reservation;
   }
 
-  private async redeemGiftCredit(telegramId: number, code: string): Promise<void> {
+  private async redeemGiftCredit(telegramId: number, code: string): Promise<number> {
     const db = getDb();
-    await db.transaction(async (tx) => {
+    return db.transaction(async (tx) => {
+      await this.assertPromoAllowedForUser(tx, telegramId);
+
       const [promo] = await tx
         .select({ type: promoCodes.type, value: promoCodes.value })
         .from(promoCodes)
@@ -747,9 +765,26 @@ export class PromoService {
         .update(promoCodes)
         .set({ currentUses: sql`${promoCodes.currentUses} + 1` })
         .where(and(availablePromoWhere(code), eq(promoCodes.type, 'gift_credit')))
-        .returning({ value: promoCodes.value, maxUsesPerUser: promoCodes.maxUsesPerUser });
+        .returning({
+          value: promoCodes.value,
+          maxUsesPerUser: promoCodes.maxUsesPerUser,
+          firstPurchaseOnly: promoCodes.firstPurchaseOnly,
+        });
       if (!consumed) throw await this.getUnavailablePromoError(tx, code);
+      if (consumed.firstPurchaseOnly) {
+        await this.assertFirstPurchaseEligible(tx, telegramId);
+      }
       await this.assertUserUsageAvailable(tx, code, telegramId, consumed.maxUsesPerUser);
+
+      const [userRow] = await tx
+        .select({ isBanned: users.isBanned })
+        .from(users)
+        .where(eq(users.telegramId, telegramId))
+        .for('update')
+        .limit(1);
+      if (!userRow) throw new Error('USER_NOT_FOUND');
+      if (userRow.isBanned) throw new PromoValidationError('user_banned');
+
       const creditAmount = safePromoValue('gift_credit', consumed.value);
 
       const id = redemptionId();
@@ -766,9 +801,9 @@ export class PromoService {
           balance: sql`${users.balance} + ${creditAmount}`,
           updatedAt: new Date(),
         })
-        .where(eq(users.telegramId, telegramId))
+        .where(and(eq(users.telegramId, telegramId), eq(users.isBanned, false)))
         .returning({ balance: users.balance });
-      if (!updatedUser) throw new Error('USER_NOT_FOUND');
+      if (!updatedUser) throw new PromoValidationError('user_banned');
 
       await tx.insert(walletTransactions).values({
         id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -779,7 +814,25 @@ export class PromoService {
         referenceId: `promo_${code}_${telegramId}_${id}`,
         description: `Redeemed gift credit promo code: ${code}`,
       });
+
+      return creditAmount;
     });
+  }
+
+  private async assertFirstPurchaseEligible(
+    db: Pick<DbTransaction, 'select'> | ReturnType<typeof getDb>,
+    telegramId: number
+  ): Promise<void> {
+    const [completedPurchases] = await db
+      .select({ value: count() })
+      .from(purchaseIntents)
+      .where(
+        and(eq(purchaseIntents.telegramId, telegramId), eq(purchaseIntents.status, 'completed'))
+      )
+      .limit(1);
+    if (Number(completedPurchases?.value ?? 0) > 0) {
+      throw new PromoValidationError('promo_first_purchase_only');
+    }
   }
 
   private async getSelectablePromo(

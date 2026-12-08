@@ -363,7 +363,7 @@ describe('reconcilePendingIntents — renewal settlement, binding, and manual re
     expect(db.refundExecuted).toBe(false);
     expect(db.intentUpdates).toContainEqual(
       expect.objectContaining({
-        status: 'reconciliation_required',
+        status: 'needs_manual_review',
         errorMessage: PARTIAL_RENEWAL_REVIEW_MESSAGE,
       })
     );
@@ -748,7 +748,9 @@ describe('syncSubscriptionStatuses, runReconciliationCycle, and interval schedul
     };
 
     const registry = { getService: vi.fn() } as unknown as RebeccaPanelRegistry;
-    await expect(runReconciliationCycle(registry, services as never)).resolves.toBeUndefined();
+    await expect(runReconciliationCycle(registry, services as never)).rejects.toThrow(
+      'transient DB outage'
+    );
     expect(services.purchaseCheckoutService.reconcileStaleProcessing).toHaveBeenCalledTimes(1);
     expect(services.refundService.reconcilePendingRefunds).toHaveBeenCalledTimes(1);
     expect(services.configReconciliationService.scan).toHaveBeenCalledTimes(1);

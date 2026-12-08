@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { normalizeDataLimit } from '../domain/services/TrafficLimit.js';
 
 const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const nullableSafeInteger = safeInteger.nullable();
+const nullableExpireTimestamp = z
+  .preprocess((val) => (val === 0 ? null : val), safeInteger.nullable())
+  .optional()
+  .default(null);
 const nullablePositiveSafeInteger = z
   .preprocess(
     (val) => (val === 0 ? null : val),
@@ -19,7 +22,21 @@ export const trafficLimitSchema = z
   .default(null);
 
 const userStatusSchema = z.enum(['active', 'disabled', 'limited', 'expired', 'on_hold', 'deleted']);
-const subscriptionUrlsSchema = z.record(z.string(), z.string()).optional();
+const safeSubscriptionUrl = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((v) => v ?? '');
+const safeLinks = z
+  .array(z.string())
+  .nullable()
+  .optional()
+  .transform((v) => v ?? []);
+const subscriptionUrlsSchema = z
+  .record(z.string(), z.string())
+  .nullable()
+  .optional()
+  .transform((v) => v ?? undefined);
 const proxyMapSchema = z.record(z.string(), z.record(z.string(), z.unknown()));
 const inboundMapSchema = z.record(z.string(), z.array(z.string()));
 
@@ -45,12 +62,12 @@ export const rebeccaUserDetailSchema = z
     used_traffic: safeInteger,
     lifetime_used_traffic: safeInteger.optional().default(0),
     data_limit: trafficLimitSchema,
-    expire: nullableSafeInteger,
+    expire: nullableExpireTimestamp,
     on_hold_expire_duration: nullablePositiveSafeInteger,
     created_at: z.string().optional().default(''),
-    subscription_url: z.string(),
+    subscription_url: safeSubscriptionUrl,
     subscription_urls: subscriptionUrlsSchema,
-    links: z.array(z.string()),
+    links: safeLinks,
     proxies: proxyMapSchema.optional().default({}),
     inbounds: inboundMapSchema.optional().default({}),
     note: z.string().nullable().optional().default(null),
@@ -70,11 +87,11 @@ export const rebeccaUserListItemSchema = z
     status: userStatusSchema,
     used_traffic: safeInteger,
     data_limit: trafficLimitSchema,
-    expire: nullableSafeInteger,
+    expire: nullableExpireTimestamp,
     on_hold_expire_duration: nullablePositiveSafeInteger,
-    subscription_url: z.string(),
+    subscription_url: safeSubscriptionUrl,
     subscription_urls: subscriptionUrlsSchema,
-    links: z.array(z.string()),
+    links: safeLinks,
     online_at: z.string().nullable().optional().default(null),
     created_at: z.string().optional().default(''),
     service_id: safeInteger.nullable().optional().default(null),

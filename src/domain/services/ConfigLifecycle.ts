@@ -10,10 +10,19 @@ export type ConfigLifecycleObservation = Pick<
   'status' | 'data_limit' | 'expire' | 'used_traffic' | 'on_hold_expire_duration'
 >;
 
+export type PreviousConfigLifecycle = {
+  panelStatus?: string | null;
+  panelDataLimit?: number | null;
+  panelExpire?: number | null;
+  panelOnHoldExpireDuration?: number | null;
+  limitedSince?: Date | null;
+};
+
 /** Values observed from Rebecca that are safe to cache alongside a local binding. */
 export function observedConfigLifecycle(
   remote: ConfigLifecycleObservation,
-  observedAt = new Date()
+  observedAt = new Date(),
+  previous?: PreviousConfigLifecycle | null
 ) {
   const onHoldDuration =
     remote.status === 'on_hold' &&
@@ -23,14 +32,31 @@ export function observedConfigLifecycle(
       ? remote.on_hold_expire_duration
       : null;
 
+  const panelDataLimit = normalizeDataLimit(remote.data_limit) ?? null;
+  const limitedSince =
+    remote.status === 'limited'
+      ? previous?.panelStatus === 'limited'
+        ? (previous.limitedSince ?? observedAt)
+        : observedAt
+      : null;
+
+  const lifecycleChanged =
+    !previous ||
+    previous.panelStatus !== remote.status ||
+    (previous.panelDataLimit !== undefined && previous.panelDataLimit !== panelDataLimit) ||
+    (previous.panelExpire !== undefined && previous.panelExpire !== remote.expire) ||
+    (previous.panelOnHoldExpireDuration !== undefined &&
+      previous.panelOnHoldExpireDuration !== onHoldDuration);
+
   return {
     panelStatus: remote.status,
-    panelDataLimit: normalizeDataLimit(remote.data_limit) ?? null,
+    panelDataLimit,
     panelUsedTraffic: remote.used_traffic,
     panelExpire: remote.expire,
     panelOnHoldExpireDuration: onHoldDuration,
+    limitedSince,
     lastSyncedAt: observedAt,
-    updatedAt: observedAt,
+    ...(lifecycleChanged ? { updatedAt: observedAt } : {}),
   };
 }
 
@@ -38,6 +64,7 @@ export function observedConfigLifecycle(
 export function deletedConfigLifecycle(observedAt = new Date()) {
   return {
     panelStatus: 'deleted' as const,
+    limitedSince: null,
     lastSyncedAt: observedAt,
     updatedAt: observedAt,
   };

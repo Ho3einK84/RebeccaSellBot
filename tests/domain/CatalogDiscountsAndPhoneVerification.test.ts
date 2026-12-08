@@ -439,14 +439,17 @@ describe('ContactVerificationService (HMAC-SHA256 & zero raw phone storage)', ()
     expect(nonIran).toEqual({ ok: false, reason: 'iran_only' });
 
     // Bind valid Iranian number — verify ONLY phoneHash and phoneVerifiedAt are written
-    const { db: bindDb, state: bindState } = createMockDb({ selectResults: [[]] });
+    const expectedHash = computePhoneHash('+989123456789', '123456:secret_bot_token');
+    const { db: bindDb, state: bindState } = createMockDb({
+      selectResults: [[]],
+      returningResults: [[{ telegramId: 101, phoneHash: expectedHash }]],
+    });
     getDbMock.mockReturnValue(bindDb as never);
     const rawPhone = '09123456789';
     const bound = await service.verifyAndBindPhone({
       telegramId: 101,
       rawPhoneNumber: rawPhone,
     });
-    const expectedHash = computePhoneHash('+989123456789', '123456:secret_bot_token');
     expect(bound).toEqual({ ok: true, phoneHash: expectedHash, alreadyVerified: false });
 
     expect(bindState.updateCalls).toHaveLength(1);

@@ -13,7 +13,7 @@
  * username; the stale trial remains expired and is fair game for cleanup.
  */
 import cron from 'node-cron';
-import { eq, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import { trialClaims, userConfigs } from '../infra/schema.js';
 import { RebeccaApiError, RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
@@ -37,64 +37,111 @@ export async function sweepExpiredTrialConfigs(
   const db = getDb();
   const graceCutoffSeconds = Math.floor(now / 1000) - TRIAL_EXPIRY_GRACE_DAYS * SECONDS_PER_DAY;
 
-  // Only completed trial claims that were successfully bound into user_configs.
-  const trials = await db
-    .select({ panelId: trialClaims.panelId, configUsername: trialClaims.configUsername })
-    .from(trialClaims)
-    .innerJoin(
-      userConfigs,
-      sql`${trialClaims.panelId} = ${userConfigs.panelId}
-        AND ${trialClaims.configUsername} = ${userConfigs.configUsername}`
-    )
-    .where(eq(trialClaims.status, 'completed'));
-
-  if (trials.length === 0) return 0;
-
+  // Only completed trial claims that were successfully bound into user_configs,
+  // pre-filtered by cached expiry/status and paginated so large historical tables
+  // do not trigger full-table scans on every sweep.
+  const PAGE_SIZE = 200;
+  let cursor = '';
+  let checked = 0;
   let removed = 0;
   const downPanels = new Set<string>();
-  await forEachConcurrent(
-    trials,
-    4,
-    async (trial) => {
-      const panelKey = trial.panelId ?? 'legacy';
-      if (downPanels.has(panelKey)) return;
 
-      const reason = await trialExpiryReason(
-        panels,
-        trial.panelId,
-        trial.configUsername,
-        graceCutoffSeconds,
-        downPanels
-      );
-      if (reason === null) return;
+  for (;;) {
+    if (signal?.aborted) break;
+    const candidateFilter = and(
+      eq(trialClaims.status, 'completed'),
+      or(
+        eq(userConfigs.panelStatus, 'expired'),
+        eq(userConfigs.panelStatus, 'deleted'),
+        isNull(userConfigs.panelStatus),
+        isNull(userConfigs.panelExpire),
+        and(gt(userConfigs.panelExpire, 0), lte(userConfigs.panelExpire, graceCutoffSeconds))
+      ),
+      ...(cursor ? [gt(userConfigs.id, cursor)] : [])
+    );
+    const trials = await db
+      .select({
+        configId: userConfigs.id,
+        panelId: trialClaims.panelId,
+        configUsername: trialClaims.configUsername,
+      })
+      .from(trialClaims)
+      .innerJoin(
+        userConfigs,
+        sql`${trialClaims.panelId} = ${userConfigs.panelId}
+          AND ${trialClaims.configUsername} = ${userConfigs.configUsername}`
+      )
+      .where(candidateFilter)
+      .orderBy(asc(userConfigs.id))
+      .limit(PAGE_SIZE);
 
-      try {
-        const deleted = trial.panelId
-          ? await configService.deleteConfigCompletely(trial.configUsername, trial.panelId)
-          : await configService.deleteConfigCompletely(trial.configUsername);
-        if (!deleted) {
-          logger.debug(
+    if (trials.length === 0) break;
+    checked += trials.length;
+
+    await forEachConcurrent(
+      trials,
+      4,
+      async (trial) => {
+        const panelKey = trial.panelId ?? 'legacy';
+        if (downPanels.has(panelKey)) return;
+
+        const reason = await trialExpiryReason(
+          panels,
+          trial.panelId,
+          trial.configUsername,
+          graceCutoffSeconds,
+          downPanels
+        );
+        if (reason === null) return;
+
+        const deleteOptions = {
+          checkActiveIntents: true,
+          abortIfRemote: (remote: { status: string; expire: number | null }) => {
+            if (remote.status === 'deleted') return false;
+            if (remote.expire === null || remote.expire <= 0) return true;
+            return remote.expire > graceCutoffSeconds;
+          },
+        };
+
+        try {
+          const deleted = trial.panelId
+            ? await configService.deleteConfigCompletely(
+                trial.configUsername,
+                trial.panelId,
+                deleteOptions
+              )
+            : await configService.deleteConfigCompletely(
+                trial.configUsername,
+                undefined,
+                deleteOptions
+              );
+          if (!deleted) {
+            logger.debug(
+              { configUsername: trial.configUsername, reason },
+              'Expired trial cleanup skipped: configuration was not deleted'
+            );
+            return;
+          }
+          removed += 1;
+          logger.info(
             { configUsername: trial.configUsername, reason },
-            'Expired trial cleanup skipped: configuration was not deleted'
+            'Expired trial config permanently deleted'
           );
-          return;
+        } catch (err) {
+          logger.error(
+            { err, configUsername: trial.configUsername },
+            'Failed to permanently delete expired trial config'
+          );
         }
-        removed += 1;
-        logger.info(
-          { configUsername: trial.configUsername, reason },
-          'Expired trial config permanently deleted'
-        );
-      } catch (err) {
-        logger.error(
-          { err, configUsername: trial.configUsername },
-          'Failed to permanently delete expired trial config'
-        );
-      }
-    },
-    { signal, continueOnError: true }
-  );
+      },
+      { signal, continueOnError: true }
+    );
 
-  logger.info({ checked: trials.length, removed }, 'Trial cleanup sweep complete');
+    if (trials.length < PAGE_SIZE) break;
+    cursor = trials[trials.length - 1]!.configId;
+  }
+
+  logger.info({ checked, removed }, 'Trial cleanup sweep complete');
   return removed;
 }
 
@@ -113,7 +160,11 @@ async function trialExpiryReason(
   try {
     const remote = await getRebeccaService(panels, panelId).getUser(configUsername);
     if (remote.status === 'deleted') return 'deleted';
-    if (typeof remote.expire === 'number' && remote.expire <= graceCutoffSeconds) {
+    if (
+      typeof remote.expire === 'number' &&
+      remote.expire > 0 &&
+      remote.expire <= graceCutoffSeconds
+    ) {
       return 'expired';
     }
     return null;
@@ -142,7 +193,7 @@ let bootTimer: NodeJS.Timeout | null = null;
 export function startTrialCleanupCron(
   panels: RebeccaPanelRegistry,
   configService: ConfigService,
-  schedule = '30 3 * * *'
+  schedule = '45 3 * * *'
 ): void {
   stopTrialCleanupCron();
   const run = async (): Promise<void> => {

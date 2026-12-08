@@ -21,6 +21,7 @@ export function initDatabase(connectionString: string, maxPoolSize = 20) {
     connectionTimeoutMillis: 5000,
     statement_timeout: DEFAULT_STATEMENT_TIMEOUT_MS,
     idle_in_transaction_session_timeout: DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+    options: '-c TimeZone=UTC',
   });
 
   pool.on('error', (err) => {

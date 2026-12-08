@@ -119,7 +119,7 @@ export function registerAdminPaymentRoutes(
         entityId: 'forapp',
         metadata: { apiKeyMasked: rotated.apiKeyMasked },
       });
-      return reply.code(200).send({
+      return reply.code(200).header('Cache-Control', 'no-store').send({
         success: true,
         apiKey: rotated.apiKey,
         apiKeyMasked: rotated.apiKeyMasked,
@@ -137,7 +137,7 @@ export function registerAdminPaymentRoutes(
       }
       const rawPage = Number(request.query.page);
       const rawLimit = Number(request.query.limit);
-      const page = Number.isSafeInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+      const page = Number.isSafeInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, 10_000) : 1;
       const pageSize =
         Number.isSafeInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 50) : 15;
       const rawStatus = request.query.status?.trim() || 'unmatched';

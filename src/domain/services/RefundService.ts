@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations } from 'drizzle-orm';
 import type { NodePgTransaction } from 'drizzle-orm/node-postgres';
 import { getDb } from '../../infra/db.js';
@@ -89,7 +89,10 @@ export type RefundIneligibilityReason =
   | 'refund_window_expired'
   | 'referral_reward_attached'
   | 'already_refunded'
-  | 'refund_in_progress';
+  | 'refund_in_progress'
+  | 'service_suspended'
+  | 'user_banned'
+  | 'service_expired';
 
 export type RefundQuote =
   | {
@@ -148,6 +151,18 @@ export class RefundService {
       .where(and(eq(userConfigs.id, configId), eq(userConfigs.telegramId, telegramId)))
       .limit(1);
     if (!config) return { eligible: false, reason: 'config_not_found' };
+    if (config.disabledReason === 'void_receipt' || config.disabledReason === 'admin') {
+      return { eligible: false, reason: 'service_suspended' };
+    }
+
+    const [user] = await db
+      .select({ isBanned: users.isBanned })
+      .from(users)
+      .where(eq(users.telegramId, telegramId))
+      .limit(1);
+    if (user?.isBanned === true) {
+      return { eligible: false, reason: 'user_banned' };
+    }
 
     let remote;
     try {
@@ -161,6 +176,12 @@ export class RefundService {
         return { eligible: false, reason: 'remote_unavailable' };
       }
       throw err;
+    }
+    if (remote.status === 'disabled') {
+      return { eligible: false, reason: 'service_suspended' };
+    }
+    if (remote.status === 'expired') {
+      return { eligible: false, reason: 'service_expired' };
     }
     if (remote.used_traffic > 0 || remote.lifetime_used_traffic > 0) {
       return { eligible: false, reason: 'already_used' };
@@ -295,11 +316,8 @@ export class RefundService {
       try {
         lease.assertLeaseHeld();
         await this.refreshLease(refundId);
-        const latest = await rebeccaService.getUser(authoritativeQuote.configUsername);
-        if (latest.used_traffic > 0 || latest.lifetime_used_traffic > 0) {
-          await this.failIntent(refundId, 'Refund rejected: traffic appeared before deletion');
-          return { eligible: false, reason: 'already_used' };
-        }
+        // Always verify local ownership & suspension status BEFORE remote inspection
+        // so a remote 404 cannot bypass ownership or void-receipt suspension checks.
         const [localConfig] = await db
           .select()
           .from(userConfigs)
@@ -308,6 +326,28 @@ export class RefundService {
         if (!localConfig || localConfig.telegramId !== telegramId) {
           await this.failIntent(refundId, 'Refund rejected: local config binding disappeared');
           return { eligible: false, reason: 'config_not_found' };
+        }
+        if (
+          localConfig.disabledReason === 'void_receipt' ||
+          localConfig.disabledReason === 'admin'
+        ) {
+          await this.failIntent(refundId, 'Refund rejected: service is suspended');
+          return { eligible: false, reason: 'service_suspended' };
+        }
+        verifiedConfigId = localConfig.id;
+
+        const latest = await rebeccaService.getUser(authoritativeQuote.configUsername);
+        if (latest.status === 'disabled') {
+          await this.failIntent(refundId, 'Refund rejected: remote service is disabled');
+          return { eligible: false, reason: 'service_suspended' };
+        }
+        if (latest.status === 'expired') {
+          await this.failIntent(refundId, 'Refund rejected: remote service is expired');
+          return { eligible: false, reason: 'service_expired' };
+        }
+        if (latest.used_traffic > 0 || latest.lifetime_used_traffic > 0) {
+          await this.failIntent(refundId, 'Refund rejected: traffic appeared before deletion');
+          return { eligible: false, reason: 'already_used' };
         }
         if (
           latest.note?.startsWith('rsbot:') &&
@@ -331,7 +371,6 @@ export class RefundService {
           }
           throw err;
         }
-        verifiedConfigId = localConfig.id;
         deleteRequired = latest.status !== 'deleted';
       } catch (err) {
         if (err instanceof RebeccaApiError && err.status === 404) {
@@ -409,6 +448,73 @@ export class RefundService {
         .limit(1);
       if (!lockedPurchase || lockedPurchase.refundedAt || lockedPurchase.status === 'refunded') {
         return { status: 'rejected' as const, reason: 'already_refunded' as const };
+      }
+      if (lockedPurchase.telegramId !== telegramId) {
+        return { status: 'rejected' as const, reason: 'ownership_mismatch' as const };
+      }
+      if (lockedPurchase.status !== 'completed') {
+        return { status: 'rejected' as const, reason: 'not_purchased_here' as const };
+      }
+
+      const [user] = await tx
+        .select({ isBanned: users.isBanned })
+        .from(users)
+        .where(eq(users.telegramId, telegramId))
+        .limit(1);
+      if (!user || user.isBanned !== false) {
+        return { status: 'rejected' as const, reason: 'user_banned' as const };
+      }
+
+      const [localConfig] = await tx
+        .select({
+          id: userConfigs.id,
+          telegramId: userConfigs.telegramId,
+          disabledReason: userConfigs.disabledReason,
+        })
+        .from(userConfigs)
+        .where(eq(userConfigs.id, quote.configId))
+        .limit(1);
+      if (!localConfig || localConfig.telegramId !== telegramId) {
+        return { status: 'rejected' as const, reason: 'config_not_found' as const };
+      }
+      if (localConfig.disabledReason === 'void_receipt' || localConfig.disabledReason === 'admin') {
+        return { status: 'rejected' as const, reason: 'service_suspended' as const };
+      }
+
+      const [renewal] = await tx
+        .select({ id: purchaseIntents.id })
+        .from(purchaseIntents)
+        .where(
+          and(
+            eq(purchaseIntents.telegramId, telegramId),
+            eq(purchaseIntents.panelId, lockedPurchase.panelId),
+            eq(
+              purchaseIntents.configUsername,
+              lockedPurchase.configUsername ?? quote.configUsername
+            ),
+            eq(purchaseIntents.type, 'renew_config'),
+            inArray(purchaseIntents.status, [
+              'pending',
+              'reconciliation_required',
+              'needs_manual_review',
+              'completed',
+            ]),
+            gte(purchaseIntents.createdAt, lockedPurchase.createdAt)
+          )
+        )
+        .limit(1);
+      if (renewal) {
+        return { status: 'rejected' as const, reason: 'renewed_service' as const };
+      }
+
+      const windowHours = this.translationService.getSettingNum('refund_window_hours', 0);
+      const completedAt = lockedPurchase.completedAt ?? lockedPurchase.createdAt;
+      if (
+        Number.isFinite(windowHours) &&
+        windowHours > 0 &&
+        Date.now() - completedAt.getTime() > windowHours * 60 * 60 * 1000
+      ) {
+        return { status: 'rejected' as const, reason: 'refund_window_expired' as const };
       }
 
       const [referralReward] = await tx
@@ -649,7 +755,12 @@ export class RefundService {
         leaseExpiresAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(refundIntents.id, refundId));
+      .where(
+        and(
+          eq(refundIntents.id, refundId),
+          inArray(refundIntents.status, NON_TERMINAL_REFUND_STATUSES)
+        )
+      );
   }
 
   private async refreshLease(refundId: string): Promise<void> {

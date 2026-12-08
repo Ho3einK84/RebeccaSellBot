@@ -1,8 +1,16 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
-import { auditLogs, notificationDeliveries, userConfigs, users } from '../../infra/schema.js';
-import { activeConfigCountSql } from './ConfigLifecycle.js';
+import {
+  auditLogs,
+  notificationDeliveries,
+  purchaseCheckouts,
+  purchaseIntents,
+  refundIntents,
+  userConfigs,
+  users,
+} from '../../infra/schema.js';
+import { activeConfigCountSql, observedConfigLifecycle } from './ConfigLifecycle.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { RebeccaService } from './RebeccaService.js';
 import {
@@ -66,13 +74,99 @@ export class ConfigTransferService {
       throw new Error('TRANSFER_TO_SELF');
     }
 
-    return withConfigLock(config.panelId, config.configUsername, async () => {
-      // Never move a stale/deleted local shell. The panel remains the authority.
-      const remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
-      if (remote.status === 'deleted') throw new Error('CONFIG_REMOTE_DELETED');
-      await verifyOrEstablishConfigIncarnation(config, remote);
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
+      // Re-read config inside lock so concurrent transfers/deletions/suspensions are observed.
+      const [currentConfig] = await db
+        .select()
+        .from(userConfigs)
+        .where(eq(userConfigs.id, params.configId))
+        .limit(1);
+      if (!currentConfig) throw new Error('CONFIG_NOT_FOUND');
+      if (!params.allowAdminOverride && currentConfig.telegramId !== params.fromTelegramId) {
+        throw new Error('CONFIG_NOT_OWNED');
+      }
+      if (currentConfig.telegramId === params.toTelegramId) {
+        throw new Error('TRANSFER_TO_SELF');
+      }
 
+      // Never move a stale/deleted local shell. The panel remains the authority.
+      const remote = await this.panels
+        .getService(currentConfig.panelId)
+        .getUser(currentConfig.configUsername);
+      if (remote.status === 'deleted') throw new Error('CONFIG_REMOTE_DELETED');
+      await verifyOrEstablishConfigIncarnation(currentConfig, remote);
+
+      if (!params.allowAdminOverride) {
+        if (remote.status === 'expired') {
+          throw new Error('CONFIG_EXPIRED_CANNOT_TRANSFER');
+        }
+        if (
+          currentConfig.disabledReason === 'admin' ||
+          currentConfig.disabledReason === 'void_receipt' ||
+          (remote.status === 'disabled' && currentConfig.disabledReason !== 'user')
+        ) {
+          throw new Error('CONFIG_SUSPENDED_CANNOT_TRANSFER');
+        }
+      }
+
+      lease.assertLeaseHeld();
+
+      const observedAt = new Date();
       const transferResult = await db.transaction(async (tx) => {
+        // Verify both sender and recipient exist and are unbanned inside the transaction.
+        const participantRows = await tx
+          .select({ telegramId: users.telegramId, isBanned: users.isBanned })
+          .from(users)
+          .where(inArray(users.telegramId, [currentConfig.telegramId, params.toTelegramId]));
+        const senderRow = participantRows.find((u) => u.telegramId === currentConfig.telegramId);
+        const recipientRow = participantRows.find((u) => u.telegramId === params.toTelegramId);
+        if (!recipientRow) throw new Error('TRANSFER_TARGET_NOT_FOUND');
+        if (recipientRow.isBanned) throw new Error('TRANSFER_TARGET_BANNED');
+        if (!senderRow || senderRow.isBanned) throw new Error('TRANSFER_SENDER_BANNED');
+
+        // Block transfer while active financial operations reference this config.
+        const [activePurchase] = await tx
+          .select({ id: purchaseIntents.id })
+          .from(purchaseIntents)
+          .where(
+            and(
+              eq(purchaseIntents.panelId, currentConfig.panelId),
+              eq(purchaseIntents.configUsername, currentConfig.configUsername),
+              inArray(purchaseIntents.status, [
+                'pending',
+                'reconciliation_required',
+                'needs_manual_review',
+              ])
+            )
+          )
+          .limit(1);
+        if (activePurchase) throw new Error('CONFIG_TRANSFER_ACTIVE_OPERATION');
+
+        const [activeRefund] = await tx
+          .select({ id: refundIntents.id })
+          .from(refundIntents)
+          .where(
+            and(
+              eq(refundIntents.panelId, currentConfig.panelId),
+              eq(refundIntents.configUsername, currentConfig.configUsername),
+              inArray(refundIntents.status, ['pending', 'reconciliation_required'])
+            )
+          )
+          .limit(1);
+        if (activeRefund) throw new Error('CONFIG_TRANSFER_ACTIVE_OPERATION');
+
+        const [activeCheckout] = await tx
+          .select({ id: purchaseCheckouts.id })
+          .from(purchaseCheckouts)
+          .where(
+            and(
+              eq(purchaseCheckouts.configId, currentConfig.id),
+              inArray(purchaseCheckouts.status, ['pending', 'processing'])
+            )
+          )
+          .limit(1);
+        if (activeCheckout) throw new Error('CONFIG_TRANSFER_ACTIVE_OPERATION');
+
         // Conditional owner match makes a concurrent transfer lose safely.
         const [moved] = await tx
           .update(userConfigs)
@@ -82,10 +176,14 @@ export class ConfigTransferService {
             autoRenewEnabled: false,
             autoRenewPackageId: null,
             autoRenewPrice: null,
-            updatedAt: new Date(),
+            ...observedConfigLifecycle(remote, observedAt, currentConfig),
+            updatedAt: observedAt,
           })
           .where(
-            and(eq(userConfigs.id, params.configId), eq(userConfigs.telegramId, config.telegramId))
+            and(
+              eq(userConfigs.id, params.configId),
+              eq(userConfigs.telegramId, currentConfig.telegramId)
+            )
           )
           .returning({ configUsername: userConfigs.configUsername });
         if (!moved) throw new Error('TRANSFER_CONFLICT');
@@ -94,20 +192,22 @@ export class ConfigTransferService {
           .delete(notificationDeliveries)
           .where(
             and(
-              eq(notificationDeliveries.panelId, config.panelId),
+              eq(notificationDeliveries.panelId, currentConfig.panelId),
               eq(notificationDeliveries.configUsername, moved.configUsername)
             )
           );
 
         // Always update user rows in ascending telegramId order to prevent AB-BA deadlocks
         // with concurrent transfers, wallet P2P transfers, or referral bonus payouts.
-        const orderedUserIds = [config.telegramId, params.toTelegramId].sort((a, b) => a - b);
+        const orderedUserIds = [currentConfig.telegramId, params.toTelegramId].sort(
+          (a, b) => a - b
+        );
         for (const telegramId of orderedUserIds) {
           await tx
             .update(users)
             .set({
               activeSubscriptionCount: activeConfigCountSql(telegramId),
-              updatedAt: new Date(),
+              updatedAt: observedAt,
             })
             .where(eq(users.telegramId, telegramId));
         }
@@ -121,15 +221,15 @@ export class ConfigTransferService {
           targetTelegramId: params.toTelegramId,
           metadata: JSON.stringify({
             configUsername: moved.configUsername,
-            fromTelegramId: config.telegramId,
+            fromTelegramId: currentConfig.telegramId,
             toTelegramId: params.toTelegramId,
-            autoRenewReset: config.autoRenewEnabled,
+            autoRenewReset: currentConfig.autoRenewEnabled,
           }),
         });
 
         return {
           configUsername: moved.configUsername,
-          fromTelegramId: config.telegramId,
+          fromTelegramId: currentConfig.telegramId,
           toTelegramId: params.toTelegramId,
         };
       });

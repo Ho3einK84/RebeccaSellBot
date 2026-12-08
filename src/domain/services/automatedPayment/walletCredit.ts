@@ -29,6 +29,7 @@ export interface CreditWalletInTxResult {
   walletTransactionId: string;
   balanceAfter: number;
   alreadyProcessed: boolean;
+  cashbackApplied?: number;
 }
 
 /**
@@ -44,8 +45,9 @@ export async function creditWalletInTransaction(
     throw new AutomatedPaymentError('INVALID_CREDIT_AMOUNT');
   }
 
+  const cashbackReferenceId = params.cashbackReferenceId?.trim() || undefined;
   const safeCashback =
-    params.cashbackAmount && params.cashbackAmount > 0
+    cashbackReferenceId && params.cashbackAmount && params.cashbackAmount > 0
       ? dbIntegerToSafeNumber(params.cashbackAmount, 'credit_cashback_toman')
       : 0;
 
@@ -81,20 +83,6 @@ export async function creditWalletInTransaction(
     BigInt(currentBalance) + BigInt(safeAmount),
     'balance_after_topup'
   );
-  const finalBalance = dbIntegerToSafeNumber(
-    BigInt(balanceAfterTopup) + BigInt(safeCashback),
-    'balance_after_cashback'
-  );
-
-  const [updatedUser] = await tx
-    .update(users)
-    .set({ balance: finalBalance, updatedAt: params.now })
-    .where(eq(users.telegramId, params.telegramId))
-    .returning();
-
-  if (!updatedUser) {
-    throw new AutomatedPaymentError('WALLET_UPDATE_FAILED');
-  }
 
   const txId = `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   await tx.insert(walletTransactions).values({
@@ -107,20 +95,43 @@ export async function creditWalletInTransaction(
     description: params.description,
   });
 
-  if (safeCashback > 0 && params.cashbackReferenceId) {
+  // Only credit cashback into users.balance when its deterministic ledger row is
+  // actually inserted (preventing balance/ledger divergence on missing ref or conflict).
+  let appliedCashback = 0;
+  let finalBalance = balanceAfterTopup;
+  if (safeCashback > 0 && cashbackReferenceId) {
+    const candidateFinalBalance = dbIntegerToSafeNumber(
+      BigInt(balanceAfterTopup) + BigInt(safeCashback),
+      'balance_after_cashback'
+    );
     const cbTxId = `tx_cb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    await tx
+    const [insertedCb] = await tx
       .insert(walletTransactions)
       .values({
         id: cbTxId,
         telegramId: params.telegramId,
         amount: safeCashback,
-        balanceAfter: finalBalance,
+        balanceAfter: candidateFinalBalance,
         type: 'cashback',
-        referenceId: params.cashbackReferenceId,
+        referenceId: cashbackReferenceId,
         description: params.cashbackDescription ?? `Gateway cashback (${params.auditEntityId})`,
       })
-      .onConflictDoNothing({ target: walletTransactions.referenceId });
+      .onConflictDoNothing({ target: walletTransactions.referenceId })
+      .returning({ id: walletTransactions.id });
+    if (insertedCb) {
+      appliedCashback = safeCashback;
+      finalBalance = candidateFinalBalance;
+    }
+  }
+
+  const [updatedUser] = await tx
+    .update(users)
+    .set({ balance: finalBalance, updatedAt: params.now })
+    .where(eq(users.telegramId, params.telegramId))
+    .returning();
+
+  if (!updatedUser) {
+    throw new AutomatedPaymentError('WALLET_UPDATE_FAILED');
   }
 
   await tx.insert(auditLogs).values({
@@ -132,6 +143,7 @@ export async function creditWalletInTransaction(
     targetTelegramId: params.telegramId,
     metadata: JSON.stringify({
       ...params.auditMetadata,
+      cashbackApplied: appliedCashback,
       walletTransactionId: txId,
       balanceAfter: finalBalance,
     }),
@@ -141,5 +153,6 @@ export async function creditWalletInTransaction(
     walletTransactionId: txId,
     balanceAfter: finalBalance,
     alreadyProcessed: false,
+    cashbackApplied: appliedCashback,
   };
 }

@@ -110,6 +110,7 @@ describe('RefundService', () => {
       createMockDb({
         selectResults: [
           [localConfig],
+          [{ isBanned: false }], // users isBanned check
           [recentIntent],
           [], // refundIntents
           [], // referralReward
@@ -132,7 +133,13 @@ describe('RefundService', () => {
     // Rejects when referral reward is attached
     getDbMock.mockReturnValue(
       createMockDb({
-        selectResults: [[localConfig], [recentIntent], [], [{ id: 'tx_ref_reward_1' }]],
+        selectResults: [
+          [localConfig],
+          [{ isBanned: false }],
+          [recentIntent],
+          [],
+          [{ id: 'tx_ref_reward_1' }],
+        ],
       }).db as never
     );
     await expect(refundService.quote(1001, 'uc_alice')).resolves.toEqual({
@@ -144,7 +151,7 @@ describe('RefundService', () => {
     mockRebecca.getUser.mockResolvedValue(createRemoteUser('alice_refund', '2026-06-01T00:00:00Z'));
     getDbMock.mockReturnValue(
       createMockDb({
-        selectResults: [[localConfig], [recentIntent], [], [], []],
+        selectResults: [[localConfig], [{ isBanned: false }], [recentIntent], [], [], []],
       }).db as never
     );
     await expect(refundService.quote(1001, 'uc_alice')).resolves.toEqual({
@@ -188,12 +195,16 @@ describe('RefundService', () => {
       selectResults: [
         // quote()
         [localConfig],
+        [{ isBanned: false }],
         [recentIntent],
         [],
         [],
         [],
         // acquireRefundIntent() inside transaction
         [recentIntent], // FOR UPDATE
+        [{ isBanned: false }], // user isBanned re-check
+        [localConfig], // localConfig ownership & disabledReason re-check
+        [], // no renew_config after initial purchase
         [], // referralReward
         [], // cashback
         // executeDeleteWithRefund pre-delete localConfig lookup
@@ -222,13 +233,17 @@ describe('RefundService', () => {
       selectResults: [
         // quote()
         [localConfig],
+        [{ isBanned: false }],
         [recentIntent],
         [],
         [],
         [{ amount: 10_000 }],
         // acquireRefundIntent()
         [recentIntent],
-        [],
+        [{ isBanned: false }],
+        [localConfig],
+        [], // no renewal
+        [], // no referralReward
         [{ amount: 10_000 }],
         // pre-delete localConfig lookup
         [localConfig],
@@ -314,11 +329,15 @@ describe('RefundService', () => {
     const deferDb = createMockDb({
       selectResults: [
         [localConfig],
+        [{ isBanned: false }],
         [recentIntent],
         [],
         [],
         [],
         [recentIntent],
+        [{ isBanned: false }],
+        [localConfig],
+        [],
         [],
         [],
         [localConfig],

@@ -158,7 +158,7 @@ export async function runDataPruningSweep(
             DELETE FROM "scheduled_message_deletions"
             WHERE ctid IN (
               SELECT ctid FROM "scheduled_message_deletions"
-              WHERE "status" IN ('deleted', 'failed')
+              WHERE "status" IN ('deleted', 'failed', 'cancelled')
                 AND "updated_at" < ${cutoff}
               LIMIT ${limit}
             )
@@ -167,6 +167,8 @@ export async function runDataPruningSweep(
       },
     },
     {
+      // NEVER prune matched/manual_matched forapp_deposits: they preserve
+      // idempotency_key replay protection and financial deposit audit history.
       table: 'forapp_deposits',
       deleteBatch: async (limit) => {
         const resolvedCutoff = daysAgo(now, cfg.forAppDepositsDays);
@@ -177,7 +179,7 @@ export async function runDataPruningSweep(
             WHERE ctid IN (
               SELECT ctid FROM "forapp_deposits"
               WHERE (
-                ("status" IN ('matched', 'manual_matched', 'ignored', 'dismissed') AND "created_at" < ${resolvedCutoff})
+                ("status" IN ('ignored', 'dismissed') AND "created_at" < ${resolvedCutoff})
                 OR ("status" = 'unmatched' AND "created_at" < ${unmatchedCutoff})
               )
               LIMIT ${limit}
@@ -187,10 +189,12 @@ export async function runDataPruningSweep(
       },
     },
     {
-      // Deleting terminal broadcast_jobs cascades cleanly to broadcast_recipients.
+      // Deleting terminal broadcast_jobs cascades cleanly to broadcast_recipients;
+      // cap parent batch size tightly so ON DELETE CASCADE stays well within statement_timeout.
       table: 'broadcast_jobs',
       deleteBatch: async (limit) => {
         const cutoff = daysAgo(now, cfg.broadcastsDays);
+        const cascadeLimit = Math.min(limit, 25);
         return extractDeletedRowCount(
           await db.execute(sql`
             DELETE FROM "broadcast_jobs"
@@ -198,17 +202,19 @@ export async function runDataPruningSweep(
               SELECT ctid FROM "broadcast_jobs"
               WHERE "status" IN ('completed', 'failed', 'cancelled')
                 AND "updated_at" < ${cutoff}
-              LIMIT ${limit}
+              LIMIT ${cascadeLimit}
             )
           `)
         );
       },
     },
     {
-      // Deleting terminal bulk_gift_jobs cascades cleanly to bulk_gift_items.
+      // Deleting terminal bulk_gift_jobs cascades cleanly to bulk_gift_items;
+      // cap parent batch size tightly so ON DELETE CASCADE stays well within statement_timeout.
       table: 'bulk_gift_jobs',
       deleteBatch: async (limit) => {
         const cutoff = daysAgo(now, cfg.bulkGiftsDays);
+        const cascadeLimit = Math.min(limit, 25);
         return extractDeletedRowCount(
           await db.execute(sql`
             DELETE FROM "bulk_gift_jobs"
@@ -216,14 +222,14 @@ export async function runDataPruningSweep(
               SELECT ctid FROM "bulk_gift_jobs"
               WHERE "status" IN ('completed', 'failed', 'cancelled')
                 AND "updated_at" < ${cutoff}
-              LIMIT ${limit}
+              LIMIT ${cascadeLimit}
             )
           `)
         );
       },
     },
     {
-      // Never prune completed payment_orders — only abandoned expired/cancelled/failed shells.
+      // Never prune completed payment_orders or orders still referenced by forapp_deposits.
       table: 'payment_orders',
       deleteBatch: async (limit) => {
         const cutoff = daysAgo(now, cfg.terminalPaymentOrdersDays);
@@ -234,6 +240,10 @@ export async function runDataPruningSweep(
               SELECT ctid FROM "payment_orders"
               WHERE "status" IN ('expired', 'cancelled', 'failed')
                 AND "updated_at" < ${cutoff}
+                AND NOT EXISTS (
+                  SELECT 1 FROM "forapp_deposits" fd
+                  WHERE fd."matched_order_id" = "payment_orders"."id"
+                )
               LIMIT ${limit}
             )
           `)

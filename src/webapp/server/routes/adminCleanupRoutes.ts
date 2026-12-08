@@ -86,6 +86,11 @@ export function registerAdminCleanupRoutes(
             .code(400)
             .send({ error: 'No configs selected for cleanup', code: 'EMPTY_SELECTION' });
         }
+        if (configIds.length > 500) {
+          return reply
+            .code(400)
+            .send({ error: 'Too many configs selected (max 500)', code: 'SELECTION_TOO_LARGE' });
+        }
         const result = await options.cleanupService.executeExpiredCleanup({
           configIds,
           verifyLivePanel: request.body?.verifyLivePanel !== false,
@@ -272,6 +277,11 @@ export function registerAdminCleanupRoutes(
           return reply
             .code(400)
             .send({ error: 'No valid orphan IDs selected', code: 'EMPTY_SELECTION' });
+        }
+        if (ids.length > 500) {
+          return reply
+            .code(400)
+            .send({ error: 'Too many orphan IDs selected (max 500)', code: 'SELECTION_TOO_LARGE' });
         }
         try {
           const result = await options.cleanupService.bulkResolveOrphans({

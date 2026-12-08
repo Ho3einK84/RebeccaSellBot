@@ -63,7 +63,7 @@ export const rebeccaPanelServices = pgTable(
   {
     panelId: text('panel_id')
       .notNull()
-      .references(() => rebeccaPanels.id, { onDelete: 'cascade' }),
+      .references(() => rebeccaPanels.id),
     serviceId: integer('service_id').notNull(),
     name: text('name').notNull(),
     enabled: boolean('enabled').notNull().default(true),
@@ -221,6 +221,9 @@ export const users = pgTable(
     uniqueIndex('users_phone_hash_unique')
       .on(table.phoneHash)
       .where(sql`${table.phoneHash} IS NOT NULL`),
+    uniqueIndex('users_lower_username_unique')
+      .on(sql`lower(${table.username})`)
+      .where(sql`${table.username} IS NOT NULL AND length(btrim(${table.username})) > 0`),
     index('users_group_id_idx').on(table.groupId),
     index('users_referrer_id_idx')
       .on(table.referrerId)
@@ -420,7 +423,7 @@ export const purchaseIntents = pgTable(
     // financial intent per wallet is the race-safe re-entry guard.
     uniqueIndex('purchase_intents_one_pending_per_user')
       .on(table.telegramId)
-      .where(sql`${table.status} = 'pending'`),
+      .where(sql`${table.status} IN ('pending', 'reconciliation_required')`),
     index('purchase_intents_nonterminal_updated_at_idx')
       .on(table.updatedAt)
       .where(sql`${table.status} IN ('pending', 'reconciliation_required')`),
@@ -484,6 +487,7 @@ export const userConfigs = pgTable(
     autoRenewPrice: bigint('auto_renew_price', { mode: 'number' }),
     remoteCreatedAt: text('remote_created_at'),
     lastSyncedAt: timestamp('last_synced_at'),
+    limitedSince: timestamp('limited_since'),
     firstUseCheckedAt: timestamp('first_use_checked_at'),
     cleanupHoldUntil: timestamp('cleanup_hold_until'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -532,6 +536,9 @@ export const userConfigs = pgTable(
     index('user_configs_expired_cleanup_idx')
       .on(table.panelStatus, table.panelExpire, table.cleanupHoldUntil)
       .where(sql`${table.panelStatus} = 'expired'`),
+    index('user_configs_limited_cleanup_idx')
+      .on(table.panelStatus, table.limitedSince, table.cleanupHoldUntil)
+      .where(sql`${table.panelStatus} = 'limited'`),
     check(
       'user_configs_service_id_positive',
       sql`${table.serviceId} > 0 AND ${table.serviceId} <= 2147483647`
@@ -1133,7 +1140,7 @@ export const luckyWheelSpins = pgTable(
     id: text('id').primaryKey(),
     telegramId: bigint('telegram_id', { mode: 'number' })
       .notNull()
-      .references(() => users.telegramId, { onDelete: 'cascade' }),
+      .references(() => users.telegramId),
     amount: bigint('amount', { mode: 'number' }).notNull(),
     effectiveLuckPercent: integer('effective_luck_percent').notNull(),
     spinNumber: integer('spin_number').notNull(),
@@ -1281,6 +1288,9 @@ export const paymentOrders = pgTable(
     uniqueIndex('payment_orders_forapp_pending_payable_unique')
       .on(table.payableAmount)
       .where(sql`${table.provider} = 'forapp_card' AND ${table.status} = 'pending'`),
+    uniqueIndex('payment_orders_forapp_one_pending_per_user')
+      .on(table.telegramId)
+      .where(sql`${table.provider} = 'forapp_card' AND ${table.status} = 'pending'`),
     index('payment_orders_forapp_cooldown_idx')
       .on(table.updatedAt, table.payableAmount)
       .where(
@@ -1369,6 +1379,11 @@ export const forappDeposits = pgTable(
       .where(sql`${table.matchedOrderId} IS NOT NULL`),
     index('forapp_deposits_created_at_idx').on(table.createdAt.desc()),
     index('forapp_deposits_amount_status_idx').on(table.amountRial, table.status),
+    uniqueIndex('forapp_deposits_message_id_unique')
+      .on(table.forappMessageId)
+      .where(
+        sql`${table.forappMessageId} IS NOT NULL AND length(btrim(${table.forappMessageId})) > 0`
+      ),
   ]
 );
 
@@ -1603,7 +1618,7 @@ export const inventoryReservations = pgTable(
     operationType: text('operation_type').notNull(), // 'new_config' | 'renew_config' | 'trial'
     panelId: text('panel_id')
       .notNull()
-      .references(() => rebeccaPanels.id, { onDelete: 'cascade' }),
+      .references(() => rebeccaPanels.id),
     serviceId: integer('service_id').notNull(),
     packageId: text('package_id'),
     creationReserved: boolean('creation_reserved').notNull().default(false),
@@ -1728,7 +1743,7 @@ export const channelPosts = pgTable(
     ),
     check(
       'channel_posts_status_supported',
-      sql`${table.status} IN ('draft', 'scheduled', 'published', 'failed', 'deleted')`
+      sql`${table.status} IN ('draft', 'scheduled', 'publishing', 'published', 'failed', 'deleted')`
     ),
     index('channel_posts_channel_created_idx').on(table.channelId, table.createdAt),
     index('channel_posts_scheduled_due_idx')
@@ -1765,12 +1780,12 @@ export const pendingUsernameGrants = pgTable(
   'pending_username_grants',
   {
     id: text('id').primaryKey(), // pug_...
-    usernameLower: text('username_lower').notNull().unique(),
+    usernameLower: text('username_lower').notNull(),
     initialBalance: bigint('initial_balance', { mode: 'number' }).notNull().default(0),
     groupId: text('group_id').references(() => userGroups.id, { onDelete: 'set null' }),
     groupDurationDays: integer('group_duration_days'),
     assignedConfigPanelId: text('assigned_config_panel_id').references(() => rebeccaPanels.id, {
-      onDelete: 'set null',
+      onDelete: 'restrict',
     }),
     assignedConfigUsername: text('assigned_config_username'),
     note: text('note'),
@@ -1780,6 +1795,7 @@ export const pendingUsernameGrants = pgTable(
       { onDelete: 'set null' }
     ),
     claimedAt: timestamp('claimed_at'),
+    expiresAt: timestamp('expires_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
@@ -1800,7 +1816,11 @@ export const pendingUsernameGrants = pgTable(
       'pending_username_grants_creator_safe',
       sql`${table.createdBy} > 0 AND ${table.createdBy} <= 9007199254740991`
     ),
-    index('pending_username_grants_unclaimed_idx')
+    check(
+      'pending_username_grants_config_pair_consistent',
+      sql`(${table.assignedConfigPanelId} IS NULL AND ${table.assignedConfigUsername} IS NULL) OR (${table.assignedConfigPanelId} IS NOT NULL AND ${table.assignedConfigUsername} IS NOT NULL AND length(btrim(${table.assignedConfigUsername})) > 0)`
+    ),
+    uniqueIndex('pending_username_grants_unclaimed_unique')
       .on(table.usernameLower)
       .where(sql`${table.claimedAt} IS NULL`),
   ]

@@ -23,6 +23,7 @@ import {
   sendWebAppConfigArtifact,
   sendWebAppConfigTransferNotification,
 } from '../../../../telegram/webappNotifications.js';
+import { sealSmartConnectToken } from '../connectRedirectRoutes.js';
 import {
   buildMaskedRecipientPreview,
   localizePackageName,
@@ -95,6 +96,13 @@ export function registerUserConfigRoutes(
         panelName: c.panelId ? (panelNames.get(c.panelId) ?? null) : null,
         serviceId: c.serviceId ?? null,
         subUrl: c.subUrl,
+        handoffToken:
+          c.subUrl && options.sessionSecret
+            ? sealSmartConnectToken(
+                { subUrl: c.subUrl, label: c.userLabel || c.configUsername },
+                options.sessionSecret
+              )
+            : null,
         panelStatus: c.panelStatus,
         panelDataLimit: normalizeDataLimit(c.panelDataLimit) ?? null,
         panelUsedTraffic: c.panelUsedTraffic,
@@ -364,21 +372,28 @@ export function registerUserConfigRoutes(
             price: applyGroupDiscount(match.price, userPolicy.discountPercent).finalAmount,
           };
         } else if (/^custom_(\d+)gb_(\d+)d$/i.test(config.autoRenewPackageId)) {
+          const cvEnabled = options.translationService
+            ? customVolumeEnabled(options.translationService)
+            : true;
           const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(config.autoRenewPackageId);
-          if (customMatch) {
+          if (cvEnabled && customMatch) {
             const gb = Number(customMatch[1]);
             const days = Number(customMatch[2]);
-            const quote = options.pricingService.getCustomPriceQuote(gb, days, userPolicy);
-            selectedPackage = {
-              id: config.autoRenewPackageId,
-              name: localizePackageName(
-                config.autoRenewPackageId,
-                `${gb} GB`,
-                locale,
-                options.translationService
-              ),
-              price: quote.totalPrice,
-            };
+            const minGb = options.translationService?.getSettingNum('custom_min_gb', 1) ?? 1;
+            const maxGb = options.translationService?.getSettingNum('custom_max_gb', 500) ?? 500;
+            if (gb >= minGb && gb <= maxGb && days >= 1 && days <= 365) {
+              const quote = options.pricingService.getCustomPriceQuote(gb, days, userPolicy);
+              selectedPackage = {
+                id: config.autoRenewPackageId,
+                name: localizePackageName(
+                  config.autoRenewPackageId,
+                  `${gb} GB`,
+                  locale,
+                  options.translationService
+                ),
+                price: quote.totalPrice,
+              };
+            }
           }
         }
         if (!selectedPackage) {
@@ -577,7 +592,17 @@ export function registerUserConfigRoutes(
           );
         }
 
-        return reply.code(200).send({ success: true, subUrl: subUrl ?? '' });
+        return reply.code(200).send({
+          success: true,
+          subUrl: subUrl ?? '',
+          handoffToken:
+            subUrl && options.sessionSecret
+              ? sealSmartConnectToken(
+                  { subUrl, label: config.userLabel || config.configUsername },
+                  options.sessionSecret
+                )
+              : null,
+        });
       } catch (err) {
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
@@ -1026,7 +1051,14 @@ export function registerUserConfigRoutes(
           .send({ error: 'Delete service unavailable', code: 'SERVICE_UNAVAILABLE' });
       }
       try {
-        await options.configService.deleteConfigCompletely(config.configUsername, config.panelId);
+        const deleted = await options.configService.deleteConfigCompletely(
+          config.configUsername,
+          config.panelId,
+          { expectedTelegramId: telegramId }
+        );
+        if (deleted === false) {
+          return reply.code(403).send({ error: 'Forbidden', code: 'OWNER_MISMATCH' });
+        }
         return reply.code(200).send({
           success: true,
           refunded: false,
@@ -1050,7 +1082,7 @@ export function registerUserConfigRoutes(
     '/api/user/configs/:id/transfer/preview',
     {
       config: {
-        rateLimit: limits.action30,
+        rateLimit: limits.action10,
       },
     },
     async (request, reply) => {
@@ -1083,7 +1115,7 @@ export function registerUserConfigRoutes(
         typeof options.userService.findTransferRecipient === 'function'
           ? await options.userService.findTransferRecipient(rawRecipient)
           : null;
-      if (!target) {
+      if (!target || target.isBanned) {
         return reply
           .code(404)
           .send({ error: 'Recipient user not found', code: 'TRANSFER_TARGET_NOT_FOUND' });
@@ -1092,11 +1124,6 @@ export function registerUserConfigRoutes(
         return reply
           .code(400)
           .send({ error: 'Cannot transfer to yourself', code: 'TRANSFER_TO_SELF' });
-      }
-      if (target.isBanned) {
-        return reply
-          .code(403)
-          .send({ error: 'Recipient account is banned', code: 'TRANSFER_TARGET_BANNED' });
       }
 
       return reply.code(200).send({

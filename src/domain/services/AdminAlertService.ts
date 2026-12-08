@@ -64,6 +64,8 @@ export interface AdminAlertServiceOptions {
   now?: () => number;
 }
 
+const MAX_COOLDOWN_ENTRIES = 5_000;
+
 export class AdminAlertService {
   private readonly cooldownMs: number;
   private readonly workerFailureThreshold: number;
@@ -87,6 +89,24 @@ export class AdminAlertService {
     this.lastSentAt.delete(dedupeKey);
   }
 
+  private recordSentTimestamp(key: string, nowMs: number): void {
+    // Refresh Map insertion order so eviction always drops oldest entries first.
+    this.lastSentAt.delete(key);
+    this.lastSentAt.set(key, nowMs);
+    if (this.lastSentAt.size <= MAX_COOLDOWN_ENTRIES) return;
+
+    for (const [entryKey, timestamp] of this.lastSentAt) {
+      if (nowMs - timestamp >= this.cooldownMs) {
+        this.lastSentAt.delete(entryKey);
+      }
+    }
+    while (this.lastSentAt.size > MAX_COOLDOWN_ENTRIES) {
+      const oldestKey = this.lastSentAt.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.lastSentAt.delete(oldestKey);
+    }
+  }
+
   async notify(payload: AdminAlertPayload): Promise<boolean> {
     if (!this.delivery) return false;
     const key = payload.dedupeKey ?? payload.kind;
@@ -100,7 +120,7 @@ export class AdminAlertService {
     const adminIds = this.delivery.getAdminIds();
     if (adminIds.length === 0) return false;
 
-    this.lastSentAt.set(key, nowMs);
+    this.recordSentTimestamp(key, nowMs);
     let deliveredAny = false;
     for (const adminId of adminIds) {
       try {

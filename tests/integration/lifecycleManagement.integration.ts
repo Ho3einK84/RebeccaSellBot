@@ -12,7 +12,12 @@ import {
   users,
   walletTransactions,
 } from '../../src/infra/schema.js';
-import { AdminService, LastAdminRemovalError } from '../../src/domain/services/AdminService.js';
+import {
+  AdminService,
+  BootstrapOwnerRemovalError,
+  LastAdminRemovalError,
+  SelfAdminRemovalError,
+} from '../../src/domain/services/AdminService.js';
 import { ConfigTransferService } from '../../src/domain/services/ConfigTransferService.js';
 import { ConfigService } from '../../src/domain/services/ConfigService.js';
 import { RefundService } from '../../src/domain/services/RefundService.js';
@@ -30,22 +35,28 @@ import {
 describeIntegration('subscription lifecycle management', () => {
   registerIntegrationLifecycleHooks();
 
-  it('keeps the database admin registry authoritative after bootstrap', async () => {
+  it('keeps the database admin registry authoritative after bootstrap and protects bootstrap owners', async () => {
     const admins = new AdminService();
-    await admins.initialize([100]);
-    expect(admins.adminIds).toEqual([100]);
+    await admins.initialize([100, 101]);
+    expect(admins.adminIds).toEqual([100, 101]);
 
     await expect(admins.addAdmin(200, 100)).resolves.toBe(true);
-    await expect(admins.removeAdmin(100, 200)).resolves.toBe(true);
-    expect(admins.adminIds).toEqual([200]);
+    // Non-bootstrap admin cannot remove a bootstrap owner, and no admin can remove themselves.
+    await expect(admins.removeAdmin(100, 200)).rejects.toBeInstanceOf(BootstrapOwnerRemovalError);
+    await expect(admins.removeAdmin(200, 200)).rejects.toBeInstanceOf(SelfAdminRemovalError);
+    // Another bootstrap owner can remove a bootstrap owner.
+    await expect(admins.removeAdmin(100, 101)).resolves.toBe(true);
+    expect(admins.adminIds).toEqual([101, 200]);
 
     const afterRestart = new AdminService();
     await afterRestart.initialize([999]);
-    expect(afterRestart.adminIds).toEqual([200]);
-    await expect(afterRestart.removeAdmin(200, 200)).rejects.toBeInstanceOf(LastAdminRemovalError);
+    expect(afterRestart.adminIds).toEqual([101, 200]);
+    await expect(afterRestart.removeAdmin(200, 101)).resolves.toBe(true);
+    expect(afterRestart.adminIds).toEqual([101]);
+    await expect(afterRestart.removeAdmin(101, 101)).rejects.toBeInstanceOf(LastAdminRemovalError);
 
     const rows = await getDb().select().from(botAdmins);
-    expect(rows.map((row) => row.telegramId)).toEqual([200]);
+    expect(rows.map((row) => row.telegramId)).toEqual([101]);
   });
 
   it('serializes concurrent admin removals so the registry can never become empty', async () => {

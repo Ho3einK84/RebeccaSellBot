@@ -1261,6 +1261,7 @@ export class PaymentService {
           }
         }
       } catch (orderErr) {
+        if (options.tx) throw orderErr;
         logger.debug(
           { err: orderErr },
           'Could not load active ForApp pending order amounts; continuing with receipts set'
@@ -1268,6 +1269,7 @@ export class PaymentService {
       }
       return amounts;
     } catch (err) {
+      if (options.tx) throw err;
       logger.warn(
         { err },
         'Could not load recent pending receipt amounts; continuing without DB set'

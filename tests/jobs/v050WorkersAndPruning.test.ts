@@ -119,7 +119,10 @@ describe('dataPruning worker — retention config, batched sweep, error isolatio
     });
     const forAppQuery = capturedSql.find((q) => q.includes('forapp_deposits')) ?? '';
     expect(forAppQuery).toContain("'unmatched'");
-    expect(forAppQuery).toContain("'matched'");
+    expect(forAppQuery).toContain("'ignored'");
+    expect(forAppQuery).toContain("'dismissed'");
+    expect(forAppQuery).not.toContain("'matched'");
+    expect(forAppQuery).not.toContain("'manual_matched'");
 
     // Total DB failure across all tables rethrows so JobRunner records status="error"
     hoistedDb.getDb.mockReturnValue({

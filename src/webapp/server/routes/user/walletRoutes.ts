@@ -19,6 +19,7 @@ import {
   AutomatedPaymentError,
   formatPaymentOrderShortId,
 } from '../../../../domain/services/AutomatedPaymentService.js';
+import { logger } from '../../../../infra/logger.js';
 import type { PaymentOrderRow } from '../../../../infra/schema.js';
 import {
   sendAdminAutomatedTopupReport,
@@ -398,9 +399,10 @@ export function registerUserWalletRoutes(
         });
       }
 
-      const rawCardNumber = request.body?.cardNumber
-        ? normalizeCardNumber(request.body.cardNumber)
-        : undefined;
+      const rawCardNumber =
+        typeof request.body?.cardNumber === 'string' && request.body.cardNumber.trim()
+          ? normalizeCardNumber(request.body.cardNumber)
+          : undefined;
       const rawCardId =
         typeof request.body?.cardId === 'string' && request.body.cardId.trim()
           ? request.body.cardId.trim()
@@ -412,14 +414,20 @@ export function registerUserWalletRoutes(
 
       // Validate client-supplied cardId/cardNumber against configured active cards BEFORE
       // uploading media so untrusted clients cannot poison daily caps or spoof admin cards.
-      let cardId: string | undefined = rawCardId;
-      let normalizedCardNumber: string | undefined = rawCardNumber;
+      let cardId: string | undefined;
+      let normalizedCardNumber: string | undefined;
       const configuredActiveCards =
         typeof options.paymentService?.getActiveBankCards === 'function'
           ? options.paymentService.getActiveBankCards()
           : [];
       if (configuredActiveCards.length > 0) {
-        if (rawCardId && rawCardId !== 'legacy_default') {
+        if (rawCardId === 'legacy_default') {
+          return reply.code(400).send({
+            error: 'Selected bank card is not valid or inactive',
+            code: 'INVALID_BANK_CARD',
+          });
+        }
+        if (rawCardId) {
           const matchedCard = configuredActiveCards.find((c) => c.id === rawCardId);
           if (!matchedCard) {
             return reply.code(400).send({
@@ -436,10 +444,16 @@ export function registerUserWalletRoutes(
           if (matchedByNum) {
             cardId = matchedByNum.id;
             normalizedCardNumber = matchedByNum.cardNumber;
-          } else {
-            cardId = undefined;
-            normalizedCardNumber = undefined;
           }
+        }
+      } else {
+        const legacyCardNum =
+          typeof ts?.getSetting === 'function'
+            ? normalizeCardNumber(ts.getSetting('card_number', ''))
+            : '';
+        if (legacyCardNum && (!rawCardNumber || rawCardNumber === legacyCardNum)) {
+          cardId = rawCardId === 'legacy_default' ? 'legacy_default' : undefined;
+          normalizedCardNumber = legacyCardNum;
         }
       }
 
@@ -554,6 +568,16 @@ export function registerUserWalletRoutes(
             code: 'ORDER_NOT_FOUND',
           });
         }
+        if (
+          err instanceof Error &&
+          (err.message === 'PAYMENT_ORDER_NOT_FORAPP' ||
+            err.message === 'PAYMENT_ORDER_NOT_ELIGIBLE')
+        ) {
+          return reply.code(400).send({
+            error: 'This payment order cannot be linked to a manual receipt',
+            code: err.message,
+          });
+        }
         if (err instanceof PendingTopupReceiptError) {
           return reply.code(409).send({
             error: 'You already have a pending receipt under review',
@@ -578,7 +602,7 @@ export function registerUserWalletRoutes(
     '/api/user/wallet/transfer/preview',
     {
       config: {
-        rateLimit: limits.action30,
+        rateLimit: limits.action10,
       },
     },
     async (request, reply) => {
@@ -603,7 +627,7 @@ export function registerUserWalletRoutes(
         typeof options.userService.findTransferRecipient === 'function'
           ? await options.userService.findTransferRecipient(rawRecipient)
           : null;
-      if (!target) {
+      if (!target || target.isBanned) {
         return reply
           .code(404)
           .send({ error: 'Recipient user not found', code: 'TRANSFER_TARGET_NOT_FOUND' });
@@ -612,11 +636,6 @@ export function registerUserWalletRoutes(
         return reply
           .code(400)
           .send({ error: 'Cannot transfer to yourself', code: 'TRANSFER_TO_SELF' });
-      }
-      if (target.isBanned) {
-        return reply
-          .code(403)
-          .send({ error: 'Recipient account is banned', code: 'TRANSFER_TARGET_BANNED' });
       }
 
       return reply.code(200).send({
@@ -887,8 +906,9 @@ export function registerUserWalletRoutes(
             .code(statusMap[err.code] ?? 400)
             .send({ error: err.message, code: err.code });
         }
+        logger.error({ err, telegramId }, 'Failed to create NOWPayments invoice');
         return reply.code(502).send({
-          error: err instanceof Error ? err.message : 'Failed to create NOWPayments invoice',
+          error: 'Failed to create NOWPayments invoice',
           code: 'NOWPAYMENTS_INVOICE_FAILED',
         });
       }

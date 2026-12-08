@@ -85,7 +85,7 @@ async function waitForTopupReceiptMedia(
     if (await handleConversationCancel(conversation, input, 'home')) return undefined;
     await forwardConversationNavigation(conversation, input);
     if (input.callbackQuery) {
-      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') }).catch(() => {});
       continue;
     }
     const photos = input.message && 'photo' in input.message ? input.message.photo : undefined;
@@ -526,13 +526,15 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
       if (input.callbackQuery) {
         const callbackData = input.callbackQuery.data ?? '';
         if (callbackData.startsWith('amount:')) {
-          await input.answerCallbackQuery();
+          await input.answerCallbackQuery().catch(() => {});
           const val = Number(callbackData.slice('amount:'.length));
           if (Number.isSafeInteger(val) && val >= npMin && val <= npMax) {
             candidateAmount = val;
           }
         } else {
-          await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+          await input
+            .answerCallbackQuery({ text: t(input, 'button_action_failed') })
+            .catch(() => {});
           continue;
         }
       } else {
@@ -757,13 +759,15 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
       if (input.callbackQuery) {
         const callbackData = input.callbackQuery.data ?? '';
         if (callbackData.startsWith('amount:')) {
-          await input.answerCallbackQuery();
+          await input.answerCallbackQuery().catch(() => {});
           const val = Number(callbackData.slice('amount:'.length));
           if (Number.isSafeInteger(val) && val >= minimum && val <= maximum) {
             candidateAmount = val;
           }
         } else {
-          await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+          await input
+            .answerCallbackQuery({ text: t(input, 'button_action_failed') })
+            .catch(() => {});
           continue;
         }
       } else {
@@ -1061,11 +1065,13 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
       if (nextUpdate.callbackQuery) {
         const data = nextUpdate.callbackQuery.data ?? '';
         if (allowedConfirmCallbacks.has(data)) {
-          await nextUpdate.answerCallbackQuery();
+          await nextUpdate.answerCallbackQuery().catch(() => {});
           selection = data;
           break;
         }
-        await nextUpdate.answerCallbackQuery({ text: t(nextUpdate, 'button_action_failed') });
+        await nextUpdate
+          .answerCallbackQuery({ text: t(nextUpdate, 'button_action_failed') })
+          .catch(() => {});
         continue;
       }
       // Silently absorb trailing photos from the same multi-photo album without showing an error

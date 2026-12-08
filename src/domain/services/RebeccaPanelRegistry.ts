@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { CredentialCipher } from '../../infra/CredentialCipher.js';
 import { RebeccaApiClient } from '../../infra/RebeccaApiClient.js';
@@ -8,6 +8,7 @@ import {
   bulkGiftItems,
   bulkGiftJobs,
   inventoryReservations,
+  pendingUsernameGrants,
   purchaseIntents,
   purchaseCheckouts,
   notificationDeliveries,
@@ -224,15 +225,31 @@ export class RebeccaPanelRegistry {
         if (shouldBootstrapLegacyEnv && desiredServiceId !== 1) {
           // Remove the unused service_id=1 placeholder seeded by the initial
           // migration so restricted reseller tokens are not left with a stale
-          // unauthorized service entry.
-          await tx
-            .delete(rebeccaPanelServices)
-            .where(
-              and(
-                eq(rebeccaPanelServices.panelId, LEGACY_PANEL_ID),
-                eq(rebeccaPanelServices.serviceId, 1)
-              )
-            );
+          // unauthorized service entry. Use a SAVEPOINT so an existing FK
+          // reference on (legacy, 1) never aborts the bootstrap transaction.
+          await tx.execute(sql`SAVEPOINT legacy_placeholder_cleanup`);
+          try {
+            await tx
+              .delete(rebeccaPanelServices)
+              .where(
+                and(
+                  eq(rebeccaPanelServices.panelId, LEGACY_PANEL_ID),
+                  eq(rebeccaPanelServices.serviceId, 1)
+                )
+              );
+            await tx.execute(sql`RELEASE SAVEPOINT legacy_placeholder_cleanup`);
+          } catch (err) {
+            if (isForeignKeyViolation(err)) {
+              await tx.execute(sql`ROLLBACK TO SAVEPOINT legacy_placeholder_cleanup`);
+              await tx.execute(sql`RELEASE SAVEPOINT legacy_placeholder_cleanup`);
+              logger.warn(
+                { panelId: LEGACY_PANEL_ID, desiredServiceId },
+                'Keeping legacy service_id=1 row because existing records reference it'
+              );
+            } else {
+              throw err;
+            }
+          }
         }
         await tx
           .update(rebeccaPanelServices)
@@ -727,13 +744,45 @@ export class RebeccaPanelRegistry {
   }
 
   async deletePanel(panelId: string): Promise<void> {
-    if (!this.getPanel(panelId)) throw new Error('PANEL_NOT_FOUND');
-    if (this.panels.length <= 1) throw new RebeccaPanelInUseError(panelId);
-    if (await this.countPanelReferences(panelId)) throw new RebeccaPanelInUseError(panelId);
-    const replacementId = this.panels.find(
-      (panel) => panel.id !== panelId && this.clients.has(panel.id)
-    )?.id;
     await getDb().transaction(async (tx) => {
+      const panelRows = await tx
+        .select({
+          id: rebeccaPanels.id,
+          enabled: rebeccaPanels.enabled,
+          isDefault: rebeccaPanels.isDefault,
+          baseUrl: rebeccaPanels.baseUrl,
+          apiKeyEncrypted: rebeccaPanels.apiKeyEncrypted,
+          adminPasswordEncrypted: rebeccaPanels.adminPasswordEncrypted,
+        })
+        .from(rebeccaPanels);
+      const targetPanel = panelRows.find((row) => row.id === panelId);
+      if (!targetPanel) throw new Error('PANEL_NOT_FOUND');
+      if (panelRows.length <= 1) throw new RebeccaPanelInUseError(panelId);
+
+      if (await this.countPanelReferences(panelId, tx)) {
+        throw new RebeccaPanelInUseError(panelId);
+      }
+
+      const replacementId = panelRows.find(
+        (candidate) => candidate.id !== panelId && isPanelRowUsable(candidate)
+      )?.id;
+
+      // Clear historical claimed pending-grant panel references so the RESTRICT
+      // FK does not block removing an otherwise unused panel (pair cleared atomically).
+      await tx
+        .update(pendingUsernameGrants)
+        .set({
+          assignedConfigPanelId: null,
+          assignedConfigUsername: null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(pendingUsernameGrants.assignedConfigPanelId, panelId),
+            isNotNull(pendingUsernameGrants.claimedAt)
+          )
+        );
+
       // Purge non-blocking terminal historical rows that hold RESTRICT FKs so
       // unused/test panels can be deleted cleanly once no active references exist.
       await tx
@@ -765,13 +814,11 @@ export class RebeccaPanelRegistry {
         .where(eq(rebeccaPanels.id, panelId))
         .returning({ wasDefault: rebeccaPanels.isDefault });
       if (!panel) throw new Error('PANEL_NOT_FOUND');
-      if (panel.wasDefault) {
-        if (replacementId) {
-          await tx
-            .update(rebeccaPanels)
-            .set({ isDefault: true, updatedAt: new Date() })
-            .where(eq(rebeccaPanels.id, replacementId));
-        }
+      if (panel.wasDefault && replacementId) {
+        await tx
+          .update(rebeccaPanels)
+          .set({ isDefault: true, updatedAt: new Date() })
+          .where(eq(rebeccaPanels.id, replacementId));
       }
     });
     await this.reload();
@@ -819,26 +866,28 @@ export class RebeccaPanelRegistry {
     return panel;
   }
 
-  private async countPanelReferences(panelId: string): Promise<number> {
-    const db = getDb();
+  private async countPanelReferences(
+    panelId: string,
+    dbOrTx: Pick<ReturnType<typeof getDb>, 'select'> = getDb()
+  ): Promise<number> {
     const rows = await Promise.all([
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(userConfigs)
         .where(eq(userConfigs.panelId, panelId)),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(purchaseIntents)
         .where(eq(purchaseIntents.panelId, panelId)),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(refundIntents)
         .where(eq(refundIntents.panelId, panelId)),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(trialClaims)
         .where(eq(trialClaims.panelId, panelId)),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(purchaseCheckouts)
         .where(
@@ -847,7 +896,7 @@ export class RebeccaPanelRegistry {
             inArray(purchaseCheckouts.status, ['pending', 'processing', 'completed'])
           )
         ),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(notificationDeliveries)
         .where(
@@ -856,7 +905,7 @@ export class RebeccaPanelRegistry {
             eq(notificationDeliveries.conditionActive, true)
           )
         ),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(configReconciliationIssues)
         .where(
@@ -865,15 +914,15 @@ export class RebeccaPanelRegistry {
             inArray(configReconciliationIssues.status, ['open', 'ignored'])
           )
         ),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(bulkGiftJobs)
         .where(eq(bulkGiftJobs.panelId, panelId)),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(bulkGiftItems)
         .where(eq(bulkGiftItems.panelId, panelId)),
-      db
+      dbOrTx
         .select({ value: sql<number>`count(*)` })
         .from(inventoryReservations)
         .where(
@@ -882,10 +931,19 @@ export class RebeccaPanelRegistry {
             inArray(inventoryReservations.status, ['reserved', 'committed'])
           )
         ),
+      dbOrTx
+        .select({ value: sql<number>`count(*)` })
+        .from(pendingUsernameGrants)
+        .where(
+          and(
+            eq(pendingUsernameGrants.assignedConfigPanelId, panelId),
+            isNull(pendingUsernameGrants.claimedAt)
+          )
+        ),
     ]);
     return (
       rows.reduce((total, [row]) => total + Number(row?.value ?? 0), 0) +
-      (await this.countSettingReferences(panelId))
+      (await this.countSettingReferences(panelId, undefined, dbOrTx))
     );
   }
 
@@ -939,8 +997,12 @@ export class RebeccaPanelRegistry {
     );
   }
 
-  private async countSettingReferences(panelId: string, serviceId?: number): Promise<number> {
-    const rows = await getDb()
+  private async countSettingReferences(
+    panelId: string,
+    serviceId?: number,
+    dbOrTx: Pick<ReturnType<typeof getDb>, 'select'> = getDb()
+  ): Promise<number> {
+    const rows = await dbOrTx
       .select({ key: settings.key, value: settings.value })
       .from(settings)
       .where(
@@ -1054,4 +1116,10 @@ function isPanelRowUsable(row: {
     Boolean(row.baseUrl) &&
     Boolean(row.apiKeyEncrypted || row.adminPasswordEncrypted)
   );
+}
+
+function isForeignKeyViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { code?: unknown; cause?: { code?: unknown } };
+  return record.code === '23503' || record.cause?.code === '23503';
 }

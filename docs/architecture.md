@@ -1,6 +1,6 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v0.6.0`
+> **Last synced with version:** `v0.6.1`
 
 RebeccaSellBot is a multi-panel Telegram commerce and subscription management platform built for **Rebecca Panel** VPN infrastructures. It combines a clean-chat Telegram bot (`grammY`), an optional Telegram Mini App (`Fastify 5` + `React 19`), a 3-phase financial & inventory saga engine, SemVer release-channel telemetry, and automated lifecycle workers backed by **PostgreSQL 16** (`Drizzle ORM`).
 
@@ -222,7 +222,7 @@ Public HTTPS (*.yourdomain.com)
 
 ## 6. Database Schema Overview (`src/infra/schema.ts`)
 
-32-table PostgreSQL 16 schema managed via Drizzle ORM (`drizzle/0000_*.sql` through `drizzle/0022_v051_payment_locks_and_suspension_guard.sql`) plus idempotent startup guards in `src/infra/migrate.ts`:
+32-table PostgreSQL 16 schema managed via Drizzle ORM (`drizzle/0000_*.sql` through `drizzle/0024_v061_security_and_stability.sql`) plus advisory-locked idempotent startup guards in `src/infra/migrate.ts`:
 
 | Category                  | Tables                                                                                                                                                                                                                            |
 | :------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

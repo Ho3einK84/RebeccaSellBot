@@ -352,7 +352,20 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
           [{ balance: 50_000 }],
           [{ id: `uc_${renewal.configUsername}` }],
         ],
-        selectResults: [[], [verifiedRenewalBinding(renewal.telegramId, renewal.configUsername)]],
+        selectResults: [
+          [],
+          [
+            {
+              telegramId: renewal.telegramId,
+              balance: 100_000,
+              reservedBalance: 0,
+              isBanned: false,
+              groupId: null,
+              groupExpiresAt: null,
+            },
+          ],
+          [verifiedRenewalBinding(renewal.telegramId, renewal.configUsername)],
+        ],
       });
       getDbMock.mockReturnValue(db as never);
       mockRebeccaService.getUser.mockResolvedValue({
@@ -406,7 +419,20 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
         [{ id: 'pi_test' }],
         [{ telegramId: disabledRenewal.telegramId }],
       ],
-      selectResults: [[], [verifiedRenewalBinding(disabledRenewal.telegramId, 'disabled_user')]],
+      selectResults: [
+        [],
+        [
+          {
+            telegramId: disabledRenewal.telegramId,
+            balance: 100_000,
+            reservedBalance: 0,
+            isBanned: false,
+            groupId: null,
+            groupExpiresAt: null,
+          },
+        ],
+        [verifiedRenewalBinding(disabledRenewal.telegramId, 'disabled_user')],
+      ],
     });
     getDbMock.mockReturnValue(disabledDb.db as never);
     mockRebeccaService.getUser.mockResolvedValue({
@@ -437,6 +463,16 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
       ],
       selectResults: [
         [],
+        [
+          {
+            telegramId: mismatchRenewal.telegramId,
+            balance: 100_000,
+            reservedBalance: 0,
+            isBanned: false,
+            groupId: null,
+            groupExpiresAt: null,
+          },
+        ],
         [verifiedRenewalBinding(mismatchRenewal.telegramId, 'recreated_renewal')],
       ],
     });
@@ -461,7 +497,20 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
         [{ id: 'pi_test' }],
         [{ telegramId: purchase.telegramId }],
       ],
-      selectResults: [[], [verifiedRenewalBinding(purchase.telegramId, 'reset_fail')]],
+      selectResults: [
+        [],
+        [
+          {
+            telegramId: purchase.telegramId,
+            balance: 100_000,
+            reservedBalance: 0,
+            isBanned: false,
+            groupId: null,
+            groupExpiresAt: null,
+          },
+        ],
+        [verifiedRenewalBinding(purchase.telegramId, 'reset_fail')],
+      ],
     });
     getDbMock.mockReturnValue(resetFailDb.db as never);
     mockRebeccaService.getUser.mockResolvedValue({
@@ -483,7 +532,20 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
     // Traffic reset succeeds then updateUser loses origin -> manual review pending error
     const partialDb = createMockDb({
       returningResults: [[{ telegramId: purchase.telegramId }], [{ id: 'pi_test' }]],
-      selectResults: [[], [verifiedRenewalBinding(purchase.telegramId, 'partial_renewal')]],
+      selectResults: [
+        [],
+        [
+          {
+            telegramId: purchase.telegramId,
+            balance: 100_000,
+            reservedBalance: 0,
+            isBanned: false,
+            groupId: null,
+            groupExpiresAt: null,
+          },
+        ],
+        [verifiedRenewalBinding(purchase.telegramId, 'partial_renewal')],
+      ],
     });
     getDbMock.mockReturnValue(partialDb.db as never);
     mockRebeccaService.resetUserTraffic.mockResolvedValueOnce({ username: 'partial_renewal' });
@@ -543,7 +605,21 @@ describe('WalletPurchaseSaga (reserve -> remote -> commit)', () => {
         [{ balance: 50_000 }],
         [], // userConfigs ownership lost!
       ],
-      selectResults: [[], [verifiedRenewalBinding(1001, 'alice_renew')], [{ status: 'pending' }]],
+      selectResults: [
+        [],
+        [
+          {
+            telegramId: 1001,
+            balance: 100_000,
+            reservedBalance: 0,
+            isBanned: false,
+            groupId: null,
+            groupExpiresAt: null,
+          },
+        ],
+        [verifiedRenewalBinding(1001, 'alice_renew')],
+        [{ status: 'pending' }],
+      ],
     });
     getDbMock.mockReturnValue(lostDb.db as never);
     mockRebeccaService.getUser.mockResolvedValueOnce({

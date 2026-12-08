@@ -31,8 +31,13 @@ export interface UpsertPendingUsernameGrantInput {
   groupDurationDays?: number | null;
   assignedConfigPanelId?: string | null;
   assignedConfigUsername?: string | null;
+  expiresAt?: Date | null;
   note?: string | null;
   actorTelegramId: number;
+}
+
+export interface ClaimPendingGrantOptions {
+  isNewUser?: boolean;
 }
 
 export interface ClaimedGrantSummary {
@@ -64,6 +69,18 @@ export class PendingUsernameGrantService {
 
     const assignedConfigPanelId = input.assignedConfigPanelId?.trim() || null;
     const assignedConfigUsername = input.assignedConfigUsername?.trim() || null;
+    if ((assignedConfigPanelId === null) !== (assignedConfigUsername === null)) {
+      throw new Error('INVALID_ASSIGNED_CONFIG_PAIR');
+    }
+
+    let expiresAt: Date | null = null;
+    if (input.expiresAt !== undefined && input.expiresAt !== null) {
+      if (!(input.expiresAt instanceof Date) || Number.isNaN(input.expiresAt.getTime())) {
+        throw new Error('INVALID_EXPIRES_AT');
+      }
+      expiresAt = input.expiresAt;
+    }
+
     const note = input.note?.trim().slice(0, 300) || null;
     const now = new Date();
     const id = `pug_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
@@ -79,6 +96,7 @@ export class PendingUsernameGrantService {
         groupDurationDays,
         assignedConfigPanelId,
         assignedConfigUsername,
+        expiresAt,
         note,
         createdBy: input.actorTelegramId,
         createdAt: now,
@@ -86,16 +104,16 @@ export class PendingUsernameGrantService {
       })
       .onConflictDoUpdate({
         target: pendingUsernameGrants.usernameLower,
+        targetWhere: isNull(pendingUsernameGrants.claimedAt),
         set: {
           initialBalance,
           groupId: input.groupId?.trim() || null,
           groupDurationDays,
           assignedConfigPanelId,
           assignedConfigUsername,
+          expiresAt,
           note,
           createdBy: input.actorTelegramId,
-          claimedByTelegramId: null,
-          claimedAt: null,
           updatedAt: now,
         },
       })
@@ -163,13 +181,15 @@ export class PendingUsernameGrantService {
   }
 
   /**
-   * Atomically claim any unclaimed pre-registered grant for `@username` when
-   * that user first starts the bot (or updates their Telegram username).
+   * Atomically claim any unclaimed, non-expired pre-registered grant for `@username`
+   * when that user first starts the bot.
    */
   async claimGrantForUser(
     telegramId: number,
-    rawUsername?: string | null
+    rawUsername?: string | null,
+    options?: ClaimPendingGrantOptions
   ): Promise<ClaimedGrantSummary | null> {
+    if (options?.isNewUser === false) return null;
     if (!rawUsername?.trim()) return null;
     const usernameLower = normalizeTelegramUsername(rawUsername);
     if (!usernameLower) return null;
@@ -177,7 +197,65 @@ export class PendingUsernameGrantService {
     const db = getDb();
     const now = new Date();
 
+    // Fast pre-check outside the transaction so we can verify any remote panel
+    // config without holding a PostgreSQL transaction open across network I/O.
+    const [candidate] = await db
+      .select()
+      .from(pendingUsernameGrants)
+      .where(
+        sql`${pendingUsernameGrants.usernameLower} = ${usernameLower}
+          AND ${pendingUsernameGrants.claimedAt} IS NULL
+          AND (${pendingUsernameGrants.expiresAt} IS NULL OR ${pendingUsernameGrants.expiresAt} > ${now})`
+      )
+      .limit(1);
+    if (!candidate) return null;
+
+    let prefetchedRemote: Awaited<
+      ReturnType<ReturnType<RebeccaPanelRegistry['getService']>['getUser']>
+    > | null = null;
+    let prefetchedFingerprint: string | null = null;
+    let prefetchedPanelId: string | null = null;
+    let prefetchedConfigUsername: string | null = null;
+
+    if (candidate.assignedConfigPanelId && candidate.assignedConfigUsername && this.panels) {
+      prefetchedPanelId = candidate.assignedConfigPanelId;
+      prefetchedConfigUsername = candidate.assignedConfigUsername;
+      try {
+        const service = this.panels.getService(prefetchedPanelId);
+        const remote = await service.getUser(prefetchedConfigUsername);
+        if (!remote || remote.status === 'deleted') {
+          throw new Error('PENDING_GRANT_REMOTE_CONFIG_UNAVAILABLE');
+        }
+        const fp = remoteFingerprint(remote);
+        if (!fp) {
+          throw new Error('PENDING_GRANT_REMOTE_CONFIG_UNAVAILABLE');
+        }
+        prefetchedRemote = remote;
+        prefetchedFingerprint = fp;
+      } catch (err) {
+        logger.warn(
+          {
+            err,
+            grantId: candidate.id,
+            panelId: prefetchedPanelId,
+            configUsername: prefetchedConfigUsername,
+          },
+          'Pending username grant remote config verification failed; leaving grant unclaimed'
+        );
+        throw err instanceof Error && err.message === 'PENDING_GRANT_REMOTE_CONFIG_UNAVAILABLE'
+          ? err
+          : new Error('PENDING_GRANT_REMOTE_CONFIG_UNAVAILABLE');
+      }
+    }
+
     const claimed = await db.transaction(async (tx) => {
+      const [userRow] = await tx
+        .select({ telegramId: users.telegramId, isBanned: users.isBanned })
+        .from(users)
+        .where(eq(users.telegramId, telegramId))
+        .limit(1);
+      if (!userRow || userRow.isBanned) return null;
+
       const [grant] = await tx
         .update(pendingUsernameGrants)
         .set({
@@ -187,11 +265,130 @@ export class PendingUsernameGrantService {
         })
         .where(
           sql`${pendingUsernameGrants.usernameLower} = ${usernameLower}
-            AND ${pendingUsernameGrants.claimedAt} IS NULL`
+            AND ${pendingUsernameGrants.claimedAt} IS NULL
+            AND (${pendingUsernameGrants.expiresAt} IS NULL OR ${pendingUsernameGrants.expiresAt} > ${now})`
         )
         .returning();
 
       if (!grant) return null;
+
+      let boundConfigUsername: string | null = null;
+      if (grant.assignedConfigPanelId && grant.assignedConfigUsername) {
+        if (
+          this.panels &&
+          (!prefetchedRemote ||
+            !prefetchedFingerprint ||
+            prefetchedPanelId !== grant.assignedConfigPanelId ||
+            prefetchedConfigUsername !== grant.assignedConfigUsername)
+        ) {
+          throw new Error('PENDING_GRANT_REMOTE_CONFIG_UNAVAILABLE');
+        }
+
+        const [existingConfig] = await tx
+          .select({
+            id: userConfigs.id,
+            telegramId: userConfigs.telegramId,
+            configUsername: userConfigs.configUsername,
+          })
+          .from(userConfigs)
+          .where(
+            and(
+              eq(userConfigs.panelId, grant.assignedConfigPanelId),
+              eq(userConfigs.configUsername, grant.assignedConfigUsername)
+            )
+          )
+          .limit(1);
+        if (existingConfig && existingConfig.telegramId !== telegramId) {
+          throw new Error('PENDING_GRANT_CONFIG_ALREADY_BOUND');
+        }
+
+        if (existingConfig) {
+          boundConfigUsername = existingConfig.configUsername;
+        } else {
+          let resolvedServiceId: number | null = null;
+          if (prefetchedRemote?.service_id) {
+            const [remoteSvc] = await tx
+              .select({ serviceId: rebeccaPanelServices.serviceId })
+              .from(rebeccaPanelServices)
+              .where(
+                and(
+                  eq(rebeccaPanelServices.panelId, grant.assignedConfigPanelId),
+                  eq(rebeccaPanelServices.serviceId, prefetchedRemote.service_id)
+                )
+              )
+              .limit(1);
+            if (remoteSvc) resolvedServiceId = remoteSvc.serviceId;
+          }
+          if (resolvedServiceId === null && this.panels) {
+            try {
+              const target = await this.panels.resolveTarget(grant.assignedConfigPanelId);
+              resolvedServiceId = target.serviceId;
+            } catch {
+              resolvedServiceId = null;
+            }
+          }
+          if (resolvedServiceId === null) {
+            const [svc] = await tx
+              .select({ serviceId: rebeccaPanelServices.serviceId })
+              .from(rebeccaPanelServices)
+              .where(eq(rebeccaPanelServices.panelId, grant.assignedConfigPanelId))
+              .limit(1);
+            resolvedServiceId = svc?.serviceId ?? null;
+          }
+          if (resolvedServiceId === null) {
+            throw new Error('PENDING_GRANT_PANEL_SERVICE_UNAVAILABLE');
+          }
+
+          const subUrl = prefetchedRemote
+            ? prefetchedRemote.subscription_url ||
+              Object.values(prefetchedRemote.subscription_urls ?? {})[0] ||
+              null
+            : null;
+          const inserted = await tx
+            .insert(userConfigs)
+            .values({
+              id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              telegramId,
+              panelId: grant.assignedConfigPanelId,
+              serviceId: resolvedServiceId,
+              configUsername: grant.assignedConfigUsername,
+              ...(subUrl ? { subUrl } : {}),
+              ...(prefetchedFingerprint ? { remoteCreatedAt: prefetchedFingerprint } : {}),
+              ...(prefetchedRemote ? observedConfigLifecycle(prefetchedRemote, now) : {}),
+              isClaimed: true,
+              claimedAt: now,
+            })
+            .onConflictDoNothing()
+            .returning({ configUsername: userConfigs.configUsername });
+
+          if (inserted.length > 0) {
+            boundConfigUsername = inserted[0]!.configUsername;
+          } else {
+            const [conflictConfig] = await tx
+              .select({ telegramId: userConfigs.telegramId })
+              .from(userConfigs)
+              .where(
+                and(
+                  eq(userConfigs.panelId, grant.assignedConfigPanelId),
+                  eq(userConfigs.configUsername, grant.assignedConfigUsername)
+                )
+              )
+              .limit(1);
+            if (!conflictConfig || conflictConfig.telegramId !== telegramId) {
+              throw new Error('PENDING_GRANT_CONFIG_ALREADY_BOUND');
+            }
+            boundConfigUsername = grant.assignedConfigUsername;
+          }
+
+          await tx
+            .update(users)
+            .set({
+              activeSubscriptionCount: activeConfigCountSql(telegramId),
+              updatedAt: now,
+            })
+            .where(eq(users.telegramId, telegramId));
+        }
+      }
 
       let creditedBalance = 0;
       if (grant.initialBalance > 0) {
@@ -236,62 +433,6 @@ export class PendingUsernameGrantService {
         assignedGroupId = grant.groupId;
       }
 
-      let boundConfigUsername: string | null = null;
-      if (grant.assignedConfigPanelId && grant.assignedConfigUsername) {
-        let resolvedServiceId: number | null = null;
-        if (this.panels) {
-          try {
-            const target = await this.panels.resolveTarget(grant.assignedConfigPanelId);
-            resolvedServiceId = target.serviceId;
-          } catch {
-            resolvedServiceId = null;
-          }
-        }
-        if (resolvedServiceId === null) {
-          const [svc] = await tx
-            .select({ serviceId: rebeccaPanelServices.serviceId })
-            .from(rebeccaPanelServices)
-            .where(eq(rebeccaPanelServices.panelId, grant.assignedConfigPanelId))
-            .limit(1);
-          resolvedServiceId = svc?.serviceId ?? null;
-        }
-        if (resolvedServiceId === null) {
-          logger.warn(
-            {
-              grantId: grant.id,
-              panelId: grant.assignedConfigPanelId,
-              configUsername: grant.assignedConfigUsername,
-            },
-            'Skipping pending-grant config binding because panel has no registered service'
-          );
-        } else {
-          const inserted = await tx
-            .insert(userConfigs)
-            .values({
-              id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-              telegramId,
-              panelId: grant.assignedConfigPanelId,
-              serviceId: resolvedServiceId,
-              configUsername: grant.assignedConfigUsername,
-              isClaimed: true,
-              claimedAt: now,
-            })
-            .onConflictDoNothing()
-            .returning({ configUsername: userConfigs.configUsername });
-
-          if (inserted.length > 0) {
-            boundConfigUsername = inserted[0]!.configUsername;
-            await tx
-              .update(users)
-              .set({
-                activeSubscriptionCount: activeConfigCountSql(telegramId),
-                updatedAt: now,
-              })
-              .where(eq(users.telegramId, telegramId));
-          }
-        }
-      }
-
       await tx.insert(auditLogs).values({
         id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
         actorTelegramId: grant.createdBy,
@@ -320,58 +461,6 @@ export class PendingUsernameGrantService {
     });
 
     if (!claimed) return null;
-
-    // Best-effort remote panel metadata refresh if a config was bound
-    if (claimed.summary.boundConfigUsername && claimed.grant.assignedConfigPanelId && this.panels) {
-      try {
-        const service = this.panels.getService(claimed.grant.assignedConfigPanelId);
-        const remote = await service.getUser(claimed.summary.boundConfigUsername);
-        const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
-        const observedAt = new Date();
-        let validRemoteServiceId: number | undefined;
-        if (remote.service_id) {
-          const [svcRow] = await db
-            .select({ serviceId: rebeccaPanelServices.serviceId })
-            .from(rebeccaPanelServices)
-            .where(
-              and(
-                eq(rebeccaPanelServices.panelId, claimed.grant.assignedConfigPanelId),
-                eq(rebeccaPanelServices.serviceId, remote.service_id)
-              )
-            )
-            .limit(1);
-          if (svcRow) {
-            validRemoteServiceId = svcRow.serviceId;
-          }
-        }
-        const fingerprint = remoteFingerprint(remote);
-        await db
-          .update(userConfigs)
-          .set({
-            ...(subUrl ? { subUrl } : {}),
-            ...(validRemoteServiceId !== undefined ? { serviceId: validRemoteServiceId } : {}),
-            ...(fingerprint ? { remoteCreatedAt: fingerprint } : {}),
-            ...observedConfigLifecycle(remote, observedAt),
-          })
-          .where(
-            sql`${userConfigs.panelId} = ${claimed.grant.assignedConfigPanelId}
-              AND ${userConfigs.configUsername} = ${claimed.summary.boundConfigUsername}
-              AND ${userConfigs.telegramId} = ${telegramId}`
-          );
-        await db
-          .update(users)
-          .set({
-            activeSubscriptionCount: activeConfigCountSql(telegramId),
-            updatedAt: observedAt,
-          })
-          .where(eq(users.telegramId, telegramId));
-      } catch (err) {
-        logger.debug(
-          { err, username: claimed.summary.boundConfigUsername },
-          'Deferred remote sync for claimed pending-username config'
-        );
-      }
-    }
 
     return claimed.summary;
   }

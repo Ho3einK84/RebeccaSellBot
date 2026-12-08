@@ -1097,6 +1097,7 @@ describe('WebApp User Routes (/api/user/*)', () => {
         expect(res.json()).toEqual({
           success: true,
           subUrl: 'https://sub.example.com/token_rotated',
+          handoffToken: expect.any(String),
         });
         expect(mockConfigService.revokeSubscription).toHaveBeenCalledWith('u55555_srv1', 'panel_1');
       });

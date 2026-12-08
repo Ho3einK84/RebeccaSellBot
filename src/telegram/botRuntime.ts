@@ -248,6 +248,20 @@ export function configureBotRuntime(
           { telegramId: ctx.from.id, errorName: err instanceof Error ? err.name : typeof err },
           'Could not update Telegram user activity'
         );
+        const isAdmin = services.isAdmin(ctx.from.id);
+        const mode =
+          typeof services.translationService?.getSetting === 'function'
+            ? registrationMode(services.translationService)
+            : 'open';
+        if (!isAdmin && mode !== 'open' && !knownExistingUsers.has(ctx.from.id)) {
+          ctx.userLocale = defaultLocale;
+          await renderRegistrationBlockedReply(
+            ctx,
+            services,
+            mode === 'closed' ? 'closed' : 'invite_only'
+          ).catch(() => undefined);
+          return;
+        }
       }
     }
     if (ctx.from?.id && !ctx.userLocale) {

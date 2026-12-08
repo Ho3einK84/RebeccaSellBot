@@ -268,11 +268,21 @@ describe('trial cleanup worker — grace expiry, 404 purge, false deletion guard
   });
 
   function mockTrialRows(rows: Array<{ panelId: string; configUsername: string }>) {
+    const withIds = rows.map((row, idx) => ({ configId: `uc_trial_${idx + 1}`, ...row }));
+    let consumed = false;
     hoistedMocks.getDb.mockReturnValue({
       select: () => ({
         from: () => ({
           innerJoin: () => ({
-            where: () => Promise.resolve(rows),
+            where: () => ({
+              orderBy: () => ({
+                limit: () => {
+                  if (consumed) return Promise.resolve([]);
+                  consumed = true;
+                  return Promise.resolve(withIds);
+                },
+              }),
+            }),
           }),
         }),
       }),
@@ -310,8 +320,22 @@ describe('trial cleanup worker — grace expiry, 404 purge, false deletion guard
     const removed = await sweepExpiredTrialConfigs(rebecca, configService, nowMs);
     expect(removed).toBe(2);
     expect(configService.deleteConfigCompletely).toHaveBeenCalledTimes(2);
-    expect(configService.deleteConfigCompletely).toHaveBeenCalledWith('trial_expired', 'legacy');
-    expect(configService.deleteConfigCompletely).toHaveBeenCalledWith('trial_404', 'legacy');
+    expect(configService.deleteConfigCompletely).toHaveBeenCalledWith(
+      'trial_expired',
+      'legacy',
+      expect.objectContaining({
+        checkActiveIntents: true,
+        abortIfRemote: expect.any(Function),
+      })
+    );
+    expect(configService.deleteConfigCompletely).toHaveBeenCalledWith(
+      'trial_404',
+      'legacy',
+      expect.objectContaining({
+        checkActiveIntents: true,
+        abortIfRemote: expect.any(Function),
+      })
+    );
   });
 
   it('skips further trials on a down panel once worker slots observe outage and only counts true deletions', async () => {

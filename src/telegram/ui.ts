@@ -1063,6 +1063,21 @@ export function promptInConversation(
   });
 }
 
+/**
+ * Best-effort `answerCallbackQuery` wrapper that never aborts post-mutation
+ * handlers or conversation wait loops when Telegram rejects an expired query.
+ */
+export async function safeAnswerCallbackQuery(
+  ctx: Pick<MenuContext, 'answerCallbackQuery'> | Pick<ConversationContext, 'answerCallbackQuery'>,
+  other?: Parameters<MenuContext['answerCallbackQuery']>[0]
+): Promise<void> {
+  try {
+    await ctx.answerCallbackQuery(other);
+  } catch {
+    // Ignore expired / already-answered Telegram callback query errors
+  }
+}
+
 export async function waitForTextInput(
   conversation: MyConversation,
   cancelDestination: BackDestination = 'home'
@@ -1074,7 +1089,7 @@ export async function waitForTextInput(
     if (await handleConversationCancel(conversation, input, cancelDestination)) return undefined;
     await forwardConversationNavigation(conversation, input);
     if (input.callbackQuery) {
-      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+      await safeAnswerCallbackQuery(input, { text: t(input, 'button_action_failed') });
       continue;
     }
     if (input.message && 'text' in input.message) {
@@ -1108,7 +1123,7 @@ export async function waitForReceiptMediaInput(
     if (await handleConversationCancel(conversation, input, cancelDestination)) return undefined;
     await forwardConversationNavigation(conversation, input);
     if (input.callbackQuery) {
-      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+      await safeAnswerCallbackQuery(input, { text: t(input, 'button_action_failed') });
       continue;
     }
     const photos = input.message && 'photo' in input.message ? input.message.photo : undefined;
@@ -1152,11 +1167,11 @@ export async function waitForCallbackInput(
     await forwardConversationNavigation(conversation, input);
     const data = input.callbackQuery?.data;
     if (data && validPrefixes.some((prefix) => data.startsWith(prefix))) {
-      await input.answerCallbackQuery();
+      await safeAnswerCallbackQuery(input);
       return data;
     }
     if (input.callbackQuery) {
-      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+      await safeAnswerCallbackQuery(input, { text: t(input, 'button_action_failed') });
       continue;
     }
     await deleteConsumedInputMessage(input);
@@ -1199,11 +1214,11 @@ export async function waitForTextOrCallbackInput(
     await forwardConversationNavigation(conversation, input);
     const data = input.callbackQuery?.data;
     if (data && validPrefixes.some((prefix) => data.startsWith(prefix))) {
-      await input.answerCallbackQuery();
+      await safeAnswerCallbackQuery(input);
       return { type: 'callback', data };
     }
     if (input.callbackQuery) {
-      await input.answerCallbackQuery({ text: t(input, 'button_action_failed') });
+      await safeAnswerCallbackQuery(input, { text: t(input, 'button_action_failed') });
       continue;
     }
     if (input.message && 'text' in input.message && typeof input.message.text === 'string') {
@@ -1228,7 +1243,7 @@ export async function acceptConversationOwner(
   if (ownerId === undefined) return true;
   if (ownerId !== undefined && ctx.from?.id === ownerId) return true;
   if (ctx.callbackQuery) {
-    await ctx.answerCallbackQuery({ text: t(ctx, 'access_denied'), show_alert: true });
+    await safeAnswerCallbackQuery(ctx, { text: t(ctx, 'access_denied'), show_alert: true });
   }
   return false;
 }
@@ -1243,7 +1258,7 @@ export async function handleConversationCancel(
   if (!isCancelCallback && !isCancelCommand) return false;
 
   if (isCancelCallback) {
-    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_cancelled') });
+    await safeAnswerCallbackQuery(ctx, { text: t(ctx, 'operation_cancelled') });
   } else {
     await deleteConsumedInputMessage(ctx);
   }

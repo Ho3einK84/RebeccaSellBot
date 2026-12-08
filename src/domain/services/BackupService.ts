@@ -37,6 +37,7 @@ const BACKUP_IV_BYTES = 12;
 const BACKUP_TAG_BYTES = 16;
 const BASE_FAILURE_BACKOFF_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_FAILURE_BACKOFF_MS = 6 * 60 * 60 * 1000; // 6 hours
+const SAFE_BACKUP_IDENTIFIER_RE = /^[a-zA-Z0-9_-]{1,64}$/u;
 
 export interface BackupManifest {
   format_version: string;
@@ -361,36 +362,45 @@ export class BackupService {
     }
     this.isBackingUp = true;
 
-    const label = options.label ?? 'backup';
-    const includeEnv = options.includeEnv ?? backupIncludeEnv(this.translationService);
-    const passphrase = this.resolveEncryptionPassphrase(options.encryptionPassphrase);
-    const timestamp = new Date()
-      .toISOString()
-      .replace(/[-:]/gu, '')
-      .replace(/\..+/gu, '')
-      .replace('T', '_');
-    const randomSuffix = crypto.randomBytes(3).toString('hex');
-    const tempDir = path.join(
-      this.tempBaseDir,
-      `.${label}_${this.instanceName}.${timestamp}.${randomSuffix}`
-    );
-    const tarArchivePath = path.join(
-      this.tempBaseDir,
-      `${label}_${this.instanceName}_${timestamp}_${randomSuffix}.tar.gz`
-    );
-    const encryptedArchivePath = `${tarArchivePath}.enc`;
-
+    let workDir: string | undefined;
     let cleanedUp = false;
     const cleanup = async () => {
       if (cleanedUp) return;
       cleanedUp = true;
       this.isBackingUp = false;
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      await fs.rm(tarArchivePath, { force: true }).catch(() => {});
-      await fs.rm(encryptedArchivePath, { force: true }).catch(() => {});
+      if (workDir) {
+        await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+      }
     };
 
     try {
+      const label = options.label ?? 'backup';
+      if (!SAFE_BACKUP_IDENTIFIER_RE.test(label)) {
+        throw new Error('INVALID_BACKUP_LABEL');
+      }
+      if (!SAFE_BACKUP_IDENTIFIER_RE.test(this.instanceName)) {
+        throw new Error('INVALID_BACKUP_INSTANCE_NAME');
+      }
+      const includeEnv = options.includeEnv ?? backupIncludeEnv(this.translationService);
+      const passphrase = this.resolveEncryptionPassphrase(options.encryptionPassphrase);
+      const timestamp = new Date()
+        .toISOString()
+        .replace(/[-:]/gu, '')
+        .replace(/\..+/gu, '')
+        .replace('T', '_');
+      const randomSuffix = crypto.randomBytes(3).toString('hex');
+      workDir = path.join(
+        this.tempBaseDir,
+        `.${label}_${this.instanceName}.${timestamp}.${randomSuffix}`
+      );
+      const tempDir = path.join(workDir, 'staging');
+      const tarArchivePath = path.join(
+        workDir,
+        `${label}_${this.instanceName}_${timestamp}_${randomSuffix}.tar.gz`
+      );
+      const encryptedArchivePath = `${tarArchivePath}.enc`;
+
+      await fs.mkdir(workDir, { recursive: true, mode: 0o700 });
       await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
       const dumpFile = path.join(tempDir, 'database.dump');
       await this.dumpDatabase(dumpFile);
@@ -646,7 +656,7 @@ export class BackupService {
       // Verify dump integrity with pg_restore --list
       await execFileAsync('pg_restore', ['--list', outputFile], { timeout: 30_000 });
     } catch (dumpErr) {
-      if (process.env.NODE_ENV === 'production') {
+      if (process.env.NODE_ENV !== 'test') {
         const errorMsg = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
         logger.error({ err: dumpErr }, 'Database dump creation or verification failed');
         throw new Error(`DATABASE_DUMP_FAILED: ${errorMsg}`, { cause: dumpErr });
@@ -654,7 +664,7 @@ export class BackupService {
 
       logger.warn(
         { err: dumpErr },
-        'pg_dump or pg_restore execution unavailable in non-production environment; using test placeholder'
+        'pg_dump or pg_restore execution unavailable in test environment; using test placeholder'
       );
       const fallbackContent = `-- RebeccaSellBot Database Snapshot Test Placeholder
 -- Instance: ${this.instanceName}

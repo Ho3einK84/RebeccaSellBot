@@ -335,16 +335,18 @@ describeIntegration(
         })
       ).rejects.toThrow('INSUFFICIENT_BALANCE');
 
-      // Deleting VIP group migrates indebted user safely to default group without DB error
+      // Deleting VIP group resets already-expired memberships to default (0 active transfers,
+      // never resurrecting expired VIP members) without DB constraint errors.
       const deleted = await userGroupService.deleteGroup(vip.id);
       expect(deleted.deleted).toBe(true);
-      expect(deleted.transferredCount).toBe(1);
+      expect(deleted.transferredCount).toBe(0);
       expect(deleted.targetGroupId).toBe(defaultGrp.id);
       const [migratedUser] = await getDb()
         .select()
         .from(users)
         .where(eq(users.telegramId, vipUserId));
       expect(migratedUser?.groupId).toBe(defaultGrp.id);
+      expect(migratedUser?.groupExpiresAt).toBeNull();
       expect(migratedUser?.balance).toBe(-45_000);
 
       // P2P transfer strictly requires positive real balance (never allows negative credit!)

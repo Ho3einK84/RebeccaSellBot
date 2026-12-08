@@ -56,6 +56,7 @@ export interface CreateCatalogDiscountInput {
 }
 
 export const MAX_DISCOUNT_TITLE_LENGTH = 120;
+export const MAX_CATALOG_DISCOUNT_VALUE = 2_147_483_647;
 const SCOPE_SPECIFICITY: Record<CatalogDiscountScope, number> = {
   all: 1,
   category: 2,
@@ -103,8 +104,9 @@ function computeSavings(discount: CatalogDiscountRule, originalPrice: number): n
 
   let savings: number;
   if (discount.discountType === 'percent') {
-    const clampedPercent = Math.max(0, Math.min(100, discount.value));
-    savings = Math.floor((originalPrice * clampedPercent) / 100);
+    const safePrice = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(originalPrice));
+    const clampedPercent = Math.max(0, Math.min(100, Math.trunc(discount.value)));
+    savings = Number((BigInt(safePrice) * BigInt(clampedPercent)) / 100n);
   } else if (discount.discountType === 'fixed') {
     savings = Math.floor(discount.value);
   } else {
@@ -280,6 +282,7 @@ export class CatalogDiscountService {
       typeof input.value !== 'number' ||
       !Number.isSafeInteger(input.value) ||
       input.value <= 0 ||
+      input.value > MAX_CATALOG_DISCOUNT_VALUE ||
       (input.discountType === 'percent' && input.value > 100)
     ) {
       throw new Error('INVALID_DISCOUNT_VALUE');
@@ -395,6 +398,7 @@ export class CatalogDiscountService {
       typeof nextValue !== 'number' ||
       !Number.isSafeInteger(nextValue) ||
       nextValue <= 0 ||
+      nextValue > MAX_CATALOG_DISCOUNT_VALUE ||
       (nextType === 'percent' && nextValue > 100)
     ) {
       throw new Error('INVALID_DISCOUNT_VALUE');

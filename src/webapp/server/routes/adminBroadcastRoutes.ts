@@ -152,7 +152,7 @@ export function registerAdminBroadcastRoutes(
             code: 'INVALID_BROADCAST_CAPTION',
           });
         }
-        const buttonsJson = serializeRichButtons(body.buttons);
+        const buttonsJson = serializeRichButtons(Array.isArray(body.buttons) ? body.buttons : null);
 
         try {
           await deliverRichTelegramMessage(

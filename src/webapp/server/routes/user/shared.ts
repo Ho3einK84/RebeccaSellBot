@@ -56,6 +56,7 @@ export interface UserRoutesOptions {
   botUsername?: string;
   supportUrl?: string;
   webAppUrl?: string;
+  sessionSecret?: string;
 }
 
 export interface UserRateLimitConfigs {
@@ -233,6 +234,13 @@ export function resolveSupportInfoForUser(options: UserRoutesOptions) {
   };
 }
 
+function maskTokenForPreview(value: string): string {
+  const chars = Array.from(value.trim());
+  if (chars.length <= 2) return `${chars[0] ?? '*'}***`;
+  if (chars.length <= 4) return `${chars[0]}***${chars[chars.length - 1]}`;
+  return `${chars.slice(0, 2).join('')}***${chars[chars.length - 1]}`;
+}
+
 /**
  * Masks a user's display name/username for safe transfer confirmation previews
  * (enough for the sender to confirm identity without leaking full private data).
@@ -247,13 +255,19 @@ export function buildMaskedRecipientPreview(user: {
   displayName: string;
   username: string | null;
 } {
-  const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
+  const nameParts = [user.firstName, user.lastName]
+    .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+    .map((part) => maskTokenForPreview(part));
+  const maskedUsername =
+    user.username && user.username.trim().length > 0
+      ? `@${maskTokenForPreview(user.username.replace(/^@/u, ''))}`
+      : null;
   const displayName =
-    fullName || (user.username ? `@${user.username}` : `User #${user.telegramId}`);
+    nameParts.length > 0 ? nameParts.join(' ') : (maskedUsername ?? `User #${user.telegramId}`);
   return {
     telegramId: user.telegramId,
     displayName,
-    username: user.username ? `@${user.username}` : null,
+    username: maskedUsername,
   };
 }
 

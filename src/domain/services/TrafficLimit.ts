@@ -14,10 +14,11 @@ export function normalizeDataLimit(value: unknown): number | null | undefined {
   }
   if (typeof value === 'bigint') {
     if (value <= 0n) return null;
-    return Number(value);
+    const num = Number(value);
+    return Number.isFinite(num) ? num : undefined;
   }
   if (typeof value === 'number') {
-    if (Number.isNaN(value)) return undefined;
+    if (!Number.isFinite(value)) return undefined;
     if (value <= 0) return null;
     return Math.floor(value);
   }
@@ -25,7 +26,7 @@ export function normalizeDataLimit(value: unknown): number | null | undefined {
     const trimmed = value.trim();
     if (trimmed === '') return null;
     const num = Number(trimmed);
-    if (Number.isNaN(num)) return undefined;
+    if (!Number.isFinite(num)) return undefined;
     if (num <= 0) return null;
     return Math.floor(num);
   }

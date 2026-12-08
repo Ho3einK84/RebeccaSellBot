@@ -314,7 +314,30 @@ export function registerAdminRoutes(
         }
 
         if (Array.isArray(admins)) {
-          const validIds = admins.filter((id) => Number.isSafeInteger(id) && id > 0);
+          if (admins.length > 50) {
+            return reply.code(400).send({ error: 'Too many notification admin IDs (max 50)' });
+          }
+          const isActiveAdmin = (candidateId: number): boolean => {
+            if (typeof services.adminService?.isAdmin === 'function') {
+              return services.adminService.isAdmin(candidateId);
+            }
+            return Boolean(services.adminIds?.includes(candidateId));
+          };
+          const validIds: number[] = [];
+          for (const id of admins) {
+            if (!Number.isSafeInteger(id) || id <= 0) {
+              return reply.code(400).send({ error: 'Invalid admin ID in receipt_notify_admins' });
+            }
+            if (!isActiveAdmin(id)) {
+              return reply.code(400).send({
+                error: `Telegram ID ${id} is not an active administrator`,
+                code: 'NON_ADMIN_RECIPIENT',
+              });
+            }
+            if (!validIds.includes(id)) {
+              validIds.push(id);
+            }
+          }
           const val = validIds.length === 0 ? '' : validIds.join(',');
           await ts.updateSetting('receipt_notify_admins', val);
         }
@@ -414,7 +437,9 @@ export function registerAdminRoutes(
 
       const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_');
       const ext = extensionForContentType(downloaded.contentType);
-      const disposition = request.query?.download
+      const forceAttachment =
+        Boolean(request.query?.download) || downloaded.contentType === 'application/pdf';
+      const disposition = forceAttachment
         ? `attachment; filename="receipt-${safeId}${ext}"`
         : `inline; filename="receipt-${safeId}${ext}"`;
 
@@ -422,6 +447,7 @@ export function registerAdminRoutes(
         .header('Content-Type', downloaded.contentType)
         .header('Content-Disposition', disposition)
         .header('Cache-Control', 'private, no-store')
+        .header('Content-Security-Policy', "default-src 'none'; sandbox")
         .header('X-Content-Type-Options', 'nosniff')
         .send(downloaded.buffer);
     });
@@ -530,6 +556,12 @@ export function registerAdminRoutes(
               return reply
                 .code(400)
                 .send({ error: 'Only approved receipts can be voided', code: 'not_approved' });
+            }
+            if (err instanceof Error && err.message === 'TOPUP_VOID_PURCHASE_IN_PROGRESS') {
+              return reply.code(409).send({
+                error: 'User has an in-flight purchase reserving these funds; retry shortly',
+                code: 'TOPUP_VOID_PURCHASE_IN_PROGRESS',
+              });
             }
             if (err instanceof Error && err.message === 'USER_NOT_FOUND') {
               return reply.code(404).send({ error: 'Receipt owner not found' });
@@ -888,7 +920,9 @@ export function registerAdminRoutes(
         return reply.code(400).send({ error: 'Invalid user ID' });
       }
       const { configUsername } = request.params;
-      const { panelId } = request.body || {};
+      const rawPanelId = request.body?.panelId;
+      const panelId =
+        typeof rawPanelId === 'string' && rawPanelId.trim() ? rawPanelId.trim() : undefined;
       if (!services.configService) {
         return reply.code(501).send({ error: 'Config service not configured' });
       }
@@ -929,7 +963,9 @@ export function registerAdminRoutes(
         return reply.code(400).send({ error: 'Invalid user ID' });
       }
       const { configUsername } = request.params;
-      const { panelId } = request.body || {};
+      const rawPanelId = request.body?.panelId;
+      const panelId =
+        typeof rawPanelId === 'string' && rawPanelId.trim() ? rawPanelId.trim() : undefined;
       if (!services.configService) {
         return reply.code(501).send({ error: 'Config service not configured' });
       }
@@ -970,7 +1006,9 @@ export function registerAdminRoutes(
         return reply.code(400).send({ error: 'Invalid user ID' });
       }
       const { configUsername } = request.params;
-      const { panelId } = request.body || {};
+      const rawPanelId = request.body?.panelId;
+      const panelId =
+        typeof rawPanelId === 'string' && rawPanelId.trim() ? rawPanelId.trim() : undefined;
       if (!services.configService) {
         return reply.code(501).send({ error: 'Config service not configured' });
       }
@@ -989,7 +1027,7 @@ export function registerAdminRoutes(
           entityType: 'user_config',
           entityId: configUsername,
           targetTelegramId: telegramId,
-          metadata: { panelId, newSubUrl },
+          metadata: { panelId, rotated: Boolean(newSubUrl) },
         });
         return reply.code(200).send({ success: true, subUrl: newSubUrl });
       } catch (err: unknown) {
@@ -1011,7 +1049,9 @@ export function registerAdminRoutes(
         return reply.code(400).send({ error: 'Invalid user ID' });
       }
       const { configUsername } = request.params;
-      const { panelId } = request.body || {};
+      const rawPanelId = request.body?.panelId;
+      const panelId =
+        typeof rawPanelId === 'string' && rawPanelId.trim() ? rawPanelId.trim() : undefined;
       if (!services.configService) {
         return reply.code(501).send({ error: 'Config service not configured' });
       }
@@ -2447,13 +2487,18 @@ export function registerAdminRoutes(
       }
 
       const body = request.body || {};
-      const parseOptionalNonNegative = (raw: unknown): number | null | typeof Number.NaN => {
+      const parseOptionalBounded = (
+        raw: unknown,
+        max: number
+      ): number | null | typeof Number.NaN => {
         if (raw === null || raw === undefined) return null;
-        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return Number.NaN;
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > max) {
+          return Number.NaN;
+        }
         return raw;
       };
-      const gbAmount = parseOptionalNonNegative(body.gbAmount);
-      const durationDays = parseOptionalNonNegative(body.durationDays);
+      const gbAmount = parseOptionalBounded(body.gbAmount, 1_000_000);
+      const durationDays = parseOptionalBounded(body.durationDays, 3_650);
       const ipLimit =
         body.ipLimit === null || body.ipLimit === undefined
           ? undefined
@@ -2550,8 +2595,9 @@ export function registerAdminRoutes(
         (body.expireTimestamp !== undefined &&
           body.expireTimestamp !== null &&
           (typeof body.expireTimestamp !== 'number' ||
-            !Number.isFinite(body.expireTimestamp) ||
-            body.expireTimestamp < 0)) ||
+            !Number.isSafeInteger(body.expireTimestamp) ||
+            body.expireTimestamp < 0 ||
+            body.expireTimestamp > 4_102_444_800)) ||
         (body.extendDays !== undefined &&
           body.extendDays !== null &&
           (typeof body.extendDays !== 'number' ||

@@ -4,9 +4,9 @@
  */
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, asc, eq, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
-import { userConfigs, users } from '../infra/schema.js';
+import { purchaseIntents, userConfigs, users } from '../infra/schema.js';
 import { logger } from '../infra/logger.js';
 import { jobRunner, scheduleColdStartRun } from './workerRuntime.js';
 import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
@@ -54,7 +54,19 @@ export interface AutoRenewalCandidateStore {
   disableAutoRenew?(
     candidate: Pick<AutoRenewalCandidate, 'configId' | 'panelId' | 'configUsername'>
   ): Promise<void>;
+  /**
+   * Re-verifies fresh DB state immediately before charging (prevents TOCTOU
+   * double-charge if auto-renew was disabled, user banned, config transferred,
+   * or a recent renewal completed mid-sweep).
+   */
+  verifyStillEligible?(
+    candidate: AutoRenewalCandidate,
+    options: { now: Date; requireRecentRenewalCooldown: boolean }
+  ): Promise<boolean>;
 }
+
+const AUTO_RENEWAL_RECENT_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+const AUTO_RENEW_BYTES_PER_GB = 1024 * 1024 * 1024;
 
 export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateStore {
   async listEnabledConfigs(): Promise<AutoRenewalCandidate[]> {
@@ -107,6 +119,64 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
           )
         );
     }
+  }
+
+  async verifyStillEligible(
+    candidate: AutoRenewalCandidate,
+    options: { now: Date; requireRecentRenewalCooldown: boolean }
+  ): Promise<boolean> {
+    const db = getDb();
+    const [fresh] = await db
+      .select({
+        autoRenewEnabled: userConfigs.autoRenewEnabled,
+        telegramId: userConfigs.telegramId,
+        panelStatus: userConfigs.panelStatus,
+        isBanned: users.isBanned,
+      })
+      .from(userConfigs)
+      .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
+      .where(
+        candidate.configId
+          ? eq(userConfigs.id, candidate.configId)
+          : and(
+              eq(userConfigs.panelId, candidate.panelId),
+              eq(userConfigs.configUsername, candidate.configUsername)
+            )
+      )
+      .limit(1);
+
+    if (
+      !fresh ||
+      !fresh.autoRenewEnabled ||
+      fresh.isBanned ||
+      fresh.telegramId !== candidate.telegramId ||
+      fresh.panelStatus === 'deleted'
+    ) {
+      return false;
+    }
+
+    if (options.requireRecentRenewalCooldown) {
+      const cooldownSince = new Date(options.now.getTime() - AUTO_RENEWAL_RECENT_COOLDOWN_MS);
+      const [recentRenewal] = await db
+        .select({ id: purchaseIntents.id })
+        .from(purchaseIntents)
+        .where(
+          and(
+            eq(purchaseIntents.panelId, candidate.panelId),
+            eq(purchaseIntents.configUsername, candidate.configUsername),
+            eq(purchaseIntents.type, 'renew_config'),
+            eq(purchaseIntents.status, 'completed'),
+            gte(purchaseIntents.createdAt, cooldownSince)
+          )
+        )
+        .orderBy(desc(purchaseIntents.createdAt))
+        .limit(1);
+      if (recentRenewal) {
+        return false;
+      }
+    }
+
+    return true;
   }
 }
 
@@ -239,6 +309,12 @@ export async function runAutoRenewalSweep(
         summary.skipped += 1;
         continue;
       }
+      // Never auto-renew unactivated on_hold configs before first use.
+      if (apiUser.status === 'on_hold' && apiUser.used_traffic <= 0) {
+        summary.skipped += 1;
+        continue;
+      }
+
       const assessment = assessNotificationConditions(apiUser, {
         thresholdGb,
         expiryWarningDays,
@@ -248,9 +324,21 @@ export async function runAutoRenewalSweep(
         apiUser.status === 'expired' ||
         apiUser.status === 'limited' ||
         (assessment.secondsToExpiry !== null && assessment.secondsToExpiry <= 0);
+
+      // Cap effective low-traffic trigger relative to the config's own data_limit
+      // so packages smaller than `low_traffic_threshold_gb` do not re-trigger hourly.
+      const effectiveLowTraffic =
+        assessment.lowTraffic &&
+        typeof apiUser.data_limit === 'number' &&
+        apiUser.data_limit > 0 &&
+        assessment.remainingBytes !== null &&
+        assessment.remainingBytes <=
+          Math.min(thresholdGb * AUTO_RENEW_BYTES_PER_GB, Math.floor(apiUser.data_limit * 0.5)) &&
+        (apiUser.used_traffic > 0 || assessment.remainingBytes <= 0);
+
       if (
         !assessment.renewable ||
-        (!assessment.lowTraffic && !assessment.nearExpiry && !isExpiredOrExhausted)
+        (!effectiveLowTraffic && !assessment.nearExpiry && !isExpiredOrExhausted)
       ) {
         await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
         await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
@@ -290,7 +378,18 @@ export async function runAutoRenewalSweep(
             typeof translationService.getSettingNum === 'function'
               ? translationService.getSettingNum('custom_max_gb', 500)
               : 500;
-          if (cvEnabled && gb >= minGb && gb <= maxGb && days >= 1 && days <= 365) {
+          const minDays =
+            typeof translationService.getSettingNum === 'function'
+              ? Math.max(1, translationService.getSettingNum('custom_min_days', 1))
+              : 1;
+          const maxDays =
+            typeof translationService.getSettingNum === 'function'
+              ? Math.min(
+                  365,
+                  Math.max(minDays, translationService.getSettingNum('custom_max_days', 365))
+                )
+              : 365;
+          if (cvEnabled && gb >= minGb && gb <= maxGb && days >= minDays && days <= maxDays) {
             const candidatePkg = pricingService.getPackageById(config.autoRenewPackageId);
             if (candidatePkg && candidatePkg.enabled !== false) {
               selectedPackage = candidatePkg;
@@ -474,6 +573,38 @@ export async function runAutoRenewalSweep(
         }
         summary.skipped += 1;
         continue;
+      }
+
+      // Cap effective near-expiry trigger relative to selectedPackage.durationDays
+      // so short packages (<= expiry_warning_days) do not drain the wallet hourly.
+      if (
+        selectedPackage &&
+        !isExpiredOrExhausted &&
+        !effectiveLowTraffic &&
+        assessment.nearExpiry &&
+        assessment.secondsToExpiry !== null
+      ) {
+        const effectiveNearExpirySec = Math.min(
+          expiryWarningDays * 86_400,
+          Math.floor(Math.max(1, selectedPackage.durationDays) * 86_400 * 0.5)
+        );
+        if (assessment.secondsToExpiry > effectiveNearExpirySec) {
+          await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
+          await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
+          summary.skipped += 1;
+          continue;
+        }
+      }
+
+      if (candidateStore.verifyStillEligible) {
+        const stillEligible = await candidateStore.verifyStillEligible(config, {
+          now,
+          requireRecentRenewalCooldown: !isExpiredOrExhausted,
+        });
+        if (!stillEligible) {
+          summary.skipped += 1;
+          continue;
+        }
       }
 
       await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);

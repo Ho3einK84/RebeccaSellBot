@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { InlineKeyboard } from 'grammy';
 import type { ConversationContext, MyConversation } from '../../types.js';
 import {
@@ -74,9 +75,10 @@ export async function transferBalanceConversation(
     return;
   }
 
-  // Step 1: Prompt for recipient in loop
+  // Step 1: Prompt for recipient in loop (exact lookup only, capped attempts)
   let target;
   let recipientError: string | undefined;
+  let lookupAttempts = 0;
   while (!target) {
     const targetBody = recipientError
       ? `⚠️ ${recipientError}\n\n${t(ctx, 'wallet_transfer_target_hint')}`
@@ -95,22 +97,26 @@ export async function transferBalanceConversation(
 
     const targetInput = await waitForTextInput(conversation);
     if (targetInput === undefined) return;
+    lookupAttempts += 1;
 
-    const found = await conversation.external((outsideCtx) =>
-      (outsideCtx?.services ?? ctx.services)!.userService.findProfile(targetInput)
-    );
-    if (!found) {
+    const found = await conversation.external((outsideCtx) => {
+      const userSvc = (outsideCtx?.services ?? ctx.services)!.userService;
+      if (typeof userSvc.findExactProfileByIdentifier === 'function') {
+        return userSvc.findExactProfileByIdentifier(targetInput);
+      }
+      return userSvc.findProfile(targetInput);
+    });
+    if (!found || found.isBanned) {
+      if (lookupAttempts >= 5) {
+        await replyInConversation(conversation, ctx, t(ctx, 'transfer_lookup_limit_exceeded'));
+        return;
+      }
       recipientError = t(ctx, 'transfer_target_not_found');
       continue;
     }
 
     if (found.telegramId === senderTelegramId) {
       recipientError = t(ctx, 'wallet_transfer_self_error');
-      continue;
-    }
-
-    if (found.isBanned) {
-      recipientError = t(ctx, 'transfer_target_banned');
       continue;
     }
 
@@ -221,15 +227,54 @@ export async function transferBalanceConversation(
     { parse_mode: 'Markdown', reply_markup: confirmKeyboard }
   );
 
+  const transferReferenceId = await conversation.external(
+    () => `tg_xfer_${senderTelegramId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
+  );
   const choice = await waitForCallbackInput(conversation, ['wallet_transfer_confirm']);
   if (choice === undefined) return;
 
   try {
+    const policyCheck = await conversation.external((outsideCtx) => {
+      const ts = (outsideCtx?.services ?? ctx.services)!.translationService;
+      const enabledNow = walletTransferEnabled(ts);
+      const minNow = walletTransferMinAmount(ts);
+      return { enabledNow, minNow };
+    });
+    if (!policyCheck.enabledNow) {
+      await replyInConversation(
+        conversation,
+        ctx,
+        buildUserEmptyState(
+          '⚠️',
+          t(ctx, 'wallet_transfer_title'),
+          t(ctx, 'wallet_transfer_disabled')
+        ),
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+    if (parsedAmount < policyCheck.minNow) {
+      await replyInConversation(
+        conversation,
+        ctx,
+        buildUserEmptyState(
+          '⚠️',
+          t(ctx, 'wallet_transfer_title'),
+          t(ctx, 'wallet_transfer_below_min', {
+            min: localizedNumber(policyCheck.minNow, ctx),
+          })
+        ),
+        { parse_mode: 'Markdown' }
+      );
+      return;
+    }
+
     const result = await conversation.external((outsideCtx) =>
       (outsideCtx?.services ?? ctx.services)!.walletService.transferBalance({
         fromTelegramId: senderTelegramId,
         toTelegramId: target.telegramId,
         amount: parsedAmount,
+        referenceId: transferReferenceId,
       })
     );
 

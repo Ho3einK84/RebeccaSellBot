@@ -258,7 +258,7 @@ describeIntegration('Hotfix v0.4.1 Critical P0 PostgreSQL Integration (C1–C5)'
       .where(eq(purchaseIntents.id, 'pi_c3_partial'));
     const [userRow] = await getDb().select().from(users).where(eq(users.telegramId, 73001));
 
-    expect(intentRow?.status).toBe('reconciliation_required');
+    expect(intentRow?.status).toBe('needs_manual_review');
     expect(intentRow?.errorMessage).toBe(PARTIAL_RENEWAL_REVIEW_MESSAGE);
     // Reservation must NOT be refunded automatically!
     expect(userRow?.reservedBalance).toBe(50_000);

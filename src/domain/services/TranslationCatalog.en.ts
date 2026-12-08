@@ -1095,6 +1095,22 @@ export const EN_TEXTS: Record<string, string> = {
     'This purchase generated an invite reward and requires admin review.',
   refund_reason_already_refunded: 'This purchase has already been refunded.',
   refund_reason_refund_in_progress: 'This refund request is under review.',
+  refund_reason_service_suspended:
+    'This service is suspended by administration and cannot be refunded automatically.',
+  refund_reason_user_banned: 'Refunds are unavailable for suspended accounts.',
+  refund_reason_service_expired: 'This service has already expired and cannot be refunded.',
+  admin_bootstrap_owner_cannot_remove:
+    'Bootstrap owner administrators cannot be removed by non-owner admins.',
+  admin_self_cannot_remove: 'You cannot remove your own administrator access.',
+  admin_topup_void_purchase_in_progress:
+    'This user has an in-flight purchase reserving these funds. Please retry in a moment.',
+  admin_confirm_target_title: 'Confirm Target User',
+  admin_confirm_target_subtitle: 'Please verify the resolved user before applying this action.',
+  admin_confirm_target_button: 'Confirm & Apply',
+  purchase_price_changed_retry:
+    'The package availability or price changed while waiting. Please review the updated price and try again.',
+  transfer_lookup_limit_exceeded:
+    'Too many lookup attempts. Please cancel and try again with the exact Telegram ID or @username.',
   config_refund_pending:
     '⏳ The deletion result is not final yet; your request was saved and will settle automatically.',
   config_refund_failed: '❌ Delete and refund failed. Your wallet balance was not changed.',

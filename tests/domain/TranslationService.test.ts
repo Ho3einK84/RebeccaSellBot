@@ -49,7 +49,7 @@ const DYNAMIC_TRANSLATION_KEYS = [
   {
     generator: '`refund_reason_${result.reason}`',
     pattern:
-      /^refund_reason_(config_not_found|remote_unavailable|already_used|not_purchased_here|ownership_mismatch|renewed_service|refund_window_expired|referral_reward_attached|already_refunded|refund_in_progress)$/u,
+      /^refund_reason_(config_not_found|remote_unavailable|already_used|not_purchased_here|ownership_mismatch|renewed_service|refund_window_expired|referral_reward_attached|already_refunded|refund_in_progress|service_suspended|user_banned|service_expired)$/u,
   },
   {
     generator: '`admin_panel_credential_${panel.credentialMode}`',

@@ -13,11 +13,13 @@ import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 interface SmartConnectButtonsProps {
   subUrl: string;
   configUsername?: string;
+  handoffToken?: string | null;
 }
 
 export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
   subUrl,
   configUsername,
+  handoffToken,
 }) => {
   const { t, locale } = useLanguage();
   const { triggerHaptic } = useHaptic();
@@ -59,12 +61,11 @@ export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
     // custom schemes (`happ://`, `v2rayng://`, etc.) fails with `ERR_UNKNOWN_URL_SCHEME`
     // and replaces the Mini App screen. Hand off via same-origin HTTPS `/open` through
     // `Telegram.WebApp.openLink` so the system browser opens the native client cleanly.
-    if (isTelegramWebApp && tg?.openLink) {
+    if (isTelegramWebApp && tg?.openLink && handoffToken) {
       const handoffUrl = buildSmartConnectHandoffUrl({
         origin: window.location.origin,
         appId: item.id,
-        subUrl,
-        configUsername,
+        handoffToken,
         lang: locale,
       });
       if (handoffUrl) {

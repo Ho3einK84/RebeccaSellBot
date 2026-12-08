@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { userConfigs, users } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
@@ -8,6 +8,7 @@ import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { WalletService } from './WalletService.js';
 import type { PricingService } from './PricingService.js';
 import type { ConfigReconciliationService } from './ConfigReconciliationService.js';
+import { remoteFingerprint } from './RebeccaOwnership.js';
 import { formatTelegramConfigRef, formatWebhookAlertScreen } from './TelegramFormatting.js';
 
 export interface WebhookInlineButton {
@@ -107,10 +108,8 @@ export class RebeccaWebhookService {
     const headerValue = Array.isArray(secretHeader) ? secretHeader[0] : secretHeader;
     if (!headerValue) return false;
 
-    const expected = Buffer.from(this.secret, 'utf8');
-    const actual = Buffer.from(headerValue.trim(), 'utf8');
-    if (expected.length !== actual.length) return false;
-
+    const expected = crypto.createHash('sha256').update(this.secret, 'utf8').digest();
+    const actual = crypto.createHash('sha256').update(headerValue.trim(), 'utf8').digest();
     return crypto.timingSafeEqual(expected, actual);
   }
 
@@ -235,29 +234,85 @@ export class RebeccaWebhookService {
       'Processing Rebecca panel webhook event'
     );
 
-    const matchingConfigs = await getDb()
+    const rawMatches = await getDb()
       .select({
         configId: userConfigs.id,
         panelId: userConfigs.panelId,
         serviceId: userConfigs.serviceId,
         configUsername: userConfigs.configUsername,
         userLabel: userConfigs.userLabel,
+        panelStatus: userConfigs.panelStatus,
+        remoteCreatedAt: userConfigs.remoteCreatedAt,
         telegramId: userConfigs.telegramId,
         autoRenewEnabled: userConfigs.autoRenewEnabled,
         autoRenewPackageId: userConfigs.autoRenewPackageId,
         autoRenewPrice: userConfigs.autoRenewPrice,
+        isBanned: users.isBanned,
         locale: users.locale,
       })
       .from(userConfigs)
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
       .where(
-        panelId
-          ? and(eq(userConfigs.configUsername, username), eq(userConfigs.panelId, panelId))
-          : eq(userConfigs.configUsername, username)
+        and(
+          eq(userConfigs.configUsername, username),
+          sql`${userConfigs.panelStatus} IS DISTINCT FROM 'deleted'`,
+          eq(users.isBanned, false),
+          ...(panelId ? [eq(userConfigs.panelId, panelId)] : [])
+        )
       );
 
-    if (matchingConfigs.length === 0) {
+    // Filter defensively in JS as well (guards against stale/deleted rows or banned users)
+    const activeMatches = rawMatches.filter(
+      (cfg) => cfg.panelStatus !== 'deleted' && cfg.isBanned !== true
+    );
+
+    if (activeMatches.length === 0) {
       logger.info({ username, action }, 'Rebecca webhook received for unknown or untracked config');
+      return { matched: 0, actions: [] };
+    }
+
+    // Refuse ambiguous cross-panel fanout when webhook omitted panelId and
+    // multiple distinct panels carry the same config username.
+    if (!panelId && new Set(activeMatches.map((cfg) => cfg.panelId)).size > 1) {
+      logger.warn(
+        { username, action, panelIds: [...new Set(activeMatches.map((cfg) => cfg.panelId))] },
+        'Rebecca webhook omitted panelId and matched configs across multiple panels; skipping ambiguous delivery'
+      );
+      return { matched: 0, actions: [] };
+    }
+
+    const payloadCreatedAt =
+      payload.user &&
+      typeof payload.user === 'object' &&
+      typeof payload.user.created_at === 'string'
+        ? payload.user.created_at.trim()
+        : '';
+    let payloadFingerprint: string | null = null;
+    if (payloadCreatedAt) {
+      try {
+        payloadFingerprint = remoteFingerprint({ created_at: payloadCreatedAt });
+      } catch {
+        payloadFingerprint = null;
+      }
+    }
+
+    const matchingConfigs = activeMatches.filter((cfg) => {
+      if (payloadFingerprint && cfg.remoteCreatedAt && cfg.remoteCreatedAt !== payloadFingerprint) {
+        logger.warn(
+          {
+            username,
+            action,
+            panelId: cfg.panelId,
+            configId: cfg.configId,
+          },
+          'Rebecca webhook ignored due to config incarnation mismatch'
+        );
+        return false;
+      }
+      return true;
+    });
+
+    if (matchingConfigs.length === 0) {
       return { matched: 0, actions: [] };
     }
 

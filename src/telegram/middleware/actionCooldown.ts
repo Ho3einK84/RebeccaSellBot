@@ -23,6 +23,15 @@ export function acquireUserActionCooldown(
     for (const [entry, expiry] of actionExpirations) {
       if (expiry <= now) actionExpirations.delete(entry);
     }
+    if (actionExpirations.size > 10_000) {
+      const overflow = actionExpirations.size - 10_000;
+      let removed = 0;
+      for (const oldestKey of actionExpirations.keys()) {
+        actionExpirations.delete(oldestKey);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
   }
   return true;
 }

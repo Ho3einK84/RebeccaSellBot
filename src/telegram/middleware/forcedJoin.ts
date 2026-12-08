@@ -1,4 +1,5 @@
 import { InlineKeyboard, type Bot, type MiddlewareFn } from 'grammy';
+import { registrationMode } from '../../domain/services/FeatureSettings.js';
 import type {
   ForcedJoinAction,
   ForcedJoinPublicChannel,
@@ -155,6 +156,18 @@ export function registerForcedJoinRoutes(
     const forcedJoinService = services.forcedJoinService;
     if (!forcedJoinService) {
       await ctx.answerCallbackQuery({ text: t(ctx, 'forced_join_verified_toast') }).catch(() => {});
+      const mode =
+        typeof services.translationService?.getSetting === 'function'
+          ? registrationMode(services.translationService)
+          : 'open';
+      if (mode !== 'open' && !services.isAdmin(telegramId)) {
+        const userExists = await services.userService.exists(telegramId).catch(() => false);
+        if (!userExists) {
+          const payload = ctx.session.pendingStartPayload || ctx.session.pendingReferralCode || '';
+          await handlers.resumeStart(ctx, payload);
+          return;
+        }
+      }
       await handlers.resumeHome(ctx);
       return;
     }
@@ -213,6 +226,18 @@ export function registerForcedJoinRoutes(
     if (nextAction?.kind === 'custom_amount') {
       await handlers.resumeCustomAmount(ctx);
       return;
+    }
+
+    const mode =
+      typeof services.translationService?.getSetting === 'function'
+        ? registrationMode(services.translationService)
+        : 'open';
+    if (mode !== 'open' && !services.isAdmin(telegramId)) {
+      const userExists = await services.userService.exists(telegramId).catch(() => false);
+      if (!userExists) {
+        await handlers.resumeStart(ctx, savedStartPayload || savedReferral || '');
+        return;
+      }
     }
 
     await handlers.resumeHome(ctx);

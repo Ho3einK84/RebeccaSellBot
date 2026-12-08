@@ -151,6 +151,17 @@ export interface SessionData {
     status: 'pending' | 'submitted';
     createdAt: number;
   };
+  /** One-time confirmation for critical admin target-user writes (`adm:add`, `orp:assign`, `pg_fad_match`). */
+  adminTargetConfirm?: {
+    token: string;
+    kind: 'adm_add' | 'orp_assign' | 'pg_fad_match';
+    targetTelegramId: number;
+    targetLabel: string;
+    issueId?: string;
+    configUsername?: string;
+    depositId?: string;
+    createdAt: number;
+  };
   subscriptionListPage?: number;
   activeShopCategory?: string;
   /** Package waiting for optional custom service name selection before checkout confirmation. */

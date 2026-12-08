@@ -151,29 +151,26 @@ export type SmartConnectCustomAppId = Exclude<ClientConnectLink['id'], 'browser'
 export interface SmartConnectHandoffOptions {
   origin: string;
   appId: SmartConnectCustomAppId;
-  subUrl: string;
-  configUsername?: string;
+  handoffToken: string;
   lang?: 'fa' | 'en';
 }
 
 /**
- * Builds a same-origin HTTPS `/open` handoff URL for launching native VPN client
- * custom schemes (`happ://`, `v2rayng://`, `hiddify://`, `streisand://`, `v2box://`)
- * via `Telegram.WebApp.openLink`. Direct `window.location.href = '<scheme>://...'`
- * inside Telegram's mobile WebView triggers `net::ERR_UNKNOWN_URL_SCHEME`.
+ * Builds a same-origin HTTPS `/open` handoff URL using a server-sealed short-lived
+ * token so Telegram Mini Apps launch native VPN client custom schemes without
+ * hitting `net::ERR_UNKNOWN_URL_SCHEME`, without open-URL abuse, and without
+ * leaking raw bearer subscription URLs into proxy logs or browser history.
  */
 export function buildSmartConnectHandoffUrl(options: SmartConnectHandoffOptions): string | null {
   const cleanOrigin = options.origin.trim().replace(/\/+$/u, '');
-  const cleanSubUrl = options.subUrl.trim();
-  if (!cleanOrigin || !cleanSubUrl) return null;
+  const cleanToken = options.handoffToken.trim();
+  if (!cleanOrigin || !cleanToken || !/^[A-Za-z0-9_-]{32,4096}$/u.test(cleanToken)) {
+    return null;
+  }
 
   try {
     const originParsed = new URL(cleanOrigin);
     if (originParsed.protocol !== 'https:' && originParsed.protocol !== 'http:') {
-      return null;
-    }
-    const subParsed = new URL(cleanSubUrl);
-    if (subParsed.protocol !== 'https:' && subParsed.protocol !== 'http:') {
       return null;
     }
   } catch {
@@ -182,11 +179,7 @@ export function buildSmartConnectHandoffUrl(options: SmartConnectHandoffOptions)
 
   const params = new URLSearchParams();
   params.set('app', options.appId);
-  params.set('url', cleanSubUrl);
-  const cleanName = (options.configUsername || '').trim();
-  if (cleanName) {
-    params.set('name', cleanName.slice(0, 64));
-  }
+  params.set('t', cleanToken);
   params.set('lang', options.lang === 'en' ? 'en' : 'fa');
 
   return `${cleanOrigin}/open?${params.toString()}`;

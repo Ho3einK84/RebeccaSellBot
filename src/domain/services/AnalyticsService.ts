@@ -72,12 +72,11 @@ export function resolveSafeTimezone(raw = process.env.TIMEZONE || 'Asia/Tehran')
 
 const TIMEZONE = resolveSafeTimezone();
 const TIMEZONE_SQL_LITERAL = sql.raw(`'${TIMEZONE}'`);
-const IRAN_TZ_OFFSET_MS = 3.5 * 60 * 60 * 1000;
 
-function toDateKey(date: Date): string {
+function toDateKey(date: Date, timeZone = TIMEZONE): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
-      timeZone: TIMEZONE,
+      timeZone,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -87,18 +86,56 @@ function toDateKey(date: Date): string {
   }
 }
 
-function resolveDayStartUtc(now: Date): Date {
-  // Exact calendar-day anchor matching Asia/Tehran midnight (or configured TIMEZONE fallback)
-  if (TIMEZONE === 'Asia/Tehran') {
-    const tehranNowMs = now.getTime() + IRAN_TZ_OFFSET_MS;
-    const tehranDayStartMs = tehranNowMs - (tehranNowMs % 86_400_000);
-    return new Date(tehranDayStartMs - IRAN_TZ_OFFSET_MS);
+function timezoneOffsetMsAt(utcMs: number, timeZone: string): number {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = formatter.formatToParts(new Date(utcMs));
+  const getPart = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const localAsUtcMs = Date.UTC(
+    getPart('year'),
+    getPart('month') - 1,
+    getPart('day'),
+    getPart('hour'),
+    getPart('minute'),
+    getPart('second')
+  );
+  return localAsUtcMs - utcMs;
+}
+
+export function resolveDayStartUtc(now: Date, timeZone = TIMEZONE): Date {
+  const safeTz = resolveSafeTimezone(timeZone);
+  const key = toDateKey(now, safeTz);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(key);
+  if (!match) {
+    return new Date(now.getTime() - (now.getTime() % 86_400_000));
   }
-  const key = toDateKey(now);
-  const parsed = new Date(`${key}T00:00:00Z`);
-  return Number.isNaN(parsed.getTime())
-    ? new Date(now.getTime() - (now.getTime() % 86_400_000))
-    : parsed;
+  const guessUtcMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0);
+  const firstOffset = timezoneOffsetMsAt(guessUtcMs, safeTz);
+  const candidateMs = guessUtcMs - firstOffset;
+  const secondOffset = timezoneOffsetMsAt(candidateMs, safeTz);
+  return new Date(guessUtcMs - secondOffset);
+}
+
+function shiftCalendarDayStartUtc(now: Date, dayOffset: number, timeZone = TIMEZONE): Date {
+  const safeTz = resolveSafeTimezone(timeZone);
+  const key = toDateKey(now, safeTz);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(key);
+  if (!match) {
+    const base = resolveDayStartUtc(now, safeTz);
+    return new Date(base.getTime() + dayOffset * 86_400_000);
+  }
+  const shiftedNoonUtc = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + dayOffset, 12, 0, 0)
+  );
+  return resolveDayStartUtc(shiftedNoonUtc, safeTz);
 }
 
 export class AnalyticsService {
@@ -111,14 +148,14 @@ export class AnalyticsService {
 
     const db = getDb();
     const now = new Date();
-    const todayStartUtc = resolveDayStartUtc(now);
-    const startDate = new Date(todayStartUtc.getTime() - (days - 1) * 86_400_000);
+    const startDate = shiftCalendarDayStartUtc(now, -(days - 1));
+    const startDateIso = startDate.toISOString();
     const startDateKey = toDateKey(startDate);
 
-    // Build complete contiguous date axis
+    // Build complete contiguous date axis (DST-safe calendar day stepping)
     const seriesMap = new Map<string, DailyAnalyticsPoint>();
     for (let i = days - 1; i >= 0; i -= 1) {
-      const d = toDateKey(new Date(todayStartUtc.getTime() - i * 86_400_000));
+      const d = toDateKey(shiftCalendarDayStartUtc(now, -i));
       seriesMap.set(d, { date: d, revenue: 0, topups: 0, newUsers: 0, purchases: 0, trials: 0 });
     }
 
@@ -153,7 +190,7 @@ export class AnalyticsService {
       db
         .select({
           eventType: analyticsDailyEvents.eventType,
-          total: sql<number>`COALESCE(SUM(${analyticsDailyEvents.count}), 0)::int`,
+          total: sql<number>`COALESCE(SUM(${analyticsDailyEvents.count}), 0)::bigint`,
         })
         .from(analyticsDailyEvents)
         .where(gte(analyticsDailyEvents.eventDate, startDateKey))
@@ -225,7 +262,7 @@ export class AnalyticsService {
         .where(
           sql`${walletTransactions.type} = 'topup'
             AND ${walletTransactions.amount} > 0
-            AND ${walletTransactions.createdAt} >= ${startDate}
+            AND ${walletTransactions.createdAt} >= CAST(${startDateIso} AS timestamp)
             AND NOT EXISTS (
               SELECT 1 FROM ${topupReceipts}
               WHERE ${topupReceipts.id} = ${walletTransactions.referenceId}

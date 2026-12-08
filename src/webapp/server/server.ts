@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -129,7 +130,11 @@ export async function resolveWebAppSessionSecret(
   services: BotServices
 ): Promise<string> {
   if (config.ADMIN_SESSION_SECRET && config.ADMIN_SESSION_SECRET.trim().length > 0) {
-    return config.ADMIN_SESSION_SECRET;
+    const trimmed = config.ADMIN_SESSION_SECRET.trim();
+    if (config.NODE_ENV === 'production' && trimmed.length < 32) {
+      throw new Error('ADMIN_SESSION_SECRET must be at least 32 characters in production');
+    }
+    return trimmed;
   }
 
   const translationService = services.translationService;
@@ -240,30 +245,35 @@ export function extractClientIdentity(req: FastifyRequest): string {
     return `user:${req.userSession.telegramId}`;
   }
 
-  let token: string | undefined = req.cookies?.session;
-  if (!token && typeof req.headers?.authorization === 'string') {
+  const candidates: string[] = [];
+  if (typeof req.cookies?.session === 'string' && req.cookies.session.length > 0) {
+    candidates.push(req.cookies.session);
+  }
+  if (typeof req.headers?.authorization === 'string') {
     const spaceIdx = req.headers.authorization.indexOf(' ');
     if (spaceIdx > 0 && req.headers.authorization.slice(0, spaceIdx).toLowerCase() === 'bearer') {
       const candidate = req.headers.authorization.slice(spaceIdx + 1).trim();
-      if (candidate) {
-        token = candidate;
+      if (candidate && candidate !== candidates[0]) {
+        candidates.push(candidate);
       }
     }
   }
 
-  if (token && req.server.jwt) {
-    try {
-      const verified = req.server.jwt.verify(token) as { telegramId?: unknown } | null;
-      if (
-        verified &&
-        typeof verified.telegramId === 'number' &&
-        Number.isSafeInteger(verified.telegramId) &&
-        verified.telegramId > 0
-      ) {
-        return `user:${verified.telegramId}`;
+  if (candidates.length > 0 && req.server.jwt) {
+    for (const token of candidates) {
+      try {
+        const verified = req.server.jwt.verify(token) as { telegramId?: unknown } | null;
+        if (
+          verified &&
+          typeof verified.telegramId === 'number' &&
+          Number.isSafeInteger(verified.telegramId) &&
+          verified.telegramId > 0
+        ) {
+          return `user:${verified.telegramId}`;
+        }
+      } catch {
+        // Try next candidate or fall back to IP
       }
-    } catch {
-      // Fallback to IP on invalid or forged token
     }
   }
 
@@ -350,12 +360,16 @@ export function isInternalMeshOrLoopbackAddress(rawAddr: string | undefined): bo
   const normalized = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
 
   if (normalized === '::1' || normalized === 'localhost') return true;
-  if (
-    normalized.startsWith('fc') ||
-    normalized.startsWith('fd') ||
-    normalized.startsWith('fe80:')
-  ) {
-    return true;
+  if (net.isIPv6(normalized)) {
+    const firstHextet = normalized.split(':')[0] ?? '';
+    if (firstHextet) {
+      const val = Number.parseInt(firstHextet, 16);
+      if (Number.isInteger(val)) {
+        if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+        if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+      }
+    }
+    return false;
   }
 
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(normalized);
@@ -454,12 +468,21 @@ export async function createWebAppServer(
     return reply.code(500).send({ error: 'Internal Server Error' });
   });
 
+  app.addHook('onSend', async (_req, reply, payload) => {
+    if (!reply.getHeader('x-content-type-options')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+    }
+    return payload;
+  });
+
   await app.register(fastifyCookie, {
     secret: sessionSecret,
   });
 
   await app.register(fastifyJwt, {
     secret: sessionSecret,
+    sign: { algorithm: 'HS256' },
+    verify: { algorithms: ['HS256'] },
   });
 
   await app.register(fastifyRateLimit, {
@@ -501,7 +524,14 @@ export async function createWebAppServer(
 
     const hostHeader = req.headers.host;
     if (!hostHeader) return;
-    const incomingHost = hostHeader.split(':')[0].trim().toLowerCase();
+    const trimmedHostHeader = hostHeader.trim().toLowerCase();
+    const incomingHost = trimmedHostHeader.startsWith('[')
+      ? trimmedHostHeader.slice(
+          1,
+          trimmedHostHeader.indexOf(']') > 0 ? trimmedHostHeader.indexOf(']') : undefined
+        )
+      : (trimmedHostHeader.split(':')[0] ?? '');
+    if (!incomingHost) return;
 
     // Check if the request is destined for this local instance
     const localWebAppUrl =
@@ -624,7 +654,32 @@ export async function createWebAppServer(
         timeout: 15_000,
       },
       (proxyRes) => {
-        reply.raw.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+        const responseHeaders: http.OutgoingHttpHeaders = {};
+        const resConnTokens = new Set(
+          typeof proxyRes.headers.connection === 'string'
+            ? proxyRes.headers.connection
+                .split(',')
+                .map((h) => h.trim().toLowerCase())
+                .filter(Boolean)
+            : []
+        );
+        for (const [key, value] of Object.entries(proxyRes.headers)) {
+          const lower = key.toLowerCase();
+          if (HOP_BY_HOP_HEADERS.has(lower) || resConnTokens.has(lower)) {
+            continue;
+          }
+          responseHeaders[key] = value;
+        }
+        reply.raw.writeHead(proxyRes.statusCode || 200, responseHeaders);
+        proxyRes.on('error', (resErr) => {
+          logger.warn(
+            { err: resErr.message, instance: peerRecord.instance, host: incomingHost },
+            'Multi-instance mesh proxy response stream failed'
+          );
+          if (!reply.raw.writableEnded) {
+            reply.raw.destroy(resErr);
+          }
+        });
         proxyRes.pipe(reply.raw);
       }
     );
@@ -653,6 +708,22 @@ export async function createWebAppServer(
         );
       } else if (!reply.raw.writableEnded) {
         reply.raw.destroy(err);
+      }
+    });
+
+    req.raw.on('error', (reqErr) => {
+      logger.warn(
+        { err: reqErr.message, instance: peerRecord.instance, host: incomingHost },
+        'Multi-instance mesh proxy client request stream failed'
+      );
+      if (!proxyReq.destroyed) {
+        proxyReq.destroy(reqErr);
+      }
+    });
+
+    reply.raw.on('error', () => {
+      if (!proxyReq.destroyed) {
+        proxyReq.destroy();
       }
     });
 
@@ -983,6 +1054,28 @@ export async function createWebAppServer(
   });
 
   // REST API Routes
+  const hasTranslationService =
+    Boolean(services.translationService) &&
+    typeof services.translationService?.getSetting === 'function';
+  const resolvedForcedJoinService =
+    services.forcedJoinService ??
+    (hasTranslationService
+      ? new ForcedJoinService({
+          translationService: services.translationService,
+          getAdapter: () =>
+            services.botApi
+              ? {
+                  getChatMember: (chatId, userId) => services.botApi!.getChatMember(chatId, userId),
+                  getMe: () => services.botApi!.getMe(),
+                  getChat: (chatId) => services.botApi!.getChat(chatId),
+                }
+              : undefined,
+          isAdmin: (telegramId) =>
+            Boolean(services.adminService?.isAdmin?.(telegramId)) ||
+            Boolean(services.adminIds?.includes(telegramId)),
+        })
+      : undefined);
+
   registerAuthRoutes(app, {
     botToken: config.BOT_TOKEN,
     botUsername: services.botUsername,
@@ -990,6 +1083,8 @@ export async function createWebAppServer(
     userService: services.userService,
     walletService: services.walletService,
     referralService: services.referralService,
+    forcedJoinService: resolvedForcedJoinService,
+    supportUrl: services.supportUrl ?? config.SUPPORT_URL,
     translationService: services.translationService,
     // `secure: true` cookies are rejected by browsers over plain HTTP, which
     // broke session login on local dev. Only require Secure in production.
@@ -1022,9 +1117,6 @@ export async function createWebAppServer(
     adminService: services.adminService,
   });
 
-  const hasTranslationService =
-    Boolean(services.translationService) &&
-    typeof services.translationService?.getSetting === 'function';
   const resolvedPricingService =
     services.pricingService ??
     (hasTranslationService ? new PricingService(services.translationService) : undefined);
@@ -1086,25 +1178,6 @@ export async function createWebAppServer(
     adminIds: services.adminIds,
     botApi: services.botApi,
   });
-
-  const resolvedForcedJoinService =
-    services.forcedJoinService ??
-    (hasTranslationService
-      ? new ForcedJoinService({
-          translationService: services.translationService,
-          getAdapter: () =>
-            services.botApi
-              ? {
-                  getChatMember: (chatId, userId) => services.botApi!.getChatMember(chatId, userId),
-                  getMe: () => services.botApi!.getMe(),
-                  getChat: (chatId) => services.botApi!.getChat(chatId),
-                }
-              : undefined,
-          isAdmin: (telegramId) =>
-            Boolean(services.adminService?.isAdmin?.(telegramId)) ||
-            Boolean(services.adminIds?.includes(telegramId)),
-        })
-      : undefined);
 
   const resolvedBulkGiftService =
     services.bulkGiftService ??
@@ -1199,9 +1272,10 @@ export async function createWebAppServer(
     catalogDiscountService: resolvedCatalogDiscountService,
     contactVerificationService: resolvedContactVerificationService,
     forcedJoinService: resolvedForcedJoinService,
+    sessionSecret,
   });
 
-  registerConnectRedirectRoutes(app);
+  registerConnectRedirectRoutes(app, { sessionSecret });
 
   // Static files & SPA fallback
   const staticRoot = options?.staticRoot ?? path.resolve(process.cwd(), 'dist/webapp');
@@ -1210,6 +1284,7 @@ export async function createWebAppServer(
       root: staticRoot,
       prefix: '/',
       wildcard: false,
+      globIgnore: ['server/**'],
       allowedPath: (pathname) => {
         // Prevent accidental leaking of server artifacts
         return !pathname.startsWith('/server') && !pathname.endsWith('.ts');

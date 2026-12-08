@@ -119,7 +119,18 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
         (row as { updatedAt?: Date | string | number | null }).updatedAt,
         now
       );
-      const parsed = JSON.parse(value) as T;
+      let parsed: T;
+      try {
+        parsed = JSON.parse(value) as T;
+      } catch (parseErr) {
+        logger.warn(
+          { err: parseErr, key },
+          'Corrupt JSON in grammy_sessions row; resetting session to empty'
+        );
+        this.l1Cache.delete(key);
+        this.rememberReadSnapshot(key, undefined, undefined);
+        return undefined;
+      }
       this.setL1Cache(key, value, dbUpdatedAtMs);
       this.rememberReadSnapshot(key, value, dbUpdatedAtMs);
       return parsed;
@@ -132,11 +143,22 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
   async write(key: string, value: T): Promise<void> {
     try {
       const strVal = JSON.stringify(value);
+      const MAX_SESSION_BYTES = 262_144; // 256 KiB safety cap
+      if (Buffer.byteLength(strVal, 'utf8') > MAX_SESSION_BYTES) {
+        throw new Error(`SESSION_PAYLOAD_TOO_LARGE:${Buffer.byteLength(strVal, 'utf8')}`);
+      }
       const snapshots = this.getSnapshotMap();
       const snapshot = snapshots.get(key);
       const hadReadSnapshot = snapshot !== undefined;
       snapshots.delete(key);
       const now = this.now();
+
+      const refreshL1IfUnchanged = (touchAt: number): void => {
+        const existing = this.l1Cache.get(key);
+        if (!existing || existing.rawJson === snapshot?.rawJson) {
+          this.setL1Cache(key, strVal, touchAt);
+        }
+      };
 
       if (hadReadSnapshot && snapshot.rawJson === strVal) {
         const lastTouch = snapshot.lastDbTouchAt ?? this.l1Cache.get(key)?.lastDbTouchAt;
@@ -149,12 +171,26 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
           try {
             const db = getDb();
             const touchDate = new Date(now);
+            let rowExists = true;
             if (typeof db.update === 'function') {
-              await db
+              const query = db
                 .update(grammySessions)
                 .set({ updatedAt: touchDate })
                 .where(eq(grammySessions.key, key));
+              if (typeof (query as { returning?: unknown }).returning === 'function') {
+                const updatedRows = await (
+                  query as {
+                    returning: (cols: { key: typeof grammySessions.key }) => Promise<unknown[]>;
+                  }
+                ).returning({ key: grammySessions.key });
+                rowExists = updatedRows.length > 0;
+              } else {
+                await query;
+              }
             } else {
+              rowExists = false;
+            }
+            if (!rowExists) {
               await db
                 .insert(grammySessions)
                 .values({ key, value: strVal, updatedAt: touchDate })
@@ -163,19 +199,19 @@ export class PostgresSessionAdapter<T> implements StorageAdapter<T> {
                   set: { value: strVal, updatedAt: touchDate },
                 });
             }
-            this.setL1Cache(key, strVal, now);
+            refreshL1IfUnchanged(now);
           } catch (touchErr) {
             logger.warn(
               { err: touchErr, key },
               'Failed to refresh session updated_at during write-elision'
             );
-            this.setL1Cache(key, strVal, lastTouch);
+            refreshL1IfUnchanged(lastTouch);
           }
           return;
         }
 
         // Unchanged session within touch interval: refresh L1 TTL without a DB round-trip.
-        this.setL1Cache(key, strVal, lastTouch ?? now);
+        refreshL1IfUnchanged(lastTouch ?? now);
         return;
       }
 

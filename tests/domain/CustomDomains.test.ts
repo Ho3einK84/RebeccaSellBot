@@ -161,7 +161,8 @@ describe('CustomDomains', () => {
         hostname: 'app.mybot.org',
         url: 'https://app.mybot.org',
       });
-      expect(normalizeDomainInput('localhost')).toEqual({
+      expect(normalizeDomainInput('localhost').valid).toBe(false);
+      expect(normalizeDomainInput('localhost', { allowLocalhost: true })).toEqual({
         valid: true,
         hostname: 'localhost',
         url: 'https://localhost',

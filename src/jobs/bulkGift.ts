@@ -234,8 +234,8 @@ export async function processNextBulkGift(
 
     const batch = await bulkGiftService.claimBatch(current.id, batchSize);
     if (batch.length === 0) {
-      await bulkGiftService.finalizeCompleted(current.id);
-      return true;
+      const finalized = await bulkGiftService.finalizeCompleted(current.id);
+      return Boolean(finalized);
     }
 
     const pendingInBatch = new Set<string>(batch.map((item) => item.configId));
@@ -252,8 +252,12 @@ export async function processNextBulkGift(
         const notifyText = current.notifyMessage?.trim();
         if (!notifyText || !options.telegramApi) return;
 
+        const notifyTelegramId =
+          ('telegramId' in outcome && typeof outcome.telegramId === 'number'
+            ? outcome.telegramId
+            : undefined) ?? item.telegramId;
         const [locale, cfg] = await Promise.all([
-          options.userService?.getLocale?.(item.telegramId).catch(() => undefined),
+          options.userService?.getLocale?.(notifyTelegramId).catch(() => undefined),
           options.configService?.getConfigById?.(item.configId).catch(() => undefined),
         ]);
         const resolvedLocale = locale ?? resolveServiceLocale(options.translationService);
@@ -269,25 +273,29 @@ export async function processNextBulkGift(
           if (signal?.aborted) return;
           const waitMs = notifyCooldownUntil - Date.now();
           if (waitMs > 0) {
-            const continued = await sleepWithSignal(waitMs, signal);
+            const continued = await sleepWithSignal(Math.min(waitMs, 60_000), signal);
             if (!continued) return;
           }
           try {
             await options.telegramApi.sendMessage(
-              item.telegramId,
+              notifyTelegramId,
               formatted.text,
               formatted.parseMode ? { parse_mode: formatted.parseMode } : undefined
             );
           } catch (err) {
             const retryAfter = extractRetryAfterSeconds(err);
-            if (retryAfter !== undefined && attempt < BULK_GIFT_MAX_RATE_LIMIT_RETRIES) {
+            if (
+              retryAfter !== undefined &&
+              retryAfter <= 60 &&
+              attempt < BULK_GIFT_MAX_RATE_LIMIT_RETRIES
+            ) {
               const backoffMs = retryAfter * 1000;
               notifyCooldownUntil = Math.max(notifyCooldownUntil, Date.now() + backoffMs);
               logger.warn(
                 {
                   retryAfter,
                   jobId: current.id,
-                  telegramId: item.telegramId,
+                  telegramId: notifyTelegramId,
                   attempt: attempt + 1,
                 },
                 'Bulk gift notification rate limited; backing off before retry'
@@ -298,7 +306,7 @@ export async function processNextBulkGift(
             }
             // Notification failures must NOT undo or fail an already-applied panel gift.
             logger.warn(
-              { err, jobId: current.id, telegramId: item.telegramId, configId: item.configId },
+              { err, jobId: current.id, telegramId: notifyTelegramId, configId: item.configId },
               'Bulk gift notification failed after gift was applied'
             );
             return;

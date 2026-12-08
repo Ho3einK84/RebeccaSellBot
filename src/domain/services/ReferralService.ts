@@ -183,6 +183,14 @@ export class ReferralService {
         return;
       }
 
+      // Use authoritative buyer ID from the locked purchase_intents row.
+      const buyerTelegramId =
+        typeof intent.telegramId === 'number' &&
+        Number.isSafeInteger(intent.telegramId) &&
+        intent.telegramId > 0
+          ? intent.telegramId
+          : telegramId;
+
       // Resolve snapshotted or fallback values:
       // Modern intents always populate non-null numeric snapshot columns (even
       // when referrerTelegramId is null because there was no referrer or it was
@@ -201,12 +209,12 @@ export class ReferralService {
         const [user] = await tx
           .select()
           .from(users)
-          .where(eq(users.telegramId, telegramId))
+          .where(eq(users.telegramId, buyerTelegramId))
           .limit(1);
         if (
           effectivePurchaseAmount > 0 &&
           user?.referrerId &&
-          user.referrerId !== telegramId &&
+          user.referrerId !== buyerTelegramId &&
           !user.referralBonusPaidAt &&
           referrerId === null
         ) {
@@ -215,7 +223,7 @@ export class ReferralService {
             .from(walletTransactions)
             .where(
               and(
-                eq(walletTransactions.telegramId, telegramId),
+                eq(walletTransactions.telegramId, buyerTelegramId),
                 eq(walletTransactions.type, 'purchase'),
                 lt(walletTransactions.amount, 0)
               )
@@ -233,7 +241,7 @@ export class ReferralService {
         if (this.userGroupService && (cashbackPercent === null || cashbackAmount === null)) {
           const policy = await this.userGroupService.getEffectiveUserPolicyInTx(
             tx,
-            telegramId,
+            buyerTelegramId,
             user
           );
           allowCashback = policy.allowCashback;
@@ -252,13 +260,16 @@ export class ReferralService {
       }
 
       const willAwardReferral =
-        effectivePurchaseAmount > 0 && Boolean(referrerId) && (referralBonus ?? 0) > 0;
+        effectivePurchaseAmount > 0 &&
+        Boolean(referrerId) &&
+        referrerId !== buyerTelegramId &&
+        (referralBonus ?? 0) > 0;
 
-      if (willAwardReferral && referrerId && referrerId !== telegramId) {
+      if (willAwardReferral && referrerId && referrerId !== buyerTelegramId) {
         // Pre-lock both user rows in deterministic ascending telegramId order
         // before mutating either row so concurrent referral payouts, transfers,
         // or mutual purchases can never form an AB-BA deadlock cycle.
-        const sortedUserIds = [telegramId, referrerId].sort((a, b) => a - b);
+        const sortedUserIds = [buyerTelegramId, referrerId].sort((a, b) => a - b);
         await tx
           .select({ telegramId: users.telegramId })
           .from(users)
@@ -267,12 +278,12 @@ export class ReferralService {
           .for('update');
       }
 
-      if (willAwardReferral && referrerId) {
+      if (willAwardReferral && referrerId && referrerId !== buyerTelegramId) {
         // Atomically enforce at most one referral bonus payout per invited user at the DB level.
         const [claimedReferral] = await tx
           .update(users)
           .set({ referralBonusPaidAt: new Date(), updatedAt: new Date() })
-          .where(and(eq(users.telegramId, telegramId), isNull(users.referralBonusPaidAt)))
+          .where(and(eq(users.telegramId, buyerTelegramId), isNull(users.referralBonusPaidAt)))
           .returning({ telegramId: users.telegramId });
 
         if (claimedReferral) {
@@ -282,7 +293,7 @@ export class ReferralService {
             amount: referralBonus!,
             type: 'referral_bonus',
             referenceId,
-            description: `Referral bonus for user ${telegramId}`,
+            description: `Referral bonus for user ${buyerTelegramId}`,
           });
           if (awarded) {
             creditedUsers.add(referrerId);
@@ -297,15 +308,18 @@ export class ReferralService {
       if ((cashbackAmount ?? 0) > 0) {
         const referenceId = `cashback_${intentId}`;
         const awarded = await this.creditWalletInTransaction(tx, {
-          telegramId,
+          telegramId: buyerTelegramId,
           amount: cashbackAmount!,
           type: 'cashback',
           referenceId,
           description: `Cashback ${cashbackPercent ?? 0}% for purchase ${intentId}`,
         });
         if (awarded) {
-          creditedUsers.add(telegramId);
-          logger.info({ telegramId, cashbackAmount, referenceId }, 'Cashback awarded');
+          creditedUsers.add(buyerTelegramId);
+          logger.info(
+            { telegramId: buyerTelegramId, cashbackAmount, referenceId },
+            'Cashback awarded'
+          );
         }
       }
 

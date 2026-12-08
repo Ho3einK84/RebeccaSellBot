@@ -24,6 +24,9 @@ import {
 import type { RebeccaPanelRegistry } from '../../../domain/services/RebeccaPanelRegistry.js';
 import type { UserService } from '../../../domain/services/UserService.js';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_PAGE = 10_000;
+
 export interface AdminForcedJoinAndGiftRoutesOptions {
   forcedJoinService?: ForcedJoinService;
   bulkGiftService?: BulkGiftService;
@@ -309,7 +312,8 @@ export function registerAdminForcedJoinAndGiftRoutes(
         }
         const rawPage = Number(request.query.page);
         const rawLimit = Number(request.query.limit);
-        const page = Number.isSafeInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+        const page =
+          Number.isSafeInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, MAX_PAGE) : 1;
         const limit = Number.isSafeInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 20) : 10;
 
         const list = await options.bulkGiftService.listRecentJobs(page, limit);
@@ -346,6 +350,9 @@ export function registerAdminForcedJoinAndGiftRoutes(
       async (request, reply) => {
         if (!options.bulkGiftService) {
           return reply.code(503).send({ error: 'Bulk gift service unavailable' });
+        }
+        if (!UUID_RE.test(request.params.id)) {
+          return reply.code(400).send({ error: 'Invalid bulk gift job ID', code: 'INVALID_ID' });
         }
         const job = await options.bulkGiftService.getJob(request.params.id);
         if (!job) {
@@ -445,6 +452,9 @@ export function registerAdminForcedJoinAndGiftRoutes(
       async (request, reply) => {
         if (!options.bulkGiftService) {
           return reply.code(503).send({ error: 'Bulk gift service unavailable' });
+        }
+        if (!UUID_RE.test(request.params.id)) {
+          return reply.code(400).send({ error: 'Invalid bulk gift job ID', code: 'INVALID_ID' });
         }
         const existing = await options.bulkGiftService.getJob(request.params.id);
         if (!existing) {

@@ -715,6 +715,25 @@ describe('DomainPrimitives', () => {
       // deletePanel succeeds when all active counts are 0 and purges terminal checkouts/issues/notifications in tx
       const delPanelMock = createMockDb({
         selectResults: [
+          // panelRows inside deletePanel transaction
+          [
+            {
+              id: LEGACY_PANEL_ID,
+              enabled: true,
+              isDefault: true,
+              baseUrl: 'https://a.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-a'),
+              adminPasswordEncrypted: null,
+            },
+            {
+              id: 'rp_disabled',
+              enabled: false,
+              isDefault: false,
+              baseUrl: 'https://b.example.com',
+              apiKeyEncrypted: cipher.encrypt('key-b'),
+              adminPasswordEncrypted: null,
+            },
+          ],
           [{ value: 0 }], // userConfigs
           [{ value: 0 }], // purchaseIntents
           [{ value: 0 }], // refundIntents
@@ -725,6 +744,7 @@ describe('DomainPrimitives', () => {
           [{ value: 0 }], // bulkGiftJobs
           [{ value: 0 }], // bulkGiftItems
           [{ value: 0 }], // inventoryReservations (reserved/committed)
+          [{ value: 0 }], // pendingUsernameGrants (unclaimed)
           [], // settings
           // reload() after deletePanel
           [

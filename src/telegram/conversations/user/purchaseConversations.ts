@@ -215,6 +215,79 @@ async function executePurchaseFlow(
     if (nameChoice.kind === 'custom') requestedUsername = nameChoice.name;
   }
 
+  // Re-evaluate live custom volume pricing, discounts, and promo AFTER wait() so
+  // users cannot freeze expired flash sales or pre-price-hike quotes across wait().
+  let liveTotalCost = totalCost;
+  let liveDisplayedCost = displayedCost;
+  let livePromoCode = pendingPromo.promoCode;
+  if (askCustomName) {
+    const rechecked = await conversation.external(async (outsideCtx) => {
+      const services = outsideCtx?.services ?? ctx.services!;
+      const cvEnabled =
+        typeof services.translationService?.getSetting !== 'function' ||
+        services.translationService
+          .getSetting('custom_volume_enabled', 'true')
+          .trim()
+          .toLowerCase() !== 'false';
+      if (!cvEnabled) return { ok: false as const };
+      const freshPolicy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
+      const freshQuote = services.pricingService.getCustomPriceQuote(
+        gbAmount,
+        durationDays,
+        freshPolicy
+      );
+      const freshDiscounts = freshPolicy.allowCatalogDiscounts
+        ? await safeListActiveDiscounts(services.catalogDiscountService)
+        : [];
+      const freshCatalog = freshPolicy.allowCatalogDiscounts
+        ? resolveBestCatalogDiscount(freshDiscounts, {
+            packageId: customPkgId,
+            categoryId: null,
+            originalPrice: freshQuote.totalPrice,
+          })
+        : { effectivePrice: freshQuote.totalPrice };
+      const freshPromo = freshPolicy.allowPromoCodes
+        ? await getPendingPromoPricing(
+            outsideCtx,
+            telegramId,
+            freshCatalog.effectivePrice,
+            gbAmount
+          )
+        : {};
+      if (freshPromo.messageKey) {
+        return { ok: false as const, messageKey: freshPromo.messageKey };
+      }
+      const freshDisplayed = freshPromo.quote?.finalAmount ?? freshCatalog.effectivePrice;
+      return {
+        ok: true as const,
+        totalCost: freshCatalog.effectivePrice,
+        displayedCost: freshDisplayed,
+        promoCode: freshPromo.promoCode,
+      };
+    });
+    if (!rechecked.ok || rechecked.displayedCost > displayedCost) {
+      await replyInConversation(
+        conversation,
+        ctx,
+        buildUserEmptyState(
+          '⚠️',
+          t(ctx, 'purchase_review_title'),
+          t(
+            ctx,
+            rechecked.ok
+              ? 'purchase_price_changed_retry'
+              : (rechecked.messageKey ?? 'purchase_price_changed_retry')
+          )
+        ),
+        { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'shop') }
+      );
+      return;
+    }
+    liveTotalCost = rechecked.totalCost;
+    liveDisplayedCost = rechecked.displayedCost;
+    livePromoCode = rechecked.promoCode;
+  }
+
   const packageNameStr = customPackageName(ctx, gbAmount, durationDays);
   const target = await conversation.external((outsideCtx) =>
     outsideCtx.services!.pricingService.getCustomVolumeTarget()
@@ -231,12 +304,12 @@ async function executePurchaseFlow(
           name: packageNameStr,
           gbAmount,
           durationDays,
-          price: totalCost,
+          price: liveTotalCost,
         },
         ...target,
-        promoCode: pendingPromo.promoCode,
+        promoCode: livePromoCode,
         ...(requestedUsername ? { requestedUsername } : {}),
-        quotedAmount: displayedCost,
+        quotedAmount: liveDisplayedCost,
       })
     );
   } catch (err) {
@@ -636,16 +709,72 @@ export async function buyPackageCustomNameConversation(
   if (nameChoice.kind === 'cancel') return;
   const requestedUsername = nameChoice.kind === 'custom' ? nameChoice.name : undefined;
 
+  // Recompute live package enabled state, user policy, discounts, and promo AFTER wait()
+  // so expired flash sales, disabled packages, or removed VIP perks cannot be locked in.
+  const livePricing = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    const freshPkg = services.pricingService.getPackageById(pkg.id);
+    if (!freshPkg || freshPkg.enabled === false) {
+      return { ok: false as const };
+    }
+    const freshPolicy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
+    const freshDiscounts = freshPolicy.allowCatalogDiscounts
+      ? await safeListActiveDiscounts(services.catalogDiscountService)
+      : [];
+    const priced = resolvePackagePolicyPricing(freshPkg, freshDiscounts, freshPolicy);
+    const freshEffectivePkg =
+      priced.catalogDiscount.effectivePrice !== freshPkg.price
+        ? { ...freshPkg, price: priced.catalogDiscount.effectivePrice }
+        : freshPkg;
+    const freshPromo = freshPolicy.allowPromoCodes
+      ? await getPendingPromoPricing(
+          outsideCtx,
+          telegramId,
+          freshEffectivePkg.price,
+          freshPkg.gbAmount
+        )
+      : {};
+    if (freshPromo.messageKey) {
+      return { ok: false as const, messageKey: freshPromo.messageKey };
+    }
+    const freshDisplayed = freshPromo.quote?.finalAmount ?? freshEffectivePkg.price;
+    return {
+      ok: true as const,
+      effectivePkg: freshEffectivePkg,
+      displayedPrice: freshDisplayed,
+      promoCode: freshPromo.promoCode,
+    };
+  });
+
+  if (!livePricing.ok || livePricing.displayedPrice > displayedPrice) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUserEmptyState(
+        '⚠️',
+        t(ctx, 'purchase_review_title'),
+        t(
+          ctx,
+          livePricing.ok
+            ? 'purchase_price_changed_retry'
+            : (livePricing.messageKey ?? 'purchase_price_changed_retry')
+        )
+      ),
+      { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'shop') }
+    );
+    return;
+  }
+
   let checkout: PurchaseCheckout;
   try {
     checkout = await conversation.external((outsideCtx) =>
       outsideCtx.services!.purchaseCheckoutService.create({
         telegramId,
         kind: 'new_config',
-        pkg: effectivePkg,
-        promoCode: pendingPromo.promoCode,
+        pkg: livePricing.effectivePkg,
+        promoCode: livePricing.promoCode,
         ...(requestedUsername ? { requestedUsername } : {}),
-        quotedAmount: displayedPrice,
+        quotedAmount: livePricing.displayedPrice,
       })
     );
     await conversation.external((outsideCtx) => {

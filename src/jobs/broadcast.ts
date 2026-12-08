@@ -343,6 +343,13 @@ export async function processNextBroadcast(
           } catch (err) {
             const retryAfter = extractRetryAfterSeconds(err);
             if (retryAfter !== undefined && attempt < BROADCAST_MAX_RATE_LIMIT_RETRIES) {
+              if (retryAfter > 60) {
+                logger.warn(
+                  { retryAfter, broadcastId: current.id, telegramId },
+                  'Broadcast retry_after exceeds 60s lock budget; releasing remaining batch'
+                );
+                return;
+              }
               const backoffMs = retryAfter * 1000;
               cooldownUntil = Math.max(cooldownUntil, Date.now() + backoffMs);
               logger.warn(

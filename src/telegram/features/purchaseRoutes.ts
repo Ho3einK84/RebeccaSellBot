@@ -56,21 +56,49 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
     return renderRenewalCheckoutForPackage(ctx, context.configId, context.packageId);
   }
 
-  const pkg = services.pricingService.getPackageById(context.packageId);
-  if (!pkg || pkg.enabled === false) {
-    delete ctx.session.promoCheckoutContext;
-    return false;
-  }
-
   const userPolicy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
-  const activeDiscounts = userPolicy.allowCatalogDiscounts
-    ? await safeListActiveDiscounts(services.catalogDiscountService)
-    : [];
-  const {
-    catalogDiscount: liveDiscount,
-    groupDiscountPercent,
-    groupDiscountAmount,
-  } = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
+  const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(context.packageId);
+  let pkg: PackageOption | undefined;
+  let liveDiscount: ReturnType<typeof resolvePackagePolicyPricing>['catalogDiscount'];
+  let groupDiscountPercent: number;
+  let groupDiscountAmount: number;
+  if (customMatch) {
+    const gb = Number(customMatch[1]);
+    const days = Number(customMatch[2]);
+    const quote = services.pricingService.getCustomPriceQuote(gb, days, userPolicy);
+    const activeDiscounts = userPolicy.allowCatalogDiscounts
+      ? await safeListActiveDiscounts(services.catalogDiscountService)
+      : [];
+    const customTarget = services.pricingService.getCustomVolumeTarget?.();
+    pkg = {
+      id: context.packageId,
+      name: `${gb} GB`,
+      gbAmount: gb,
+      durationDays: days,
+      price: quote.totalPrice,
+      enabled: true,
+      ...(customTarget ? { panelId: customTarget.panelId, serviceId: customTarget.serviceId } : {}),
+    };
+    groupDiscountPercent = quote.groupDiscountPercent ?? 0;
+    groupDiscountAmount = quote.groupDiscountAmount ?? 0;
+    liveDiscount = resolvePackagePolicyPricing(pkg, activeDiscounts, {
+      ...userPolicy,
+      discountPercent: 0,
+    }).catalogDiscount;
+  } else {
+    pkg = services.pricingService.getPackageById(context.packageId);
+    if (!pkg || pkg.enabled === false) {
+      delete ctx.session.promoCheckoutContext;
+      return false;
+    }
+    const activeDiscounts = userPolicy.allowCatalogDiscounts
+      ? await safeListActiveDiscounts(services.catalogDiscountService)
+      : [];
+    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
+    liveDiscount = priced.catalogDiscount;
+    groupDiscountPercent = priced.groupDiscountPercent;
+    groupDiscountAmount = priced.groupDiscountAmount;
+  }
   const effectivePkg: PackageOption =
     liveDiscount.effectivePrice !== pkg.price
       ? { ...pkg, price: liveDiscount.effectivePrice }
@@ -201,7 +229,9 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
 
     let checkout;
     try {
-      checkout = await services.purchaseCheckoutService.claim(ctx.match[1]!, telegramId);
+      checkout = await services.purchaseCheckoutService.claim(ctx.match[1]!, telegramId, {
+        expectedKind: 'new_config',
+      });
     } catch (error) {
       await ctx.answerCallbackQuery({
         text: t(
@@ -252,7 +282,7 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
       return;
     }
 
-    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => undefined);
     await renderScreen(
       ctx,
       buildUserScreen({
@@ -428,7 +458,7 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
   });
 
   bot.callbackQuery('purchase:pending', async (ctx) => {
-    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => undefined);
   });
 
   bot.callbackQuery('shop:apply_promo', async (ctx) => {

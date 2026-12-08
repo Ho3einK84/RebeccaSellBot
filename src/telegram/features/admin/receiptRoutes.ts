@@ -950,6 +950,18 @@ async function executeReceiptVoid(
       buildResultKeyboard(result.telegramId)
     );
   } catch (err) {
+    if (err instanceof Error && err.message === 'TOPUP_VOID_PURCHASE_IN_PROGRESS') {
+      await renderReceiptCaptionOrText(
+        ctx,
+        buildAdminEmptyState(
+          '⏳',
+          t(ctx, 'admin_receipt_void_title'),
+          t(ctx, 'admin_topup_void_purchase_in_progress')
+        ),
+        buildResultKeyboard()
+      );
+      return;
+    }
     if (
       err instanceof TopupVoidError ||
       (err instanceof Error &&

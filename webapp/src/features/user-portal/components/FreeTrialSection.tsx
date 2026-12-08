@@ -384,7 +384,11 @@ export const FreeTrialResultModal: React.FC<FreeTrialResultModalProps> = ({
         </div>
 
         {result.subUrl && (
-          <SmartConnectButtons subUrl={result.subUrl} configUsername={result.configUsername} />
+          <SmartConnectButtons
+            subUrl={result.subUrl}
+            configUsername={result.configUsername}
+            handoffToken={result.handoffToken}
+          />
         )}
       </div>
     </Modal>

@@ -709,7 +709,14 @@ describe('v0.5.1 Admin routes: 64B callback tokens, receipt back stack, nav rese
       },
     });
     await harness.sendText('800', { userId: 1 });
-    const errNotice = String(harness.callsFor('sendMessage').at(-1)?.payload.text ?? '');
+    const confirmToken1 = harness.getSession(1).adminTargetConfirm?.token;
+    expect(confirmToken1).toBeTruthy();
+    await harness.sendCallback(`adm:pg:fad_cfmt:${confirmToken1}`, { userId: 1 });
+    const errNotice = String(
+      harness.callsFor('editMessageText').at(-1)?.payload.text ??
+        harness.callsFor('sendMessage').at(-1)?.payload.text ??
+        ''
+    );
     expect(errNotice).toContain(FA_TEXTS.admin_forapp_err_deposit_not_unmatched);
     expect(errNotice).not.toContain('DEPOSIT_NOT_UNMATCHED');
 
@@ -724,6 +731,9 @@ describe('v0.5.1 Admin routes: 64B callback tokens, receipt back stack, nav rese
       },
     });
     await harness.sendText('800', { userId: 1 });
+    const confirmToken2 = harness.getSession(1).adminTargetConfirm?.token;
+    expect(confirmToken2).toBeTruthy();
+    await harness.sendCallback(`adm:pg:fad_cfmt:${confirmToken2}`, { userId: 1 });
     expect(deleteMessage).toHaveBeenCalledWith(800, 301);
     expect(deleteMessage).toHaveBeenCalledWith(800, 302);
     expect(sendMessage).toHaveBeenCalledOnce();

@@ -812,7 +812,15 @@ describe('Staged Automatic Expired-Config Cleanup Job', () => {
     ]);
 
     // Verify deletion delegated to configService + audit log recorded + deletion notice sent
-    expect(deleteConfigCompletely).toHaveBeenCalledWith('delete_me_user', 'p1');
+    expect(deleteConfigCompletely).toHaveBeenCalledWith(
+      'delete_me_user',
+      'p1',
+      expect.objectContaining({
+        checkActiveIntents: true,
+        abortIfLocal: expect.any(Function),
+        abortIfRemote: expect.any(Function),
+      })
+    );
     expect(audits).toHaveLength(1);
     expect(audits[0]).toMatchObject({
       configId: 'cfg_delete_me',

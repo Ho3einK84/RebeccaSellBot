@@ -154,6 +154,7 @@ export interface TrialClaimResponse {
   success: boolean;
   configUsername: string;
   subUrl: string;
+  handoffToken?: string | null;
   gb: number;
   days: number;
 }
@@ -263,6 +264,7 @@ export interface UserConfigRecord {
   panelName?: string | null;
   serviceId?: number | null;
   subUrl: string | null;
+  handoffToken?: string | null;
   panelStatus: string | null;
   panelDataLimit: number | null;
   panelUsedTraffic: number | null;
@@ -357,6 +359,7 @@ export interface ToggleConfigStatusResponse {
 export interface RevokeConfigResponse {
   success: boolean;
   subUrl: string;
+  handoffToken?: string | null;
 }
 
 export interface UpdateConfigLabelResponse {
@@ -594,6 +597,7 @@ export interface UserConfirmCheckoutResponse {
   kind?: 'new_config' | 'renew_config';
   configUsername: string;
   subUrl?: string;
+  handoffToken?: string | null;
   startOnFirstUse?: boolean;
   availableBalanceAfter?: number;
   creditLimit?: number;

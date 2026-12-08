@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { purchaseCheckouts, purchaseIntents } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
@@ -12,10 +12,17 @@ const CHECKOUT_TTL_MS = 15 * 60 * 1000;
 export const PROCESSING_CHECKOUT_MIN_AGE_MS = 5 * 60 * 1000;
 
 export class PurchaseCheckoutUnavailableError extends Error {
-  constructor(readonly reason: 'missing' | 'expired' | 'consumed' | 'owner_mismatch') {
+  constructor(
+    readonly reason: 'missing' | 'expired' | 'consumed' | 'owner_mismatch' | 'kind_mismatch'
+  ) {
     super(`PURCHASE_CHECKOUT_${reason.toUpperCase()}`);
     this.name = 'PurchaseCheckoutUnavailableError';
   }
+}
+
+export interface ClaimCheckoutOptions {
+  allowAdminOverride?: boolean;
+  expectedKind?: 'new_config' | 'renew_config';
 }
 
 export type PurchaseCheckout = typeof purchaseCheckouts.$inferSelect;
@@ -80,10 +87,20 @@ export class PurchaseCheckoutService {
   async claim(
     checkoutId: string,
     telegramId: number,
-    allowAdminOverride = false
+    options: boolean | ClaimCheckoutOptions = false
   ): Promise<PurchaseCheckout> {
+    const allowAdminOverride =
+      typeof options === 'boolean' ? options : Boolean(options.allowAdminOverride);
+    const expectedKind = typeof options === 'boolean' ? undefined : options.expectedKind;
+
     let now = new Date();
-    const claimed = await this.claimPending(checkoutId, telegramId, now, allowAdminOverride);
+    const claimed = await this.claimPending(
+      checkoutId,
+      telegramId,
+      now,
+      allowAdminOverride,
+      expectedKind
+    );
     if (claimed) return claimed;
 
     let [existing] = await getDb()
@@ -95,6 +112,9 @@ export class PurchaseCheckoutService {
     if (existing.telegramId !== telegramId && !allowAdminOverride) {
       throw new PurchaseCheckoutUnavailableError('owner_mismatch');
     }
+    if (expectedKind && existing.kind !== expectedKind) {
+      throw new PurchaseCheckoutUnavailableError('kind_mismatch');
+    }
 
     if (existing.status === 'processing' && isProcessingCheckoutStale(existing, now)) {
       await this.reconcileProcessingCheckout(existing.id, now);
@@ -104,9 +124,18 @@ export class PurchaseCheckoutService {
         .where(eq(purchaseCheckouts.id, checkoutId))
         .limit(1);
       if (!existing) throw new PurchaseCheckoutUnavailableError('missing');
+      if (expectedKind && existing.kind !== expectedKind) {
+        throw new PurchaseCheckoutUnavailableError('kind_mismatch');
+      }
       now = new Date();
       if (existing.status === 'pending') {
-        const reclaimed = await this.claimPending(checkoutId, telegramId, now, allowAdminOverride);
+        const reclaimed = await this.claimPending(
+          checkoutId,
+          telegramId,
+          now,
+          allowAdminOverride,
+          expectedKind
+        );
         if (reclaimed) return reclaimed;
       }
     }
@@ -143,9 +172,15 @@ export class PurchaseCheckoutService {
       .where(
         and(
           eq(purchaseCheckouts.status, 'processing'),
-          or(isNull(purchaseCheckouts.claimedAt), lt(purchaseCheckouts.claimedAt, cutoff))
+          or(isNull(purchaseCheckouts.claimedAt), lt(purchaseCheckouts.claimedAt, cutoff)),
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${purchaseIntents}
+            WHERE ${purchaseIntents.checkoutId} = ${purchaseCheckouts.id}
+              AND ${purchaseIntents.status} IN ('pending', 'reconciliation_required', 'needs_manual_review')
+          )`
         )
       )
+      .orderBy(asc(purchaseCheckouts.claimedAt))
       .limit(safeLimit);
 
     let recovered = 0;
@@ -173,7 +208,8 @@ export class PurchaseCheckoutService {
     checkoutId: string,
     telegramId: number,
     now: Date,
-    allowAdminOverride = false
+    allowAdminOverride = false,
+    expectedKind?: 'new_config' | 'renew_config'
   ): Promise<PurchaseCheckout | undefined> {
     const [claimed] = await getDb()
       .update(purchaseCheckouts)
@@ -182,6 +218,7 @@ export class PurchaseCheckoutService {
         and(
           eq(purchaseCheckouts.id, checkoutId),
           allowAdminOverride ? sql`1=1` : eq(purchaseCheckouts.telegramId, telegramId),
+          ...(expectedKind ? [eq(purchaseCheckouts.kind, expectedKind)] : []),
           eq(purchaseCheckouts.status, 'pending'),
           gt(purchaseCheckouts.expiresAt, now)
         )

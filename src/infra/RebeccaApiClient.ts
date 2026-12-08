@@ -32,7 +32,13 @@
  */
 
 import { logger } from './logger.js';
-import { validateRebeccaBaseUrl } from './rebeccaBaseUrl.js';
+import {
+  assertPublicDnsResolutionIfLive,
+  readResponseTextWithLimit,
+  ResponseTooLargeError,
+  SsrfBlockedError,
+  validateRebeccaBaseUrl,
+} from './rebeccaBaseUrl.js';
 import type { ZodType } from 'zod';
 import {
   rebeccaAdminProfileSchema,
@@ -306,6 +312,8 @@ const REQUEST_TIMEOUT_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 3_000;
 const CIRCUIT_OPEN_COOLDOWN_MS = 15_000;
 const CIRCUIT_FAILURE_THRESHOLD = 2;
+const MAX_REBECCA_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB
+const MAX_REBECCA_ERROR_BODY_BYTES = 64 * 1024; // 64 KiB
 
 /** HTTP status codes that indicate Cloudflare / origin-level failure */
 const RETRYABLE_5XX = new Set([500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
@@ -494,6 +502,7 @@ export class RebeccaApiClient {
 
   private async fetchAuthToken(nowSec: number, generation: number): Promise<string> {
     const url = `${this.baseUrl}/api/admin/token`;
+    const targetHost = new URL(this.baseUrl).hostname;
     // Rebecca accepts JSON body (confirmed in admin_auth.go readAdminLoginRequest)
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -501,13 +510,18 @@ export class RebeccaApiClient {
     try {
       let res: Response;
       try {
+        await assertPublicDnsResolutionIfLive(targetHost);
         res = await fetch(url, {
           method: 'POST',
+          redirect: 'error',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ username: this.adminUsername, password: this.adminPassword }),
           signal: controller.signal,
         });
       } catch (networkErr: unknown) {
+        if (networkErr instanceof SsrfBlockedError) {
+          throw networkErr;
+        }
         this.recordFailure();
         logger.error(
           { err: networkErr, endpoint: '/api/admin/token' },
@@ -517,7 +531,9 @@ export class RebeccaApiClient {
       }
 
       if (!res.ok) {
-        const errBody = await res.text().catch(() => '');
+        const errBody = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(
+          () => ''
+        );
         logger.error(
           { status: res.status, errorBodyLength: errBody.length },
           'Rebecca API: token fetch failed'
@@ -612,8 +628,17 @@ export class RebeccaApiClient {
       try {
         let res: Response | null = null;
         try {
-          res = await fetch(url, { ...options, headers, signal: controller.signal });
+          await assertPublicDnsResolutionIfLive(new URL(this.baseUrl).hostname);
+          res = await fetch(url, {
+            ...options,
+            headers,
+            redirect: 'error',
+            signal: controller.signal,
+          });
         } catch (networkErr: unknown) {
+          if (networkErr instanceof SsrfBlockedError) {
+            throw networkErr;
+          }
           outcome = {
             kind: 'retryable',
             status: null,
@@ -628,12 +653,16 @@ export class RebeccaApiClient {
               await cancelResponseBody(res);
               outcome = { kind: 'auth_retry' };
             } else {
-              const body = await res.text().catch(() => '');
+              const body = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(
+                () => ''
+              );
               this.authFailureHook?.({ endpoint, status: 401 });
               throw new RebeccaApiError(res.status, endpoint, body);
             }
           } else if (res.status === 401) {
-            const body = await res.text().catch(() => '');
+            const body = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(
+              () => ''
+            );
             this.authFailureHook?.({ endpoint, status: 401 });
             throw new RebeccaApiError(res.status, endpoint, body);
           } else if (RETRYABLE_5XX.has(res.status)) {
@@ -645,7 +674,10 @@ export class RebeccaApiClient {
               dispatched: true,
             };
           } else if (!res.ok) {
-            const errBody = await res.text().catch(() => '');
+            const errBody = await readResponseTextWithLimit(
+              res,
+              MAX_REBECCA_ERROR_BODY_BYTES
+            ).catch(() => '');
             if (
               (this.circuitState === 'HALF_OPEN' || holdsHalfOpenProbe) &&
               (res.status === 404 || res.status === 409)
@@ -742,11 +774,11 @@ export class RebeccaApiClient {
     );
 
     const method = (options.method ?? 'GET').toUpperCase();
-    // POST /api/user is non-idempotent: never blindly retry once the request
-    // may have been dispatched to the origin (let reconciler inspect ownership).
-    const isDispatchedCreate = method === 'POST' && endpoint === '/api/user' && requestDispatched;
+    // POST requests (create, traffic reset, subscription revoke, etc.) are non-idempotent:
+    // never blindly retry once the request may have been dispatched to the origin.
+    const isDispatchedPost = method === 'POST' && requestDispatched;
 
-    if (attempt >= MAX_RETRIES || (!requestDispatched && attempt >= 1) || isDispatchedCreate) {
+    if (attempt >= MAX_RETRIES || (!requestDispatched && attempt >= 1) || isDispatchedPost) {
       this.recordFailure();
       throw new RebeccaOriginDownError(endpoint, statusCode, attempt + 1, requestDispatched);
     }
@@ -760,7 +792,24 @@ export class RebeccaApiClient {
 
   private async readJson(res: Response, endpoint: string): Promise<unknown> {
     try {
-      return await res.json();
+      const hasStreamReader =
+        res.body !== null &&
+        res.body !== undefined &&
+        typeof (res.body as { getReader?: unknown }).getReader === 'function';
+      if (hasStreamReader) {
+        const raw = await readResponseTextWithLimit(res, MAX_REBECCA_RESPONSE_BYTES);
+        return JSON.parse(raw) as unknown;
+      }
+      const declared = Number(res.headers?.get?.('content-length'));
+      if (Number.isFinite(declared) && declared > MAX_REBECCA_RESPONSE_BYTES) {
+        await cancelResponseBody(res);
+        throw new ResponseTooLargeError(MAX_REBECCA_RESPONSE_BYTES);
+      }
+      if (typeof res.json === 'function') {
+        return await res.json();
+      }
+      const raw = await readResponseTextWithLimit(res, MAX_REBECCA_RESPONSE_BYTES);
+      return JSON.parse(raw) as unknown;
     } catch (err) {
       if (isAbortLikeError(err)) throw err;
       throw new RebeccaContractError(endpoint, 1, { cause: err });
@@ -1009,11 +1058,14 @@ export class RebeccaApiClient {
    */
   async checkHealth(): Promise<boolean> {
     const endpoint = '/api/users?offset=0&limit=1';
+    const targetHost = new URL(this.baseUrl).hostname;
     const probe = async (token: string): Promise<Response> => {
+      await assertPublicDnsResolutionIfLive(targetHost);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
       return fetch(`${this.baseUrl}${endpoint}`, {
         method: 'GET',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           Authorization: `Bearer ${token}`,
@@ -1077,11 +1129,13 @@ export class RebeccaApiClient {
     const trimmed = value.trim();
     if (!trimmed) return trimmed;
     try {
-      return new URL(trimmed, `${this.baseUrl}/`).toString();
+      const resolved = new URL(trimmed, `${this.baseUrl}/`);
+      if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') {
+        return '';
+      }
+      return resolved.toString();
     } catch {
-      // Preserve an unexpected value verbatim; the caller can retain its
-      // existing fallback rather than failing a successful panel response.
-      return value;
+      return '';
     }
   }
 }

@@ -5,8 +5,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER:-rsbot_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-rsbot_pass}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
       POSTGRES_DB: ${DB_NAME:-rsbot_db}
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -35,11 +37,15 @@ services:
     # Allow the process to stop polling and drain active financial/work queues
     # before Docker sends SIGKILL.
     stop_grace_period: 45s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       NODE_ENV: production
       BOT_TOKEN: ${BOT_TOKEN}
       ADMIN_IDS: ${ADMIN_IDS}
-      DATABASE_URL: postgres://${DB_USER:-rsbot_user}:${DB_PASSWORD:-rsbot_pass}@db:5432/${DB_NAME:-rsbot_db}
+      DATABASE_URL: postgres://${DB_USER:-rsbot_user}:${DB_PASSWORD:?DB_PASSWORD must be set}@db:5432/${DB_NAME:-rsbot_db}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-20}
       PANEL_CREDENTIALS_KEY: ${PANEL_CREDENTIALS_KEY-}
       REBECCA_API_URL: ${REBECCA_API_URL-}

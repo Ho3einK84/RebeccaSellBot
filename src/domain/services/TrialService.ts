@@ -1,7 +1,19 @@
-import { and, eq, or } from 'drizzle-orm';
+import { and, desc, eq, or, sql } from 'drizzle-orm';
 import crypto from 'crypto';
-import { getDb } from '../../infra/db.js';
-import { trialClaims, userConfigs, users, walletTransactions } from '../../infra/schema.js';
+import { getDb, type DbTransaction } from '../../infra/db.js';
+import {
+  inventoryReservations,
+  trialClaims,
+  userConfigs,
+  users,
+  walletTransactions,
+} from '../../infra/schema.js';
+import {
+  ConfigLeaseLostError,
+  ConfigMutationBusyError,
+  withConfigLock,
+  type ConfigLockLease,
+} from './ConfigLock.js';
 import {
   RebeccaApiError,
   RebeccaOriginDownError,
@@ -47,6 +59,8 @@ type TrialReservation =
   | { state: 'reserved'; balance: number; claim: PendingTrialClaim }
   | { state: 'already_used' }
   | { state: 'user_not_found' }
+  | { state: 'user_banned' }
+  | { state: 'username_collision' }
   | { state: 'unavailable'; reason: InventoryUnavailableReason }
   | { state: 'pending'; claim: PendingTrialClaim };
 
@@ -59,6 +73,7 @@ interface PendingTrialClaim {
   durationDays: number;
   status: string;
   subUrl: string | null;
+  inventoryReferenceId?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -129,17 +144,24 @@ export class TrialService {
       panelId: target.panelId,
       serviceId: target.serviceId,
     };
-    if (!isConfigName(configName)) return { success: false, messageKey: 'trial_creation_failed' };
+    const trimmedConfigName = configName.trim();
+    if (!isConfigName(trimmedConfigName)) {
+      return { success: false, messageKey: 'trial_creation_failed' };
+    }
 
     // At most one retry is necessary when an old pending row is confirmed
     // absent from Rebecca and is reopened for this fresh config name.
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const reservation = await this.reserveClaim(telegramId, configName, configured);
+      const reservation = await this.reserveClaim(telegramId, trimmedConfigName, configured);
       switch (reservation.state) {
         case 'user_not_found':
           return { success: false, messageKey: 'user_not_found' };
+        case 'user_banned':
+          return { success: false, messageKey: 'user_banned' };
         case 'already_used':
           return { success: false, messageKey: 'trial_already_used' };
+        case 'username_collision':
+          return { success: false, messageKey: 'trial_creation_failed' };
         case 'unavailable':
           return {
             success: false,
@@ -238,14 +260,22 @@ export class TrialService {
     }
   ): Promise<TrialReservation> {
     const db = getDb();
+    const attemptId = crypto.randomBytes(4).toString('hex');
+    const inventoryReferenceId = trialInventoryReferenceId(telegramId, configUsername, attemptId);
+
     try {
       return await db.transaction(async (tx) => {
         const [user] = await tx
-          .select({ balance: users.balance, hasUsedTrial: users.hasUsedTrial })
+          .select({
+            balance: users.balance,
+            hasUsedTrial: users.hasUsedTrial,
+            isBanned: users.isBanned,
+          })
           .from(users)
           .where(eq(users.telegramId, telegramId))
           .limit(1);
         if (!user) return { state: 'user_not_found' as const };
+        if (user.isBanned) return { state: 'user_banned' as const };
         if (user.hasUsedTrial) return { state: 'already_used' as const };
 
         const [inserted] = await tx
@@ -265,7 +295,7 @@ export class TrialService {
           if (this.inventoryService) {
             await this.inventoryService.reserveInTransaction(tx, {
               kind: 'trial',
-              referenceId: trialInventoryReferenceId(telegramId, configUsername),
+              referenceId: inventoryReferenceId,
               telegramId,
               operationType: 'trial',
               panelId: config.panelId,
@@ -276,7 +306,7 @@ export class TrialService {
           return {
             state: 'reserved' as const,
             balance: user.balance,
-            claim: toPendingClaim(inserted),
+            claim: toPendingClaim(inserted, inventoryReferenceId),
           };
         }
 
@@ -300,7 +330,7 @@ export class TrialService {
           if (this.inventoryService) {
             await this.inventoryService.reserveInTransaction(tx, {
               kind: 'trial',
-              referenceId: trialInventoryReferenceId(telegramId, configUsername),
+              referenceId: inventoryReferenceId,
               telegramId,
               operationType: 'trial',
               panelId: config.panelId,
@@ -311,7 +341,7 @@ export class TrialService {
           return {
             state: 'reserved' as const,
             balance: user.balance,
-            claim: toPendingClaim(reopened),
+            claim: toPendingClaim(reopened, inventoryReferenceId),
           };
         }
 
@@ -320,7 +350,12 @@ export class TrialService {
           .from(trialClaims)
           .where(eq(trialClaims.telegramId, telegramId))
           .limit(1);
-        if (!existing || existing.status === 'completed' || existing.status === 'converted') {
+        if (!existing) {
+          // INSERT conflicted on `(panelId, configUsername)` belonging to another user,
+          // not on this user's `telegramId` primary key.
+          return { state: 'username_collision' as const };
+        }
+        if (existing.status === 'completed' || existing.status === 'converted') {
           return { state: 'already_used' as const };
         }
         return { state: 'pending' as const, claim: toPendingClaim(existing) };
@@ -328,6 +363,9 @@ export class TrialService {
     } catch (err) {
       if (err instanceof InventoryUnavailableError) {
         return { state: 'unavailable', reason: err.reason };
+      }
+      if (isUniqueViolation(err)) {
+        return { state: 'username_collision' };
       }
       throw err;
     }
@@ -339,51 +377,84 @@ export class TrialService {
     const { claim } = reservation;
     const dataLimitBytes = Math.round(claim.gbAmount * BYTES_PER_GB);
     const expireTimestamp = Math.floor(Date.now() / 1000) + claim.durationDays * 86_400;
+    let createDispatched = false;
 
     try {
-      const remote = await this.panels.getService(claim.panelId).createUser({
-        username: claim.configUsername,
-        service_id: claim.serviceId,
-        data_limit: dataLimitBytes,
-        expire: expireTimestamp,
-        status: 'active',
-        note: trialOwnershipMarker(claim.telegramId, claim.configUsername),
-      });
-      if (!this.remoteBelongsToClaim(claim, remote)) {
-        await this.markClaimForReview(claim);
-        return { success: false, messageKey: 'trial_creation_failed' };
-      }
-      return await this.finalizeCreatedTrial(claim, remote);
-    } catch (err) {
-      logger.error(
-        { err, telegramId: claim.telegramId, configUsername: claim.configUsername },
-        'Rebecca trial create did not return a confirmed result'
-      );
-
-      // Pre-dispatch failures (circuit open, auth failure, ECONNREFUSED) never reached
-      // the panel, so mark the claim failed immediately without a 5-minute user lockout.
-      if (err instanceof RebeccaOriginDownError && !err.requestDispatched) {
-        await this.markClaimFailed(claim);
-        return { success: false, messageKey: 'trial_creation_failed' };
-      }
-
-      // A timeout / interrupted response may still have created the account.
-      // Probe before releasing the reservation; only a confirmed 404 is safe
-      // to retry.
-      if (isConfirmedCreateFailure(err)) {
-        const remoteState = await this.inspectRemoteTrial(claim);
-        if (remoteState.state === 'exists') {
-          if (!this.remoteBelongsToClaim(claim, remoteState.remote)) {
+      return await withConfigLock(claim.panelId, claim.configUsername, async (lease) => {
+        try {
+          lease.assertLeaseHeld();
+          createDispatched = true;
+          const remote = await this.panels.getService(claim.panelId).createUser({
+            username: claim.configUsername,
+            service_id: claim.serviceId,
+            data_limit: dataLimitBytes,
+            expire: expireTimestamp,
+            status: 'active',
+            note: trialOwnershipMarker(claim.telegramId, claim.configUsername),
+          });
+          if (!this.remoteBelongsToClaim(claim, remote)) {
             await this.markClaimForReview(claim);
             return { success: false, messageKey: 'trial_creation_failed' };
           }
-          return this.finalizeCreatedTrial(claim, remoteState.remote);
+          lease.assertLeaseHeld();
+          return await this.finalizeCreatedTrial(claim, remote, true, lease);
+        } catch (err) {
+          if (err instanceof ConfigLeaseLostError) {
+            throw err;
+          }
+          logger.error(
+            { err, telegramId: claim.telegramId, configUsername: claim.configUsername },
+            'Rebecca trial create did not return a confirmed result'
+          );
+
+          // Pre-dispatch failures (circuit open, auth failure, ECONNREFUSED) never reached
+          // the panel, so mark the claim failed immediately without a 5-minute user lockout.
+          if (err instanceof RebeccaOriginDownError && !err.requestDispatched) {
+            await this.markClaimFailed(claim);
+            return { success: false, messageKey: 'trial_creation_failed' };
+          }
+
+          // A timeout / interrupted response may still have created the account.
+          // Probe before releasing the reservation; only a confirmed 404 is safe
+          // to retry.
+          if (isConfirmedCreateFailure(err)) {
+            lease.assertLeaseHeld();
+            const remoteState = await this.inspectRemoteTrial(claim);
+            if (remoteState.state === 'exists') {
+              if (!this.remoteBelongsToClaim(claim, remoteState.remote)) {
+                await this.markClaimForReview(claim);
+                return { success: false, messageKey: 'trial_creation_failed' };
+              }
+              lease.assertLeaseHeld();
+              return this.finalizeCreatedTrial(claim, remoteState.remote, true, lease);
+            }
+            if (remoteState.state === 'absent') {
+              await this.markClaimFailed(claim);
+            }
+          }
+          return { success: false, messageKey: 'trial_creation_failed' };
         }
-        if (remoteState.state === 'absent') {
-          await this.markClaimFailed(claim);
-        }
+      });
+    } catch (err) {
+      if (err instanceof ConfigMutationBusyError) {
+        await this.markClaimFailed(claim).catch(() => undefined);
+        logger.debug(
+          { telegramId: claim.telegramId, configUsername: claim.configUsername },
+          'Trial creation aborted: config mutation lock busy'
+        );
+        return { success: false, messageKey: 'trial_creation_failed' };
       }
-      return { success: false, messageKey: 'trial_creation_failed' };
+      if (err instanceof ConfigLeaseLostError) {
+        if (!createDispatched) {
+          await this.markClaimFailed(claim).catch(() => undefined);
+        }
+        logger.warn(
+          { telegramId: claim.telegramId, configUsername: claim.configUsername, createDispatched },
+          'Trial creation aborted: config mutation lease lost'
+        );
+        return { success: false, messageKey: 'trial_creation_failed' };
+      }
+      throw err;
     }
   }
 
@@ -398,52 +469,78 @@ export class TrialService {
       };
     }
 
-    if (claim.status === 'compensating') {
-      if (!allowConfirmedAbsenceRelease || !isOldEnoughToReconcile(claim)) {
-        return {
-          result: { success: false, messageKey: 'trial_creation_failed' },
-          confirmedAbsent: false,
-        };
-      }
-      return this.recoverCompensatingClaim(claim);
-    }
-
-    const remoteState = await this.inspectRemoteTrial(claim);
-    if (remoteState.state === 'exists') {
-      if (!this.remoteBelongsToClaim(claim, remoteState.remote)) {
-        await this.markClaimForReview(claim);
-        return {
-          result: { success: false, messageKey: 'trial_creation_failed' },
-          confirmedAbsent: false,
-        };
-      }
+    if (
+      claim.status === 'compensating' &&
+      (!allowConfirmedAbsenceRelease || !isOldEnoughToReconcile(claim))
+    ) {
       return {
-        result: await this.finalizeCreatedTrial(claim, remoteState.remote, false),
+        result: { success: false, messageKey: 'trial_creation_failed' },
         confirmedAbsent: false,
       };
     }
-    if (
-      remoteState.state === 'absent' &&
-      allowConfirmedAbsenceRelease &&
-      isOldEnoughToReconcile(claim)
-    ) {
-      await this.markClaimFailed(claim);
-      return {
-        result: { success: false, messageKey: 'trial_creation_failed' },
-        confirmedAbsent: true,
-      };
+
+    try {
+      return await withConfigLock(claim.panelId, claim.configUsername, async (lease) => {
+        lease.assertLeaseHeld();
+        if (claim.status === 'compensating') {
+          return this.recoverCompensatingClaim(claim, lease);
+        }
+
+        const remoteState = await this.inspectRemoteTrial(claim);
+        if (remoteState.state === 'exists') {
+          if (!this.remoteBelongsToClaim(claim, remoteState.remote)) {
+            await this.markClaimForReview(claim);
+            return {
+              result: { success: false, messageKey: 'trial_creation_failed' },
+              confirmedAbsent: false,
+            };
+          }
+          lease.assertLeaseHeld();
+          return {
+            result: await this.finalizeCreatedTrial(claim, remoteState.remote, false, lease),
+            confirmedAbsent: false,
+          };
+        }
+        if (
+          remoteState.state === 'absent' &&
+          allowConfirmedAbsenceRelease &&
+          isOldEnoughToReconcile(claim)
+        ) {
+          lease.assertLeaseHeld();
+          await this.markClaimFailed(claim);
+          return {
+            result: { success: false, messageKey: 'trial_creation_failed' },
+            confirmedAbsent: true,
+          };
+        }
+        return {
+          result: { success: false, messageKey: 'trial_creation_failed' },
+          confirmedAbsent: false,
+        };
+      });
+    } catch (err) {
+      if (err instanceof ConfigMutationBusyError || err instanceof ConfigLeaseLostError) {
+        logger.debug(
+          { err, telegramId: claim.telegramId, configUsername: claim.configUsername },
+          'Trial recovery deferred: config mutation lock busy or lease lost'
+        );
+        return {
+          result: { success: false, messageKey: 'trial_creation_failed' },
+          confirmedAbsent: false,
+        };
+      }
+      throw err;
     }
-    return {
-      result: { success: false, messageKey: 'trial_creation_failed' },
-      confirmedAbsent: false,
-    };
   }
 
   private async recoverCompensatingClaim(
-    claim: PendingTrialClaim
+    claim: PendingTrialClaim,
+    lease?: ConfigLockLease
   ): Promise<{ result: TrialClaimResult; confirmedAbsent: boolean }> {
+    lease?.assertLeaseHeld();
     const remoteState = await this.inspectRemoteTrial(claim);
     if (remoteState.state === 'absent') {
+      lease?.assertLeaseHeld();
       await this.completeCompensationAsFailed(claim);
       return {
         result: { success: false, messageKey: 'trial_creation_failed' },
@@ -466,6 +563,7 @@ export class TrialService {
     }
 
     try {
+      lease?.assertLeaseHeld();
       await this.panels.getService(claim.panelId).deleteUser(claim.configUsername);
       await this.completeCompensationAsFailed(claim);
       return {
@@ -473,6 +571,9 @@ export class TrialService {
         confirmedAbsent: true,
       };
     } catch (err) {
+      if (err instanceof ConfigLeaseLostError) {
+        throw err;
+      }
       if (err instanceof RebeccaApiError && err.status === 404) {
         await this.completeCompensationAsFailed(claim);
         return {
@@ -510,7 +611,8 @@ export class TrialService {
   private async finalizeCreatedTrial(
     claim: PendingTrialClaim,
     remote: RebeccaUserDetail,
-    compensateOnFailure = true
+    compensateOnFailure = true,
+    lease?: ConfigLockLease
   ): Promise<TrialClaimResult> {
     const subUrl = subscriptionUrl(remote);
     const observedAt = new Date();
@@ -628,10 +730,8 @@ export class TrialService {
         if (!completed) throw new Error('TRIAL_CLAIM_FINALIZE_CONFLICT');
 
         if (this.inventoryService) {
-          await this.inventoryService.commitInTransaction(
-            tx,
-            trialInventoryReferenceId(claim.telegramId, claim.configUsername)
-          );
+          const refId = await resolveTrialInventoryReferenceId(tx, claim);
+          await this.inventoryService.commitInTransaction(tx, refId);
         }
         return { alreadyCompleted: false, subUrl };
       });
@@ -650,7 +750,7 @@ export class TrialService {
         'Failed to commit trial binding and audit'
       );
       if (compensateOnFailure) {
-        const idempotentResult = await this.compensateFailedTrial(claim, subUrl);
+        const idempotentResult = await this.compensateFailedTrial(claim, subUrl, lease);
         if (idempotentResult) return idempotentResult;
       }
       return { success: false, messageKey: 'trial_creation_failed' };
@@ -664,7 +764,8 @@ export class TrialService {
    */
   private async compensateFailedTrial(
     claim: PendingTrialClaim,
-    fallbackSubUrl: string | undefined
+    fallbackSubUrl: string | undefined,
+    lease?: ConfigLockLease
   ): Promise<TrialClaimResult | undefined> {
     const db = getDb();
     const [compensating] = await db
@@ -703,9 +804,24 @@ export class TrialService {
     }
 
     try {
+      lease?.assertLeaseHeld();
       await this.panels.getService(claim.panelId).deleteUser(claim.configUsername);
       await this.completeCompensationAsFailed(claim);
     } catch (err) {
+      if (err instanceof ConfigLeaseLostError) {
+        await db
+          .update(trialClaims)
+          .set({ status: 'pending', updatedAt: new Date() })
+          .where(
+            and(
+              eq(trialClaims.telegramId, claim.telegramId),
+              eq(trialClaims.configUsername, claim.configUsername),
+              eq(trialClaims.status, 'compensating')
+            )
+          )
+          .catch(() => undefined);
+        throw err;
+      }
       if (err instanceof RebeccaApiError && err.status === 404) {
         // Remote account is already absent; compensation succeeded cleanly.
         await this.completeCompensationAsFailed(claim);
@@ -758,10 +874,8 @@ export class TrialService {
         )
         .returning({ telegramId: trialClaims.telegramId });
       if (updated) {
-        await this.inventoryService!.releaseInTransaction(
-          tx,
-          trialInventoryReferenceId(claim.telegramId, claim.configUsername)
-        );
+        const refId = await resolveTrialInventoryReferenceId(tx, claim);
+        await this.inventoryService!.releaseInTransaction(tx, refId);
       }
     });
   }
@@ -799,10 +913,8 @@ export class TrialService {
           )
           .returning({ telegramId: trialClaims.telegramId });
         if (updated) {
-          await this.inventoryService!.releaseInTransaction(
-            tx,
-            trialInventoryReferenceId(claim.telegramId, claim.configUsername)
-          );
+          const refId = await resolveTrialInventoryReferenceId(tx, claim);
+          await this.inventoryService!.releaseInTransaction(tx, refId);
         }
       });
     }
@@ -841,13 +953,50 @@ export class TrialService {
         )
         .returning({ telegramId: trialClaims.telegramId });
       if (updated) {
-        await this.inventoryService!.releaseInTransaction(
-          tx,
-          trialInventoryReferenceId(claim.telegramId, claim.configUsername)
-        );
+        const refId = await resolveTrialInventoryReferenceId(tx, claim);
+        await this.inventoryService!.releaseInTransaction(tx, refId);
       }
     });
   }
+}
+
+async function resolveTrialInventoryReferenceId(
+  tx: Pick<DbTransaction, 'select'>,
+  claim: PendingTrialClaim
+): Promise<string> {
+  if (claim.inventoryReferenceId) {
+    return claim.inventoryReferenceId;
+  }
+  const legacyRef = trialInventoryReferenceId(claim.telegramId, claim.configUsername);
+  const escapedPrefix = `${legacyRef}:`.replace(/[\\%_]/gu, '\\$&');
+  const [activeRes] = await tx
+    .select({ referenceId: inventoryReservations.referenceId })
+    .from(inventoryReservations)
+    .where(
+      and(
+        eq(inventoryReservations.kind, 'trial'),
+        eq(inventoryReservations.telegramId, claim.telegramId),
+        eq(inventoryReservations.status, 'reserved'),
+        or(
+          eq(inventoryReservations.referenceId, legacyRef),
+          sql`${inventoryReservations.referenceId} LIKE ${`${escapedPrefix}%`} ESCAPE '\\'`
+        )
+      )
+    )
+    .orderBy(desc(inventoryReservations.createdAt))
+    .limit(1);
+  return activeRes?.referenceId ?? legacyRef;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const target = (err as { cause?: object }).cause ?? err;
+  return (
+    typeof target === 'object' &&
+    target !== null &&
+    'code' in target &&
+    (target as { code?: unknown }).code === '23505'
+  );
 }
 
 function trialUnavailableMessageKey(reason: InventoryUnavailableReason): string {
@@ -885,18 +1034,21 @@ function subscriptionUrl(user: RebeccaUserDetail): string | undefined {
   return Object.values(user.subscription_urls ?? {})[0];
 }
 
-function toPendingClaim(claim: {
-  telegramId: number;
-  panelId: string;
-  serviceId: number;
-  configUsername: string;
-  gbAmount: number;
-  durationDays: number;
-  status: string;
-  subUrl: string | null;
-  createdAt?: Date;
-  updatedAt?: Date;
-}): PendingTrialClaim {
+function toPendingClaim(
+  claim: {
+    telegramId: number;
+    panelId: string;
+    serviceId: number;
+    configUsername: string;
+    gbAmount: number;
+    durationDays: number;
+    status: string;
+    subUrl: string | null;
+    createdAt?: Date;
+    updatedAt?: Date;
+  },
+  inventoryReferenceId?: string
+): PendingTrialClaim {
   return {
     telegramId: claim.telegramId,
     panelId: claim.panelId,
@@ -906,6 +1058,7 @@ function toPendingClaim(claim: {
     durationDays: claim.durationDays,
     status: claim.status,
     subUrl: claim.subUrl,
+    ...(inventoryReferenceId ? { inventoryReferenceId } : {}),
     createdAt: claim.createdAt,
     updatedAt: claim.updatedAt,
   };

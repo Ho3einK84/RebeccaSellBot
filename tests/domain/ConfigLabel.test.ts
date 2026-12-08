@@ -151,7 +151,18 @@ describe('Service personal labels (user_label)', () => {
     });
 
     const mockDb = createMockDb({
-      selectResults: [[{ telegramId: 1002, isBanned: false }], [configRow]],
+      selectResults: [
+        [{ telegramId: 1002, isBanned: false }], // pre-lock recipient lookup
+        [configRow], // pre-lock config lookup
+        [configRow], // inside-lock fresh config re-read
+        [
+          { telegramId: 1001, isBanned: false },
+          { telegramId: 1002, isBanned: false },
+        ], // inside-tx participantRows re-check
+        [], // active purchaseIntents
+        [], // active refundIntents
+        [], // active purchaseCheckouts
+      ],
       returningResults: [[{ configUsername: 'u1001_1' }]],
     });
     getDbMock.mockReturnValue(mockDb.db as never);

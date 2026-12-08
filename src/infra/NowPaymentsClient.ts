@@ -31,6 +31,16 @@ export const NOWPAYMENTS_PAYMENT_STATUSES = [
 
 export type NowPaymentsPaymentStatus = (typeof NOWPAYMENTS_PAYMENT_STATUSES)[number];
 
+export const MAX_JSON_SORT_DEPTH = 16;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+export class NowPaymentsPayloadTooDeepError extends Error {
+  constructor(maxDepth = MAX_JSON_SORT_DEPTH) {
+    super(`NOWPayments JSON payload exceeds maximum nesting depth (${maxDepth})`);
+    this.name = 'NowPaymentsPayloadTooDeepError';
+  }
+}
+
 export class NowPaymentsApiError extends Error {
   constructor(
     public readonly status: number,
@@ -50,10 +60,31 @@ const invoiceResponseSchema = z.object({
   id: z.union([z.string(), z.number()]).transform((v) => String(v)),
   order_id: z.string().nullable().optional(),
   order_description: z.string().nullable().optional(),
-  price_amount: z.union([z.string(), z.number()]).transform((v) => String(v)),
+  price_amount: z
+    .union([z.string(), z.number()])
+    .refine(
+      (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0;
+      },
+      { message: 'price_amount must be a finite positive number' }
+    )
+    .transform((v) => String(v)),
   price_currency: z.string(),
   pay_currency: z.string().nullable().optional(),
-  invoice_url: z.string().url(),
+  invoice_url: z
+    .string()
+    .url()
+    .refine(
+      (v) => {
+        try {
+          return new URL(v).protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      { message: 'invoice_url must use https protocol' }
+    ),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
@@ -67,7 +98,12 @@ const paymentStatusResponseSchema = z.object({
     .transform((v) => (v === null || v === undefined ? null : String(v))),
   payment_status: z.string(),
   pay_address: z.string().nullable().optional(),
-  price_amount: z.union([z.string(), z.number()]).transform((v) => Number(v)),
+  price_amount: z
+    .union([z.string(), z.number()])
+    .transform((v) => Number(v))
+    .refine((n) => Number.isFinite(n) && n > 0, {
+      message: 'price_amount must be a finite positive number',
+    }),
   price_currency: z.string(),
   pay_amount: z
     .union([z.string(), z.number()])
@@ -135,16 +171,25 @@ export interface NowPaymentsPaymentDetail {
 /**
  * Recursively sort plain JSON object keys alphabetically as required by
  * NOWPayments' official IPN HMAC-SHA512 canonicalization specification.
+ * Caps recursion depth and preserves `__proto__` safely as an own enumerable key.
  */
-export function sortJsonKeysRecursively(value: unknown): unknown {
+export function sortJsonKeysRecursively(value: unknown, depth = 0): unknown {
+  if (depth > MAX_JSON_SORT_DEPTH) {
+    throw new NowPaymentsPayloadTooDeepError(MAX_JSON_SORT_DEPTH);
+  }
   if (Array.isArray(value)) {
-    return value.map((item) => sortJsonKeysRecursively(item));
+    return value.map((item) => sortJsonKeysRecursively(item, depth + 1));
   }
   if (value !== null && typeof value === 'object') {
     const input = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
+    const sorted = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(input).sort()) {
-      sorted[key] = sortJsonKeysRecursively(input[key]);
+      Object.defineProperty(sorted, key, {
+        value: sortJsonKeysRecursively(input[key], depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return sorted;
   }
@@ -162,7 +207,7 @@ export function computeNowPaymentsSignature(
 
 /**
  * Verify NOWPayments `x-nowpayments-sig` header using timing-safe comparison.
- * Fails closed when secret, header, or payload object is missing or malformed.
+ * Fails closed when secret, header, or payload object is missing, malformed, or too deep.
  */
 export function verifyNowPaymentsSignature(
   payload: unknown,
@@ -177,10 +222,18 @@ export function verifyNowPaymentsSignature(
   const normalizedSig = rawSig.trim().toLowerCase();
   if (!/^[0-9a-f]{128}$/u.test(normalizedSig)) return false;
 
-  const expected = computeNowPaymentsSignature(
-    payload as Record<string, unknown>,
-    ipnSecret.trim()
-  ).toLowerCase();
+  let expected: string;
+  try {
+    expected = computeNowPaymentsSignature(
+      payload as Record<string, unknown>,
+      ipnSecret.trim()
+    ).toLowerCase();
+  } catch (err) {
+    if (err instanceof NowPaymentsPayloadTooDeepError) {
+      return false;
+    }
+    throw err;
+  }
 
   const receivedBuf = Buffer.from(normalizedSig, 'utf8');
   const expectedBuf = Buffer.from(expected, 'utf8');
@@ -322,7 +375,7 @@ export class NowPaymentsClient {
 
   /**
    * Bound BOTH connection/headers AND full response body read under the same
-   * AbortController timeout so a stalled response stream cannot hang forever.
+   * AbortController timeout, disallow redirects, and cap response size at 2 MiB.
    */
   private async fetchTextWithTimeout(
     url: string,
@@ -333,14 +386,55 @@ export class NowPaymentsClient {
     try {
       const response = await fetch(url, {
         ...init,
+        redirect: 'error',
         signal: controller.signal,
       });
-      const text = await response.text();
+      const text = await readBoundedResponseText(response, MAX_RESPONSE_BYTES);
       return { response, text };
     } finally {
       clearTimeout(timer);
     }
   }
+}
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error('NOWPAYMENTS_RESPONSE_TOO_LARGE');
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('NOWPAYMENTS_RESPONSE_TOO_LARGE');
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error('NOWPAYMENTS_RESPONSE_TOO_LARGE');
+  }
+  return text;
 }
 
 function safeJsonParse(raw: string): unknown {

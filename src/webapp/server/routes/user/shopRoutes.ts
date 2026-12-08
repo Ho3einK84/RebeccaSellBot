@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { sealSmartConnectToken } from '../connectRedirectRoutes.js';
 import { normalizeCustomServiceName } from '../../../../domain/services/ConfigService.js';
 import { PromoValidationError } from '../../../../domain/services/PromoService.js';
 import {
@@ -999,6 +1000,10 @@ export function registerUserShopRoutes(
               return reply
                 .code(404)
                 .send({ error: 'Checkout not found', code: 'CHECKOUT_NOT_FOUND' });
+            case 'kind_mismatch':
+              return reply
+                .code(400)
+                .send({ error: 'Checkout kind mismatch', code: 'CHECKOUT_KIND_MISMATCH' });
           }
         }
         throw err;
@@ -1170,6 +1175,13 @@ export function registerUserShopRoutes(
           ...(checkout.configId ? { configId: checkout.configId } : {}),
           configUsername: result.configUsername,
           subUrl: result.subUrl,
+          handoffToken:
+            result.subUrl && options.sessionSecret
+              ? sealSmartConnectToken(
+                  { subUrl: result.subUrl, label: configUserLabel || result.configUsername },
+                  options.sessionSecret
+                )
+              : null,
           startOnFirstUse,
           availableBalanceAfter,
           creditLimit,

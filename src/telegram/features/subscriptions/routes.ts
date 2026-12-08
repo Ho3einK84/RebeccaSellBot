@@ -777,11 +777,10 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     );
     let checkout;
     try {
-      checkout = await ctx.services.purchaseCheckoutService.claim(
-        ctx.match[1]!,
-        ctx.from.id,
-        isAdmin
-      );
+      checkout = await ctx.services.purchaseCheckoutService.claim(ctx.match[1]!, ctx.from.id, {
+        allowAdminOverride: isAdmin,
+        expectedKind: 'renew_config',
+      });
     } catch (error) {
       await ctx.answerCallbackQuery({
         text: t(
@@ -808,7 +807,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       await ctx.answerCallbackQuery({ text: t(ctx, 'config_not_owned'), show_alert: true });
       return;
     }
-    await ctx.answerCallbackQuery({ text: t(ctx, 'renewing') });
+    await ctx.answerCallbackQuery({ text: t(ctx, 'renewing') }).catch(() => undefined);
     await renderSubscriptionScreen(
       ctx,
       buildUserScreen({
@@ -1398,7 +1397,9 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
         return;
       }
-      await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+      await ctx
+        .answerCallbackQuery({ text: t(ctx, 'operation_in_progress') })
+        .catch(() => undefined);
       const refundBackMarkup =
         config.telegramId !== ctx.from.id
           ? backToKeyboard(ctx, `admin:user:subscriptions:${config.telegramId}:1`)

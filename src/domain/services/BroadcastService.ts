@@ -40,7 +40,7 @@ export interface BroadcastAudienceFilterOptions {
 }
 
 export function serializeRichButtons(rows?: RichBroadcastButton[][] | null): string | null {
-  if (!rows || rows.length === 0) return null;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
   const cleaned: RichBroadcastButton[][] = [];
   for (const row of rows.slice(0, 6)) {
     if (!Array.isArray(row)) continue;
@@ -289,14 +289,14 @@ export class BroadcastService {
   }
 
   async nextRunnableJob(): Promise<BroadcastJob | undefined> {
-    const now = new Date();
+    const nowIso = new Date().toISOString();
     const [job] = await getDb()
       .select()
       .from(broadcastJobs)
       .where(
         and(
           inArray(broadcastJobs.status, RUNNABLE_STATUSES),
-          sql`(${broadcastJobs.scheduledAt} IS NULL OR ${broadcastJobs.scheduledAt} <= ${now} OR ${broadcastJobs.status} != 'queued')`
+          sql`(${broadcastJobs.scheduledAt} IS NULL OR ${broadcastJobs.scheduledAt} <= CAST(${nowIso} AS timestamp) OR ${broadcastJobs.status} != 'queued')`
         )
       )
       .orderBy(asc(broadcastJobs.createdAt))

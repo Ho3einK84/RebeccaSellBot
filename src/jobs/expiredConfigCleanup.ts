@@ -18,7 +18,7 @@
 import crypto from 'node:crypto';
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { observedConfigLifecycle } from '../domain/services/ConfigLifecycle.js';
 import type { ConfigService } from '../domain/services/ConfigService.js';
 import {
@@ -74,6 +74,7 @@ export interface ExpiredConfigCandidate {
   panelStatus: string | null;
   panelExpire: number | null;
   cleanupHoldUntil: Date | null;
+  limitedSince?: Date | null;
   updatedAt?: Date | null;
   isVipGroup?: boolean;
   locale?: SupportedLocale;
@@ -193,6 +194,7 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         panelStatus: userConfigs.panelStatus,
         panelExpire: userConfigs.panelExpire,
         cleanupHoldUntil: userConfigs.cleanupHoldUntil,
+        limitedSince: userConfigs.limitedSince,
         updatedAt: userConfigs.updatedAt,
         groupId: users.groupId,
         groupExpiresAt: users.groupExpiresAt,
@@ -205,12 +207,12 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
       .leftJoin(userGroups, eq(users.groupId, userGroups.id))
       .where(
         and(
-          eq(users.isBanned, false),
           or(
             eq(userConfigs.panelStatus, 'expired'),
             ...(includeLimited ? [eq(userConfigs.panelStatus, 'limited')] : []),
             and(
               isNotNull(userConfigs.panelExpire),
+              gt(userConfigs.panelExpire, 0),
               lte(userConfigs.panelExpire, nowSec),
               or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
             )
@@ -330,7 +332,7 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
     await getDb()
       .insert(auditLogs)
       .values({
-        id: `audit_${entry.now.getTime()}_${crypto.randomBytes(3).toString('hex')}`,
+        id: `audit_${crypto.randomUUID()}`,
         actorTelegramId: 0,
         action: 'expired_config_cleanup',
         entityType: 'user_config',
@@ -363,16 +365,23 @@ export async function countConfigsApproachingCleanup(
   const graceDays = expiredCleanupGraceDays(translationService);
   const warnDays = expiredCleanupWarnDays(translationService);
   const enabledAt = expiredCleanupEnabledAt(translationService);
+  const includeLimited = expiredCleanupIncludeLimited(translationService);
+  const excludeVip = expiredCleanupExcludeVip(translationService);
   const nowMs = now.getTime();
 
-  const candidates = await store.listExpiredCandidates(now);
+  const candidates = await store.listExpiredCandidates(now, { includeLimited });
   let approachingDeletion = 0;
   let dueForDeletion = 0;
 
   for (const candidate of candidates) {
-    if (candidate.panelExpire === null) continue;
+    if (excludeVip && candidate.isVipGroup) continue;
+    const isLimited = includeLimited && candidate.panelStatus === 'limited';
+    const effectiveExpireSec = isLimited
+      ? Math.floor(((candidate.limitedSince ?? candidate.updatedAt)?.getTime() ?? nowMs) / 1000)
+      : candidate.panelExpire;
+    if (effectiveExpireSec === null || effectiveExpireSec <= 0) continue;
     const { deleteAtMs, daysRemaining } = computeCleanupSchedule({
-      panelExpireSec: candidate.panelExpire,
+      panelExpireSec: effectiveExpireSec,
       enabledAt,
       cleanupHoldUntil: candidate.cleanupHoldUntil,
       graceDays,
@@ -525,10 +534,12 @@ export async function runExpiredConfigCleanupCycle(
     }
 
     const isLimitedEligible = includeLimited && remote.status === 'limited';
+    const remoteExpireSec =
+      typeof remote.expire === 'number' && remote.expire > 0 ? remote.expire : null;
     const isUnexpiredLive =
       !isLimitedEligible &&
-      ((remote.expire != null && remote.expire > nowSec) ||
-        (remote.expire === null && (remote.status === 'active' || remote.status === 'on_hold')));
+      ((remoteExpireSec !== null && remoteExpireSec > nowSec) ||
+        (remoteExpireSec === null && (remote.status === 'active' || remote.status === 'on_hold')));
 
     if (isUnexpiredLive) {
       // Config was renewed or is still active/on-hold: NEVER delete or warn.
@@ -546,10 +557,17 @@ export async function runExpiredConfigCleanupCycle(
       continue;
     }
 
+    // Never fall back to stale local `candidate.panelExpire` when `remote` was retrieved:
+    // `remoteExpireSec === null` (0 or null) means unlimited expiry even when disabled.
+    const limitedAnchor = candidate.limitedSince ?? candidate.updatedAt;
     const effectiveExpireSec = isLimitedEligible
-      ? Math.floor((candidate.updatedAt?.getTime() ?? nowMs) / 1000)
-      : (remote.expire ?? candidate.panelExpire);
-    if (effectiveExpireSec === null || (!isLimitedEligible && effectiveExpireSec > nowSec)) {
+      ? Math.floor((limitedAnchor?.getTime() ?? nowMs) / 1000)
+      : remoteExpireSec;
+    if (
+      effectiveExpireSec === null ||
+      effectiveExpireSec <= 0 ||
+      (!isLimitedEligible && effectiveExpireSec > nowSec)
+    ) {
       continue;
     }
 
@@ -579,7 +597,28 @@ export async function runExpiredConfigCleanupCycle(
       try {
         const deleted = await deps.configService.deleteConfigCompletely(
           candidate.configUsername,
-          candidate.panelId
+          candidate.panelId,
+          {
+            checkActiveIntents: true,
+            abortIfLocal: (local) =>
+              Boolean(local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > nowMs),
+            abortIfRemote: (live) => {
+              if (live.status === 'deleted') return false;
+              if (includeLimited && live.status === 'limited') return false;
+              const liveExp =
+                typeof live.expire === 'number' && live.expire > 0 ? live.expire : null;
+              if (live.status === 'active' || live.status === 'on_hold') return true;
+              if (liveExp === null) return true;
+              const recomputed = computeCleanupSchedule({
+                panelExpireSec: liveExp,
+                enabledAt,
+                cleanupHoldUntil: candidate.cleanupHoldUntil,
+                graceDays,
+                nowMs,
+              });
+              return nowMs < recomputed.deleteAtMs;
+            },
+          }
         );
         if (!deleted) {
           continue;
@@ -718,7 +757,14 @@ export async function runExpiredConfigCleanupCycle(
       } catch (err) {
         const permanent = isPermanentTelegramDeliveryError(err);
         if (!permanent) {
-          await store.releaseWarning(candidate, 'expired_cleanup_warn_last', now);
+          await store
+            .releaseWarning(candidate, 'expired_cleanup_warn_last', now)
+            .catch((relErr) => {
+              logger.warn(
+                { err: relErr, configId: candidate.id, configUsername: candidate.configUsername },
+                'Expired cleanup: failed to release last warning reservation'
+              );
+            });
         }
         summary.skippedErrors += 1;
         logger.warn(
@@ -786,7 +832,14 @@ export async function runExpiredConfigCleanupCycle(
       } catch (err) {
         const permanent = isPermanentTelegramDeliveryError(err);
         if (!permanent) {
-          await store.releaseWarning(candidate, 'expired_cleanup_warn_first', now);
+          await store
+            .releaseWarning(candidate, 'expired_cleanup_warn_first', now)
+            .catch((relErr) => {
+              logger.warn(
+                { err: relErr, configId: candidate.id, configUsername: candidate.configUsername },
+                'Expired cleanup: failed to release first warning reservation'
+              );
+            });
         }
         summary.skippedErrors += 1;
         logger.warn(

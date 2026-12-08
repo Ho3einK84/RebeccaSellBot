@@ -4,8 +4,13 @@ import { logger } from '../infra/logger.js';
 
 export type JobRunResult = 'completed' | 'skipped_local_overlap' | 'skipped_distributed_lock';
 
+export interface JobLockAcquireOptions {
+  /** Invoked if the underlying lock session drops before release. */
+  onLost?: (reason: Error) => void;
+}
+
 export interface JobLockProvider {
-  tryAcquire(name: string): Promise<(() => Promise<void>) | null>;
+  tryAcquire(name: string, options?: JobLockAcquireOptions): Promise<(() => Promise<void>) | null>;
 }
 
 export interface JobLifecycleObserver {
@@ -18,36 +23,78 @@ export interface JobLifecycleObserver {
  * while a sweep runs guarantees only one replica owns a named job at a time.
  */
 export class PostgresAdvisoryJobLockProvider implements JobLockProvider {
-  async tryAcquire(name: string): Promise<(() => Promise<void>) | null> {
+  async tryAcquire(
+    name: string,
+    options?: JobLockAcquireOptions
+  ): Promise<(() => Promise<void>) | null> {
     const client = await getPool().connect();
     const lockKey = advisoryLockKey(name);
+    let released = false;
+    let clientLostError: Error | undefined;
+
+    const handleLost = (err: Error) => {
+      if (released || clientLostError) return;
+      clientLostError = err;
+      logger.error(
+        { err, job: name },
+        'PostgreSQL advisory lock client lost; aborting in-flight job to prevent split-brain'
+      );
+      try {
+        options?.onLost?.(err);
+      } catch {
+        // never throw inside EventEmitter listener
+      }
+    };
+
+    const onError = (err: Error) => handleLost(err);
+    const onEnd = () => handleLost(new Error(`Advisory lock client ended for job "${name}"`));
+    if (typeof client.on === 'function') {
+      client.on('error', onError);
+      client.on('end', onEnd);
+    }
+
+    const detachListeners = () => {
+      if (typeof client.off === 'function') {
+        client.off('error', onError);
+        client.off('end', onEnd);
+      } else if (typeof client.removeListener === 'function') {
+        client.removeListener('error', onError);
+        client.removeListener('end', onEnd);
+      }
+    };
+
     try {
       const result = await client.query<{ locked: boolean }>(
         'SELECT pg_try_advisory_lock($1::bigint) AS locked',
         [lockKey.toString()]
       );
       if (!result.rows[0]?.locked) {
+        released = true;
+        detachListeners();
         client.release();
         return null;
       }
     } catch (err) {
+      released = true;
+      detachListeners();
       client.release(err instanceof Error ? err : new Error(String(err)));
       throw err;
     }
 
-    let released = false;
     return async () => {
       if (released) return;
       released = true;
-      let releaseError: Error | undefined;
-      try {
-        await client.query('SELECT pg_advisory_unlock($1::bigint)', [lockKey.toString()]);
-      } catch (err) {
-        releaseError = err instanceof Error ? err : new Error(String(err));
-        logger.error({ err, job: name }, 'Failed to release PostgreSQL advisory lock');
-      } finally {
-        client.release(releaseError);
+      detachListeners();
+      let releaseError: Error | undefined = clientLostError;
+      if (!clientLostError) {
+        try {
+          await client.query('SELECT pg_advisory_unlock($1::bigint)', [lockKey.toString()]);
+        } catch (err) {
+          releaseError = err instanceof Error ? err : new Error(String(err));
+          logger.error({ err, job: name }, 'Failed to release PostgreSQL advisory lock');
+        }
       }
+      client.release(releaseError);
     };
   }
 }
@@ -100,7 +147,13 @@ export class JobRunner {
     let release: (() => Promise<void>) | null = null;
     const startedAt = Date.now();
     try {
-      release = await this.lockProvider.tryAcquire(name);
+      release = await this.lockProvider.tryAcquire(name, {
+        onLost: (reason) => {
+          if (!controller.signal.aborted) {
+            controller.abort(reason);
+          }
+        },
+      });
       if (!release) {
         logger.debug({ job: name }, 'Job skipped because another replica owns the advisory lock');
         return 'skipped_distributed_lock';

@@ -164,7 +164,10 @@ function isSupportedHtmlTagToken(rawTag: string): boolean {
   const attrPart = spaceIdx === -1 ? '' : body.slice(spaceIdx + 1).trim();
   if (!SUPPORTED_HTML_TAGS.has(tagName)) return false;
   if (isClosing) return attrPart.length === 0;
-  if (tagName === 'a') return /^href="[^"]+"$/iu.test(attrPart);
+  if (tagName === 'a') {
+    const hrefMatch = /^href="([^"]+)"$/iu.exec(attrPart);
+    return Boolean(hrefMatch && SAFE_URL_RE.test(hrefMatch[1]!));
+  }
   if (tagName === 'blockquote') return !attrPart || attrPart.toLowerCase() === 'expandable';
   if (tagName === 'code') return !attrPart || /^class="language-[a-z0-9_+-]+"$/iu.test(attrPart);
   return attrPart.length === 0;
@@ -180,16 +183,29 @@ function isWordBoundaryChar(ch: string | undefined): boolean {
  * clean, strictly valid Telegram HTML without breaking underscores, asterisks,
  * or pre-existing valid Telegram HTML tags.
  */
+function createUniqueSentinel(input: string, baseChar: string): string {
+  let token = `${baseChar}RSBPH_`;
+  let attempt = 0;
+  while (input.includes(token)) {
+    attempt += 1;
+    token = `${baseChar}RSBPH${attempt}_`;
+  }
+  return token;
+}
+
 export function convertLegacyMarkdownToHtml(input: string): string {
   if (!input) return '';
 
   // Step 1: Extract fenced code blocks, inline code spans, and already-valid HTML tags
-  // into placeholder tokens so Markdown conversion never touches code or existing tags.
+  // into per-call unique placeholder tokens guaranteed absent from `input` so untrusted
+  // text containing PUA characters can never collide or trigger cubic expansion.
+  const openSentinel = createUniqueSentinel(input, '\uE000');
+  const closeSentinel = '\uE001';
   const placeholders: string[] = [];
   const hold = (htmlFragment: string): string => {
     const idx = placeholders.length;
     placeholders.push(htmlFragment);
-    return `\uE000${idx}\uE001`;
+    return `${openSentinel}${idx}${closeSentinel}`;
   };
 
   let working = input;
@@ -213,6 +229,16 @@ export function convertLegacyMarkdownToHtml(input: string): string {
     /(^|[^\\])((?:\\\\)*)`([^`\n]+)`/gu,
     (_m, prefix: string, slashes: string, code: string) => {
       return `${prefix}${slashes}${hold(`<code>${escapeTelegramHtml(code)}</code>`)}`;
+    }
+  );
+
+  // 1b-2. Protect backslash-escaped angle brackets (`\<`, `\>`) emitted by
+  // `escapeTelegramMarkdown` BEFORE Step 1c so untrusted user values can never
+  // smuggle balanced HTML tags (`<a href=...>`, `<blockquote>`) into raw HTML.
+  working = working.replace(
+    /(^|[^\\])((?:\\\\)*)\\([<>])/gu,
+    (_m, prefix: string, slashes: string, ch: string) => {
+      return `${prefix}${slashes}${hold(escapeTelegramHtml(ch))}`;
     }
   );
 
@@ -267,7 +293,7 @@ export function convertLegacyMarkdownToHtml(input: string): string {
   );
 
   // 1e. Unescape legacy Markdown v1 backslash escapes into protected literals
-  working = working.replace(/\\([\\_*[\]`()])/gu, (_m, ch: string) => {
+  working = working.replace(/\\([\\_*[\]`()<>])/gu, (_m, ch: string) => {
     return hold(escapeTelegramHtml(ch));
   });
 
@@ -292,13 +318,12 @@ export function convertLegacyMarkdownToHtml(input: string): string {
     }
   );
 
-  // Step 5: Restore protected placeholders (iteratively in case of nesting)
-  let restored = working;
-  for (let pass = 0; pass < 3 && restored.includes('\uE000'); pass += 1) {
-    restored = restored.replace(/\uE000(\d+)\uE001/gu, (_m, rawIdx: string) => {
-      return placeholders[Number(rawIdx)] ?? '';
-    });
-  }
+  // Step 5: Single non-recursive restore pass (O(N), never re-scans substituted user content)
+  const escapedOpen = openSentinel.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const placeholderRegex = new RegExp(`${escapedOpen}(\\d+)${closeSentinel}`, 'gu');
+  const restored = working.replace(placeholderRegex, (_m, rawIdx: string) => {
+    return placeholders[Number(rawIdx)] ?? '';
+  });
 
   return restored;
 }
@@ -311,8 +336,8 @@ export function convertLegacyMarkdownToHtml(input: string): string {
 export function upgradeMarkdownScreenToRichHtml(markdownText: string): string {
   if (!markdownText) return '';
 
-  // If the text already uses explicit blockquotes, just convert any legacy Markdown gently.
-  if (/<blockquote(?:\s+expandable)?>/iu.test(markdownText)) {
+  // If the text already uses explicit unescaped blockquotes, convert any legacy Markdown gently.
+  if (/(^|[^\\])(?:\\\\)*<blockquote(?:\s+expandable)?>/iu.test(markdownText)) {
     const converted = convertLegacyMarkdownToHtml(markdownText);
     return validateTelegramHtml(converted).valid
       ? converted
@@ -320,18 +345,20 @@ export function upgradeMarkdownScreenToRichHtml(markdownText: string): string {
   }
 
   // Protect fenced code blocks containing blank lines before splitting into blocks
+  const fenceOpen = createUniqueSentinel(markdownText, '\uE010');
+  const fenceClose = '\uE011';
   const fencedBlocks: string[] = [];
   const shielded = markdownText.replace(/```[a-z0-9_+-]*\n?[\s\S]*?```/giu, (m) => {
     const idx = fencedBlocks.length;
     fencedBlocks.push(m);
-    return `\uE010${idx}\uE011`;
+    return `${fenceOpen}${idx}${fenceClose}`;
   });
 
+  const escapedFenceOpen = fenceOpen.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const fenceRegex = new RegExp(`${escapedFenceOpen}(\\d+)${fenceClose}`, 'gu');
   const rawBlocks = shielded
     .split(/\n{2,}/u)
-    .map((b) =>
-      b.replace(/\uE010(\d+)\uE011/gu, (_m, idx: string) => fencedBlocks[Number(idx)] ?? '')
-    );
+    .map((b) => b.replace(fenceRegex, (_m, idx: string) => fencedBlocks[Number(idx)] ?? ''));
   if (rawBlocks.length <= 1) {
     const converted = convertLegacyMarkdownToHtml(markdownText);
     return validateTelegramHtml(converted).valid ? converted : escapeTelegramHtml(markdownText);

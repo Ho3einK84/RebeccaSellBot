@@ -12,6 +12,8 @@ import {
   notificationDeliveries,
   purchaseIntents,
   rebeccaPanelServices,
+  refundIntents,
+  trialClaims,
   userConfigs,
   userGroups,
   users,
@@ -165,7 +167,10 @@ export function normalizeCustomServiceName(raw: string): string | null {
     .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660))
     .trim()
     .toLowerCase();
-  return CUSTOM_SERVICE_NAME_RE.test(normalized) ? normalized : null;
+  if (!CUSTOM_SERVICE_NAME_RE.test(normalized)) return null;
+  // Disallow large numeric suffixes (>= 7 digits) that could spoof Telegram IDs or poison counters.
+  if (/_\d{7,}$/u.test(normalized)) return null;
+  return normalized;
 }
 
 /** Check whether a custom naming template includes a random uniqueness token. */
@@ -358,6 +363,15 @@ export class ConfigService {
     const syncedPanelIds: string[] = [];
     const failedPanelIds: string[] = [];
 
+    const activeCounterMode =
+      namingMode === 'prefix_number' || namingMode === 'telegramid_number'
+        ? namingMode
+        : namingMode === 'prefix_telegramid_number' ||
+            namingMode === 'prefix_date_counter' ||
+            (namingMode === 'custom' && templateUsesCounter(template))
+          ? 'custom'
+          : null;
+
     for (const panelId of panelIds) {
       // A failed refresh invalidates the runtime proof for this panel. Its
       // first later purchase must retry the remote scan before generating a
@@ -368,7 +382,14 @@ export class ConfigService {
         for (const mode of Object.keys(patterns)) {
           const panelMax = modeCounters[mode] ?? 0;
           if (!Number.isSafeInteger(panelMax) || panelMax < 0 || panelMax > MAX_COUNTER) {
-            throw new Error(`CONFIG_COUNTER_OUT_OF_RANGE:${mode}`);
+            if (mode === activeCounterMode) {
+              throw new Error(`CONFIG_COUNTER_OUT_OF_RANGE:${mode}`);
+            }
+            logger.warn(
+              { panelId, mode, panelMax },
+              'Ignoring out-of-range counter for inactive naming mode during sync'
+            );
+            continue;
           }
           aggregateCounters[mode] = Math.max(aggregateCounters[mode] ?? 0, panelMax);
         }
@@ -597,15 +618,41 @@ export class ConfigService {
             ? and(
                 eq(purchaseIntents.panelId, panelId),
                 eq(purchaseIntents.configUsername, candidate),
-                inArray(purchaseIntents.status, ['pending', 'reconciliation_required'])
+                inArray(purchaseIntents.status, [
+                  'pending',
+                  'reconciliation_required',
+                  'needs_manual_review',
+                ])
               )
             : and(
                 eq(purchaseIntents.configUsername, candidate),
-                inArray(purchaseIntents.status, ['pending', 'reconciliation_required'])
+                inArray(purchaseIntents.status, [
+                  'pending',
+                  'reconciliation_required',
+                  'needs_manual_review',
+                ])
               )
         )
         .limit(1);
       if (activeIntent) return false;
+
+      const [activeTrial] = await db
+        .select({ telegramId: trialClaims.telegramId })
+        .from(trialClaims)
+        .where(
+          panelId
+            ? and(
+                eq(trialClaims.panelId, panelId),
+                eq(trialClaims.configUsername, candidate),
+                inArray(trialClaims.status, ['pending', 'compensating'])
+              )
+            : and(
+                eq(trialClaims.configUsername, candidate),
+                inArray(trialClaims.status, ['pending', 'compensating'])
+              )
+        )
+        .limit(1);
+      if (activeTrial) return false;
     } catch {
       // Allow tests without an initialized DB to still generate random names safely.
     }
@@ -666,7 +713,8 @@ export class ConfigService {
     };
 
     const isAvailable = async (candidate: string): Promise<boolean> => {
-      const [localRow] = await getDb()
+      const db = getDb();
+      const [localRow] = await db
         .select({ id: userConfigs.id })
         .from(userConfigs)
         .where(
@@ -674,6 +722,36 @@ export class ConfigService {
         )
         .limit(1);
       if (localRow) return false;
+
+      const [activeIntent] = await db
+        .select({ id: purchaseIntents.id })
+        .from(purchaseIntents)
+        .where(
+          and(
+            eq(purchaseIntents.panelId, resolvedPanelId),
+            eq(purchaseIntents.configUsername, candidate),
+            inArray(purchaseIntents.status, [
+              'pending',
+              'reconciliation_required',
+              'needs_manual_review',
+            ])
+          )
+        )
+        .limit(1);
+      if (activeIntent) return false;
+
+      const [activeTrial] = await db
+        .select({ telegramId: trialClaims.telegramId })
+        .from(trialClaims)
+        .where(
+          and(
+            eq(trialClaims.panelId, resolvedPanelId),
+            eq(trialClaims.configUsername, candidate),
+            inArray(trialClaims.status, ['pending', 'compensating'])
+          )
+        )
+        .limit(1);
+      if (activeTrial) return false;
 
       try {
         await rebeccaService.getUser(candidate);
@@ -842,6 +920,16 @@ export class ConfigService {
     config: typeof userConfigs.$inferSelect;
     remote: RebeccaUserDetail;
   }> {
+    const db = getDb();
+    const [targetUser] = await db
+      .select({ telegramId: users.telegramId })
+      .from(users)
+      .where(eq(users.telegramId, params.telegramId))
+      .limit(1);
+    if (!targetUser) {
+      throw new Error('USER_NOT_FOUND');
+    }
+
     const target = await this.panels.resolveTarget(params.panelId, params.serviceId);
     const panelId = target.panelId;
     const serviceId = target.serviceId;
@@ -907,67 +995,79 @@ export class ConfigService {
 
       const observedAt = new Date();
       const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
-      const db = getDb();
-      let persistedServiceId = serviceId;
-      if (remote.service_id && remote.service_id !== serviceId) {
-        const [knownSvc] = await db
-          .select({ serviceId: rebeccaPanelServices.serviceId })
-          .from(rebeccaPanelServices)
-          .where(
-            and(
-              eq(rebeccaPanelServices.panelId, panelId),
-              eq(rebeccaPanelServices.serviceId, remote.service_id)
+      let config: typeof userConfigs.$inferSelect;
+      try {
+        let persistedServiceId = serviceId;
+        if (remote.service_id && remote.service_id !== serviceId) {
+          const [knownSvc] = await db
+            .select({ serviceId: rebeccaPanelServices.serviceId })
+            .from(rebeccaPanelServices)
+            .where(
+              and(
+                eq(rebeccaPanelServices.panelId, panelId),
+                eq(rebeccaPanelServices.serviceId, remote.service_id)
+              )
             )
-          )
-          .limit(1);
-        if (knownSvc) persistedServiceId = knownSvc.serviceId;
-      }
+            .limit(1);
+          if (knownSvc) persistedServiceId = knownSvc.serviceId;
+        }
 
-      const config = await db.transaction(async (tx) => {
-        const [inserted] = await tx
-          .insert(userConfigs)
-          .values({
-            id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-            telegramId: params.telegramId,
-            panelId,
-            serviceId: persistedServiceId,
-            configUsername: remote.username,
-            subUrl,
-            isClaimed: true,
-            claimedAt: observedAt,
-            remoteCreatedAt: remoteFingerprint(remote),
-            ...observedConfigLifecycle(remote, observedAt),
-          })
-          .returning();
-        if (!inserted) throw new Error('ADMIN_CONFIG_INSERT_FAILED');
+        config = await db.transaction(async (tx) => {
+          const [inserted] = await tx
+            .insert(userConfigs)
+            .values({
+              id: `uc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              telegramId: params.telegramId,
+              panelId,
+              serviceId: persistedServiceId,
+              configUsername: remote.username,
+              subUrl,
+              isClaimed: true,
+              claimedAt: observedAt,
+              remoteCreatedAt: remoteFingerprint(remote),
+              ...observedConfigLifecycle(remote, observedAt),
+            })
+            .returning();
+          if (!inserted) throw new Error('ADMIN_CONFIG_INSERT_FAILED');
 
-        await tx
-          .update(users)
-          .set({
-            activeSubscriptionCount: activeConfigCountSql(params.telegramId),
-            updatedAt: observedAt,
-          })
-          .where(eq(users.telegramId, params.telegramId));
+          await tx
+            .update(users)
+            .set({
+              activeSubscriptionCount: activeConfigCountSql(params.telegramId),
+              updatedAt: observedAt,
+            })
+            .where(eq(users.telegramId, params.telegramId));
 
-        await tx.insert(auditLogs).values({
-          id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-          actorTelegramId: params.actorTelegramId,
-          action: 'admin_create_user_config',
-          entityType: 'user_config',
-          entityId: remote.username,
-          targetTelegramId: params.telegramId,
-          metadata: JSON.stringify({
-            panelId,
-            serviceId: persistedServiceId,
-            gbAmount: params.gbAmount,
-            durationDays: params.durationDays,
-            ipLimit: ipLimit ?? 0,
-            status,
-          }),
+          await tx.insert(auditLogs).values({
+            id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            actorTelegramId: params.actorTelegramId,
+            action: 'admin_create_user_config',
+            entityType: 'user_config',
+            entityId: remote.username,
+            targetTelegramId: params.telegramId,
+            metadata: JSON.stringify({
+              panelId,
+              serviceId: persistedServiceId,
+              gbAmount: params.gbAmount,
+              durationDays: params.durationDays,
+              ipLimit: ipLimit ?? 0,
+              status,
+            }),
+          });
+
+          return inserted;
         });
-
-        return inserted;
-      });
+      } catch (dbErr) {
+        try {
+          await service.deleteUser(remote.username);
+        } catch (cleanupErr) {
+          logger.error(
+            { err: cleanupErr, panelId, username: remote.username },
+            'ConfigService: failed compensating remote delete after adminCreateConfig DB error'
+          );
+        }
+        throw dbErr;
+      }
 
       this.notifyInvalidation(params.telegramId);
       return { config, remote };
@@ -1011,7 +1111,9 @@ export class ConfigService {
     if (
       params.expireTimestamp !== undefined &&
       params.expireTimestamp !== null &&
-      (!Number.isFinite(params.expireTimestamp) || params.expireTimestamp < 0)
+      (!Number.isFinite(params.expireTimestamp) ||
+        params.expireTimestamp < 0 ||
+        params.expireTimestamp > Number.MAX_SAFE_INTEGER)
     ) {
       throw new Error('INVALID_EXPIRE_TIMESTAMP');
     }
@@ -1053,10 +1155,20 @@ export class ConfigService {
 
     const panelId = localConfig.panelId;
     return withConfigLock(panelId, localConfig.configUsername, async (lease: ConfigLockLease) => {
-      lease.assertLeaseHeld();
+      const [currentLocal] = await db
+        .select()
+        .from(userConfigs)
+        .where(
+          and(eq(userConfigs.id, localConfig.id), eq(userConfigs.telegramId, params.telegramId))
+        )
+        .limit(1);
+      if (!currentLocal) {
+        throw new Error('CONFIG_NOT_FOUND');
+      }
+
       const service = this.panels.getService(panelId);
-      const current = await service.getUser(localConfig.configUsername);
-      await verifyOrEstablishConfigIncarnation(localConfig, current);
+      const current = await service.getUser(currentLocal.configUsername);
+      await verifyOrEstablishConfigIncarnation(currentLocal, current);
 
       const payload: RebeccaUpdateUserPayload = {};
       if (params.dataLimitGb !== undefined) {
@@ -1116,11 +1228,12 @@ export class ConfigService {
         payload.note = params.note === null ? '' : String(params.note).slice(0, 300);
       }
 
-      const updated = await service.updateUser(localConfig.configUsername, payload);
+      lease.assertLeaseHeld();
+      const updated = await service.updateUser(currentLocal.configUsername, payload);
       const observedAt = new Date();
       const subUrl = updated.subscription_url || Object.values(updated.subscription_urls ?? {})[0];
       let validUpdatedServiceId: number | undefined;
-      if (updated.service_id && updated.service_id !== localConfig.serviceId) {
+      if (updated.service_id && updated.service_id !== currentLocal.serviceId) {
         const [knownSvc] = await db
           .select({ serviceId: rebeccaPanelServices.serviceId })
           .from(rebeccaPanelServices)
@@ -1140,30 +1253,31 @@ export class ConfigService {
           .set({
             ...(subUrl ? { subUrl } : {}),
             ...(validUpdatedServiceId !== undefined ? { serviceId: validUpdatedServiceId } : {}),
-            ...observedConfigLifecycle(updated, observedAt),
+            ...observedConfigLifecycle(updated, observedAt, currentLocal),
+            updatedAt: observedAt,
             ...(params.status === 'disabled'
               ? { disabledReason: 'admin' as ConfigDisabledReason }
               : params.status === 'active'
                 ? { disabledReason: null }
                 : {}),
           })
-          .where(eq(userConfigs.id, localConfig.id));
+          .where(eq(userConfigs.id, currentLocal.id));
 
         await tx
           .update(users)
           .set({
-            activeSubscriptionCount: activeConfigCountSql(params.telegramId),
+            activeSubscriptionCount: activeConfigCountSql(currentLocal.telegramId),
             updatedAt: observedAt,
           })
-          .where(eq(users.telegramId, params.telegramId));
+          .where(eq(users.telegramId, currentLocal.telegramId));
 
         await tx.insert(auditLogs).values({
           id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
           actorTelegramId: params.actorTelegramId,
           action: 'admin_edit_user_config',
           entityType: 'user_config',
-          entityId: localConfig.configUsername,
-          targetTelegramId: params.telegramId,
+          entityId: currentLocal.configUsername,
+          targetTelegramId: currentLocal.telegramId,
           metadata: JSON.stringify({
             panelId,
             fields: Object.keys(payload),
@@ -1175,7 +1289,7 @@ export class ConfigService {
         });
       });
 
-      this.notifyInvalidation(params.telegramId);
+      this.notifyInvalidation(currentLocal.telegramId);
       return updated;
     });
   }
@@ -1265,8 +1379,20 @@ export class ConfigService {
       // New claim — INSERT only. onConflictDoNothing makes the UNIQUE
       // config_username constraint the final permanent-owner guard.
       const id = `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-      const serviceId =
-        matchedUser.service_id ?? (await this.panels.resolveTarget(panelId)).serviceId;
+      let serviceId = (await this.panels.resolveTarget(panelId)).serviceId;
+      if (matchedUser.service_id && matchedUser.service_id !== serviceId) {
+        const [knownSvc] = await db
+          .select({ serviceId: rebeccaPanelServices.serviceId })
+          .from(rebeccaPanelServices)
+          .where(
+            and(
+              eq(rebeccaPanelServices.panelId, panelId),
+              eq(rebeccaPanelServices.serviceId, matchedUser.service_id)
+            )
+          )
+          .limit(1);
+        if (knownSvc) serviceId = knownSvc.serviceId;
+      }
       const observedAt = new Date();
       const inserted = await db.transaction(async (tx) => {
         const created = await tx
@@ -1447,7 +1573,8 @@ export class ConfigService {
           .update(userConfigs)
           .set({
             ...(newSubUrl ? { subUrl: newSubUrl } : {}),
-            ...observedConfigLifecycle(updated, observedAt),
+            ...observedConfigLifecycle(updated, observedAt, currentConfig),
+            updatedAt: observedAt,
           })
           .where(eq(userConfigs.id, currentConfig.id));
         await tx
@@ -1473,7 +1600,7 @@ export class ConfigService {
       const remote = await this.getRemoteConfigDetail(currentConfig);
       await this.assertConfigIncarnation(currentConfig, remote);
       const observedAt = new Date();
-      const lifecycle = observedConfigLifecycle(remote, observedAt);
+      const lifecycle = observedConfigLifecycle(remote, observedAt, currentConfig);
       await getDb().transaction(async (tx) => {
         await tx.update(userConfigs).set(lifecycle).where(eq(userConfigs.id, currentConfig.id));
         await tx
@@ -1499,10 +1626,15 @@ export class ConfigService {
   async resetUsage(configUsername: string, panelId?: string): Promise<void> {
     const config = await this.resolveLocalConfig(configUsername, panelId);
     return withConfigLock(config.panelId, config.configUsername, async (lease) => {
-      const remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
-      await this.assertConfigIncarnation(config, remote);
+      const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      const remote = await this.panels
+        .getService(currentConfig.panelId)
+        .getUser(currentConfig.configUsername);
+      await this.assertConfigIncarnation(currentConfig, remote);
       lease.assertLeaseHeld();
-      await this.panels.getService(config.panelId).resetUserTraffic(config.configUsername);
+      await this.panels
+        .getService(currentConfig.panelId)
+        .resetUserTraffic(currentConfig.configUsername);
 
       const observedAt = new Date();
       const nextStatus = remote.status === 'limited' ? 'active' : remote.status;
@@ -1512,19 +1644,21 @@ export class ConfigService {
           .set({
             ...observedConfigLifecycle(
               { ...remote, status: nextStatus, used_traffic: 0 },
-              observedAt
+              observedAt,
+              currentConfig
             ),
+            updatedAt: observedAt,
           })
-          .where(eq(userConfigs.id, config.id));
+          .where(eq(userConfigs.id, currentConfig.id));
         await tx
           .update(users)
           .set({
-            activeSubscriptionCount: activeConfigCountSql(config.telegramId),
+            activeSubscriptionCount: activeConfigCountSql(currentConfig.telegramId),
             updatedAt: observedAt,
           })
-          .where(eq(users.telegramId, config.telegramId));
+          .where(eq(users.telegramId, currentConfig.telegramId));
       });
-      this.notifyInvalidation(config.telegramId);
+      this.notifyInvalidation(currentConfig.telegramId);
     });
   }
 
@@ -1574,8 +1708,13 @@ export class ConfigService {
   }
 
   private async assertUserMayEnableConfig(config: ConfigRecord): Promise<void> {
-    if (config.disabledReason === 'admin' || config.disabledReason === 'void_receipt') {
-      throw new ConfigSuspendedByAdminError(config.disabledReason);
+    // Only configs explicitly paused by the user (`disabledReason === 'user'`) may be self-reenabled.
+    // Configs disabled by admin, voided receipts, or directly on the Rebecca panel (`disabledReason IS NULL`)
+    // remain locked against user self-reenable.
+    if (config.disabledReason !== 'user') {
+      const reason: ConfigSuspensionReason =
+        config.disabledReason === 'void_receipt' ? 'void_receipt' : 'admin';
+      throw new ConfigSuspendedByAdminError(reason);
     }
 
     const db = getDb();
@@ -1632,9 +1771,11 @@ export class ConfigService {
       !enabled &&
       actor === 'user' &&
       remoteUser.status === 'disabled' &&
-      (config.disabledReason === 'admin' || config.disabledReason === 'void_receipt')
+      config.disabledReason !== 'user'
     ) {
-      throw new ConfigSuspendedByAdminError(config.disabledReason);
+      const reason: ConfigSuspensionReason =
+        config.disabledReason === 'void_receipt' ? 'void_receipt' : 'admin';
+      throw new ConfigSuspendedByAdminError(reason);
     }
 
     lease?.assertLeaseHeld();
@@ -1647,7 +1788,8 @@ export class ConfigService {
       const [updated] = await tx
         .update(userConfigs)
         .set({
-          ...observedConfigLifecycle(remote, observedAt),
+          ...observedConfigLifecycle(remote, observedAt, config),
+          updatedAt: observedAt,
           disabledReason,
         })
         .where(eq(userConfigs.id, config.id))
@@ -1705,6 +1847,55 @@ export class ConfigService {
     }
   }
 
+  private async hasActiveIntentsForConfig(
+    panelId: string,
+    configUsername: string
+  ): Promise<boolean> {
+    const db = getDb();
+    const [activePurchase] = await db
+      .select({ id: purchaseIntents.id })
+      .from(purchaseIntents)
+      .where(
+        and(
+          eq(purchaseIntents.panelId, panelId),
+          eq(purchaseIntents.configUsername, configUsername),
+          inArray(purchaseIntents.status, [
+            'pending',
+            'reconciliation_required',
+            'needs_manual_review',
+          ])
+        )
+      )
+      .limit(1);
+    if (activePurchase) return true;
+
+    const [activeRefund] = await db
+      .select({ id: refundIntents.id })
+      .from(refundIntents)
+      .where(
+        and(
+          eq(refundIntents.panelId, panelId),
+          eq(refundIntents.configUsername, configUsername),
+          inArray(refundIntents.status, ['pending', 'reconciliation_required'])
+        )
+      )
+      .limit(1);
+    if (activeRefund) return true;
+
+    const [activeTrial] = await db
+      .select({ telegramId: trialClaims.telegramId })
+      .from(trialClaims)
+      .where(
+        and(
+          eq(trialClaims.panelId, panelId),
+          eq(trialClaims.configUsername, configUsername),
+          inArray(trialClaims.status, ['pending', 'compensating'])
+        )
+      )
+      .limit(1);
+    return Boolean(activeTrial);
+  }
+
   /**
    * Permanently remove a config from BOTH the Rebecca panel (via its REST API)
    * and the bot's own database. This is intentionally destructive and unlike
@@ -1718,10 +1909,16 @@ export class ConfigService {
     configUsername: string,
     panelId?: string,
     options?: {
+      /** Optional owner guard verified inside `withConfigLock` and on the final local DELETE. */
+      expectedTelegramId?: number;
+      /** When true, abort deletion if active purchase/refund intents or trial claims exist. */
+      checkActiveIntents?: boolean;
+      /** Optional local-row safety predicate evaluated on fresh DB state inside `withConfigLock`. */
+      abortIfLocal?: (local: ConfigRecord) => boolean | Promise<boolean>;
       /**
-       * Optional live-panel safety predicate evaluated atomically inside `withConfigLock`.
-       * When it returns `true`, the local cache is refreshed from `remote` and deletion
-       * aborts cleanly (returning `false`) without touching the remote user.
+       * Optional live-panel safety predicate evaluated atomically inside `withConfigLock`
+       * AFTER verifying remote incarnation. When it returns `true`, the local cache is
+       * refreshed from `remote` and deletion aborts cleanly (returning `false`).
        */
       abortIfRemote?: (remote: RebeccaUserDetail) => boolean;
     }
@@ -1729,28 +1926,41 @@ export class ConfigService {
     const db = getDb();
     if (this.legacySinglePanel && !panelId) {
       return withConfigLock('legacy', configUsername, async (lease) => {
+        const [local] = await db
+          .select()
+          .from(userConfigs)
+          .where(eq(userConfigs.configUsername, configUsername))
+          .limit(1);
+        if (local) {
+          if (
+            options?.expectedTelegramId !== undefined &&
+            local.telegramId !== options.expectedTelegramId
+          ) {
+            return false;
+          }
+          if (options?.abortIfLocal && (await options.abortIfLocal(local))) {
+            return false;
+          }
+          if (
+            options?.checkActiveIntents &&
+            (await this.hasActiveIntentsForConfig(local.panelId, local.configUsername))
+          ) {
+            return false;
+          }
+        }
+
         let deleteRemote = true;
         try {
           const remote = await this.panels.getService('legacy').getUser(configUsername);
-          const [local] = await db
-            .select()
-            .from(userConfigs)
-            .where(eq(userConfigs.configUsername, configUsername))
-            .limit(1);
           if (!local) {
             // Never let the legacy compatibility path become a generic Rebecca
             // deletion primitive for manually-created services.
             deleteRemote = false;
           } else {
-            if (options?.abortIfRemote?.(remote)) {
-              await db
-                .update(userConfigs)
-                .set(observedConfigLifecycle(remote, new Date()))
-                .where(eq(userConfigs.id, local.id));
-              return false;
-            }
+            let incarnationVerified = false;
             try {
               await verifyOrEstablishConfigIncarnation(local, remote);
+              incarnationVerified = true;
             } catch (err) {
               if (
                 err instanceof ConfigIncarnationMismatchError ||
@@ -1765,6 +1975,13 @@ export class ConfigService {
               } else {
                 throw err;
               }
+            }
+            if (incarnationVerified && options?.abortIfRemote?.(remote)) {
+              await db
+                .update(userConfigs)
+                .set(observedConfigLifecycle(remote, new Date(), local))
+                .where(eq(userConfigs.id, local.id));
+              return false;
             }
           }
         } catch (err) {
@@ -1786,13 +2003,17 @@ export class ConfigService {
           }
         }
         const deletedOwnerId = await db.transaction(async (tx) => {
-          const [deleted] = await tx
-            .delete(userConfigs)
-            .where(eq(userConfigs.configUsername, configUsername))
-            .returning({
-              configUsername: userConfigs.configUsername,
-              telegramId: userConfigs.telegramId,
-            });
+          const deleteWhere =
+            options?.expectedTelegramId !== undefined
+              ? and(
+                  eq(userConfigs.configUsername, configUsername),
+                  eq(userConfigs.telegramId, options.expectedTelegramId)
+                )
+              : eq(userConfigs.configUsername, configUsername);
+          const [deleted] = await tx.delete(userConfigs).where(deleteWhere).returning({
+            configUsername: userConfigs.configUsername,
+            telegramId: userConfigs.telegramId,
+          });
           if (!deleted) return null;
           const now = new Date();
           await tx
@@ -1827,19 +2048,44 @@ export class ConfigService {
       });
     }
     const config = await this.resolveLocalConfig(configUsername, panelId);
+    if (
+      options?.expectedTelegramId !== undefined &&
+      config.telegramId !== options.expectedTelegramId
+    ) {
+      return false;
+    }
     return withConfigLock(config.panelId, config.configUsername, async (lease) => {
+      const [currentConfig] = await db
+        .select()
+        .from(userConfigs)
+        .where(eq(userConfigs.id, config.id))
+        .limit(1);
+      if (!currentConfig) return false;
+      if (
+        options?.expectedTelegramId !== undefined &&
+        currentConfig.telegramId !== options.expectedTelegramId
+      ) {
+        return false;
+      }
+      if (options?.abortIfLocal && (await options.abortIfLocal(currentConfig))) {
+        return false;
+      }
+      if (
+        options?.checkActiveIntents &&
+        (await this.hasActiveIntentsForConfig(currentConfig.panelId, currentConfig.configUsername))
+      ) {
+        return false;
+      }
+
       let deleteRemote = true;
       try {
-        const remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
-        if (options?.abortIfRemote?.(remote)) {
-          await db
-            .update(userConfigs)
-            .set(observedConfigLifecycle(remote, new Date()))
-            .where(eq(userConfigs.id, config.id));
-          return false;
-        }
+        const remote = await this.panels
+          .getService(currentConfig.panelId)
+          .getUser(currentConfig.configUsername);
+        let incarnationVerified = false;
         try {
-          await verifyOrEstablishConfigIncarnation(config, remote);
+          await verifyOrEstablishConfigIncarnation(currentConfig, remote);
+          incarnationVerified = true;
         } catch (err) {
           if (
             err instanceof ConfigIncarnationMismatchError ||
@@ -1847,8 +2093,8 @@ export class ConfigService {
           ) {
             logger.warn(
               {
-                configUsername: config.configUsername,
-                panelId: config.panelId,
+                configUsername: currentConfig.configUsername,
+                panelId: currentConfig.panelId,
                 reason: err.message,
               },
               'Remote config identity could not be verified during deletion; preserving remote user'
@@ -1857,6 +2103,13 @@ export class ConfigService {
           } else {
             throw err;
           }
+        }
+        if (incarnationVerified && options?.abortIfRemote?.(remote)) {
+          await db
+            .update(userConfigs)
+            .set(observedConfigLifecycle(remote, new Date(), currentConfig))
+            .where(eq(userConfigs.id, currentConfig.id));
+          return false;
         }
       } catch (err) {
         if (err instanceof RebeccaApiError && err.status === 404) {
@@ -1869,37 +2122,43 @@ export class ConfigService {
       if (deleteRemote) {
         lease.assertLeaseHeld();
         try {
-          await this.panels.getService(config.panelId).deleteUser(config.configUsername);
+          await this.panels
+            .getService(currentConfig.panelId)
+            .deleteUser(currentConfig.configUsername);
         } catch (err) {
           if (!(err instanceof RebeccaApiError && err.status === 404)) throw err;
         }
       }
 
-      const deletedOk = await db.transaction(async (tx) => {
-        const [deleted] = await tx
-          .delete(userConfigs)
-          .where(eq(userConfigs.id, config.id))
-          .returning({
-            configUsername: userConfigs.configUsername,
-            telegramId: userConfigs.telegramId,
-          });
-        if (!deleted) return false;
+      const deletedOwnerId = await db.transaction(async (tx) => {
+        const deleteWhere =
+          options?.expectedTelegramId !== undefined
+            ? and(
+                eq(userConfigs.id, currentConfig.id),
+                eq(userConfigs.telegramId, options.expectedTelegramId)
+              )
+            : eq(userConfigs.id, currentConfig.id);
+        const [deleted] = await tx.delete(userConfigs).where(deleteWhere).returning({
+          configUsername: userConfigs.configUsername,
+          telegramId: userConfigs.telegramId,
+        });
+        if (!deleted) return null;
         const now = new Date();
         await tx
           .update(notificationDeliveries)
           .set({ conditionActive: false, updatedAt: now })
           .where(
             and(
-              eq(notificationDeliveries.panelId, config.panelId),
-              notificationDeliveryUsernameMatch(config.configUsername)
+              eq(notificationDeliveries.panelId, currentConfig.panelId),
+              notificationDeliveryUsernameMatch(currentConfig.configUsername)
             )
           );
         await tx
           .delete(notificationDeliveries)
           .where(
             and(
-              eq(notificationDeliveries.panelId, config.panelId),
-              eq(notificationDeliveries.configUsername, config.configUsername)
+              eq(notificationDeliveries.panelId, currentConfig.panelId),
+              eq(notificationDeliveries.configUsername, currentConfig.configUsername)
             )
           );
         await tx
@@ -1908,24 +2167,23 @@ export class ConfigService {
           .where(
             and(
               eq(configReconciliationIssues.kind, 'local_missing_remote'),
-              eq(configReconciliationIssues.panelId, config.panelId),
-              eq(configReconciliationIssues.configUsername, config.configUsername),
+              eq(configReconciliationIssues.panelId, currentConfig.panelId),
+              eq(configReconciliationIssues.configUsername, currentConfig.configUsername),
               sql`${configReconciliationIssues.status} IN ('open', 'ignored')`
             )
           );
         await tx
           .update(users)
           .set({
-            activeSubscriptionCount: activeConfigCountSql(config.telegramId),
+            activeSubscriptionCount: activeConfigCountSql(deleted.telegramId),
             updatedAt: now,
           })
-          .where(eq(users.telegramId, config.telegramId));
-        return true;
+          .where(eq(users.telegramId, deleted.telegramId));
+        return deleted.telegramId;
       });
-      if (deletedOk) {
-        this.notifyInvalidation(config.telegramId);
-      }
-      return deletedOk;
+      if (deletedOwnerId === null) return false;
+      this.notifyInvalidation(deletedOwnerId);
+      return true;
     });
   }
 
