@@ -284,6 +284,16 @@ export function forappOrderExpiryMinutes(settings: SettingReader, fallback = 20)
   return parseBoundedIntSetting(settings, 'forapp_order_expiry_minutes', fallback, 5, 120);
 }
 
+/**
+ * Whether ForApp automatically credits unambiguous round-amount deposits that exactly
+ * match a single active unexpired pending order's `requestedAmount` (same bank/card,
+ * zero competing orders, zero manual receipts). Defaults to `false` (1-tap admin match).
+ */
+export function forappAutoMatchRoundAmount(settings: SettingReader): boolean {
+  const value = settings.getSetting('forapp_auto_match_round_amount', 'false').trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+
 /** Whether NOWPayments cryptocurrency top-up gateway is enabled. */
 export function nowpaymentsEnabled(settings: SettingReader): boolean {
   const value = settings.getSetting('nowpayments_enabled', 'false').trim().toLowerCase();

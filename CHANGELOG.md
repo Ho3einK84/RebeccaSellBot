@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-13
+
+Smart **ForApp** round-amount matching & 1-tap reconciliation, professional **ForApp UI overhaul** across Telegram and Mini App (Admin & User portals), strict privacy preservation keeping unrelated external transfers `ignored`, and **NOWPayments** diagnostics, confirmation grace, cashback policy, and IPN recovery fixes.
+
+### Added
+
+- **Smart ForApp Round-Amount Matching & Multi-Candidate Reconciliation (`FeatureSettings.ts`, `forAppProcessor.ts`, `helpers.ts`, `AutomatedPaymentService.ts`, `adminPaymentRoutes.ts`):**
+  - Added opt-in `forapp_auto_match_round_amount` setting (default `false`): when enabled, unambiguous single-order active pending round-amount transfers on a compatible bank card auto-credit the exact deposited amount (`note: auto_round_matched:<orderId>`, audit `forapp_topup_round_matched`); multi-order collisions safely fall back to unmatched with ranked candidates.
+  - Added `correlateForAppDepositCandidates` returning up to 3 ranked candidates with user identity (`firstName`, `lastName`, `username`, `telegramId`), order amounts (`requestedAmount`, `payableAmount`), timing delta, confidence level, and manual-receipt status badges — while tightening round-amount matching to active pending orders + 30-minute post-expiry grace (excluding cancelled/stale/superseded orders so unrelated personal card transfers remain strictly `ignored` with zero DB inserts).
+  - Added `ForAppAdminStats` (`matched24hCount`, `matched7dAmount`, `lastWebhookAt`, `activeCardsCount`), server-side deposit `search`, cross-status tab `counts`, and automatic post-commit dismissal of superseded unmatched deposits when a manual receipt for the same order is approved (`WalletService.approveTopup`).
+- **1-Tap Quick-Match & Upgraded Admin/User ForApp UI (Telegram & WebApp):**
+  - **Telegram (`adminNotifications.ts`, `adminPaymentGatewayRoutes.ts`, `adminHome.ts`, `paymentOrderRoutes.ts`):** Added 1-tap quick-match buttons (`adm:pg:fad:qm:<depositId>:<idx>`) directly on unmatched alerts and deposit detail views, live ForApp stats & deposit history filters (`Unmatched`/`Matched`/`All`), API key rotation confirmation screen, Admin Home unmatched alert bullet, and tap-to-copy raw Toman + Rial amounts on user invoices.
+  - **WebApp (`PaymentGatewaysModal.tsx`, `ForAppSettingsTab.tsx`, `ForAppDepositsTab.tsx`, `ForAppDepositCard.tsx`, `NowPaymentsSettingsTab.tsx`, `ReceiptsTab.tsx`, `WalletTab.tsx`):** Modularized the Payment Gateways modal into dedicated tabs with live KPIs, inline searchable user picker, candidate choice cards with Requested/Unique/Deposited comparison and 1-click quick match, collapsible raw SMS viewer, live unmatched badge on `ReceiptsTab`, and an upgraded User Wallet invoice featuring highlighted unique last-3-digit suffix, anti-rounding warning, dual Toman/Rial copy pills, and animated countdown bar.
+- **NOWPayments Diagnostics & Missed-IPN Recovery (`NowPaymentsClient.ts`, `nowPaymentsProcessor.ts`, `walletRoutes.ts`, `paymentWebhookRoutes.ts`):**
+  - Added authenticated `NowPaymentsClient.verifyApiKey` (used by `testConnection` to surface live API, API Key, IPN Secret, Webhook, and Exchange Rate diagnostics).
+  - Added `?NP_id=` return-URL recovery (`GET /api/user/topup/orders/:id/status?npPaymentId=...`) and real-time admin alerts (`sendAdminNowPaymentsRejectedAlert`) when an IPN is rejected for `amount_mismatch`, `sandbox_mismatch`, or `payment_id_conflict`.
+
+### Fixed
+
+- **NOWPayments Edge Cases & UX Gaps (`AutomatedPaymentService.ts`, `profileRoutes.ts`, `walletRoutes.ts`, `topupConversation.ts`, `WalletTab.tsx`):**
+  - Fixed `getActivePendingOrderForUser` hiding `confirming` (now retained for `CONFIRMING_ORDER_GRACE_MS` = 24h) and `partially_paid` orders.
+  - Fixed `NowPaymentsPaymentProvider.isEnabled()` to respect live runtime settings override, aligned WebApp USD preview rounding with backend ceiling math, hid Cancel while an order is `confirming`/`partially_paid`, exposed `payCurrency`/`payAmount`/`actuallyPaid`/`providerStatus`/`cashbackPercent` in `/api/user/profile`, checked user group `allowCashback` before showing cashback in Telegram top-up prompts, and differentiated upstream `401/403` vs `400` min-amount errors.
+- **ForApp Matched Filter (`forAppProcessor.ts`):** Fixed `listDeposits({ status: 'matched' })` to include both `matched` and `manual_matched` records.
+
 ## [0.7.1] - 2026-12-13
 
 Runtime, database, and dependency modernization release — **PostgreSQL 19** (`postgres:19-alpine` + `postgresql19-client`) with automatic, rollback-protected `rsbot` major-version database migration, **Node.js 26.15.0 Active LTS**, merged Dependabot updates & latest compatible npm packages, and modern CSS standards polish.

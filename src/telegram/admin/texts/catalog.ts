@@ -704,6 +704,12 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: '۱',
     sampleEn: '1',
   },
+  payable: {
+    fa: 'مبلغ یکتای قابل پرداخت فاکتور',
+    en: 'Unique payable invoice amount',
+    sampleFa: '۱۵۰٬۲۰۸',
+    sampleEn: '150,208',
+  },
   pending: {
     fa: 'تعداد موارد در انتظار',
     en: 'Pending items count',
@@ -757,6 +763,12 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     en: 'Remaining traffic or days',
     sampleFa: '۲ گیگ',
     sampleEn: '2 GB',
+  },
+  requested: {
+    fa: 'مبلغ پایه درخواستی کاربر',
+    en: 'User requested base amount',
+    sampleFa: '۱۵۰٬۰۰۰',
+    sampleEn: '150,000',
   },
   remote: {
     fa: 'تعداد سرویس‌های بدون مالک در پنل',

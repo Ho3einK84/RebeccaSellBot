@@ -18,7 +18,9 @@ import {
 import {
   AutomatedPaymentError,
   formatPaymentOrderShortId,
+  parseOrderMetadataObject,
 } from '../../../../domain/services/AutomatedPaymentService.js';
+import { NowPaymentsApiError } from '../../../../infra/NowPaymentsClient.js';
 import { logger } from '../../../../infra/logger.js';
 import type { PaymentOrderRow } from '../../../../infra/schema.js';
 import {
@@ -778,38 +780,45 @@ export function registerUserWalletRoutes(
     }
   );
 
-  const serializePaymentOrder = (order: PaymentOrderRow) => ({
-    id: order.id,
-    shortId: formatPaymentOrderShortId(order.id),
-    provider: order.provider,
-    status: order.status,
-    requestedAmount: order.requestedAmount,
-    payableAmount: order.payableAmount,
-    payableAmountRial: order.payableAmountRial ?? null,
-    creditedAmount: order.creditedAmount ?? null,
-    cashbackAmount: order.cashbackAmount ?? 0,
-    cardId: order.cardId ?? null,
-    cardNumber: order.cardNumber ?? null,
-    cardHolder: order.cardHolder ?? null,
-    bankName: order.bankName ?? null,
-    paymentUrl: order.paymentUrl ?? null,
-    fiatAmountUsd: order.fiatAmountUsd ?? null,
-    exchangeRateTomanPerUsd: order.exchangeRateTomanPerUsd ?? null,
-    payCurrency: order.payCurrency ?? null,
-    payAmount: order.payAmount ?? null,
-    actuallyPaid: order.actuallyPaid ?? null,
-    providerStatus: order.providerStatus ?? null,
-    expiresAt:
-      order.expiresAt instanceof Date ? order.expiresAt.toISOString() : String(order.expiresAt),
-    completedAt:
-      order.completedAt instanceof Date
-        ? order.completedAt.toISOString()
-        : order.completedAt
-          ? String(order.completedAt)
-          : null,
-    createdAt:
-      order.createdAt instanceof Date ? order.createdAt.toISOString() : String(order.createdAt),
-  });
+  const serializePaymentOrder = (order: PaymentOrderRow) => {
+    const orderMeta = parseOrderMetadataObject(order.metadata);
+    const rawCbPct = Number(orderMeta.cashbackPercent);
+    const cashbackPercent =
+      Number.isSafeInteger(rawCbPct) && rawCbPct > 0 && rawCbPct <= 50 ? rawCbPct : 0;
+    return {
+      id: order.id,
+      shortId: formatPaymentOrderShortId(order.id),
+      provider: order.provider,
+      status: order.status,
+      requestedAmount: order.requestedAmount,
+      payableAmount: order.payableAmount,
+      payableAmountRial: order.payableAmountRial ?? null,
+      creditedAmount: order.creditedAmount ?? null,
+      cashbackAmount: order.cashbackAmount ?? 0,
+      cashbackPercent,
+      cardId: order.cardId ?? null,
+      cardNumber: order.cardNumber ?? null,
+      cardHolder: order.cardHolder ?? null,
+      bankName: order.bankName ?? null,
+      paymentUrl: order.paymentUrl ?? null,
+      fiatAmountUsd: order.fiatAmountUsd ?? null,
+      exchangeRateTomanPerUsd: order.exchangeRateTomanPerUsd ?? null,
+      payCurrency: order.payCurrency ?? null,
+      payAmount: order.payAmount ?? null,
+      actuallyPaid: order.actuallyPaid ?? null,
+      providerStatus: order.providerStatus ?? null,
+      expiresAt:
+        order.expiresAt instanceof Date ? order.expiresAt.toISOString() : String(order.expiresAt),
+      completedAt:
+        order.completedAt instanceof Date
+          ? order.completedAt.toISOString()
+          : order.completedAt
+            ? String(order.completedAt)
+            : null,
+      createdAt:
+        order.createdAt instanceof Date ? order.createdAt.toISOString() : String(order.createdAt),
+    };
+  };
 
   // POST /api/user/topup/forapp-order — create automated ForApp card-to-card order
   userScope.post<{
@@ -906,6 +915,28 @@ export function registerUserWalletRoutes(
             .code(statusMap[err.code] ?? 400)
             .send({ error: err.message, code: err.code });
         }
+        if (err instanceof NowPaymentsApiError) {
+          logger.warn(
+            { status: err.status, message: err.responseMessage, telegramId },
+            'NOWPayments API rejected invoice creation'
+          );
+          if (err.status === 401 || err.status === 403) {
+            return reply.code(503).send({
+              error: 'NOWPayments gateway authentication error; please contact support',
+              code: 'NOWPAYMENTS_AUTH_FAILED',
+            });
+          }
+          if (err.status === 400 && /amount|min/iu.test(err.responseMessage ?? '')) {
+            return reply.code(400).send({
+              error: err.responseMessage || 'Invoice amount is below gateway minimum',
+              code: 'AMOUNT_TOO_SMALL_USD',
+            });
+          }
+          return reply.code(502).send({
+            error: err.responseMessage || 'Failed to create NOWPayments invoice',
+            code: 'NOWPAYMENTS_INVOICE_FAILED',
+          });
+        }
         logger.error({ err, telegramId }, 'Failed to create NOWPayments invoice');
         return reply.code(502).send({
           error: 'Failed to create NOWPayments invoice',
@@ -946,6 +977,7 @@ export function registerUserWalletRoutes(
   // GET /api/user/topup/orders/:id/status — poll or verify automated order status
   userScope.get<{
     Params: { id: string };
+    Querystring: { npPaymentId?: string };
   }>(
     '/api/user/topup/orders/:id/status',
     {
@@ -960,9 +992,14 @@ export function registerUserWalletRoutes(
         return reply.code(503).send({ error: 'Automated payment service unavailable' });
       }
 
+      const rawNpId =
+        typeof request.query?.npPaymentId === 'string' ? request.query.npPaymentId.trim() : '';
+      const npPaymentId = rawNpId && /^[a-zA-Z0-9_-]{4,64}$/u.test(rawNpId) ? rawNpId : undefined;
+
       const checked = await options.automatedPaymentService.checkOrderStatusForUser({
         orderId: request.params.id,
         telegramId,
+        ...(npPaymentId ? { npPaymentId } : {}),
       });
       if (!checked) {
         return reply.code(404).send({ error: 'Payment order not found', code: 'ORDER_NOT_FOUND' });
@@ -984,6 +1021,7 @@ export function registerUserWalletRoutes(
           balanceAfter: checked.balanceAfter,
           provider,
           orderId: checked.order.id,
+          orderMetadata: checked.order.metadata,
         });
         void sendAdminAutomatedTopupReport(options.botApi, notifyServices, {
           telegramId,

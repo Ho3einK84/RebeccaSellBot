@@ -15,6 +15,7 @@ import {
   Ban,
   Zap,
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useAdminReceipts } from './hooks/useAdminReceipts.js';
 import { ReceiptCard } from './components/ReceiptCard.js';
 import { ReceiptPhotoModal } from './components/ReceiptPhotoModal.js';
@@ -32,13 +33,16 @@ import { SegmentedControl, type SegmentedOption } from '@/shared/components/ui/S
 import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { api } from '@/shared/lib/api.js';
+import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type { TopupReceipt } from '@/shared/types/admin.js';
+import type { PaymentGatewayModalTab } from '../paymentGateways/PaymentGatewaysModal.js';
 
 interface ReceiptsTabProps {
   onInspectUser: (telegramId: number) => void;
   onNotify: (message: string, type?: 'success' | 'error') => void;
   onOpenBankCards?: () => void;
-  onOpenPaymentGateways?: () => void;
+  onOpenPaymentGateways?: (initialTab?: PaymentGatewayModalTab) => void;
   onOpenReceiptSettings?: () => void;
 }
 
@@ -86,6 +90,14 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
     status,
     search: debouncedSearch || undefined,
   });
+
+  const { data: gatewaysData } = useQuery({
+    queryKey: queryKeys.paymentGateways,
+    queryFn: () => api.getAdminPaymentGateways(),
+    staleTime: 60_000,
+    enabled: Boolean(onOpenPaymentGateways),
+  });
+  const unmatchedForAppCount = gatewaysData?.forapp.unmatchedCount ?? 0;
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -256,13 +268,34 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
             <Button
               size="sm"
               variant="secondary"
-              onClick={onOpenPaymentGateways}
+              onClick={() =>
+                onOpenPaymentGateways(unmatchedForAppCount > 0 ? 'deposits' : undefined)
+              }
               title={t('admin.receipts.paymentGatewaysBtn')}
               aria-label={t('admin.receipts.paymentGatewaysBtn')}
-              className="w-9 px-0 sm:w-auto sm:px-3.5"
+              className={`relative w-9 px-0 sm:w-auto sm:px-3.5 ${
+                unmatchedForAppCount > 0 ? 'border-warn/50' : ''
+              }`}
             >
-              <Zap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-ok-fg shrink-0" />
+              <Zap
+                className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 ${
+                  unmatchedForAppCount > 0 ? 'text-warn-fg' : 'text-ok-fg'
+                }`}
+              />
               <span className="hidden sm:inline">{t('admin.receipts.paymentGatewaysBtn')}</span>
+              {unmatchedForAppCount > 0 && (
+                <>
+                  <span
+                    className="sm:hidden absolute -top-1 -end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-warn text-[10px] font-bold text-slate-950 flex items-center justify-center tnum shadow-sm"
+                    aria-hidden="true"
+                  >
+                    {formatNumber(unmatchedForAppCount)}
+                  </span>
+                  <span className="hidden sm:inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-warn/20 text-warn-fg text-[11px] font-bold tnum">
+                    {formatNumber(unmatchedForAppCount)}
+                  </span>
+                </>
+              )}
             </Button>
           )}
 

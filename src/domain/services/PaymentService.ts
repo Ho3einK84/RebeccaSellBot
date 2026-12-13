@@ -694,10 +694,14 @@ export class NowPaymentsPaymentProvider implements PaymentProvider {
     private readonly invoiceInstructionFactory?: (params: {
       amount: number;
       telegramId: number;
-    }) => Promise<PaymentInstructions>
+    }) => Promise<PaymentInstructions>,
+    private readonly isEnabledOverride?: () => boolean
   ) {}
 
   isEnabled(): boolean {
+    if (this.isEnabledOverride) {
+      return this.isEnabledOverride();
+    }
     if (!nowpaymentsEnabled(this.translationService)) return false;
     const encryptedKey = this.translationService
       .getSetting('nowpayments_api_key_encrypted', '')

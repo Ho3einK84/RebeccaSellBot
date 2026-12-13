@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, count, desc, eq, gt, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { getDb, type DbClient, type DbTransaction } from '../../../infra/db.js';
 import {
   auditLogs,
@@ -13,9 +13,14 @@ import {
 } from '../../../infra/schema.js';
 import { logger } from '../../../infra/logger.js';
 import { dbIntegerToSafeNumber } from '../DbNumber.js';
-import { forappEnabled, forappOrderExpiryMinutes } from '../FeatureSettings.js';
+import {
+  forappAutoMatchRoundAmount,
+  forappEnabled,
+  forappOrderExpiryMinutes,
+} from '../FeatureSettings.js';
 import {
   areIranianBanksCompatible,
+  canonicalizeIranianBankId,
   detectIranianBankName,
   FORAPP_AMOUNT_COOLDOWN_MINUTES,
   normalizeCardNumber,
@@ -24,21 +29,32 @@ import {
 import type { TranslationService } from '../TranslationService.js';
 import type { WalletService } from '../WalletService.js';
 import {
-  correlateUnmatchedForAppDeposit,
+  correlateForAppDepositCandidates,
   extractOrderTelegramMessageIds,
   extractRelatedOrderIdFromDepositNote,
+  formatPaymentOrderShortId,
   isForAppCardCompatible,
   isPgUniqueViolation,
   isRoundForAppDepositToman,
   maskSecretTail,
+  normalizeDigits,
+  parseForAppDepositNote,
   parseIntegerInput,
+  parseOrderMetadataObject,
   timingSafeSecretEqual,
 } from './helpers.js';
 import {
   AutomatedPaymentError,
   FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS,
   MAX_FORAPP_ALLOCATION_ATTEMPTS,
+  MAX_FORAPP_CANDIDATES,
+  type EnrichedForAppDeposit,
   type ForAppAdminConfig,
+  type ForAppAdminStats,
+  type ForAppDepositCandidate,
+  type ForAppDepositCounts,
+  type ForAppUnmatchedCorrelationReason,
+  type ForAppUserSummary,
   type ForAppWebhookProcessResult,
   type ManualMatchForAppDepositResult,
 } from './types.js';
@@ -90,26 +106,80 @@ export class ForAppProcessor {
     }
   }
 
+  async getAdminStats(now: Date = new Date()): Promise<ForAppAdminStats> {
+    const activeCardsCount =
+      typeof this.deps.paymentService.getActiveBankCards === 'function'
+        ? this.deps.paymentService.getActiveBankCards().length
+        : 0;
+    const cutoff24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const cutoff7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    try {
+      const [agg] = await getDb()
+        .select({
+          matched24h: sql<number>`COALESCE(SUM(CASE WHEN ${forappDeposits.status} IN ('matched', 'manual_matched') AND ${forappDeposits.createdAt} >= ${cutoff24h} THEN 1 ELSE 0 END), 0)`,
+          matched7d: sql<number>`COALESCE(SUM(CASE WHEN ${forappDeposits.status} = 'matched' AND ${forappDeposits.createdAt} >= ${cutoff7d} THEN 1 ELSE 0 END), 0)`,
+          manualMatched7d: sql<number>`COALESCE(SUM(CASE WHEN ${forappDeposits.status} = 'manual_matched' AND ${forappDeposits.createdAt} >= ${cutoff7d} THEN 1 ELSE 0 END), 0)`,
+          totalVolume7dToman: sql<number>`COALESCE(SUM(CASE WHEN ${forappDeposits.status} IN ('matched', 'manual_matched') AND ${forappDeposits.createdAt} >= ${cutoff7d} THEN COALESCE(${forappDeposits.amountToman}, 0) ELSE 0 END), 0)`,
+          lastWebhookAt: sql<Date | string | null>`MAX(${forappDeposits.createdAt})`,
+        })
+        .from(forappDeposits);
+
+      const rawLast = agg?.lastWebhookAt;
+      const lastWebhookAt =
+        rawLast instanceof Date
+          ? rawLast.toISOString()
+          : typeof rawLast === 'string' && rawLast.trim()
+            ? new Date(rawLast).toISOString()
+            : null;
+      return {
+        matched24h: Number(agg?.matched24h ?? 0) || 0,
+        matched7d: Number(agg?.matched7d ?? 0) || 0,
+        manualMatched7d: Number(agg?.manualMatched7d ?? 0) || 0,
+        totalVolume7dToman: Number(agg?.totalVolume7dToman ?? 0) || 0,
+        lastWebhookAt,
+        activeCardsCount,
+      };
+    } catch {
+      return {
+        matched24h: 0,
+        matched7d: 0,
+        manualMatched7d: 0,
+        totalVolume7dToman: 0,
+        lastWebhookAt: null,
+        activeCardsCount,
+      };
+    }
+  }
+
   async getAdminConfig(): Promise<ForAppAdminConfig> {
     const decryptedKey = this.deps.decryptSetting('forapp_api_key_encrypted');
-    const unmatchedCount = await this.getUnmatchedCount();
+    const [unmatchedCount, stats] = await Promise.all([
+      this.getUnmatchedCount(),
+      this.getAdminStats(),
+    ]);
     return {
       enabled: forappEnabled(this.deps.translationService),
       apiKeyConfigured: Boolean(decryptedKey),
       apiKeyMasked: maskSecretTail(decryptedKey),
       orderExpiryMinutes: forappOrderExpiryMinutes(this.deps.translationService),
+      autoMatchRoundAmount: forappAutoMatchRoundAmount(this.deps.translationService),
       webhookUrl: this.deps.getWebhookUrl(),
       unmatchedCount,
+      stats,
     };
   }
 
   async updateConfig(updates: {
     enabled?: boolean;
     orderExpiryMinutes?: number;
+    autoMatchRoundAmount?: boolean;
   }): Promise<ForAppAdminConfig> {
     const entries: Record<string, string> = {};
     if (typeof updates.enabled === 'boolean') {
       entries.forapp_enabled = String(updates.enabled);
+    }
+    if (typeof updates.autoMatchRoundAmount === 'boolean') {
+      entries.forapp_auto_match_round_amount = String(updates.autoMatchRoundAmount);
     }
     if (updates.orderExpiryMinutes !== undefined) {
       const minutes = parseIntegerInput(updates.orderExpiryMinutes);
@@ -482,6 +552,166 @@ export class ForAppProcessor {
           };
         }
 
+        // 1b. Optional smart round-amount auto-match (strictly opt-in via `forapp_auto_match_round_amount`).
+        // Fires ONLY when:
+        //  - Exactly ONE active unexpired pending `forapp_card` order matches `requestedAmount === amountToman`
+        //  - Strict bank + card compatibility passes (requiring a recognized SMS bank if multiple distinct-bank cards exist)
+        //  - Zero pending/approved manual receipts are linked to that order and order is not superseded
+        //  - Credits the exact deposited `amountToman` (`requestedAmount`), NEVER `payableAmount`.
+        const autoRoundEnabled = forappAutoMatchRoundAmount(this.deps.translationService);
+        if (autoRoundEnabled && amountToman !== null && amountToman > 0) {
+          const activeRoundMatches = await tx
+            .select()
+            .from(paymentOrders)
+            .where(
+              and(
+                eq(paymentOrders.provider, 'forapp_card'),
+                eq(paymentOrders.status, 'pending'),
+                eq(paymentOrders.requestedAmount, amountToman),
+                gt(paymentOrders.expiresAt, now)
+              )
+            )
+            .orderBy(asc(paymentOrders.createdAt))
+            .limit(2);
+
+          if (activeRoundMatches.length === 1) {
+            const candidate = activeRoundMatches[0]!;
+            const activeCards =
+              typeof this.deps.paymentService.getActiveBankCards === 'function'
+                ? this.deps.paymentService.getActiveBankCards()
+                : [];
+            const distinctCardBanks = new Set(
+              activeCards
+                .map(
+                  (c) =>
+                    canonicalizeIranianBankId(c.bankName) ??
+                    canonicalizeIranianBankId(detectIranianBankName(c.cardNumber, 'fa'))
+                )
+                .filter((b): b is string => Boolean(b))
+            );
+            const smsBankKnown = Boolean(canonicalizeIranianBankId(bank));
+            const bankCertain = distinctCardBanks.size <= 1 || smsBankKnown;
+            const bankOk = areIranianBanksCompatible(
+              bank,
+              candidate.bankName,
+              candidate.cardNumber
+            );
+            const cardOk = isForAppCardCompatible(payload, candidate.cardNumber);
+            const meta = parseOrderMetadataObject(candidate.metadata);
+            const isSuperseded =
+              typeof meta.supersededByReceiptId === 'string' &&
+              meta.supersededByReceiptId.trim().length > 0;
+
+            if (bankCertain && bankOk && cardOk && !isSuperseded) {
+              // Canonical lock order: `topup_receipts` -> `payment_orders` -> `users`.
+              const linkedReceipts = await tx
+                .select({ id: topupReceipts.id, status: topupReceipts.status })
+                .from(topupReceipts)
+                .where(eq(topupReceipts.paymentOrderId, candidate.id))
+                .for('update');
+
+              const [lockedRoundOrder] = await tx
+                .select()
+                .from(paymentOrders)
+                .where(
+                  and(
+                    eq(paymentOrders.id, candidate.id),
+                    eq(paymentOrders.provider, 'forapp_card'),
+                    eq(paymentOrders.status, 'pending'),
+                    gt(paymentOrders.expiresAt, now)
+                  )
+                )
+                .for('update')
+                .limit(1);
+
+              const hasActiveReceipt = linkedReceipts.some(
+                (r) => r.status === 'pending' || r.status === 'approved'
+              );
+              if (lockedRoundOrder && !hasActiveReceipt) {
+                const insertedRoundDeposit = await insertDepositRow(
+                  'unmatched',
+                  `auto_round_matched:${lockedRoundOrder.id}`
+                );
+                if (!insertedRoundDeposit) {
+                  return {
+                    statusCode: 200,
+                    outcome: 'duplicate',
+                    idempotencyKey,
+                  };
+                }
+
+                const credit = await creditWalletInTransaction(tx, {
+                  telegramId: lockedRoundOrder.telegramId,
+                  amountToman,
+                  referenceId: `forapp_order_${lockedRoundOrder.id}`,
+                  description: `Smart ForApp round-amount card-to-card top-up (${lockedRoundOrder.id})`,
+                  auditAction: 'forapp_topup_round_matched',
+                  auditEntityType: 'payment_order',
+                  auditEntityId: lockedRoundOrder.id,
+                  auditMetadata: {
+                    orderId: lockedRoundOrder.id,
+                    depositId: insertedRoundDeposit.id,
+                    requestedAmount: lockedRoundOrder.requestedAmount,
+                    payableAmount: lockedRoundOrder.payableAmount,
+                    amountRial,
+                    amountToman,
+                    bank,
+                    cardId: lockedRoundOrder.cardId,
+                    matchMode: 'auto_round_amount',
+                  },
+                  now,
+                });
+
+                const [completedOrder] = await tx
+                  .update(paymentOrders)
+                  .set({
+                    status: 'completed',
+                    creditedAmount: amountToman,
+                    externalId: insertedRoundDeposit.id,
+                    walletTransactionId: credit.walletTransactionId,
+                    completedAt: now,
+                    updatedAt: now,
+                  })
+                  .where(
+                    and(
+                      eq(paymentOrders.id, lockedRoundOrder.id),
+                      eq(paymentOrders.status, 'pending')
+                    )
+                  )
+                  .returning();
+
+                const [matchedDeposit] = await tx
+                  .update(forappDeposits)
+                  .set({
+                    status: 'matched',
+                    matchedOrderId: lockedRoundOrder.id,
+                    matchedTelegramId: lockedRoundOrder.telegramId,
+                    walletTransactionId: credit.walletTransactionId,
+                    note: `auto_round_matched:${lockedRoundOrder.id}`,
+                    updatedAt: now,
+                  })
+                  .where(eq(forappDeposits.id, insertedRoundDeposit.id))
+                  .returning();
+
+                return {
+                  statusCode: 200,
+                  outcome: 'matched',
+                  matchMode: 'auto_round_amount',
+                  idempotencyKey,
+                  order: completedOrder ?? {
+                    ...lockedRoundOrder,
+                    status: 'completed',
+                    creditedAmount: amountToman,
+                  },
+                  deposit: matchedDeposit ?? { ...insertedRoundDeposit, status: 'matched' },
+                  creditedAmount: amountToman,
+                  balanceAfter: credit.balanceAfter,
+                };
+              }
+            }
+          }
+        }
+
         const lookbackCutoff = new Date(now.getTime() - FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS);
         const recentOrders = await tx
           .select()
@@ -496,14 +726,16 @@ export class ForAppProcessor {
           .orderBy(desc(paymentOrders.createdAt))
           .limit(50);
 
-        const correlation = correlateUnmatchedForAppDeposit({
+        const correlatedMatches = correlateForAppDepositCandidates({
           amountRial,
           amountToman,
           now,
           recentOrders,
           bank,
           payload,
+          maxCandidates: MAX_FORAPP_CANDIDATES,
         });
+        const correlation = correlatedMatches[0] ?? null;
 
         // Pre-DB privacy gate #2: ignore unrelated personal transfers (including round `% 10 === 0`
         // and odd-Rial deposits that do not strictly correlate to a bot order with compatible bank/card)
@@ -537,6 +769,7 @@ export class ForAppProcessor {
           outcome: 'unmatched',
           idempotencyKey,
           relatedOrder: correlation.order,
+          correlationReason: correlation.reason,
           deposit: unmatchedDeposit,
         };
       }
@@ -548,7 +781,9 @@ export class ForAppProcessor {
       );
       const cardMatches = isForAppCardCompatible(payload, matchedOrder.cardNumber);
       if (!bankMatches || !cardMatches) {
-        const mismatchReason = !cardMatches ? 'card_mismatch' : 'bank_mismatch';
+        const mismatchReason: ForAppUnmatchedCorrelationReason = !cardMatches
+          ? 'card_mismatch'
+          : 'bank_mismatch';
         const note = `${mismatchReason}:${matchedOrder.id}`;
         const unmatchedDeposit = await insertDepositRow('unmatched', note);
         if (!unmatchedDeposit) {
@@ -573,6 +808,7 @@ export class ForAppProcessor {
           outcome: 'unmatched',
           idempotencyKey,
           relatedOrder: matchedOrder,
+          correlationReason: mismatchReason,
           deposit: unmatchedDeposit,
         };
       }
@@ -634,6 +870,7 @@ export class ForAppProcessor {
       return {
         statusCode: 200,
         outcome: 'matched',
+        matchMode: 'exact_payable',
         idempotencyKey,
         order: completedOrder ?? {
           ...matchedOrder,
@@ -655,9 +892,279 @@ export class ForAppProcessor {
           now
         );
       }
+    } else if (txResult.outcome === 'unmatched' && txResult.deposit) {
+      try {
+        const enriched = await this.enrichDepositsWithCandidates([txResult.deposit]);
+        if (enriched[0]?.candidates && enriched[0].candidates.length > 0) {
+          txResult.candidates = enriched[0].candidates;
+        }
+      } catch {
+        // Non-fatal enrichment failure; webhook response & primary relatedOrder remain intact.
+      }
     }
 
     return txResult;
+  }
+
+  async enrichDepositsWithCandidates(
+    deposits: readonly ForAppDepositRow[]
+  ): Promise<EnrichedForAppDeposit[]> {
+    if (deposits.length === 0) return [];
+    const db = getDb();
+
+    const parsedById = new Map<
+      string,
+      {
+        reason: ForAppUnmatchedCorrelationReason | 'auto_round_matched' | null;
+        orderId: string | null;
+      }
+    >();
+    const pinnedOrderIds = new Set<string>();
+    const userIdsToLoad = new Set<number>();
+    const unmatchedDeposits: ForAppDepositRow[] = [];
+
+    for (const dep of deposits) {
+      const parsed = parseForAppDepositNote(dep.note);
+      const relatedOrderId = dep.matchedOrderId ?? parsed.orderId;
+      parsedById.set(dep.id, { reason: parsed.reason, orderId: relatedOrderId });
+      if (relatedOrderId) pinnedOrderIds.add(relatedOrderId);
+      if (dep.matchedTelegramId) userIdsToLoad.add(dep.matchedTelegramId);
+      if (dep.status === 'unmatched') unmatchedDeposits.push(dep);
+    }
+
+    const ordersById = new Map<string, PaymentOrderRow>();
+    let recentOrdersPool: PaymentOrderRow[] = [];
+
+    try {
+      if (unmatchedDeposits.length > 0) {
+        let minMs = Number.POSITIVE_INFINITY;
+        let maxMs = 0;
+        for (const dep of unmatchedDeposits) {
+          const ts = new Date(dep.receivedAt ?? dep.createdAt).getTime();
+          if (Number.isFinite(ts)) {
+            if (ts < minMs) minMs = ts;
+            if (ts > maxMs) maxMs = ts;
+          }
+        }
+        if (Number.isFinite(minMs) && maxMs > 0) {
+          const windowStart = new Date(minMs - FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS);
+          const windowEnd = new Date(maxMs + 2 * 60 * 60 * 1000);
+          recentOrdersPool = await db
+            .select()
+            .from(paymentOrders)
+            .where(
+              and(
+                eq(paymentOrders.provider, 'forapp_card'),
+                gte(paymentOrders.createdAt, windowStart),
+                lte(paymentOrders.createdAt, windowEnd)
+              )
+            )
+            .orderBy(desc(paymentOrders.createdAt))
+            .limit(120);
+          for (const ord of recentOrdersPool) {
+            ordersById.set(ord.id, ord);
+          }
+        }
+      }
+
+      const missingPinnedIds = Array.from(pinnedOrderIds).filter((id) => !ordersById.has(id));
+      if (missingPinnedIds.length > 0) {
+        const extraOrders = await db
+          .select()
+          .from(paymentOrders)
+          .where(inArray(paymentOrders.id, missingPinnedIds));
+        for (const ord of extraOrders) {
+          ordersById.set(ord.id, ord);
+        }
+      }
+    } catch {
+      // Gracefully degrade when secondary order enrichment fails (e.g. minimal unit-test mocks).
+    }
+
+    const rawCandidatesByDeposit = new Map<
+      string,
+      Array<{
+        order: PaymentOrderRow;
+        reason: ForAppUnmatchedCorrelationReason;
+        confidence: 'high' | 'medium';
+      }>
+    >();
+    const candidateOrderIds = new Set<string>();
+
+    for (const dep of unmatchedDeposits) {
+      const depTime = new Date(dep.receivedAt ?? dep.createdAt);
+      const parsed = parsedById.get(dep.id);
+      const list: Array<{
+        order: PaymentOrderRow;
+        reason: ForAppUnmatchedCorrelationReason;
+        confidence: 'high' | 'medium';
+      }> = [];
+      const seen = new Set<string>();
+
+      // Always surface the originally correlated order first (covers bank_mismatch/card_mismatch too).
+      if (parsed?.orderId) {
+        const pinned = ordersById.get(parsed.orderId);
+        if (pinned && pinned.status !== 'completed') {
+          seen.add(pinned.id);
+          const reason: ForAppUnmatchedCorrelationReason =
+            parsed.reason && parsed.reason !== 'auto_round_matched'
+              ? parsed.reason
+              : 'exact_requested_amount';
+          list.push({
+            order: pinned,
+            reason,
+            confidence:
+              reason === 'late_or_cancelled_order' ||
+              reason === 'rial_instead_of_toman' ||
+              reason === 'extra_zero_rial' ||
+              (reason === 'exact_requested_amount' && pinned.status === 'pending')
+                ? 'high'
+                : 'medium',
+          });
+        }
+      }
+
+      const uncompletedPool = recentOrdersPool.filter((ord) => ord.status !== 'completed');
+      const liveMatches = correlateForAppDepositCandidates({
+        amountRial: dep.amountRial,
+        amountToman: dep.amountToman,
+        now: depTime,
+        recentOrders: uncompletedPool,
+        bank: dep.bank,
+        maxCandidates: MAX_FORAPP_CANDIDATES,
+      });
+
+      for (const m of liveMatches) {
+        if (list.length >= MAX_FORAPP_CANDIDATES) break;
+        if (seen.has(m.order.id)) continue;
+        seen.add(m.order.id);
+        list.push(m);
+      }
+
+      // If multiple candidates exist for the same round amount, downgrade confidence to medium.
+      if (list.length > 1) {
+        for (const item of list) {
+          if (item.reason === 'exact_requested_amount') {
+            item.confidence = 'medium';
+          }
+        }
+      }
+
+      for (const item of list) {
+        candidateOrderIds.add(item.order.id);
+        userIdsToLoad.add(item.order.telegramId);
+      }
+      rawCandidatesByDeposit.set(dep.id, list);
+    }
+
+    const usersById = new Map<number, ForAppUserSummary>();
+    const receiptsByOrderId = new Map<string, { pending: boolean; approved: boolean }>();
+
+    try {
+      const idsToFetch = Array.from(userIdsToLoad);
+      if (idsToFetch.length > 0) {
+        const userRows = await db
+          .select({
+            telegramId: users.telegramId,
+            firstName: users.firstName,
+            lastName: users.lastName,
+            username: users.username,
+          })
+          .from(users)
+          .where(inArray(users.telegramId, idsToFetch));
+        for (const u of userRows) {
+          usersById.set(u.telegramId, {
+            telegramId: u.telegramId,
+            firstName: u.firstName ?? null,
+            lastName: u.lastName ?? null,
+            username: u.username ?? null,
+          });
+        }
+      }
+
+      const orderIdsForReceipts = Array.from(candidateOrderIds);
+      if (orderIdsForReceipts.length > 0) {
+        const receiptRows = await db
+          .select({
+            paymentOrderId: topupReceipts.paymentOrderId,
+            status: topupReceipts.status,
+          })
+          .from(topupReceipts)
+          .where(inArray(topupReceipts.paymentOrderId, orderIdsForReceipts));
+        for (const r of receiptRows) {
+          if (!r.paymentOrderId) continue;
+          const entry = receiptsByOrderId.get(r.paymentOrderId) ?? {
+            pending: false,
+            approved: false,
+          };
+          if (r.status === 'pending') entry.pending = true;
+          if (r.status === 'approved') entry.approved = true;
+          receiptsByOrderId.set(r.paymentOrderId, entry);
+        }
+      }
+    } catch {
+      // Non-fatal secondary enrichment failure.
+    }
+
+    return deposits.map((dep): EnrichedForAppDeposit => {
+      const parsed = parsedById.get(dep.id) ?? { reason: null, orderId: null };
+      const depMs = new Date(dep.receivedAt ?? dep.createdAt).getTime();
+      const rawCandidates = rawCandidatesByDeposit.get(dep.id) ?? [];
+
+      const candidates: ForAppDepositCandidate[] = rawCandidates.map(
+        ({ order, reason, confidence }) => {
+          const user = usersById.get(order.telegramId);
+          const receiptFlags = receiptsByOrderId.get(order.id);
+          const orderCreatedMs = new Date(order.createdAt).getTime();
+          const deltaSeconds =
+            Number.isFinite(depMs) && Number.isFinite(orderCreatedMs)
+              ? Math.max(0, Math.round((depMs - orderCreatedMs) / 1000))
+              : 0;
+          return {
+            orderId: order.id,
+            orderShortId: formatPaymentOrderShortId(order.id),
+            telegramId: order.telegramId,
+            firstName: user?.firstName ?? null,
+            lastName: user?.lastName ?? null,
+            username: user?.username ?? null,
+            orderStatus: order.status,
+            requestedAmount: order.requestedAmount,
+            payableAmount: order.payableAmount,
+            bankName: order.bankName ?? null,
+            orderCreatedAt:
+              order.createdAt instanceof Date
+                ? order.createdAt.toISOString()
+                : String(order.createdAt),
+            orderExpiresAt:
+              order.expiresAt instanceof Date
+                ? order.expiresAt.toISOString()
+                : String(order.expiresAt),
+            deltaSeconds,
+            reason,
+            confidence,
+            hasPendingReceipt: Boolean(receiptFlags?.pending),
+            hasApprovedReceipt: Boolean(receiptFlags?.approved),
+          };
+        }
+      );
+
+      const matchedUser = dep.matchedTelegramId
+        ? (usersById.get(dep.matchedTelegramId) ?? {
+            telegramId: dep.matchedTelegramId,
+            firstName: null,
+            lastName: null,
+            username: null,
+          })
+        : null;
+
+      return {
+        ...dep,
+        correlationReason: parsed.reason,
+        relatedOrderId: parsed.orderId,
+        candidates,
+        matchedUser,
+      };
+    });
   }
 
   async listDeposits(
@@ -665,26 +1172,65 @@ export class ForAppProcessor {
       page?: number;
       pageSize?: number;
       status?: ForAppDepositStatus | 'all';
+      search?: string;
     } = {}
   ): Promise<{
-    items: ForAppDepositRow[];
+    items: EnrichedForAppDeposit[];
     total: number;
     unmatchedCount: number;
+    counts: ForAppDepositCounts;
     page: number;
     totalPages: number;
   }> {
     const safePage = Math.max(1, Math.trunc(options.page ?? 1) || 1);
     const safePageSize = Math.max(1, Math.min(Math.trunc(options.pageSize ?? 10) || 10, 50));
     const status = options.status ?? 'unmatched';
+    const rawSearch = options.search ? normalizeDigits(options.search).trim() : '';
     const db = getDb();
-    const whereClause = status !== 'all' ? eq(forappDeposits.status, status) : undefined;
 
-    const [[totalRow], [unmatchedRow], items] = await Promise.all([
+    const filters = [];
+    if (status === 'matched') {
+      // Surface both automatic and manual matched deposits in the "Matched" view.
+      filters.push(inArray(forappDeposits.status, ['matched', 'manual_matched']));
+    } else if (status !== 'all') {
+      filters.push(eq(forappDeposits.status, status));
+    }
+
+    if (rawSearch) {
+      const escaped = rawSearch.replace(/[%_\\]/gu, (ch) => `\\${ch}`);
+      const pattern = `%${escaped}%`;
+      const numericSearch = rawSearch.replace(/[,_،٬\s]/gu, '');
+      const numericPattern = /^\d+$/u.test(numericSearch) ? `%${numericSearch}%` : null;
+      const searchConds = [
+        sql`${forappDeposits.id} ILIKE ${pattern} ESCAPE '\\'`,
+        sql`COALESCE(${forappDeposits.bank}, '') ILIKE ${pattern} ESCAPE '\\'`,
+        sql`COALESCE(${forappDeposits.sender}, '') ILIKE ${pattern} ESCAPE '\\'`,
+        sql`COALESCE(${forappDeposits.rawBody}, '') ILIKE ${pattern} ESCAPE '\\'`,
+        sql`COALESCE(${forappDeposits.note}, '') ILIKE ${pattern} ESCAPE '\\'`,
+        sql`COALESCE(${forappDeposits.matchedOrderId}, '') ILIKE ${pattern} ESCAPE '\\'`,
+      ];
+      if (numericPattern) {
+        searchConds.push(
+          sql`CAST(COALESCE(${forappDeposits.amountToman}, 0) AS TEXT) LIKE ${numericPattern}`,
+          sql`CAST(${forappDeposits.amountRial} AS TEXT) LIKE ${numericPattern}`,
+          sql`CAST(COALESCE(${forappDeposits.matchedTelegramId}, 0) AS TEXT) LIKE ${numericPattern}`
+        );
+      }
+      filters.push(or(...searchConds));
+    }
+
+    const whereClause = filters.length > 0 ? and(...filters) : undefined;
+
+    const [[totalRow], statusRows, rawItems] = await Promise.all([
       db.select({ value: count() }).from(forappDeposits).where(whereClause),
       db
-        .select({ value: count() })
+        .select({
+          status: forappDeposits.status,
+          value: count(),
+        })
         .from(forappDeposits)
-        .where(eq(forappDeposits.status, 'unmatched')),
+        .groupBy(forappDeposits.status)
+        .catch(() => []),
       db
         .select()
         .from(forappDeposits)
@@ -694,13 +1240,34 @@ export class ForAppProcessor {
         .offset((safePage - 1) * safePageSize),
     ]);
 
+    const counts: ForAppDepositCounts = {
+      unmatched: 0,
+      matched: 0,
+      dismissed: 0,
+      ignored: 0,
+      all: 0,
+    };
+    for (const row of statusRows) {
+      const val = dbIntegerToSafeNumber(row?.value ?? 0, 'forapp_deposits_status_count');
+      counts.all += val;
+      if (row.status === 'unmatched') counts.unmatched += val;
+      else if (row.status === 'matched' || row.status === 'manual_matched') counts.matched += val;
+      else if (row.status === 'dismissed') counts.dismissed += val;
+      else if (row.status === 'ignored') counts.ignored += val;
+    }
+
     const total = dbIntegerToSafeNumber(totalRow?.value ?? 0, 'forapp_deposits_total');
-    const unmatchedCount = dbIntegerToSafeNumber(
-      unmatchedRow?.value ?? 0,
-      'forapp_deposits_unmatched'
-    );
+    const unmatchedCount = counts.unmatched;
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
-    return { items, total, unmatchedCount, page: Math.min(safePage, totalPages), totalPages };
+    const items = await this.enrichDepositsWithCandidates(rawItems);
+    return {
+      items,
+      total,
+      unmatchedCount,
+      counts,
+      page: Math.min(safePage, totalPages),
+      totalPages,
+    };
   }
 
   async getDepositById(depositId: string): Promise<ForAppDepositRow | null> {
@@ -710,6 +1277,13 @@ export class ForAppProcessor {
       .where(eq(forappDeposits.id, depositId))
       .limit(1);
     return row ?? null;
+  }
+
+  async getDepositDetail(depositId: string): Promise<EnrichedForAppDeposit | null> {
+    const row = await this.getDepositById(depositId);
+    if (!row) return null;
+    const enriched = await this.enrichDepositsWithCandidates([row]);
+    return enriched[0] ?? null;
   }
 
   async manualMatchDeposit(params: {

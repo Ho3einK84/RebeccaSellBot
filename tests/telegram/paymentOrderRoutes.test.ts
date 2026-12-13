@@ -6,27 +6,44 @@ import {
 } from '../../src/telegram/features/paymentOrderRoutes.js';
 import { validateTelegramMarkdown } from '../../src/telegram/rendering.js';
 import {
+  registerAdminPaymentGatewayRoutes,
   renderForAppGuideScreen,
   renderForAppSettingsScreen,
 } from '../../src/telegram/admin/adminPaymentGatewayRoutes.js';
+import {
+  clearRegisteredAdminRoutes,
+  dispatchAdminRoute,
+} from '../../src/telegram/admin/adminRouter.js';
+import { sendAdminForAppUnmatchedDepositAlert } from '../../src/telegram/features/admin/adminNotifications.js';
 import type { BotServices, MenuContext, SessionData } from '../../src/telegram/types.js';
 import { TranslationService } from '../../src/domain/services/TranslationService.js';
 
 function createFakeBotHarness() {
-  const handlers: Array<{ pattern: RegExp; fn: (ctx: MenuContext) => Promise<void> }> = [];
+  const handlers: Array<{
+    pattern: string | RegExp;
+    fn: (ctx: MenuContext) => Promise<void>;
+  }> = [];
   const bot = {
-    callbackQuery: vi.fn((pattern: RegExp, fn: (ctx: MenuContext) => Promise<void>) => {
+    callbackQuery: vi.fn((pattern: string | RegExp, fn: (ctx: MenuContext) => Promise<void>) => {
       handlers.push({ pattern, fn });
     }),
   } as unknown as Bot<MenuContext>;
 
   const dispatch = async (data: string, ctx: MenuContext) => {
     for (const h of handlers) {
-      const match = h.pattern.exec(data);
-      if (match) {
-        (ctx as unknown as { match: RegExpExecArray }).match = match;
-        await h.fn(ctx);
-        return true;
+      if (typeof h.pattern === 'string') {
+        if (h.pattern === data) {
+          (ctx as unknown as { match: string }).match = data;
+          await h.fn(ctx);
+          return true;
+        }
+      } else {
+        const match = h.pattern.exec(data);
+        if (match) {
+          (ctx as unknown as { match: RegExpExecArray }).match = match;
+          await h.fn(ctx);
+          return true;
+        }
       }
     }
     return false;
@@ -310,7 +327,160 @@ describe('Telegram paymentOrderRoutes UX lifecycle', () => {
     );
 
     expect(screen).toContain('`6219861983610998`');
+    expect(screen).toContain('`100077`');
+    expect(screen).toContain('`1000770`');
     expect(screen).not.toContain('\u200E');
     expect(validateTelegramMarkdown(screen).valid).toBe(true);
+  });
+
+  it('renders 1-tap quick-match buttons (<=64 bytes) on unmatched alerts, executes quick-match in-place, and prompts before rotating existing ForApp API key', async () => {
+    const translationService = new TranslationService();
+    const sentMessages: Array<{ chatId: number; text: string; options: Record<string, unknown> }> =
+      [];
+    const fakeApi = {
+      sendMessage: vi.fn(async (chatId: number, text: string, options: Record<string, unknown>) => {
+        sentMessages.push({ chatId, text, options });
+        return { message_id: 500 };
+      }),
+      deleteMessage: vi.fn(async () => true),
+    };
+
+    const mockServices = {
+      translationService,
+      userService: {
+        getLocale: vi.fn(async () => 'fa'),
+      },
+      adminIds: [12345],
+    } as unknown as BotServices;
+
+    await sendAdminForAppUnmatchedDepositAlert(fakeApi as never, mockServices, {
+      depositId: 'fad_1797170000000_abcd1234',
+      amountRial: 1_500_000,
+      amountToman: 150_000,
+      bank: 'بانک ملی',
+      sender: 'MELLI',
+      correlationReason: 'exact_requested_amount',
+      candidates: [
+        {
+          orderId: 'po_1797170000000_11223344',
+          orderShortId: '11223344',
+          telegramId: 55555,
+          firstName: 'سارا',
+          lastName: null,
+          username: 'sara_user',
+          requestedAmount: 150_000,
+          payableAmount: 150_208,
+          orderStatus: 'pending',
+          reason: 'exact_requested_amount',
+          confidence: 'high',
+          deltaSeconds: 95,
+          hasPendingReceipt: false,
+          hasApprovedReceipt: false,
+        },
+      ],
+    });
+
+    expect(sentMessages).toHaveLength(1);
+    const alertText = sentMessages[0]!.text;
+    expect(validateTelegramMarkdown(alertText).valid).toBe(true);
+    const alertMarkup = (
+      sentMessages[0]!.options.reply_markup as {
+        inline_keyboard: Array<Array<{ text: string; callback_data?: string }>>;
+      }
+    ).inline_keyboard.flat();
+    const quickBtn = alertMarkup.find((b) => b.callback_data?.startsWith('adm:pg:fad:qm:'));
+    expect(quickBtn).toBeDefined();
+    expect(Buffer.byteLength(quickBtn!.callback_data!, 'utf8')).toBeLessThanOrEqual(64);
+
+    // Test 1-tap quick-match callback route & key rotation confirmation route
+    const manualMatchForAppDeposit = vi.fn(async () => ({
+      deposit: { id: 'fad_1797170000000_abcd1234', status: 'manual_matched' },
+      userId: 55555,
+      telegramId: 55555,
+      creditedAmount: 150_000,
+      balanceAfter: 250_000,
+      walletTransactionId: 'wtx_qm_1',
+      relatedOrderId: 'po_1797170000000_11223344',
+      invoiceMessageIds: [801],
+    }));
+    const automatedPaymentService = {
+      getForAppAdminConfig: vi.fn(async () => ({
+        enabled: true,
+        apiKeyConfigured: true,
+        apiKeyMasked: 'abcd••••1234',
+        orderExpiryMinutes: 20,
+        autoMatchRoundAmount: false,
+        webhookUrl: 'https://bot.example.com/api/webhooks/forapp',
+        unmatchedCount: 1,
+      })),
+      getForAppDepositDetail: vi.fn(async () => ({
+        id: 'fad_1797170000000_abcd1234',
+        status: 'unmatched',
+        amountRial: 1_500_000,
+        amountToman: 150_000,
+        bank: 'بانک ملی',
+        candidates: [
+          {
+            orderId: 'po_1797170000000_11223344',
+            orderShortId: '11223344',
+            telegramId: 55555,
+            firstName: 'سارا',
+            lastName: null,
+            username: 'sara_user',
+            requestedAmount: 150_000,
+            payableAmount: 150_208,
+            orderStatus: 'pending',
+            reason: 'exact_requested_amount',
+            confidence: 'high',
+            deltaSeconds: 95,
+            hasPendingReceipt: false,
+            hasApprovedReceipt: false,
+          },
+        ],
+      })),
+      manualMatchForAppDeposit,
+      rotateForAppApiKey: vi.fn(),
+    };
+    const routeServices = {
+      translationService,
+      automatedPaymentService,
+      userService: { getLocale: vi.fn(async () => 'fa') },
+    } as unknown as BotServices;
+
+    clearRegisteredAdminRoutes();
+    registerAdminPaymentGatewayRoutes();
+
+    // 1. Key rotation on already-configured ForApp shows confirmation instead of rotating immediately
+    const rotCase = createCallbackContext(routeServices, {
+      messageId: 980,
+      session: { uiMessageIds: [980] },
+    });
+    expect(await dispatchAdminRoute(rotCase.ctx, 'adm:pg:fa:rot')).toBe(true);
+    expect(automatedPaymentService.rotateForAppApiKey).not.toHaveBeenCalled();
+    const rotCall = (rotCase.ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0];
+    const rotButtons = rotCall?.[1]?.reply_markup?.inline_keyboard?.flat() ?? [];
+    expect(
+      rotButtons.some((b: { callback_data?: string }) => b.callback_data === 'adm:pg:fa:rot:go')
+    ).toBe(true);
+
+    // 2. 1-tap quick-match executes immediately and updates alert in-place
+    const qmCase = createCallbackContext(routeServices, {
+      messageId: 981,
+      session: {},
+    });
+    (qmCase.api as Record<string, unknown>).sendMessage = vi.fn(async () => ({ message_id: 982 }));
+    expect(await dispatchAdminRoute(qmCase.ctx, 'adm:pg:fad:qm:fad_1797170000000_abcd1234:0')).toBe(
+      true
+    );
+    expect(manualMatchForAppDeposit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        depositId: 'fad_1797170000000_abcd1234',
+        targetTelegramId: 55555,
+        relatedOrderId: 'po_1797170000000_11223344',
+      })
+    );
+    expect(qmCase.ctx.editMessageText).toHaveBeenCalledTimes(1);
+    const updatedText = (qmCase.ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(validateTelegramMarkdown(updatedText).valid).toBe(true);
   });
 });

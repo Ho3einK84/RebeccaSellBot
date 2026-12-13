@@ -21,6 +21,8 @@ import {
   uniqueTopupAmountEnabled,
 } from '../../../domain/services/FeatureSettings.js';
 import { AutomatedPaymentError } from '../../../domain/services/AutomatedPaymentService.js';
+import { NowPaymentsApiError } from '../../../infra/NowPaymentsClient.js';
+import { safeGetEffectiveUserPolicy } from '../../../domain/services/UserGroupService.js';
 import type { ScheduledDeletionReason } from '../../../domain/services/ScheduledMessageDeletionService.js';
 import {
   buildForAppOrderInvoiceScreen,
@@ -316,7 +318,11 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     const nowpaymentsAutoEnabled = Boolean(aps?.isNowPaymentsEnabled?.());
     const npMin = nowpaymentsMinAmountToman(ts);
     const npMax = nowpaymentsMaxAmountToman(ts);
-    const npCashback = nowpaymentsCashbackPercent(ts);
+    const userPolicy = await safeGetEffectiveUserPolicy(
+      targetServices.userGroupService,
+      telegramId
+    );
+    const npCashback = userPolicy.allowCashback ? nowpaymentsCashbackPercent(ts) : 0;
     let npUsdRate = 0;
     if (nowpaymentsAutoEnabled && typeof aps?.resolveUsdToTomanRate === 'function') {
       const resolved = await aps.resolveUsdToTomanRate().catch(() => null);
@@ -576,7 +582,16 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
           });
           return { ok: true as const, order };
         } catch (err) {
-          const code = err instanceof AutomatedPaymentError ? err.code : 'ORDER_CREATE_FAILED';
+          let code = 'ORDER_CREATE_FAILED';
+          if (err instanceof AutomatedPaymentError) {
+            code = err.code;
+          } else if (
+            err instanceof NowPaymentsApiError &&
+            err.status === 400 &&
+            /amount|min/iu.test(err.responseMessage ?? '')
+          ) {
+            code = 'AMOUNT_TOO_SMALL_USD';
+          }
           logger.warn(
             { err, telegramId, amount: candidateAmount },
             'NOWPayments invoice creation failed'

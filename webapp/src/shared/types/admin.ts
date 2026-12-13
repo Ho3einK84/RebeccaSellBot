@@ -623,24 +623,39 @@ export interface UpdateAdminBankCardSettingsPayload {
   cardHolder?: string;
 }
 
+export interface AdminForAppStatsDto {
+  matched24h: number;
+  matched7d: number;
+  manualMatched7d: number;
+  totalVolume7dToman: number;
+  lastWebhookAt: string | null;
+  activeCardsCount: number;
+}
+
 export interface AdminForAppConfigDto {
   enabled: boolean;
   apiKeyConfigured: boolean;
   apiKeyMasked: string | null;
   orderExpiryMinutes: number;
+  autoMatchRoundAmount?: boolean;
   webhookUrl: string | null;
   unmatchedCount: number;
+  stats?: AdminForAppStatsDto;
 }
 
 export interface AdminNowPaymentsConfigDto {
   enabled: boolean;
   sandbox: boolean;
   apiKeyConfigured: boolean;
+  apiKeyMasked?: string | null;
   ipnSecretConfigured: boolean;
+  ipnSecretMasked?: string | null;
   rateMode: 'manual' | 'auto';
   manualUsdRateToman: number;
   effectiveUsdRateToman: number;
   effectiveRateSource: 'auto' | 'manual' | 'fallback';
+  effectiveRateProvider?: string | null;
+  effectiveRateFetchedAt?: string | null;
   minAmountToman: number;
   maxAmountToman: number;
   cashbackPercent: number;
@@ -656,6 +671,7 @@ export interface AdminPaymentGatewaysResponse {
 export interface UpdateAdminForAppPayload {
   enabled?: boolean;
   orderExpiryMinutes?: number;
+  autoMatchRoundAmount?: boolean;
 }
 
 export interface AdminRotateForAppKeyResponse {
@@ -664,6 +680,33 @@ export interface AdminRotateForAppKeyResponse {
   apiKeyMasked: string;
   webhookUrl: string | null;
   forapp: AdminForAppConfigDto;
+}
+
+export interface AdminForAppUserSummaryDto {
+  telegramId: number;
+  firstName: string | null;
+  lastName: string | null;
+  username: string | null;
+}
+
+export interface AdminForAppDepositCandidateDto {
+  orderId: string;
+  orderShortId: string;
+  telegramId: number;
+  firstName: string | null;
+  lastName: string | null;
+  username: string | null;
+  orderStatus: string;
+  requestedAmount: number;
+  payableAmount: number;
+  bankName: string | null;
+  orderCreatedAt: string;
+  orderExpiresAt: string;
+  deltaSeconds: number;
+  reason: string;
+  confidence: 'high' | 'medium';
+  hasPendingReceipt: boolean;
+  hasApprovedReceipt: boolean;
 }
 
 export interface AdminForAppDepositDto {
@@ -686,14 +729,27 @@ export interface AdminForAppDepositDto {
   matchedByAdminId: number | null;
   walletTransactionId: string | null;
   note: string | null;
+  correlationReason?: string | null;
+  relatedOrderId?: string | null;
+  candidates?: AdminForAppDepositCandidateDto[];
+  matchedUser?: AdminForAppUserSummaryDto | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AdminForAppDepositCountsDto {
+  unmatched: number;
+  matched: number;
+  dismissed: number;
+  ignored: number;
+  all: number;
 }
 
 export interface AdminForAppDepositsResponse {
   items: AdminForAppDepositDto[];
   total: number;
   unmatchedCount: number;
+  counts?: AdminForAppDepositCountsDto;
   page: number;
   totalPages: number;
 }
@@ -717,6 +773,12 @@ export interface TestNowPaymentsResponse {
   sandbox: boolean;
   rateToman: number;
   rateSource: 'auto' | 'manual' | 'fallback';
+  rateProvider?: string | null;
+  apiReachable?: boolean;
+  apiKeyConfigured?: boolean;
+  apiKeyValid?: boolean | null;
+  ipnSecretConfigured?: boolean;
+  webhookConfigured?: boolean;
 }
 
 export type AdminForcedJoinScope = 'off' | 'all' | 'trial_only' | 'purchase_and_trial';

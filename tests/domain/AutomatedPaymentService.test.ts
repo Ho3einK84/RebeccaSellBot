@@ -15,6 +15,7 @@ import type { TranslationService } from '../../src/domain/services/TranslationSe
 import {
   AutomatedPaymentError,
   AutomatedPaymentService,
+  correlateForAppDepositCandidates,
   correlateUnmatchedForAppDeposit,
   isForAppCardCompatible,
   resolveForwardNowPaymentsStatus,
@@ -36,6 +37,7 @@ describe('AutomatedPaymentService', () => {
     createInvoice: ReturnType<typeof vi.fn>;
     getPaymentStatus: ReturnType<typeof vi.fn>;
     getApiStatus: ReturnType<typeof vi.fn>;
+    verifyApiKey: ReturnType<typeof vi.fn>;
   };
   let exchangeRateClient: {
     fetchUsdTomanRate: ReturnType<typeof vi.fn>;
@@ -89,6 +91,7 @@ describe('AutomatedPaymentService', () => {
       createInvoice: vi.fn(),
       getPaymentStatus: vi.fn(),
       getApiStatus: vi.fn(),
+      verifyApiKey: vi.fn(async () => ({ ok: true })),
     };
     exchangeRateClient = {
       fetchUsdTomanRate: vi.fn(),
@@ -1241,5 +1244,443 @@ describe('AutomatedPaymentService', () => {
     expect(dupPartialRes.outcome).toBe('in_progress');
     expect(dupPartialMock.state.updateCalls).toHaveLength(0);
     expect(dupPartialMock.state.insertCalls).toHaveLength(0);
+  });
+
+  it('correlates multiple ranked ForApp candidates while keeping external round transfers on cancelled/stale/superseded orders ignored', () => {
+    const now = new Date('2026-12-13T12:00:00Z');
+    const baseOrder = {
+      provider: 'forapp_card',
+      requestedAmount: 150_000,
+      payableAmount: 150_208,
+      payableAmountRial: 1_502_080,
+      cashbackAmount: 0,
+      cardId: 'card_melli',
+      cardNumber: '6037997900000001',
+      cardHolder: 'Ali',
+      bankName: 'بانک ملی',
+      externalId: null,
+      externalPaymentId: null,
+      paymentUrl: null,
+      fiatAmountUsd: null,
+      exchangeRateTomanPerUsd: null,
+      payCurrency: null,
+      payAmount: null,
+      actuallyPaid: null,
+      providerStatus: null,
+      walletTransactionId: null,
+      creditedAmount: null,
+      metadata: null,
+      completedAt: null,
+      updatedAt: now,
+    };
+
+    // 1. Cancelled order & >30m expired order & superseded order MUST return [] for round 150,000 (external personal transfer stays ignored!)
+    const cancelledOrder = {
+      ...baseOrder,
+      id: 'po_cancelled_round',
+      telegramId: 1001,
+      status: 'cancelled',
+      createdAt: new Date('2026-12-13T11:55:00Z'),
+      expiresAt: new Date('2026-12-13T12:15:00Z'),
+    };
+    const staleExpiredOrder = {
+      ...baseOrder,
+      id: 'po_stale_exp_round',
+      telegramId: 1002,
+      status: 'expired',
+      createdAt: new Date('2026-12-13T11:00:00Z'),
+      expiresAt: new Date('2026-12-13T11:20:00Z'), // 40m past expiry (> 30m grace)
+    };
+    const supersededOrder = {
+      ...baseOrder,
+      id: 'po_superseded_round',
+      telegramId: 1003,
+      status: 'pending',
+      metadata: JSON.stringify({ supersededByReceiptId: 'rec_1' }),
+      createdAt: new Date('2026-12-13T11:55:00Z'),
+      expiresAt: new Date('2026-12-13T12:15:00Z'),
+    };
+
+    expect(
+      correlateForAppDepositCandidates({
+        amountRial: 1_500_000,
+        amountToman: 150_000,
+        now,
+        recentOrders: [cancelledOrder, staleExpiredOrder, supersededOrder],
+        bank: 'بانک ملی',
+      })
+    ).toEqual([]);
+
+    // 2. Active pending + recently expired (<30m grace) orders are returned ranked (active pending first)
+    const recentExpiredOrder = {
+      ...baseOrder,
+      id: 'po_recent_exp_round',
+      telegramId: 2001,
+      status: 'expired',
+      createdAt: new Date('2026-12-13T11:30:00Z'),
+      expiresAt: new Date('2026-12-13T11:50:00Z'), // 10m past expiry (<= 30m grace)
+    };
+    const activeOrderA = {
+      ...baseOrder,
+      id: 'po_active_a',
+      telegramId: 2002,
+      status: 'pending',
+      payableAmount: 150_208,
+      payableAmountRial: 1_502_080,
+      createdAt: new Date('2026-12-13T11:58:00Z'),
+      expiresAt: new Date('2026-12-13T12:18:00Z'),
+    };
+    const activeOrderB = {
+      ...baseOrder,
+      id: 'po_active_b',
+      telegramId: 2003,
+      status: 'pending',
+      payableAmount: 150_412,
+      payableAmountRial: 1_504_120,
+      createdAt: new Date('2026-12-13T11:56:00Z'),
+      expiresAt: new Date('2026-12-13T12:16:00Z'),
+    };
+
+    const ranked = correlateForAppDepositCandidates({
+      amountRial: 1_500_000,
+      amountToman: 150_000,
+      now,
+      recentOrders: [recentExpiredOrder, activeOrderB, activeOrderA],
+      bank: 'بانک ملی',
+    });
+    expect(ranked.map((r) => r.order.id)).toEqual([
+      'po_active_a',
+      'po_active_b',
+      'po_recent_exp_round',
+    ]);
+    expect(ranked.every((r) => r.reason === 'exact_requested_amount')).toBe(true);
+  });
+
+  it('supports opt-in forapp_auto_match_round_amount safely (OFF -> unmatched, ON single -> auto-credit, ON collision -> unmatched, external -> ignored)', async () => {
+    const { apiKey } = await service.rotateForAppApiKey();
+    settings.forapp_enabled = 'true';
+    const now = new Date('2026-12-13T12:00:00Z');
+    const activeOrder1 = {
+      id: 'po_round_1',
+      telegramId: 66001,
+      provider: 'forapp_card',
+      status: 'pending',
+      requestedAmount: 150_000,
+      payableAmount: 150_208,
+      payableAmountRial: 1_502_080,
+      cardId: 'card_melli',
+      cardNumber: '6037997900000001',
+      bankName: 'بانک ملی',
+      metadata: null,
+      createdAt: new Date('2026-12-13T11:58:00Z'),
+      expiresAt: new Date('2026-12-13T12:18:00Z'),
+    };
+    const activeOrder2 = {
+      ...activeOrder1,
+      id: 'po_round_2',
+      telegramId: 66002,
+      payableAmount: 150_417,
+      payableAmountRial: 1_504_170,
+      createdAt: new Date('2026-12-13T11:57:00Z'),
+    };
+
+    // Case 1: Setting OFF (default) -> holds as unmatched with exact_requested_amount candidate, no credit
+    settings.forapp_auto_match_round_amount = 'false';
+    const offMock = createMockDb({
+      selectResults: [
+        [], // idempotency check
+        [], // active exact payable match
+        [], // concurrent idempotency check
+        [activeOrder1], // recent orders for correlation
+        // post-commit enrichDepositsWithCandidates:
+        [activeOrder1], // recentOrders for candidates
+        [{ telegramId: 66001, firstName: 'Sara', lastName: null, username: 'sara_v' }], // users
+        [], // linked receipts
+      ],
+      returningResults: [
+        [
+          {
+            id: 'fad_round_off',
+            amountRial: 1_500_000,
+            amountToman: 150_000,
+            status: 'unmatched',
+            bank: 'بانک ملی',
+            note: 'exact_requested_amount:po_round_1',
+            createdAt: now,
+          },
+        ],
+      ],
+    });
+    getDbMock.mockReturnValue(offMock.db as never);
+    const offRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'sms-round-off-1',
+      body: {
+        id: 'sms-round-off-1',
+        amount: 1_500_000,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+      },
+      now,
+    });
+    expect(offRes.outcome).toBe('unmatched');
+    expect(offRes.correlationReason).toBe('exact_requested_amount');
+    expect(offRes.candidates?.[0]?.telegramId).toBe(66001);
+    expect(walletService.invalidateUserCache).not.toHaveBeenCalled();
+
+    // Case 2: Setting ON + SINGLE unambiguous active pending order -> auto-credits exact deposited 150,000 Toman!
+    settings.forapp_auto_match_round_amount = 'true';
+    const onSingleMock = createMockDb({
+      selectResults: [
+        [], // idempotency check
+        [], // exact payable match
+        [], // concurrent idempotency check
+        [activeOrder1], // activeRoundMatches (exactly 1!)
+        [], // linked topup_receipts FOR UPDATE
+        [activeOrder1], // lockedRoundOrder FOR UPDATE
+        [{ telegramId: 66001, balance: 25_000 }], // user FOR UPDATE
+        [], // wallet_transactions reference check
+      ],
+      returningResults: [
+        [{ id: 'fad_round_on', amountRial: 1_500_000, amountToman: 150_000, status: 'unmatched' }],
+        [{ balance: 175_000 }], // 25k + 150k exact deposited
+        [{ ...activeOrder1, status: 'completed', creditedAmount: 150_000 }],
+        [
+          {
+            id: 'fad_round_on',
+            status: 'matched',
+            matchedOrderId: 'po_round_1',
+            matchedTelegramId: 66001,
+            note: 'auto_round_matched:po_round_1',
+          },
+        ],
+      ],
+    });
+    getDbMock.mockReturnValue(onSingleMock.db as never);
+    const onSingleRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'sms-round-on-single',
+      body: {
+        id: 'sms-round-on-single',
+        amount: 1_500_000,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+      },
+      now,
+    });
+    expect(onSingleRes.outcome).toBe('matched');
+    expect(onSingleRes.matchMode).toBe('auto_round_amount');
+    expect(onSingleRes.creditedAmount).toBe(150_000);
+    expect(onSingleRes.balanceAfter).toBe(175_000);
+    expect(onSingleRes.deposit?.note).toBe('auto_round_matched:po_round_1');
+    expect(walletService.invalidateUserCache).toHaveBeenCalledWith(66001);
+
+    // Case 3: Setting ON + TWO active pending orders with same round 150,000 -> refuses auto-match, falls back to unmatched!
+    walletService.invalidateUserCache.mockClear();
+    const onCollisionMock = createMockDb({
+      selectResults: [
+        [], // idempotency check
+        [], // exact payable match
+        [], // concurrent idempotency check
+        [activeOrder1, activeOrder2], // activeRoundMatches.length === 2 -> ABORT auto-match!
+        [activeOrder1, activeOrder2], // recentOrders for correlation
+        // post-commit enrichDepositsWithCandidates:
+        [activeOrder1, activeOrder2],
+        [
+          { telegramId: 66001, firstName: 'Sara', lastName: null, username: 'sara_v' },
+          { telegramId: 66002, firstName: 'Reza', lastName: null, username: 'reza_m' },
+        ],
+        [],
+      ],
+      returningResults: [
+        [
+          {
+            id: 'fad_round_coll',
+            amountRial: 1_500_000,
+            amountToman: 150_000,
+            status: 'unmatched',
+            bank: 'بانک ملی',
+            note: 'exact_requested_amount:po_round_1',
+            createdAt: now,
+          },
+        ],
+      ],
+    });
+    getDbMock.mockReturnValue(onCollisionMock.db as never);
+    const onCollRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'sms-round-collision',
+      body: {
+        id: 'sms-round-collision',
+        amount: 1_500_000,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+      },
+      now,
+    });
+    expect(onCollRes.outcome).toBe('unmatched');
+    expect(onCollRes.candidates).toHaveLength(2);
+    expect(walletService.invalidateUserCache).not.toHaveBeenCalled();
+
+    // Case 4: Setting ON + personal external round transfer (no active orders, only cancelled) -> IGNORED with ZERO DB writes!
+    const externalMock = createMockDb({
+      selectResults: [
+        [], // idempotency check
+        [], // exact payable match
+        [], // concurrent idempotency check
+        [], // activeRoundMatches (0 active orders)
+        [{ ...activeOrder1, id: 'po_cancelled', status: 'cancelled' }], // recentOrders (cancelled only)
+      ],
+    });
+    getDbMock.mockReturnValue(externalMock.db as never);
+    const externalRes = await service.processForAppWebhook({
+      apiKeyHeader: apiKey,
+      idempotencyKeyHeader: 'sms-external-personal',
+      body: {
+        id: 'sms-external-personal',
+        amount: 1_500_000,
+        unit: 'rial',
+        is_deposit: true,
+        bank: 'بانک ملی',
+      },
+      now,
+    });
+    expect(externalRes.outcome).toBe('ignored');
+    expect(externalRes.reason).toBe('round_amount');
+    expect(externalMock.state.insertCalls).toHaveLength(0);
+  });
+
+  it('validates NOWPayments API key in testConnection, keeps confirming/partially_paid active orders visible, and recovers missed IPNs via npPaymentId', async () => {
+    await service.updateNowPaymentsConfig({
+      enabled: true,
+      apiKey: 'np_test_key_valid_999',
+      ipnSecret: 'np_ipn_secret_valid_999',
+      rateMode: 'auto',
+      manualUsdRateToman: 80_000,
+    });
+
+    // 1. testConnection catches invalid API key even when public /v1/status is 200 OK
+    nowPaymentsClient.getApiStatus.mockResolvedValueOnce({ ok: true, message: 'OK' });
+    nowPaymentsClient.verifyApiKey.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      message: 'Invalid API key',
+    });
+    exchangeRateClient.fetchUsdTomanRate.mockResolvedValueOnce({
+      rateToman: 92_000,
+      provider: 'nobitex',
+      fetchedAt: new Date(),
+    });
+    const invalidKeyTest = await service.testNowPaymentsConnection();
+    expect(invalidKeyTest).toMatchObject({
+      ok: false,
+      apiReachable: true,
+      apiKeyValid: false,
+      ipnSecretConfigured: true,
+      webhookConfigured: true,
+      rateToman: 92_000,
+      rateProvider: 'nobitex',
+    });
+
+    // 2. testConnection succeeds when both /v1/status and verifyApiKey pass
+    nowPaymentsClient.getApiStatus.mockResolvedValueOnce({ ok: true, message: 'OK' });
+    nowPaymentsClient.verifyApiKey.mockResolvedValueOnce({ ok: true });
+    exchangeRateClient.fetchUsdTomanRate.mockResolvedValueOnce({
+      rateToman: 92_500,
+      provider: 'nobitex',
+      fetchedAt: new Date(),
+    });
+    const healthyTest = await service.testNowPaymentsConnection();
+    expect(healthyTest).toMatchObject({
+      ok: true,
+      apiReachable: true,
+      apiKeyValid: true,
+      rateToman: 92_500,
+      rateProvider: 'nobitex',
+    });
+
+    // 3. getActivePendingOrderForUser keeps confirming order past expiresAt (within 24h grace) and partially_paid order
+    const confirmingOrder = {
+      id: 'po_np_confirming',
+      telegramId: 55555,
+      provider: 'nowpayments',
+      status: 'confirming',
+      requestedAmount: 800_000,
+      payableAmount: 800_000,
+      cashbackAmount: 0,
+      expiresAt: new Date(Date.now() - 2 * 3600_000), // expired 2h ago, within 24h confirming grace
+      createdAt: new Date(Date.now() - 3 * 3600_000),
+      updatedAt: new Date(Date.now() - 10 * 60_000),
+    };
+    const activeMock = createMockDb({ selectResults: [[confirmingOrder]] });
+    getDbMock.mockReturnValue(activeMock.db as never);
+    const active = await service.getActivePendingOrderForUser(55555);
+    expect(active?.id).toBe('po_np_confirming');
+
+    // 4. checkOrderStatusForUser with npPaymentId recovers a missed-IPN finished payment
+    const missedIpnOrder = {
+      id: 'po_np_missed',
+      telegramId: 55555,
+      provider: 'nowpayments',
+      status: 'pending',
+      requestedAmount: 800_000,
+      payableAmount: 800_000,
+      fiatAmountUsd: '10.00',
+      externalId: 'inv_missed_1',
+      externalPaymentId: null,
+      cashbackAmount: 0,
+      metadata: JSON.stringify({ sandbox: false, cashbackPercent: 0 }),
+      expiresAt: new Date(Date.now() + 3600_000),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    nowPaymentsClient.getPaymentStatus.mockResolvedValueOnce({
+      paymentId: '99887766',
+      invoiceId: 'inv_missed_1',
+      orderId: 'po_np_missed',
+      paymentStatus: 'finished',
+      priceCurrency: 'usd',
+      priceAmount: 10,
+      payCurrency: 'usdttrc20',
+      payAmount: '10',
+      actuallyPaid: '10',
+    });
+    const recoverMock = createMockDb({
+      selectResults: [
+        [missedIpnOrder], // getOrderByIdForUser
+        [], // linked topup_receipts FOR UPDATE
+        [missedIpnOrder], // payment_orders FOR UPDATE
+        [{ telegramId: 55555, balance: 10_000 }], // user FOR UPDATE
+        [], // wallet_transactions reference check
+      ],
+      returningResults: [
+        [{ balance: 810_000 }],
+        [
+          {
+            ...missedIpnOrder,
+            status: 'completed',
+            creditedAmount: 800_000,
+            externalPaymentId: '99887766',
+          },
+        ],
+      ],
+    });
+    getDbMock.mockReturnValue(recoverMock.db as never);
+    const recovered = await service.checkOrderStatusForUser({
+      orderId: 'po_np_missed',
+      telegramId: 55555,
+      npPaymentId: '99887766',
+    });
+    expect(recovered?.newlyCompleted).toBe(true);
+    expect(recovered?.order.status).toBe('completed');
+    expect(recovered?.balanceAfter).toBe(810_000);
+    expect(nowPaymentsClient.getPaymentStatus).toHaveBeenCalledWith(
+      '99887766',
+      'np_test_key_valid_999',
+      false
+    );
   });
 });

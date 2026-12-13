@@ -33,6 +33,7 @@ import type { UserGroupService } from '../UserGroupService.js';
 import {
   formatPaymentOrderShortId,
   isPgUniqueViolation,
+  maskSecretTail,
   parseIntegerInput,
   parseOrderMetadataObject,
   resolveForwardNowPaymentsStatus,
@@ -44,6 +45,7 @@ import {
   MAX_SAFE_INT,
   MIN_NOWPAYMENTS_USD,
   type NowPaymentsAdminConfig,
+  type NowPaymentsConnectionTestResult,
   type NowPaymentsIpnProcessResult,
   type ResolvedUsdRate,
 } from './types.js';
@@ -119,11 +121,15 @@ export class NowPaymentsProcessor {
       enabled: nowpaymentsEnabled(this.deps.translationService),
       sandbox: nowpaymentsSandbox(this.deps.translationService),
       apiKeyConfigured: Boolean(apiKey),
+      apiKeyMasked: maskSecretTail(apiKey),
       ipnSecretConfigured: Boolean(ipnSecret),
+      ipnSecretMasked: maskSecretTail(ipnSecret),
       rateMode,
       manualUsdRateToman,
       effectiveUsdRateToman: resolved.rateToman,
       effectiveRateSource: resolved.source,
+      effectiveRateProvider: resolved.provider ?? null,
+      effectiveRateFetchedAt: resolved.fetchedAt.toISOString(),
       minAmountToman: nowpaymentsMinAmountToman(this.deps.translationService),
       maxAmountToman: nowpaymentsMaxAmountToman(this.deps.translationService),
       cashbackPercent: nowpaymentsCashbackPercent(this.deps.translationService),
@@ -234,28 +240,56 @@ export class NowPaymentsProcessor {
     return this.getAdminConfig();
   }
 
-  async testConnection(): Promise<{
-    ok: boolean;
-    message: string;
-    sandbox: boolean;
-    rateToman: number;
-    rateSource: 'auto' | 'manual' | 'fallback';
-  }> {
+  async testConnection(): Promise<NowPaymentsConnectionTestResult> {
     const sandbox = nowpaymentsSandbox(this.deps.translationService);
-    const [statusRes, rateRes] = await Promise.all([
+    const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
+    const ipnSecret = this.deps.decryptSetting('nowpayments_ipn_secret_encrypted');
+    const webhookUrl = this.deps.getWebhookUrl();
+    const apiKeyConfigured = Boolean(apiKey);
+    const ipnSecretConfigured = Boolean(ipnSecret);
+    const webhookConfigured = Boolean(webhookUrl);
+
+    const [statusRes, authRes, rateRes] = await Promise.all([
       this.deps.nowPaymentsClient.getApiStatus(sandbox).catch((err: unknown) => ({
         ok: false,
         message: err instanceof Error ? err.message : 'Connection failed',
       })),
+      apiKey && typeof this.deps.nowPaymentsClient.verifyApiKey === 'function'
+        ? this.deps.nowPaymentsClient.verifyApiKey(apiKey, sandbox).catch((err: unknown) => ({
+            ok: false,
+            status: 0,
+            message: err instanceof Error ? err.message : 'API key verification failed',
+          }))
+        : Promise.resolve(null),
       this.resolveUsdToTomanRate({ forceRefresh: true }),
     ]);
 
+    const apiReachable = Boolean(statusRes.ok);
+    const apiKeyValid = apiKeyConfigured ? (authRes ? authRes.ok : null) : false;
+
+    const ok = apiReachable && (!apiKeyConfigured || apiKeyValid !== false);
+    const message = !apiReachable
+      ? statusRes.message
+      : apiKeyConfigured && apiKeyValid === false
+        ? authRes?.message || 'Invalid NOWPayments API key'
+        : !apiKeyConfigured
+          ? 'API reachable (API key not configured)'
+          : !ipnSecretConfigured
+            ? 'API key verified (IPN secret not configured)'
+            : statusRes.message;
+
     return {
-      ok: statusRes.ok,
-      message: statusRes.message,
+      ok,
+      message,
       sandbox,
       rateToman: rateRes.rateToman,
       rateSource: rateRes.source,
+      rateProvider: rateRes.provider ?? null,
+      apiReachable,
+      apiKeyConfigured,
+      apiKeyValid,
+      ipnSecretConfigured,
+      webhookConfigured,
     };
   }
 
@@ -470,8 +504,15 @@ export class NowPaymentsProcessor {
     return this.settleOrder(order.id, verified);
   }
 
-  async inquireAndSettleOrder(order: PaymentOrderRow): Promise<NowPaymentsIpnProcessResult | null> {
-    if (order.provider !== 'nowpayments' || !order.externalPaymentId) {
+  async inquireAndSettleOrder(
+    order: PaymentOrderRow,
+    overridePaymentId?: string
+  ): Promise<NowPaymentsIpnProcessResult | null> {
+    const targetPaymentId = order.externalPaymentId?.trim() || overridePaymentId?.trim() || '';
+    if (order.provider !== 'nowpayments' || !targetPaymentId) {
+      return null;
+    }
+    if (!/^[a-zA-Z0-9_-]{4,64}$/u.test(targetPaymentId)) {
       return null;
     }
     const apiKey = this.deps.decryptSetting('nowpayments_api_key_encrypted');
@@ -484,7 +525,7 @@ export class NowPaymentsProcessor {
     }
 
     const detail = await this.deps.nowPaymentsClient.getPaymentStatus(
-      order.externalPaymentId,
+      targetPaymentId,
       apiKey,
       orderSandbox
     );

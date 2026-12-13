@@ -29,8 +29,12 @@ export const FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS = 48 * 60 * 60 * 1000;
 export const FORAPP_UNIT_MISTAKE_LOOKBACK_MS = 6 * 60 * 60 * 1000;
 /** Lookback window for digit-typo proximity correlation against recent ForApp orders (2 hours). */
 export const FORAPP_NEAR_AMOUNT_LOOKBACK_MS = 2 * 60 * 60 * 1000;
+/** Grace window past `expiresAt` for correlating round `requestedAmount` deposits to recently expired orders (30 minutes). */
+export const FORAPP_ROUND_EXPIRED_GRACE_MS = 30 * 60 * 1000;
 /** Maximum Toman proximity band to treat a non-round deposit as a typo on a recent ForApp order. */
 export const FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN = 2_000;
+/** Maximum ranked candidates surfaced per unmatched ForApp deposit. */
+export const MAX_FORAPP_CANDIDATES = 3;
 
 export class AutomatedPaymentError extends Error {
   constructor(
@@ -56,24 +60,39 @@ export interface AutomatedPaymentServiceOptions {
   resolvePublicBaseUrl?: () => string | undefined;
 }
 
+export interface ForAppAdminStats {
+  matched24h: number;
+  matched7d: number;
+  manualMatched7d: number;
+  totalVolume7dToman: number;
+  lastWebhookAt: string | null;
+  activeCardsCount: number;
+}
+
 export interface ForAppAdminConfig {
   enabled: boolean;
   apiKeyConfigured: boolean;
   apiKeyMasked: string | null;
   orderExpiryMinutes: number;
+  autoMatchRoundAmount: boolean;
   webhookUrl: string | null;
   unmatchedCount: number;
+  stats?: ForAppAdminStats;
 }
 
 export interface NowPaymentsAdminConfig {
   enabled: boolean;
   sandbox: boolean;
   apiKeyConfigured: boolean;
+  apiKeyMasked?: string | null;
   ipnSecretConfigured: boolean;
+  ipnSecretMasked?: string | null;
   rateMode: NowPaymentsRateMode;
   manualUsdRateToman: number;
   effectiveUsdRateToman: number;
   effectiveRateSource: 'auto' | 'manual' | 'fallback';
+  effectiveRateProvider?: string | null;
+  effectiveRateFetchedAt?: string | null;
   minAmountToman: number;
   maxAmountToman: number;
   cashbackPercent: number;
@@ -81,11 +100,67 @@ export interface NowPaymentsAdminConfig {
   webhookUrl: string | null;
 }
 
+export interface NowPaymentsConnectionTestResult {
+  ok: boolean;
+  message: string;
+  sandbox: boolean;
+  rateToman: number;
+  rateSource: 'auto' | 'manual' | 'fallback';
+  rateProvider?: string | null;
+  apiReachable: boolean;
+  apiKeyConfigured: boolean;
+  apiKeyValid: boolean | null;
+  ipnSecretConfigured: boolean;
+  webhookConfigured: boolean;
+}
+
 export interface ResolvedUsdRate {
   rateToman: number;
   source: 'auto' | 'manual' | 'fallback';
   provider?: string;
   fetchedAt: Date;
+}
+
+export interface ForAppUserSummary {
+  telegramId: number;
+  firstName: string | null;
+  lastName: string | null;
+  username: string | null;
+}
+
+export interface ForAppDepositCandidate {
+  orderId: string;
+  orderShortId: string;
+  telegramId: number;
+  firstName: string | null;
+  lastName: string | null;
+  username: string | null;
+  orderStatus: string;
+  requestedAmount: number;
+  payableAmount: number;
+  bankName: string | null;
+  orderCreatedAt: string;
+  orderExpiresAt: string;
+  deltaSeconds: number;
+  reason: ForAppUnmatchedCorrelationReason;
+  confidence: 'high' | 'medium';
+  hasPendingReceipt: boolean;
+  hasApprovedReceipt: boolean;
+}
+
+export interface EnrichedForAppDeposit extends ForAppDepositRow {
+  correlationReason: ForAppUnmatchedCorrelationReason | 'auto_round_matched' | null;
+  relatedOrderId: string | null;
+  candidates: ForAppDepositCandidate[];
+  matchedUser: ForAppUserSummary | null;
+}
+
+export interface ForAppDepositCounts {
+  unmatched: number;
+  matched: number;
+  dismissed: number;
+  ignored: number;
+  all: number;
 }
 
 export interface ForAppWebhookProcessResult {
@@ -104,9 +179,13 @@ export interface ForAppWebhookProcessResult {
   idempotencyKey?: string;
   /** Optional non-PII reason code when a webhook is ignored before DB insertion. */
   reason?: string;
+  /** Distinguishes exact unique payable matches from smart unambiguous round-amount matches. */
+  matchMode?: 'exact_payable' | 'auto_round_amount';
   deposit?: ForAppDepositRow;
   order?: PaymentOrderRow;
   relatedOrder?: PaymentOrderRow;
+  correlationReason?: ForAppUnmatchedCorrelationReason;
+  candidates?: ForAppDepositCandidate[];
   creditedAmount?: number;
   balanceAfter?: number;
 }
@@ -117,7 +196,9 @@ export type ForAppUnmatchedCorrelationReason =
   | 'rial_instead_of_toman'
   | 'extra_zero_rial'
   | 'near_forapp_order'
-  | 'rial_not_multiple_of_10';
+  | 'rial_not_multiple_of_10'
+  | 'bank_mismatch'
+  | 'card_mismatch';
 
 export interface NowPaymentsIpnProcessResult {
   statusCode: number;

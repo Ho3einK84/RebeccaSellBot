@@ -501,12 +501,13 @@ export const api = {
     }),
 
   getAdminForAppDeposits: (
-    params: { page?: number; limit?: number; status?: string } = {}
+    params: { page?: number; limit?: number; status?: string; search?: string } = {}
   ): Promise<AdminForAppDepositsResponse> => {
     const sp = new URLSearchParams();
     if (params.page) sp.set('page', String(params.page));
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.status) sp.set('status', params.status);
+    if (params.search && params.search.trim()) sp.set('search', params.search.trim());
     const qs = sp.toString();
     return request<AdminForAppDepositsResponse>(
       `/api/admin/payment-gateways/forapp/deposits${qs ? `?${qs}` : ''}`
@@ -515,7 +516,13 @@ export const api = {
 
   matchAdminForAppDeposit: (
     id: string,
-    payload: { target: string; overrideAmountToman?: number; note?: string }
+    payload: {
+      target?: string;
+      targetTelegramId?: number;
+      relatedOrderId?: string;
+      overrideAmountToman?: number;
+      note?: string;
+    }
   ): Promise<{ success: boolean }> =>
     request<{ success: boolean }>(
       `/api/admin/payment-gateways/forapp/deposits/${encodeURIComponent(id)}/match`,
@@ -1459,10 +1466,17 @@ export const api = {
       body: JSON.stringify({ amount }),
     }),
 
-  checkUserPaymentOrderStatus: (orderId: string): Promise<CheckPaymentOrderStatusResponse> =>
-    request<CheckPaymentOrderStatusResponse>(
-      `/api/user/topup/orders/${encodeURIComponent(orderId)}/status`
-    ),
+  checkUserPaymentOrderStatus: (
+    orderId: string,
+    options?: { npPaymentId?: string }
+  ): Promise<CheckPaymentOrderStatusResponse> => {
+    const qs = options?.npPaymentId
+      ? `?npPaymentId=${encodeURIComponent(options.npPaymentId)}`
+      : '';
+    return request<CheckPaymentOrderStatusResponse>(
+      `/api/user/topup/orders/${encodeURIComponent(orderId)}/status${qs}`
+    );
+  },
 
   cancelUserPaymentOrder: (orderId: string): Promise<CancelPaymentOrderResponse> =>
     request<CancelPaymentOrderResponse>(

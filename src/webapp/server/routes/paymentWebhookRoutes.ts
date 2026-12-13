@@ -18,6 +18,7 @@ import { NowPaymentsApiError } from '../../../infra/NowPaymentsClient.js';
 import {
   sendAdminAutomatedTopupReport,
   sendAdminForAppUnmatchedDepositAlert,
+  sendAdminNowPaymentsRejectedAlert,
   sendAutomatedTopupSuccessNotification,
   sendNowPaymentsPartialPaymentNotification,
 } from '../../../telegram/features/admin/adminNotifications.js';
@@ -84,6 +85,7 @@ export function registerPaymentWebhookRoutes(
             provider: 'forapp_card',
             orderId: result.order.id,
             bank: result.deposit?.bank ?? result.order.bankName,
+            matchMode: result.matchMode,
           });
         } else if (result.outcome === 'unmatched' && result.deposit) {
           void sendAdminForAppUnmatchedDepositAlert(options.botApi, notifyServices, {
@@ -95,6 +97,8 @@ export function registerPaymentWebhookRoutes(
             note: result.deposit.note,
             relatedOrderId: result.relatedOrder?.id ?? null,
             relatedTelegramId: result.relatedOrder?.telegramId ?? null,
+            correlationReason: result.correlationReason ?? null,
+            candidates: result.candidates,
           });
         }
       }
@@ -174,6 +178,22 @@ export function registerPaymentWebhookRoutes(
             telegramId: result.order.telegramId,
             orderId: result.order.id,
             expectedAmountToman: result.order.payableAmount,
+            payCurrency: result.paymentDetail?.payCurrency ?? result.order.payCurrency,
+            payAmount: result.paymentDetail?.payAmount ?? result.order.payAmount,
+            actuallyPaid: result.paymentDetail?.actuallyPaid ?? result.order.actuallyPaid,
+          });
+        } else if (
+          result.outcome === 'amount_mismatch' ||
+          result.outcome === 'sandbox_mismatch' ||
+          result.outcome === 'payment_id_conflict'
+        ) {
+          void sendAdminNowPaymentsRejectedAlert(options.botApi, notifyServices, {
+            telegramId: result.order.telegramId,
+            orderId: result.order.id,
+            reason: result.outcome,
+            expectedAmountToman: result.order.payableAmount,
+            expectedUsd: result.order.fiatAmountUsd,
+            paymentId: result.paymentDetail?.paymentId ?? result.order.externalPaymentId,
             payCurrency: result.paymentDetail?.payCurrency ?? result.order.payCurrency,
             payAmount: result.paymentDetail?.payAmount ?? result.order.payAmount,
             actuallyPaid: result.paymentDetail?.actuallyPaid ?? result.order.actuallyPaid,

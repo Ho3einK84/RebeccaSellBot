@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.7.1`
+> **Last synced with version:** `v0.7.2`
 
 RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interaction layer**. Handlers, conversations, and keyboards under [`src/telegram/`](../src/telegram/) never query PostgreSQL directly or instantiate panel HTTP clients; every operation flows through typed domain services injected on `ctx.services`.
 
@@ -93,7 +93,7 @@ src/telegram/admin/
 ├── adminSettingsRoutes.ts      (General & Security w/ registration_mode, phone gate & cleanup preview,
 │                                Payment & auto-delete hours, Bank Cards adm:bc:*, Naming/Storefront Stock & Rules,
 │                                Web Mini App w/ DNS/SSL report, Auto Backup, Admins & Support)
-├── adminPaymentGatewayRoutes.ts (Stateless ForApp & NOWPayments setup, API key rotation, unmatched deposit matcher)
+├── adminPaymentGatewayRoutes.ts (Stateless ForApp & NOWPayments setup, live KPIs, API key rotation confirm, 1-tap quick-match & deposit history)
 ├── adminForcedJoinRoutes.ts    (Stateless forced channel join scope & multi-channel manager w/ live test)
 └── adminTextsRoutes.ts         (Stateless FA/EN Bot Texts browser, search, live preview, inline editor)
 ```

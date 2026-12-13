@@ -33,6 +33,7 @@ import { minimizeOrCloseWebApp } from '@/shared/lib/telegramNavigation.js';
 import type { TelegramWebAppUser } from '@/shared/types/telegram.js';
 import type { TabType } from '@/shared/types/admin.js';
 import type { AppVersionInfo } from '@/shared/types/api.js';
+import type { PaymentGatewayModalTab } from './paymentGateways/PaymentGatewaysModal.js';
 
 const ReceiptsTab = lazy(() =>
   import('./receipts/ReceiptsTab.js').then((m) => ({ default: m.ReceiptsTab }))
@@ -101,6 +102,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [inspectingUserId, setInspectingUserId] = useState<number | null>(null);
   const [isBankCardsModalOpen, setIsBankCardsModalOpen] = useState(false);
   const [isPaymentGatewaysModalOpen, setIsPaymentGatewaysModalOpen] = useState(false);
+  const [paymentGatewaysInitialTab, setPaymentGatewaysInitialTab] = useState<
+    PaymentGatewayModalTab | undefined
+  >(undefined);
   const [isReceiptSettingsModalOpen, setIsReceiptSettingsModalOpen] = useState(false);
   const [isForcedJoinModalOpen, setIsForcedJoinModalOpen] = useState(false);
   const [isBulkGiftModalOpen, setIsBulkGiftModalOpen] = useState(false);
@@ -176,6 +180,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     switchTab('users');
   };
 
+  const handleOpenPaymentGateways = (initialTab?: PaymentGatewayModalTab) => {
+    setPaymentGatewaysInitialTab(initialTab);
+    setIsPaymentGatewaysModalOpen(true);
+  };
+
   const handleRefresh = () => {
     triggerHaptic('light');
     if (activeTab === 'overview') {
@@ -184,6 +193,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
     if (activeTab === 'receipts') {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'receipts'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.paymentGateways });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
     }
     if (activeTab === 'panels') {
@@ -316,7 +326,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             onInspectUser={handleInspectUserFromReceipts}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
             onOpenBankCards={() => setIsBankCardsModalOpen(true)}
-            onOpenPaymentGateways={() => setIsPaymentGatewaysModalOpen(true)}
+            onOpenPaymentGateways={handleOpenPaymentGateways}
             onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
           />
         )}
@@ -340,7 +350,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             appVersion={resolvedAppVersion}
             onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
             onOpenBankCards={() => setIsBankCardsModalOpen(true)}
-            onOpenPaymentGateways={() => setIsPaymentGatewaysModalOpen(true)}
+            onOpenPaymentGateways={() => handleOpenPaymentGateways()}
             onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
             onOpenForcedJoin={() => setIsForcedJoinModalOpen(true)}
             onOpenBulkGift={() => setIsBulkGiftModalOpen(true)}
@@ -382,8 +392,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {isPaymentGatewaysModalOpen && (
           <PaymentGatewaysModal
             isOpen={isPaymentGatewaysModalOpen}
-            onClose={() => setIsPaymentGatewaysModalOpen(false)}
+            onClose={() => {
+              setIsPaymentGatewaysModalOpen(false);
+              setPaymentGatewaysInitialTab(undefined);
+            }}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
+            initialTab={paymentGatewaysInitialTab}
+            onInspectUser={handleInspectUserFromReceipts}
           />
         )}
         {isReceiptSettingsModalOpen && (

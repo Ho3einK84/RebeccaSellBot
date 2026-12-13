@@ -211,6 +211,7 @@ export interface UserPaymentOrderDto {
   payableAmountRial?: number | null;
   creditedAmount?: number | null;
   cashbackAmount?: number;
+  cashbackPercent?: number;
   cardId?: string | null;
   cardNumber?: string | null;
   cardHolder?: string | null;

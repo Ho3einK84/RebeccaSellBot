@@ -267,6 +267,37 @@ export class NowPaymentsClient {
     return { ok: true, message };
   }
 
+  /**
+   * Verify that a configured NOWPayments API key authenticates cleanly against
+   * a lightweight authenticated endpoint (`GET /v1/currencies?fixed_rate=true`).
+   */
+  async verifyApiKey(
+    apiKey: string,
+    sandbox = false
+  ): Promise<{ ok: boolean; status: number; message: string }> {
+    const cleanKey = apiKey.trim();
+    if (!cleanKey) {
+      return { ok: false, status: 0, message: 'API key is not configured' };
+    }
+    const endpoint = '/v1/currencies?fixed_rate=true';
+    const url = `${this.resolveBaseUrl(sandbox)}${endpoint}`;
+    const { response, text } = await this.fetchTextWithTimeout(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'x-api-key': cleanKey,
+      },
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        message: extractErrorMessage(text) ?? `HTTP ${response.status}`,
+      };
+    }
+    return { ok: true, status: response.status, message: 'Authenticated' };
+  }
+
   async createInvoice(params: CreateNowPaymentsInvoiceParams): Promise<NowPaymentsInvoiceResult> {
     const apiKey = params.apiKey.trim();
     if (!apiKey) {

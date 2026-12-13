@@ -31,6 +31,7 @@ import {
   auditLogs,
   purchaseIntents,
   paymentOrders,
+  forappDeposits,
   type ConfigDisabledReason,
 } from '../../infra/schema.js';
 import { mergeOrderMetadata } from './automatedPayment/helpers.js';
@@ -801,12 +802,37 @@ export class WalletService {
         }),
       });
 
-      return { telegramId: rec.telegramId, amount: rec.amount };
+      return {
+        telegramId: rec.telegramId,
+        amount: rec.amount,
+        paymentOrderId: rec.paymentOrderId ?? null,
+      };
     });
     if (result) {
       this.invalidateUserCache(result.telegramId);
+      // Post-commit best-effort cleanup (deadlock-free): dismiss any lingering unmatched
+      // ForApp deposit correlated with the same paymentOrderId so admins don't see stale work.
+      if (result.paymentOrderId) {
+        const orderSuffix = `%:${result.paymentOrderId}`;
+        await getDb()
+          .update(forappDeposits)
+          .set({
+            status: 'dismissed',
+            matchedByAdminId: adminId,
+            note: `superseded_by_receipt:${receiptId}`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(forappDeposits.status, 'unmatched'),
+              sql`${forappDeposits.note} LIKE ${orderSuffix}`
+            )
+          )
+          .catch(() => {});
+      }
+      return { telegramId: result.telegramId, amount: result.amount };
     }
-    return result;
+    return null;
   }
 
   async getPendingReceiptForUser(telegramId: number) {

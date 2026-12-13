@@ -21,7 +21,10 @@ import {
   walletTransferEnabled,
   walletTransferMinAmount,
 } from '../../../../domain/services/FeatureSettings.js';
-import { formatPaymentOrderShortId } from '../../../../domain/services/AutomatedPaymentService.js';
+import {
+  formatPaymentOrderShortId,
+  parseOrderMetadataObject,
+} from '../../../../domain/services/AutomatedPaymentService.js';
 import type { ContactVerificationService } from '../../../../domain/services/ContactVerificationService.js';
 import { mapInventoryReasonToCode } from '../../../../domain/services/InventoryService.js';
 import { safeGetEffectiveUserPolicy } from '../../../../domain/services/UserGroupService.js';
@@ -229,7 +232,12 @@ export function registerUserProfileRoutes(
         paymentUrl: string | null;
         fiatAmountUsd: string | null;
         exchangeRateTomanPerUsd: number | null;
+        payCurrency: string | null;
+        payAmount: string | null;
+        actuallyPaid: string | null;
+        providerStatus: string | null;
         cashbackAmount: number;
+        cashbackPercent: number;
         expiresAt: string;
         createdAt: string;
       } | null = null;
@@ -238,6 +246,10 @@ export function registerUserProfileRoutes(
           const activeOrderRow =
             await options.automatedPaymentService.getActivePendingOrderForUser(telegramId);
           if (activeOrderRow) {
+            const orderMeta = parseOrderMetadataObject(activeOrderRow.metadata);
+            const rawCbPct = Number(orderMeta.cashbackPercent);
+            const orderCashbackPercent =
+              Number.isSafeInteger(rawCbPct) && rawCbPct > 0 && rawCbPct <= 50 ? rawCbPct : 0;
             activePaymentOrder = {
               id: activeOrderRow.id,
               shortId: formatPaymentOrderShortId(activeOrderRow.id),
@@ -253,7 +265,12 @@ export function registerUserProfileRoutes(
               paymentUrl: activeOrderRow.paymentUrl ?? null,
               fiatAmountUsd: activeOrderRow.fiatAmountUsd ?? null,
               exchangeRateTomanPerUsd: activeOrderRow.exchangeRateTomanPerUsd ?? null,
+              payCurrency: activeOrderRow.payCurrency ?? null,
+              payAmount: activeOrderRow.payAmount ?? null,
+              actuallyPaid: activeOrderRow.actuallyPaid ?? null,
+              providerStatus: activeOrderRow.providerStatus ?? null,
               cashbackAmount: activeOrderRow.cashbackAmount ?? 0,
+              cashbackPercent: orderCashbackPercent,
               expiresAt:
                 activeOrderRow.expiresAt instanceof Date
                   ? activeOrderRow.expiresAt.toISOString()

@@ -65,6 +65,7 @@ export function registerAdminPaymentRoutes(
       Body: {
         enabled?: boolean;
         orderExpiryMinutes?: number;
+        autoMatchRoundAmount?: boolean;
       };
     }>(
       '/api/admin/payment-gateways/forapp',
@@ -75,6 +76,7 @@ export function registerAdminPaymentRoutes(
             properties: {
               enabled: { type: 'boolean' },
               orderExpiryMinutes: { type: 'number' },
+              autoMatchRoundAmount: { type: 'boolean' },
             },
           },
         },
@@ -87,13 +89,18 @@ export function registerAdminPaymentRoutes(
           const forapp = await options.automatedPaymentService.updateForAppConfig({
             enabled: request.body?.enabled,
             orderExpiryMinutes: request.body?.orderExpiryMinutes,
+            autoMatchRoundAmount: request.body?.autoMatchRoundAmount,
           });
           await options.userService.recordAdminAction?.({
             actorTelegramId: request.userSession!.telegramId,
             action: 'admin_update_forapp_config',
             entityType: 'payment_gateway',
             entityId: 'forapp',
-            metadata: { enabled: forapp.enabled, orderExpiryMinutes: forapp.orderExpiryMinutes },
+            metadata: {
+              enabled: forapp.enabled,
+              orderExpiryMinutes: forapp.orderExpiryMinutes,
+              autoMatchRoundAmount: forapp.autoMatchRoundAmount,
+            },
           });
           return reply.code(200).send({ success: true, forapp });
         } catch (err) {
@@ -130,7 +137,7 @@ export function registerAdminPaymentRoutes(
 
     // GET /api/admin/payment-gateways/forapp/deposits
     adminScope.get<{
-      Querystring: { page?: string; limit?: string; status?: string };
+      Querystring: { page?: string; limit?: string; status?: string; search?: string };
     }>('/api/admin/payment-gateways/forapp/deposits', async (request, reply) => {
       if (!options.automatedPaymentService) {
         return reply.code(503).send({ error: 'Automated payment service unavailable' });
@@ -143,11 +150,16 @@ export function registerAdminPaymentRoutes(
       const rawStatus = request.query.status?.trim() || 'unmatched';
       const status = (VALID_DEPOSIT_STATUSES.has(rawStatus) ? rawStatus : 'unmatched') as
         ForAppDepositStatus | 'all';
+      const search =
+        typeof request.query.search === 'string' && request.query.search.trim()
+          ? request.query.search.trim().slice(0, 100)
+          : undefined;
 
       const res = await options.automatedPaymentService.listForAppDeposits({
         page,
         pageSize,
         status,
+        ...(search ? { search } : {}),
       });
       return reply.code(200).send(res);
     });
@@ -158,6 +170,7 @@ export function registerAdminPaymentRoutes(
       Body: {
         target?: string;
         targetTelegramId?: number;
+        relatedOrderId?: string;
         overrideAmountToman?: number;
         note?: string;
       };
@@ -191,6 +204,11 @@ export function registerAdminPaymentRoutes(
           .send({ error: 'Target user is required', code: 'INVALID_TARGET_USER' });
       }
 
+      const relatedOrderId =
+        typeof request.body?.relatedOrderId === 'string' && request.body.relatedOrderId.trim()
+          ? request.body.relatedOrderId.trim().slice(0, 120)
+          : undefined;
+
       try {
         const result = await options.automatedPaymentService.manualMatchForAppDeposit({
           depositId: request.params.id,
@@ -198,6 +216,7 @@ export function registerAdminPaymentRoutes(
           adminId: request.userSession!.telegramId,
           overrideAmountToman: request.body?.overrideAmountToman,
           note: request.body?.note,
+          ...(relatedOrderId ? { relatedOrderId } : {}),
         });
 
         if (options.botApi) {
@@ -226,6 +245,7 @@ export function registerAdminPaymentRoutes(
                   balanceAfter: result.balanceAfter,
                   provider: 'forapp_card',
                   orderId: result.relatedOrderId ?? result.deposit.id,
+                  orderMetadata,
                 }
               );
             })();

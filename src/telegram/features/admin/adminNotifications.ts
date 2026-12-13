@@ -1,5 +1,10 @@
 import { InlineKeyboard, type Api } from 'grammy';
-import { extractOrderTelegramMessageIds } from '../../../domain/services/AutomatedPaymentService.js';
+import {
+  extractOrderTelegramMessageIds,
+  parseForAppDepositNote,
+  type ForAppDepositCandidate,
+  type ForAppUnmatchedCorrelationReason,
+} from '../../../domain/services/AutomatedPaymentService.js';
 import type { ScheduledMessageDeletionService } from '../../../domain/services/ScheduledMessageDeletionService.js';
 import type { UserService } from '../../../domain/services/UserService.js';
 import type {
@@ -7,6 +12,7 @@ import type {
   TranslationService,
 } from '../../../domain/services/TranslationService.js';
 import { logger } from '../../../infra/logger.js';
+import { callbackData } from '../../callbackData.js';
 import { buildAdminScreen, buildUserScreen } from '../../designSystem.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import { registerDurablePushMessage, withUiMessageRole } from '../../ui.js';
@@ -640,6 +646,7 @@ export async function sendAdminAutomatedTopupReport(
     orderId: string;
     bank?: string | null;
     payCurrency?: string | null;
+    matchMode?: 'exact_payable' | 'auto_round_amount';
   }
 ): Promise<void> {
   const ts = services.translationService;
@@ -654,7 +661,9 @@ export async function sendAdminAutomatedTopupReport(
       const providerLabel =
         params.provider === 'nowpayments'
           ? tForLocale(ts, adminLocale, 'payment_method_nowpayments')
-          : tForLocale(ts, adminLocale, 'payment_method_forapp_auto');
+          : params.matchMode === 'auto_round_amount'
+            ? tForLocale(ts, adminLocale, 'admin_forapp_round_auto_matched_badge')
+            : tForLocale(ts, adminLocale, 'payment_method_forapp_auto');
 
       const fields: Array<{ label: string; value: string }> = [
         {
@@ -723,6 +732,68 @@ export async function sendAdminAutomatedTopupReport(
   }
 }
 
+export function localizeForAppCorrelationReason(
+  ts: TranslationService,
+  locale: SupportedLocale,
+  reason: ForAppUnmatchedCorrelationReason | 'auto_round_matched' | null | undefined
+): string | null {
+  if (!reason) return null;
+  const keyMap: Record<string, string> = {
+    exact_requested_amount: 'admin_forapp_reason_exact_requested_amount',
+    late_or_cancelled_order: 'admin_forapp_reason_late_or_cancelled',
+    rial_instead_of_toman: 'admin_forapp_reason_rial_instead_of_toman',
+    extra_zero_rial: 'admin_forapp_reason_extra_zero_rial',
+    near_forapp_order: 'admin_forapp_reason_near_amount',
+    bank_mismatch: 'admin_forapp_reason_bank_mismatch',
+    card_mismatch: 'admin_forapp_reason_card_mismatch',
+    auto_round_matched: 'admin_forapp_round_auto_matched_badge',
+  };
+  const key = keyMap[reason];
+  if (!key) return null;
+  return tForLocale(ts, locale, key);
+}
+
+function formatCompactDuration(seconds: number, locale: SupportedLocale): string {
+  const safe = Math.max(0, Math.round(seconds));
+  if (safe < 60) {
+    return locale === 'fa'
+      ? `${localizedNumberForLocale(safe, locale)} ثانیه بعد`
+      : `${safe}s after`;
+  }
+  const mins = Math.floor(safe / 60);
+  if (mins < 60) {
+    return locale === 'fa'
+      ? `${localizedNumberForLocale(mins, locale)} دقیقه بعد`
+      : `${mins}m after`;
+  }
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (locale === 'fa') {
+    return remMins > 0
+      ? `${localizedNumberForLocale(hours, locale)} ساعت و ${localizedNumberForLocale(remMins, locale)} دقیقه بعد`
+      : `${localizedNumberForLocale(hours, locale)} ساعت بعد`;
+  }
+  return remMins > 0 ? `${hours}h ${remMins}m after` : `${hours}h after`;
+}
+
+function formatCandidatePlainName(candidate: {
+  firstName?: string | null;
+  lastName?: string | null;
+  username?: string | null;
+  telegramId: number;
+}): string {
+  const full = [candidate.firstName, candidate.lastName].filter(Boolean).join(' ').trim();
+  if (full && candidate.username) return `${full} (@${candidate.username})`;
+  if (full) return full;
+  if (candidate.username) return `@${candidate.username}`;
+  return String(candidate.telegramId);
+}
+
+function truncateInlineButton(label: string, max = 38): string {
+  const chars = [...label];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : label;
+}
+
 export async function sendAdminForAppUnmatchedDepositAlert(
   api: Api,
   services: AdminNotificationServices,
@@ -735,11 +806,30 @@ export async function sendAdminForAppUnmatchedDepositAlert(
     note?: string | null;
     relatedOrderId?: string | null;
     relatedTelegramId?: number | null;
+    correlationReason?: ForAppUnmatchedCorrelationReason | null;
+    candidates?: readonly ForAppDepositCandidate[];
   }
 ): Promise<void> {
   const ts = services.translationService;
   const targetAdminIds = resolveNotificationAdminIds(services);
   const shortId = defaultShortId(params.depositId);
+  const parsedNote = parseForAppDepositNote(params.note);
+  const effectiveReason =
+    params.correlationReason ??
+    (parsedNote.reason && parsedNote.reason !== 'auto_round_matched' ? parsedNote.reason : null);
+  const candidates = params.candidates ?? [];
+
+  // Fallback user profile lookup when a single relatedTelegramId was supplied without pre-enriched candidates.
+  let fallbackProfile: {
+    firstName?: string | null;
+    lastName?: string | null;
+    username?: string | null;
+  } | null = null;
+  if (candidates.length === 0 && params.relatedTelegramId) {
+    fallbackProfile = await services.userService
+      .findProfile(String(params.relatedTelegramId))
+      .catch(() => null);
+  }
 
   for (const adminId of targetAdminIds) {
     try {
@@ -752,34 +842,83 @@ export async function sendAdminForAppUnmatchedDepositAlert(
           ? `${localizedNumberForLocale(params.amountToman, adminLocale)} ${currency} (${localizedNumberForLocale(params.amountRial, adminLocale)} ${rialLabel})`
           : `${localizedNumberForLocale(params.amountRial, adminLocale)} ${rialLabel}`;
 
-      const fields: Array<{ label: string; value: string }> = [
+      const reasonText = localizeForAppCorrelationReason(ts, adminLocale, effectiveReason);
+
+      const depositFields: Array<{ label: string; value: string }> = [
         {
           label: tForLocale(ts, adminLocale, 'admin_forapp_deposit_id_label'),
           value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
         },
       ];
-      if (params.relatedOrderId) {
-        fields.push({
-          label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
-          value: `\`#${sanitizeTelegramInlineCode(defaultShortId(params.relatedOrderId))}\``,
-        });
-      }
-      if (params.relatedTelegramId) {
-        fields.push({
-          label: tForLocale(ts, adminLocale, 'admin_forapp_candidate_user_label'),
-          value: `\`${params.relatedTelegramId}\``,
-        });
-      }
       if (params.bank) {
-        fields.push({
+        depositFields.push({
           label: tForLocale(ts, adminLocale, 'topup_card_bank_label'),
           value: escapeTelegramMarkdown(params.bank),
         });
       }
       if (params.sender) {
-        fields.push({
+        depositFields.push({
           label: tForLocale(ts, adminLocale, 'admin_forapp_sender_label'),
           value: `\`${sanitizeTelegramInlineCode(params.sender)}\``,
+        });
+      }
+
+      const sections: Array<{
+        emoji?: string;
+        title?: string;
+        fields: Array<{ label?: string; value: string }>;
+      }> = [{ fields: depositFields }];
+
+      const primaryCandidate = candidates[0];
+      if (candidates.length > 0) {
+        const candFields: Array<{ label: string; value: string }> = [];
+        candidates.slice(0, 3).forEach((cand, idx) => {
+          const namePlain = formatCandidatePlainName(cand);
+          const timing = formatCompactDuration(cand.deltaSeconds, adminLocale);
+          const expectedSummary = `${localizedNumberForLocale(cand.requestedAmount, adminLocale)} / ${localizedNumberForLocale(cand.payableAmount, adminLocale)} ${currency}`;
+          const receiptFlag = cand.hasPendingReceipt
+            ? ` · ⚠️ ${tForLocale(ts, adminLocale, 'admin_forapp_candidate_has_receipt')}`
+            : '';
+          candFields.push({
+            label:
+              candidates.length > 1
+                ? `${tForLocale(ts, adminLocale, 'admin_forapp_candidate_user_label')} #${localizedNumberForLocale(idx + 1, adminLocale)}`
+                : tForLocale(ts, adminLocale, 'admin_forapp_candidate_user_label'),
+            value: `${escapeTelegramMarkdown(namePlain)} (\`${cand.telegramId}\`)\n#${sanitizeTelegramInlineCode(cand.orderShortId)} · ${expectedSummary} · ${timing}${receiptFlag}`,
+          });
+        });
+        sections.push({
+          emoji: '🎯',
+          title: tForLocale(ts, adminLocale, 'admin_forapp_smart_suggestion_title'),
+          fields: candFields,
+        });
+      } else if (params.relatedOrderId || params.relatedTelegramId) {
+        const legacyFields: Array<{ label: string; value: string }> = [];
+        if (params.relatedOrderId) {
+          legacyFields.push({
+            label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
+            value: `\`#${sanitizeTelegramInlineCode(defaultShortId(params.relatedOrderId))}\``,
+          });
+        }
+        if (params.relatedTelegramId) {
+          const namePlain = formatCandidatePlainName({
+            telegramId: params.relatedTelegramId,
+            firstName: fallbackProfile?.firstName,
+            lastName: fallbackProfile?.lastName,
+            username: fallbackProfile?.username,
+          });
+          legacyFields.push({
+            label: tForLocale(ts, adminLocale, 'admin_forapp_candidate_user_label'),
+            value:
+              namePlain !== String(params.relatedTelegramId)
+                ? `${escapeTelegramMarkdown(namePlain)} (\`${params.relatedTelegramId}\`)`
+                : `\`${params.relatedTelegramId}\``,
+          });
+        }
+        sections.push({
+          emoji: '🎯',
+          title: tForLocale(ts, adminLocale, 'admin_forapp_smart_suggestion_title'),
+          fields: legacyFields,
         });
       }
 
@@ -787,12 +926,138 @@ export async function sendAdminForAppUnmatchedDepositAlert(
         emoji: '⚠️',
         title: tForLocale(ts, adminLocale, 'admin_forapp_unmatched_alert_title'),
         subtitle: tForLocale(ts, adminLocale, 'admin_forapp_unmatched_alert_subtitle'),
+        notice: reasonText ? { tone: 'warning', text: reasonText } : undefined,
         primary: {
           emoji: '💰',
           label: tForLocale(ts, adminLocale, 'admin_receipt_amount_label'),
           value: amountDisplay,
           inline: true,
+          emphasizeValue: true,
         },
+        sections,
+      });
+
+      const kb = new InlineKeyboard();
+      const quickMatchPrefix = tForLocale(ts, adminLocale, 'admin_forapp_quick_match_prefix');
+      if (candidates.length > 0) {
+        candidates.slice(0, 3).forEach((cand, idx) => {
+          if (cand.hasApprovedReceipt) return;
+          const shortName = formatCandidatePlainName(cand);
+          kb.text(
+            truncateInlineButton(`${quickMatchPrefix} ${shortName}`),
+            callbackData('adm', 'pg', 'fad', 'qm', params.depositId, idx)
+          ).row();
+        });
+      } else if (params.relatedTelegramId) {
+        const shortName = formatCandidatePlainName({
+          telegramId: params.relatedTelegramId,
+          firstName: fallbackProfile?.firstName,
+          lastName: fallbackProfile?.lastName,
+          username: fallbackProfile?.username,
+        });
+        kb.text(
+          truncateInlineButton(`${quickMatchPrefix} ${shortName}`),
+          callbackData('adm', 'pg', 'fad', 'qm', params.depositId, 0)
+        ).row();
+      }
+
+      kb.text(
+        tForLocale(ts, adminLocale, 'admin_forapp_open_unmatched_button'),
+        callbackData('adm', 'pg', 'fad', 'v', params.depositId)
+      )
+        .text(
+          tForLocale(ts, adminLocale, 'admin_forapp_deposit_dismiss_short_button'),
+          callbackData('adm', 'pg', 'fad', 'd', params.depositId)
+        )
+        .row();
+
+      const profileTargetId = primaryCandidate?.telegramId ?? params.relatedTelegramId;
+      if (profileTargetId) {
+        kb.text(
+          tForLocale(ts, adminLocale, 'admin_receipt_view_user_button'),
+          callbackData('adm', 'usr', 'v', profileTargetId)
+        );
+      }
+      kb.text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss');
+
+      const sent = await withUiMessageRole('notification', () =>
+        api.sendMessage(adminId, screen, {
+          parse_mode: 'Markdown',
+          reply_markup: kb,
+        })
+      );
+      registerDurablePushMessage(adminId, sent?.message_id);
+    } catch (err) {
+      logger.warn(
+        { err, adminId, depositId: params.depositId },
+        'Failed to deliver ForApp unmatched deposit alert to admin'
+      );
+    }
+  }
+}
+
+export async function sendAdminNowPaymentsRejectedAlert(
+  api: Api,
+  services: AdminNotificationServices,
+  params: {
+    telegramId: number;
+    orderId: string;
+    reason: 'amount_mismatch' | 'sandbox_mismatch' | 'payment_id_conflict';
+    expectedAmountToman: number;
+    expectedUsd?: string | null;
+    paymentId?: string | null;
+    payCurrency?: string | null;
+    payAmount?: string | null;
+    actuallyPaid?: string | null;
+  }
+): Promise<void> {
+  const ts = services.translationService;
+  const targetAdminIds = resolveNotificationAdminIds(services);
+  const shortId = defaultShortId(params.orderId);
+
+  for (const adminId of targetAdminIds) {
+    try {
+      const adminLocale =
+        (await services.userService.getLocale(adminId)) ?? resolveServiceLocale(ts);
+      const currency = tForLocale(ts, adminLocale, 'currency_toman');
+      const reasonKey =
+        params.reason === 'sandbox_mismatch'
+          ? 'admin_nowpayments_rejected_sandbox'
+          : params.reason === 'payment_id_conflict'
+            ? 'admin_nowpayments_rejected_conflict'
+            : 'admin_nowpayments_rejected_amount';
+
+      const fields: Array<{ label: string; value: string }> = [
+        {
+          label: tForLocale(ts, adminLocale, 'admin_receipt_user_label'),
+          value: `\`${params.telegramId}\``,
+        },
+        {
+          label: tForLocale(ts, adminLocale, 'auto_pay_order_id_label'),
+          value: `\`#${sanitizeTelegramInlineCode(shortId)}\``,
+        },
+        {
+          label: tForLocale(ts, adminLocale, 'admin_receipt_amount_label'),
+          value: `${localizedNumberForLocale(params.expectedAmountToman, adminLocale)} ${currency}${params.expectedUsd ? ` (\`$${sanitizeTelegramInlineCode(params.expectedUsd)}\`)` : ''}`,
+        },
+      ];
+      if (params.paymentId) {
+        fields.push({
+          label: 'Payment ID',
+          value: `\`${sanitizeTelegramInlineCode(params.paymentId)}\``,
+        });
+      }
+      if (params.actuallyPaid || params.payAmount) {
+        fields.push({
+          label: tForLocale(ts, adminLocale, 'nowpayments_actually_paid_label'),
+          value: `\`${sanitizeTelegramInlineCode(`${params.actuallyPaid ?? '—'} / ${params.payAmount ?? '—'}${params.payCurrency ? ` ${params.payCurrency.toUpperCase()}` : ''}`)}\``,
+        });
+      }
+
+      const screen = buildAdminScreen({
+        emoji: '🚨',
+        title: tForLocale(ts, adminLocale, 'admin_nowpayments_rejected_title'),
+        notice: { tone: 'error', text: tForLocale(ts, adminLocale, reasonKey) },
         sections: [{ fields }],
       });
 
@@ -801,18 +1066,17 @@ export async function sendAdminForAppUnmatchedDepositAlert(
           parse_mode: 'Markdown',
           reply_markup: new InlineKeyboard()
             .text(
-              tForLocale(ts, adminLocale, 'admin_forapp_open_unmatched_button'),
-              `adm:pg:fad:v:${params.depositId}`
+              tForLocale(ts, adminLocale, 'admin_receipt_view_user_button'),
+              callbackData('adm', 'usr', 'v', params.telegramId)
             )
-            .row()
             .text(tForLocale(ts, adminLocale, 'menu_close'), 'ui:dismiss'),
         })
       );
       registerDurablePushMessage(adminId, sent?.message_id);
     } catch (err) {
       logger.warn(
-        { err, adminId, depositId: params.depositId },
-        'Failed to deliver ForApp unmatched deposit alert to admin'
+        { err, adminId, orderId: params.orderId },
+        'Failed to deliver NOWPayments rejected settlement alert to admin'
       );
     }
   }

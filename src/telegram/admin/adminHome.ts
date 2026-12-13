@@ -81,16 +81,19 @@ export async function renderAdminHomeScreen(
   let activeSubscriptions: number | undefined;
 
   const activePackages = ctx.services?.pricingService?.getPackages?.() ?? [];
-  const [pendingRes, panelHealth, statsRes, fleetSnapshot, pkgInvRecords] = await Promise.all([
-    ctx.services?.walletService?.getPendingReceiptCount?.().catch(() => 0) ?? Promise.resolve(0),
-    measurePanelHealth(ctx, PANEL_HEALTH_FAST_TIMEOUT_MS, true),
-    ctx.services?.walletService?.getDashboardStats?.().catch(() => null) ?? Promise.resolve(null),
-    ctx.services?.inventoryService?.getFleetCapacitySnapshot?.().catch(() => null) ??
-      Promise.resolve(null),
-    ctx.services?.inventoryService
-      ?.getPackageInventoryRecords?.(activePackages.map((p) => p.id))
-      .catch(() => null) ?? Promise.resolve(null),
-  ]);
+  const [pendingRes, panelHealth, statsRes, fleetSnapshot, pkgInvRecords, unmatchedForApp] =
+    await Promise.all([
+      ctx.services?.walletService?.getPendingReceiptCount?.().catch(() => 0) ?? Promise.resolve(0),
+      measurePanelHealth(ctx, PANEL_HEALTH_FAST_TIMEOUT_MS, true),
+      ctx.services?.walletService?.getDashboardStats?.().catch(() => null) ?? Promise.resolve(null),
+      ctx.services?.inventoryService?.getFleetCapacitySnapshot?.().catch(() => null) ??
+        Promise.resolve(null),
+      ctx.services?.inventoryService
+        ?.getPackageInventoryRecords?.(activePackages.map((p) => p.id))
+        .catch(() => null) ?? Promise.resolve(null),
+      ctx.services?.automatedPaymentService?.getForAppUnmatchedCount?.().catch(() => 0) ??
+        Promise.resolve(0),
+    ]);
 
   let pendingReceipts = pendingRes ?? 0;
   if (statsRes) {
@@ -105,6 +108,13 @@ export async function renderAdminHomeScreen(
   if (pendingReceipts > 0) {
     alerts.push(
       t(ctx, 'admin_home_alert_receipts', { count: localizedNumber(pendingReceipts, ctx) })
+    );
+  }
+  if ((unmatchedForApp ?? 0) > 0) {
+    alerts.push(
+      t(ctx, 'admin_home_alert_forapp_unmatched', {
+        count: localizedNumber(unmatchedForApp ?? 0, ctx),
+      })
     );
   }
   if (panelHealth && panelHealth.configured > 0 && !panelHealth.allHealthy) {

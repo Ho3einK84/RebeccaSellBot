@@ -1,6 +1,6 @@
 # RebeccaSellBot — Configuration Reference
 
-> **Last synced with version:** `v0.7.1`
+> **Last synced with version:** `v0.7.2`
 
 This reference covers all environment variables (`.env`) validated by [`src/infra/config.ts`](../src/infra/config.ts) and all runtime database settings (`settings` table and relational policy tables) managed in-bot via `/admin` or the Mini App Admin Portal.
 
@@ -178,6 +178,7 @@ Runtime settings are persisted in the PostgreSQL `settings` table ([`Translation
 | `forapp_enabled`                        | `'false'`                 | Enables automated card-to-card deposit verification via ForApp webhook (`POST /api/webhooks/forapp`).                       |
 | `forapp_api_key_encrypted`              | `''`                      | `AES-256-GCM` encrypted `X-API-Key` secret verified on incoming ForApp webhooks (rotatable via `adm:pg:fa:rot`).            |
 | `forapp_order_expiry_minutes`           | `'20'`                    | Expiration window (`5–120` minutes) for pending ForApp card-to-card orders.                                                 |
+| `forapp_auto_match_round_amount`        | `'false'`                 | Opt-in safe auto-matching for unambiguous single-order active round-amount transfers on a compatible bank card.             |
 | `nowpayments_enabled`                   | `'false'`                 | Enables automated NOWPayments cryptocurrency wallet top-ups (`POST /api/webhooks/nowpayments`).                             |
 | `nowpayments_sandbox`                   | `'false'`                 | Routes NOWPayments API calls to the sandbox environment when `'true'`.                                                      |
 | `nowpayments_api_key_encrypted`         | `''`                      | `AES-256-GCM` encrypted NOWPayments API key.                                                                                |

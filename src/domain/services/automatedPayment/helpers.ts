@@ -5,9 +5,10 @@ import { dbIntegerToSafeNumber } from '../DbNumber.js';
 import { areIranianBanksCompatible, normalizeCardNumber } from '../PaymentService.js';
 import {
   FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS,
-  FORAPP_NEAR_AMOUNT_LOOKBACK_MS,
   FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN,
+  FORAPP_ROUND_EXPIRED_GRACE_MS,
   FORAPP_UNIT_MISTAKE_LOOKBACK_MS,
+  MAX_FORAPP_CANDIDATES,
   MAX_ORDER_TELEGRAM_MESSAGE_IDS,
   type ForAppUnmatchedCorrelationReason,
 } from './types.js';
@@ -82,14 +83,173 @@ export function extractRelatedOrderIdFromDepositNote(
   return match ? match[1]! : null;
 }
 
+const KNOWN_FORAPP_NOTE_REASONS = new Set<string>([
+  'late_or_cancelled_order',
+  'exact_requested_amount',
+  'rial_instead_of_toman',
+  'extra_zero_rial',
+  'near_forapp_order',
+  'rial_not_multiple_of_10',
+  'bank_mismatch',
+  'card_mismatch',
+  'auto_round_matched',
+]);
+
+/** Parse a ForApp deposit note such as `exact_requested_amount:po_123_abcd` into reason + orderId. */
+export function parseForAppDepositNote(note: string | null | undefined): {
+  reason: ForAppUnmatchedCorrelationReason | 'auto_round_matched' | null;
+  orderId: string | null;
+} {
+  if (!note || typeof note !== 'string') {
+    return { reason: null, orderId: null };
+  }
+  const trimmed = note.trim();
+  const orderId = extractRelatedOrderIdFromDepositNote(trimmed);
+  const prefix = trimmed.split(':')[0]?.trim() ?? '';
+  const reason = KNOWN_FORAPP_NOTE_REASONS.has(prefix)
+    ? (prefix as ForAppUnmatchedCorrelationReason | 'auto_round_matched')
+    : null;
+  return { reason, orderId };
+}
+
 /**
  * Returns true when `amountToman` ends in `0` (`% 10 === 0`, e.g. 50,050 or 2,000,000 Toman).
  * Every automated ForApp order allocates a non-round unique offset (`offset % 10 !== 0`,
  * units digit 1..9 Toman), so deposits ending in `0` on the cardholder's personal SIM are
- * unrelated personal transfers unless they exactly match a recent order.
+ * unrelated personal transfers unless they strictly correlate to an eligible bot order.
  */
 export function isRoundForAppDepositToman(amountToman: number): boolean {
   return Number.isSafeInteger(amountToman) && amountToman > 0 && amountToman % 10 === 0;
+}
+
+export interface CorrelatedForAppOrderMatch {
+  reason: ForAppUnmatchedCorrelationReason;
+  order: PaymentOrderRow;
+  confidence: 'high' | 'medium';
+}
+
+function isOrderSupersededByReceipt(order: Pick<PaymentOrderRow, 'metadata'>): boolean {
+  const meta = parseOrderMetadataObject(order.metadata);
+  return typeof meta.supersededByReceiptId === 'string' && meta.supersededByReceiptId.trim() !== '';
+}
+
+/**
+ * Return up to `maxCandidates` ranked order candidates for an unmatched ForApp deposit,
+ * strictly enforcing bank/card compatibility and protecting unrelated personal card
+ * transfers from false correlation.
+ */
+export function correlateForAppDepositCandidates(params: {
+  amountRial: number;
+  amountToman: number | null;
+  now: Date;
+  recentOrders: readonly PaymentOrderRow[];
+  bank?: string | null;
+  payload?: Record<string, unknown>;
+  maxCandidates?: number;
+}): CorrelatedForAppOrderMatch[] {
+  const { amountRial, amountToman, now, recentOrders, bank, payload } = params;
+  const maxCandidates = Math.max(1, params.maxCandidates ?? MAX_FORAPP_CANDIDATES);
+  const nowMs = now.getTime();
+
+  // Require strict bank & card compatibility and skip orders already superseded by a manual receipt.
+  // Sort newest-first deterministically so callers do not implicitly depend on query ordering.
+  const compatibleOrders = recentOrders
+    .filter(
+      (order) =>
+        !isOrderSupersededByReceipt(order) &&
+        areIranianBanksCompatible(bank, order.bankName, order.cardNumber) &&
+        isForAppCardCompatible(payload ?? {}, order.cardNumber)
+    )
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  if (compatibleOrders.length === 0) {
+    return [];
+  }
+
+  const results: CorrelatedForAppOrderMatch[] = [];
+  const seenOrderIds = new Set<string>();
+  const pushCandidate = (
+    order: PaymentOrderRow,
+    reason: ForAppUnmatchedCorrelationReason,
+    confidence: 'high' | 'medium'
+  ): boolean => {
+    if (seenOrderIds.has(order.id)) return false;
+    seenOrderIds.add(order.id);
+    results.push({ reason, order, confidence });
+    return results.length >= maxCandidates;
+  };
+
+  // 1. Exact unique payableAmount match on a recently expired/cancelled ForApp order (up to 48h).
+  if (amountToman !== null && amountToman > 0) {
+    for (const order of compatibleOrders) {
+      const createdMs = new Date(order.createdAt).getTime();
+      if (
+        nowMs - createdMs <= FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS &&
+        order.payableAmount === amountToman
+      ) {
+        if (pushCandidate(order, 'late_or_cancelled_order', 'high')) return results;
+      }
+    }
+  }
+
+  // 2. Exact requestedAmount match (customer forgot the unique offset and transferred the round amount):
+  //    Strictly match ONLY active unexpired `pending` orders first, then `expired` orders within a
+  //    tight 30-minute grace window past `expiresAt` — NEVER `cancelled` orders or stale >30m expired
+  //    orders, so unrelated personal round-amount transfers on the SIM remain cleanly `ignored`.
+  if (amountToman !== null && amountToman > 0) {
+    const activePendingMatches: PaymentOrderRow[] = [];
+    const recentExpiredMatches: PaymentOrderRow[] = [];
+    for (const order of compatibleOrders) {
+      if (order.requestedAmount !== amountToman) continue;
+      const expiresMs = new Date(order.expiresAt).getTime();
+      if (order.status === 'pending' && expiresMs > nowMs) {
+        activePendingMatches.push(order);
+      } else if (
+        (order.status === 'expired' || (order.status === 'pending' && expiresMs <= nowMs)) &&
+        nowMs - expiresMs >= 0 &&
+        nowMs - expiresMs <= FORAPP_ROUND_EXPIRED_GRACE_MS
+      ) {
+        recentExpiredMatches.push(order);
+      }
+    }
+    const singleActive = activePendingMatches.length === 1 && recentExpiredMatches.length === 0;
+    for (const order of activePendingMatches) {
+      if (pushCandidate(order, 'exact_requested_amount', singleActive ? 'high' : 'medium')) {
+        return results;
+      }
+    }
+    for (const order of recentExpiredMatches) {
+      if (pushCandidate(order, 'exact_requested_amount', 'medium')) return results;
+    }
+  }
+
+  // 3. Classic 10x unit mistake: customer typed invoice Toman figure into Rial field (or added extra 0).
+  for (const order of compatibleOrders) {
+    const createdMs = new Date(order.createdAt).getTime();
+    if (nowMs - createdMs > FORAPP_UNIT_MISTAKE_LOOKBACK_MS) continue;
+    if (order.payableAmount === amountRial) {
+      if (pushCandidate(order, 'rial_instead_of_toman', 'high')) return results;
+    } else if (amountToman !== null && order.payableAmount * 10 === amountToman) {
+      if (pushCandidate(order, 'extra_zero_rial', 'high')) return results;
+    }
+  }
+
+  // 4. Digit typo near an ACTIVE unexpired pending ForApp order ONLY (never fuzzy-match
+  //    cancelled/expired orders, and never fuzzy-match odd-Rial or `% 10 === 0` personal transfers).
+  if (amountToman !== null && amountToman > 0 && amountToman % 10 !== 0) {
+    for (const order of compatibleOrders) {
+      if (order.status !== 'pending') continue;
+      const expiresMs = new Date(order.expiresAt).getTime();
+      if (expiresMs <= nowMs) continue;
+
+      const nearPayable =
+        Math.abs(amountToman - order.payableAmount) <= FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN;
+      if (nearPayable) {
+        if (pushCandidate(order, 'near_forapp_order', 'medium')) return results;
+      }
+    }
+  }
+
+  return results;
 }
 
 export function correlateUnmatchedForAppDeposit(params: {
@@ -100,78 +260,8 @@ export function correlateUnmatchedForAppDeposit(params: {
   bank?: string | null;
   payload?: Record<string, unknown>;
 }): { reason: ForAppUnmatchedCorrelationReason; order: PaymentOrderRow } | null {
-  const { amountRial, amountToman, now, recentOrders, bank, payload } = params;
-  const nowMs = now.getTime();
-
-  // Require strict bank & card compatibility before correlating any unmatched deposit.
-  const compatibleOrders = recentOrders.filter(
-    (order) =>
-      areIranianBanksCompatible(bank, order.bankName, order.cardNumber) &&
-      isForAppCardCompatible(payload ?? {}, order.cardNumber)
-  );
-  if (compatibleOrders.length === 0) {
-    return null;
-  }
-
-  // 1. Exact payableAmount match on a recently expired/cancelled ForApp order (up to 48h).
-  if (amountToman !== null && amountToman > 0) {
-    for (const order of compatibleOrders) {
-      const createdMs = new Date(order.createdAt).getTime();
-      if (
-        nowMs - createdMs <= FORAPP_EXACT_LATE_ORDER_LOOKBACK_MS &&
-        order.payableAmount === amountToman
-      ) {
-        return { reason: 'late_or_cancelled_order', order };
-      }
-    }
-  }
-
-  // 2. Exact requestedAmount match on a recent ForApp order (customer forgot the unique offset).
-  if (amountToman !== null && amountToman > 0) {
-    for (const order of compatibleOrders) {
-      const createdMs = new Date(order.createdAt).getTime();
-      const expiresMs = new Date(order.expiresAt).getTime();
-      const isRecent =
-        nowMs - createdMs <= FORAPP_NEAR_AMOUNT_LOOKBACK_MS ||
-        nowMs - expiresMs <= FORAPP_NEAR_AMOUNT_LOOKBACK_MS;
-      if (isRecent && order.requestedAmount === amountToman) {
-        return { reason: 'exact_requested_amount', order };
-      }
-    }
-  }
-
-  // 3. Classic 10x unit mistake: customer typed invoice Toman figure into Rial field (or added extra 0).
-  for (const order of compatibleOrders) {
-    const createdMs = new Date(order.createdAt).getTime();
-    if (nowMs - createdMs > FORAPP_UNIT_MISTAKE_LOOKBACK_MS) continue;
-    if (order.payableAmount === amountRial) {
-      return { reason: 'rial_instead_of_toman', order };
-    }
-    if (amountToman !== null && order.payableAmount * 10 === amountToman) {
-      return { reason: 'extra_zero_rial', order };
-    }
-  }
-
-  // 4. Digit typo near an ACTIVE unexpired pending ForApp order ONLY (never fuzzy-match
-  // cancelled/expired orders, and never fuzzy-match odd-Rial or `% 10 === 0` personal transfers).
-  if (amountToman !== null && amountToman > 0 && amountToman % 10 !== 0) {
-    for (const order of compatibleOrders) {
-      if (order.status !== 'pending') continue;
-      const expiresMs = new Date(order.expiresAt).getTime();
-      if (expiresMs <= nowMs) continue;
-
-      const nearPayable =
-        Math.abs(amountToman - order.payableAmount) <= FORAPP_NEAR_AMOUNT_TOLERANCE_TOMAN;
-      if (nearPayable) {
-        return {
-          reason: 'near_forapp_order',
-          order,
-        };
-      }
-    }
-  }
-
-  return null;
+  const top = correlateForAppDepositCandidates({ ...params, maxCandidates: 1 })[0];
+  return top ? { reason: top.reason, order: top.order } : null;
 }
 
 export function normalizeDigits(value: string): string {

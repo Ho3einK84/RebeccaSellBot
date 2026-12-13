@@ -66,6 +66,7 @@ export const CONFIGURATION_DEFAULTS: Record<string, string> = {
   forapp_enabled: 'false',
   forapp_api_key_encrypted: '',
   forapp_order_expiry_minutes: '20',
+  forapp_auto_match_round_amount: 'false',
   nowpayments_enabled: 'false',
   nowpayments_sandbox: 'false',
   nowpayments_api_key_encrypted: '',

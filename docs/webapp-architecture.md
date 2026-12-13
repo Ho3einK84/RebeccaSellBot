@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture (User & Admin Portal)
 
-> **Last synced with version:** `v0.7.1`
+> **Last synced with version:** `v0.7.2`
 
 RebeccaSellBot ships a unified **Telegram Mini App** (`Fastify 5` backend + `React 19` / `Tailwind CSS v4` / `@ui-sdk/react` Liquid Glass / `TanStack Query` frontend) that achieves full feature parity with the Telegram bot across both customer self-service and administration.
 
@@ -103,7 +103,7 @@ webapp/src/
         │   ├── DashboardTab.tsx                 (KPIs, group badge, debt/credit summary, Free Trial banner, quick actions)
         │   ├── ServicesTab.tsx                  (Personal labels, Sync All, Claim Sub-Link, live traffic/expiry cards)
         │   ├── ShopTab.tsx                      (Group-priced plans, stock/low-stock badges, flash-sale countdowns, custom GB tiers)
-        │   ├── WalletTab.tsx                    (ForApp/NOWPayments orders, 2-step card receipt upload, credit/debt & P2P)
+        │   ├── WalletTab.tsx                    (ForApp unique-suffix/countdown & NOWPayments orders with ?NP_id= recovery, 2-step receipts, credit/debt & P2P)
         │   └── ReferralTab.tsx                  (Rewards Hub: group-gated Lucky Wheel + referral/cashback KPIs)
         └── components/
             ├── ForcedJoinGate.tsx               (Mandatory channel membership overlay w/ live re-check)

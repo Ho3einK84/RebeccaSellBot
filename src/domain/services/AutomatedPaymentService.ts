@@ -7,7 +7,7 @@
  * `src/domain/services/automatedPayment/` while preserving a single stable
  * public interface and re-export surface.
  */
-import { and, count, desc, eq, gt, inArray, lt, or } from 'drizzle-orm';
+import { and, count, desc, eq, gt, lt, or } from 'drizzle-orm';
 import { getDb, type DbClient, type DbTransaction } from '../../infra/db.js';
 import {
   paymentOrders,
@@ -33,10 +33,13 @@ import {
   FORAPP_WEBHOOK_PATH,
   NOWPAYMENTS_WEBHOOK_PATH,
   type AutomatedPaymentServiceOptions,
+  type EnrichedForAppDeposit,
   type ForAppAdminConfig,
+  type ForAppDepositCounts,
   type ForAppWebhookProcessResult,
   type ManualMatchForAppDepositResult,
   type NowPaymentsAdminConfig,
+  type NowPaymentsConnectionTestResult,
   type NowPaymentsIpnProcessResult,
   type ResolvedUsdRate,
 } from './automatedPayment/types.js';
@@ -45,20 +48,28 @@ export {
   AutomatedPaymentError,
   CONFIRMING_ORDER_GRACE_MS,
   FORAPP_MANUAL_HINT_DELAY_MS,
+  FORAPP_ROUND_EXPIRED_GRACE_MS,
   FORAPP_WEBHOOK_PATH,
   NOWPAYMENTS_WEBHOOK_PATH,
 } from './automatedPayment/types.js';
 export type {
   AutomatedPaymentServiceOptions,
+  EnrichedForAppDeposit,
   ForAppAdminConfig,
+  ForAppAdminStats,
+  ForAppDepositCandidate,
+  ForAppDepositCounts,
   ForAppUnmatchedCorrelationReason,
+  ForAppUserSummary,
   ForAppWebhookProcessResult,
   ManualMatchForAppDepositResult,
   NowPaymentsAdminConfig,
+  NowPaymentsConnectionTestResult,
   NowPaymentsIpnProcessResult,
   ResolvedUsdRate,
 } from './automatedPayment/types.js';
 export {
+  correlateForAppDepositCandidates,
   correlateUnmatchedForAppDeposit,
   extractOrderTelegramMessageIds,
   formatPaymentOrderShortId,
@@ -66,6 +77,7 @@ export {
   isRoundForAppDepositToman,
   maskSecretTail,
   mergeOrderMetadata,
+  parseForAppDepositNote,
   parseOrderMetadataObject,
   resolveForwardNowPaymentsStatus,
   resolvePinnedOrderSandbox,
@@ -114,21 +126,25 @@ export class AutomatedPaymentService {
       getWebhookUrl: () => this.getNowPaymentsWebhookUrl(),
     });
 
-    // Bind live NowPaymentsPaymentProvider instructions to this domain service
+    // Bind live NowPaymentsPaymentProvider instructions & readiness to this domain service
     this.paymentService.registerProvider(
-      new NowPaymentsPaymentProvider(this.translationService, async ({ amount, telegramId }) => {
-        const created = await this.createNowPaymentsOrder({ telegramId, amountToman: amount });
-        return {
-          methodId: 'nowpayments',
-          type: 'automated',
-          amount: created.payableAmount,
-          orderId: created.id,
-          expiresAt: created.expiresAt.toISOString(),
-          paymentUrl: created.paymentUrl ?? undefined,
-          fiatAmountUsd: created.fiatAmountUsd ?? undefined,
-          exchangeRateTomanPerUsd: created.exchangeRateTomanPerUsd ?? undefined,
-        };
-      })
+      new NowPaymentsPaymentProvider(
+        this.translationService,
+        async ({ amount, telegramId }) => {
+          const created = await this.createNowPaymentsOrder({ telegramId, amountToman: amount });
+          return {
+            methodId: 'nowpayments',
+            type: 'automated',
+            amount: created.payableAmount,
+            orderId: created.id,
+            expiresAt: created.expiresAt.toISOString(),
+            paymentUrl: created.paymentUrl ?? undefined,
+            fiatAmountUsd: created.fiatAmountUsd ?? undefined,
+            exchangeRateTomanPerUsd: created.exchangeRateTomanPerUsd ?? undefined,
+          };
+        },
+        () => this.isNowPaymentsEnabled()
+      )
     );
   }
 
@@ -201,6 +217,7 @@ export class AutomatedPaymentService {
   updateForAppConfig(updates: {
     enabled?: boolean;
     orderExpiryMinutes?: number;
+    autoMatchRoundAmount?: boolean;
   }): Promise<ForAppAdminConfig> {
     return this.forApp.updateConfig(updates);
   }
@@ -234,10 +251,12 @@ export class AutomatedPaymentService {
     page?: number;
     pageSize?: number;
     status?: ForAppDepositStatus | 'all';
+    search?: string;
   }): Promise<{
-    items: ForAppDepositRow[];
+    items: EnrichedForAppDeposit[];
     total: number;
     unmatchedCount: number;
+    counts: ForAppDepositCounts;
     page: number;
     totalPages: number;
   }> {
@@ -248,12 +267,17 @@ export class AutomatedPaymentService {
     return this.forApp.getDepositById(depositId);
   }
 
+  getForAppDepositDetail(depositId: string): Promise<EnrichedForAppDeposit | null> {
+    return this.forApp.getDepositDetail(depositId);
+  }
+
   manualMatchForAppDeposit(params: {
     depositId: string;
     targetTelegramId: number;
     adminId: number;
     overrideAmountToman?: number;
     note?: string;
+    relatedOrderId?: string | null;
   }): Promise<ManualMatchForAppDepositResult> {
     return this.forApp.manualMatchDeposit(params);
   }
@@ -295,13 +319,7 @@ export class AutomatedPaymentService {
     return this.nowPayments.updateConfig(updates);
   }
 
-  testNowPaymentsConnection(): Promise<{
-    ok: boolean;
-    message: string;
-    sandbox: boolean;
-    rateToman: number;
-    rateSource: 'auto' | 'manual' | 'fallback';
-  }> {
+  testNowPaymentsConnection(): Promise<NowPaymentsConnectionTestResult> {
     return this.nowPayments.testConnection();
   }
 
@@ -328,10 +346,20 @@ export class AutomatedPaymentService {
   ): Promise<PaymentOrderRow | null> {
     const now = new Date();
     await this.expireStaleOrders(now);
+    const confirmingGraceCutoff = new Date(now.getTime() - CONFIRMING_ORDER_GRACE_MS);
     const conditions = [
       eq(paymentOrders.telegramId, telegramId),
-      inArray(paymentOrders.status, ['pending', 'confirming']),
-      gt(paymentOrders.expiresAt, now),
+      or(
+        and(eq(paymentOrders.status, 'pending'), gt(paymentOrders.expiresAt, now)),
+        and(
+          eq(paymentOrders.status, 'confirming'),
+          gt(paymentOrders.expiresAt, confirmingGraceCutoff)
+        ),
+        and(
+          eq(paymentOrders.status, 'partially_paid'),
+          gt(paymentOrders.updatedAt, confirmingGraceCutoff)
+        )
+      ),
     ];
     if (provider) {
       conditions.push(eq(paymentOrders.provider, provider));
@@ -354,7 +382,11 @@ export class AutomatedPaymentService {
     return row ?? null;
   }
 
-  async checkOrderStatusForUser(params: { orderId: string; telegramId: number }): Promise<{
+  async checkOrderStatusForUser(params: {
+    orderId: string;
+    telegramId: number;
+    npPaymentId?: string;
+  }): Promise<{
     order: PaymentOrderRow;
     newlyCompleted: boolean;
     balanceAfter?: number;
@@ -371,10 +403,14 @@ export class AutomatedPaymentService {
     }
 
     // Allow live NOWPayments verification even when locally marked `expired` so
-    // late blockchain confirmations can still settle cleanly.
-    if (existing.provider === 'nowpayments' && existing.externalPaymentId) {
+    // late blockchain confirmations or missed IPNs (via `?NP_id=`) can settle cleanly.
+    const inquiryPaymentId = existing.externalPaymentId?.trim() || params.npPaymentId?.trim() || '';
+    if (existing.provider === 'nowpayments' && inquiryPaymentId) {
       try {
-        const settled = await this.nowPayments.inquireAndSettleOrder(existing);
+        const settled = await this.nowPayments.inquireAndSettleOrder(
+          existing,
+          existing.externalPaymentId ? undefined : inquiryPaymentId
+        );
         if (settled?.order) {
           return {
             order: settled.order,

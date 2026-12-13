@@ -9,7 +9,7 @@ export const queryKeys = {
   forcedJoin: ['admin', 'forcedJoin'] as const,
   userGroups: ['admin', 'userGroups'] as const,
   bulkGiftJobs: (page?: number) => ['admin', 'bulkGiftJobs', page ?? 1] as const,
-  forappDeposits: (params?: { page?: number; status?: string }) =>
+  forappDeposits: (params?: { page?: number; status?: string; search?: string }) =>
     ['admin', 'forappDeposits', params ?? { page: 1, status: 'unmatched' }] as const,
   users: (page?: number, search?: string, filter?: string, sort?: string) =>
     ['admin', 'users', { page, search, filter, sort }] as const,

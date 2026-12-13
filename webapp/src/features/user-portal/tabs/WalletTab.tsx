@@ -169,6 +169,8 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const [isCancellingOrder, setIsCancellingOrder] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [totalOrderSeconds, setTotalOrderSeconds] = useState<number>(0);
+  const handledNpReturnIdRef = useRef<string | null>(null);
 
   // Native Top-Up Wizard state
   const [amountInput, setAmountInput] = useState<string>('');
@@ -247,13 +249,20 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     if (!activeOrder || (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')) {
       setRemainingSeconds(0);
       setElapsedSeconds(0);
+      setTotalOrderSeconds(0);
       return;
+    }
+    const createdMs = new Date(activeOrder.createdAt).getTime();
+    const expiresMs = new Date(activeOrder.expiresAt).getTime();
+    if (Number.isFinite(createdMs) && Number.isFinite(expiresMs) && expiresMs > createdMs) {
+      setTotalOrderSeconds(Math.max(1, Math.floor((expiresMs - createdMs) / 1000)));
+    } else {
+      setTotalOrderSeconds(0);
     }
     const updateTimers = () => {
       const nowMs = Date.now();
-      const diffMs = new Date(activeOrder.expiresAt).getTime() - nowMs;
+      const diffMs = expiresMs - nowMs;
       setRemainingSeconds(Math.max(0, Math.floor(diffMs / 1000)));
-      const createdMs = new Date(activeOrder.createdAt).getTime();
       setElapsedSeconds(
         Number.isFinite(createdMs) ? Math.max(0, Math.floor((nowMs - createdMs) / 1000)) : 0
       );
@@ -262,6 +271,79 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     const timer = setInterval(updateTimers, 1000);
     return () => clearInterval(timer);
   }, [activeOrder]);
+
+  // Recover missed NOWPayments IPNs when returning from gateway with ?NP_id=...
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !activeOrder ||
+      activeOrder.provider !== 'nowpayments' ||
+      (activeOrder.status !== 'pending' &&
+        activeOrder.status !== 'confirming' &&
+        activeOrder.status !== 'partially_paid')
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const npPaymentId = params.get('NP_id')?.trim();
+    if (!npPaymentId || handledNpReturnIdRef.current === npPaymentId) {
+      return;
+    }
+    handledNpReturnIdRef.current = npPaymentId;
+
+    // Clean NP_id from URL immediately so refreshes don't re-trigger
+    try {
+      params.delete('NP_id');
+      const nextQuery = params.toString();
+      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    } catch {
+      // Ignore history API restrictions in embedded WebViews
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api.checkUserPaymentOrderStatus(activeOrder.id, { npPaymentId });
+        if (cancelled) return;
+        if (res.order.status === 'completed') {
+          setActiveOrder(null);
+          setShowManualFallbackOnOrder(false);
+          setAmountInput('');
+          onClearDeficit?.();
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: null } : prev
+          );
+          await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
+          triggerHaptic('success');
+          onNotify(
+            t('user.wallet.orderCompletedToast')
+              .replace('{amount}', formatToman(res.order.creditedAmount ?? res.order.payableAmount))
+              .replace('{currency}', currency),
+            'success'
+          );
+        } else {
+          setActiveOrder(res.order);
+          const nextCachedOrder =
+            res.order.status === 'pending' ||
+            res.order.status === 'confirming' ||
+            res.order.status === 'partially_paid'
+              ? res.order
+              : null;
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: nextCachedOrder } : prev
+          );
+        }
+      } catch {
+        // Silent recovery fallback — manual status check remains available
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrder, currency, formatToman, onClearDeficit, onNotify, queryClient, t, triggerHaptic]);
 
   // Background auto-poll every 10s while automated order is pending/confirming.
   // Pauses automatically while the tab/WebView is hidden and polls immediately on return.
@@ -957,26 +1039,66 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                 </div>
                 <Badge
                   variant={
-                    remainingSeconds > 0 && activeOrder.status !== 'expired'
-                      ? activeOrder.status === 'partially_paid'
+                    activeOrder.status === 'confirming'
+                      ? 'info'
+                      : activeOrder.status === 'partially_paid'
                         ? 'error'
-                        : 'warning'
-                      : 'error'
+                        : remainingSeconds > 0 && activeOrder.status !== 'expired'
+                          ? 'warning'
+                          : 'error'
                   }
                   size="xs"
                 >
                   <Clock className="w-3 h-3 me-1 inline" />
-                  {activeOrder.status === 'expired' || remainingSeconds === 0
-                    ? t('user.wallet.orderExpired')
-                    : t('user.wallet.orderExpiresIn').replace(
-                        '{time}',
-                        formatCountdown(remainingSeconds)
-                      )}
+                  {activeOrder.status === 'confirming'
+                    ? t('user.wallet.orderConfirmingBadge')
+                    : activeOrder.status === 'partially_paid'
+                      ? t('user.wallet.cryptoPartialPaidBadge')
+                      : activeOrder.status === 'expired' || remainingSeconds === 0
+                        ? t('user.wallet.orderExpired')
+                        : t('user.wallet.orderExpiresIn').replace(
+                            '{time}',
+                            formatCountdown(remainingSeconds)
+                          )}
                 </Badge>
               </div>
 
               {activeOrder.provider === 'forapp_card' ? (
                 <>
+                  {/* Countdown progress bar & live SMS listener indicator */}
+                  {activeOrder.status === 'pending' && remainingSeconds > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 text-ok-fg font-medium">
+                          <span
+                            className="w-2 h-2 rounded-full bg-ok animate-pulse shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{t('user.wallet.forappListeningSms')}</span>
+                        </span>
+                        <span className="text-ink-muted tnum font-mono">
+                          {formatCountdown(remainingSeconds)}
+                        </span>
+                      </div>
+                      {totalOrderSeconds > 0 && (
+                        <div className="h-1.5 w-full rounded-full bg-surface-3 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-1000 ease-linear ${
+                              remainingSeconds / totalOrderSeconds < 0.15
+                                ? 'bg-danger'
+                                : remainingSeconds / totalOrderSeconds < 0.35
+                                  ? 'bg-warn'
+                                  : 'bg-ok'
+                            }`}
+                            style={{
+                              width: `${Math.max(2, Math.min(100, (remainingSeconds / totalOrderSeconds) * 100))}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Bank Card for ForApp Auto Transfer */}
                   <div className="rounded-card rs-hero-bank text-obsidian-ink p-4 sm:p-5 flex flex-col justify-between gap-4">
                     <div className="flex items-center justify-between gap-2">
@@ -1031,50 +1153,112 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Exact Unique Amount + Rial */}
-                  <div className="rounded-tile border border-ok/35 bg-ok-soft/40 p-3.5 flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex flex-col">
-                        <span className="text-[11px] font-medium text-ink-soft">
-                          {t('user.wallet.uniqueAmountTitle')}
-                        </span>
-                        <div className="flex items-baseline gap-1.5 mt-0.5">
-                          <bdi dir="ltr" className="text-lg font-bold tnum text-ink">
-                            {formatToman(activeOrder.payableAmount)}
-                          </bdi>
-                          <span className="text-xs font-medium text-ink-muted">{currency}</span>
+                  {/* Exact Unique Amount + Highlighted Suffix + Dual Copy (Toman & Rial) */}
+                  {(() => {
+                    const formattedPayable = formatToman(activeOrder.payableAmount);
+                    const hasUniqueSuffix =
+                      activeOrder.payableAmount !== activeOrder.requestedAmount &&
+                      activeOrder.payableAmount >= 1000 &&
+                      formattedPayable.length > 3;
+                    const amountPrefix = hasUniqueSuffix
+                      ? formattedPayable.slice(0, -3)
+                      : formattedPayable;
+                    const amountSuffix = hasUniqueSuffix ? formattedPayable.slice(-3) : '';
+                    const exactRial =
+                      activeOrder.payableAmountRial ?? activeOrder.payableAmount * 10;
+
+                    return (
+                      <div className="rounded-tile border border-ok/35 bg-ok-soft/40 p-3.5 flex flex-col gap-3">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[11px] font-medium text-ink-soft">
+                            {t('user.wallet.uniqueAmountTitle')}
+                          </span>
+                          <div className="flex items-baseline gap-1.5 flex-wrap">
+                            <bdi
+                              dir="ltr"
+                              className="inline-flex items-baseline text-xl sm:text-2xl font-bold tnum text-ink tracking-tight"
+                            >
+                              <span>{amountPrefix}</span>
+                              {amountSuffix && (
+                                <span className="px-1.5 py-0.5 ms-0.5 rounded-md bg-warn/25 text-warn-fg border border-warn/45 font-extrabold">
+                                  {amountSuffix}
+                                </span>
+                              )}
+                            </bdi>
+                            <span className="text-xs font-medium text-ink-muted">{currency}</span>
+                          </div>
+                        </div>
+
+                        {hasUniqueSuffix && (
+                          <div className="rounded-ctl border border-warn/35 bg-warn-soft/65 px-2.5 py-2 flex items-start gap-2 text-[11px] text-warn-fg leading-relaxed">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{t('user.wallet.forappDoNotRoundWarning')}</span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isCopied('forapp-amt') ? 'success' : 'secondary'}
+                            block
+                            onClick={async () => {
+                              triggerHaptic('light');
+                              if (await copy(String(activeOrder.payableAmount), 'forapp-amt')) {
+                                onNotify(t('user.wallet.payableAmountCopied'), 'success');
+                              }
+                            }}
+                          >
+                            {isCopied('forapp-amt') ? (
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {isCopied('forapp-amt')
+                                ? t('common.copied')
+                                : t('user.wallet.forappCopyTomanBtn')}
+                            </span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isCopied('forapp-rial') ? 'success' : 'secondary'}
+                            block
+                            onClick={async () => {
+                              triggerHaptic('light');
+                              if (await copy(String(exactRial), 'forapp-rial')) {
+                                onNotify(t('user.wallet.forappRialCopied'), 'success');
+                              }
+                            }}
+                          >
+                            {isCopied('forapp-rial') ? (
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {isCopied('forapp-rial')
+                                ? t('common.copied')
+                                : t('user.wallet.forappCopyRialBtn')}
+                            </span>
+                          </Button>
+                        </div>
+
+                        <div className="flex flex-col gap-1 pt-1 border-t border-ok/20">
+                          <p className="text-[11px] text-ink-soft m-0 leading-relaxed tnum">
+                            {t('user.wallet.forappExactRial').replace(
+                              '{rial}',
+                              formatNumber(exactRial)
+                            )}
+                          </p>
+                          <p className="text-[11px] text-ok-fg m-0 leading-relaxed">
+                            {t('user.wallet.forappNoReceiptNeeded')}
+                          </p>
                         </div>
                       </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={isCopied('forapp-amt') ? 'success' : 'secondary'}
-                        onClick={async () => {
-                          if (await copy(String(activeOrder.payableAmount), 'forapp-amt')) {
-                            onNotify(t('user.wallet.payableAmountCopied'), 'success');
-                          }
-                        }}
-                      >
-                        {isCopied('forapp-amt') ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{t('user.wallet.copyPayableAmount')}</span>
-                      </Button>
-                    </div>
-                    <p className="text-[11px] text-ink-soft m-0 leading-relaxed tnum">
-                      {t('user.wallet.forappExactRial').replace(
-                        '{rial}',
-                        formatNumber(
-                          activeOrder.payableAmountRial ?? activeOrder.payableAmount * 10
-                        )
-                      )}
-                    </p>
-                    <p className="text-[11px] text-ok-fg m-0 leading-relaxed">
-                      {t('user.wallet.forappNoReceiptNeeded')}
-                    </p>
-                  </div>
+                    );
+                  })()}
 
                   <div className="flex flex-col sm:flex-row gap-2">
                     <Button
@@ -1225,6 +1409,13 @@ export const WalletTab: React.FC<WalletTabProps> = ({
               ) : (
                 /* NOWPayments Active Crypto Invoice */
                 <>
+                  {activeOrder.status === 'confirming' && (
+                    <div className="rounded-tile border border-brand/35 bg-brand-soft p-3 text-xs text-brand-fg flex items-start gap-2">
+                      <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 animate-spin" />
+                      <span>{t('user.wallet.cryptoConfirmingBanner')}</span>
+                    </div>
+                  )}
+
                   {activeOrder.status === 'partially_paid' && (
                     <div className="rounded-tile border border-danger/35 bg-danger-soft p-3 text-xs text-danger-fg flex items-start gap-2">
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1247,8 +1438,48 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                         </bdi>
                       </div>
                     )}
-                    {activeOrder.exchangeRateTomanPerUsd && (
+                    {activeOrder.payCurrency && activeOrder.payAmount != null && (
                       <div className="flex items-center justify-between gap-2">
+                        <span className="text-ink-muted">
+                          {t('user.wallet.cryptoPayAmountLabel')}
+                        </span>
+                        <bdi dir="ltr" className="font-mono font-semibold text-ink">
+                          {activeOrder.payAmount} {activeOrder.payCurrency.toUpperCase()}
+                        </bdi>
+                      </div>
+                    )}
+                    {activeOrder.actuallyPaid != null && Number(activeOrder.actuallyPaid) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-ink-muted">
+                          {t('user.wallet.cryptoActuallyPaidLabel')}
+                        </span>
+                        <bdi dir="ltr" className="font-mono font-semibold text-ok-fg">
+                          {activeOrder.actuallyPaid} {(activeOrder.payCurrency ?? '').toUpperCase()}
+                        </bdi>
+                      </div>
+                    )}
+                    {activeOrder.providerStatus && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-ink-muted">
+                          {t('user.wallet.cryptoProviderStatusLabel')}
+                        </span>
+                        <bdi dir="ltr" className="font-mono text-[11px] text-ink-soft">
+                          {activeOrder.providerStatus}
+                        </bdi>
+                      </div>
+                    )}
+                    {(activeOrder.cashbackPercent ?? 0) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-ink-muted">
+                          {t('user.wallet.cryptoCashbackLabel')}
+                        </span>
+                        <Badge variant="success" size="xs">
+                          +{formatNumber(activeOrder.cashbackPercent ?? 0)}%
+                        </Badge>
+                      </div>
+                    )}
+                    {activeOrder.exchangeRateTomanPerUsd && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-brand/15">
                         <span className="text-ink-muted">
                           {t('user.wallet.cryptoRateBadge')
                             .replace('{rate}', formatToman(activeOrder.exchangeRateTomanPerUsd))
@@ -1258,7 +1489,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     )}
                   </div>
 
-                  {activeOrder.paymentUrl && (
+                  {activeOrder.paymentUrl && activeOrder.status !== 'confirming' && (
                     <Button
                       type="button"
                       size="md"
@@ -1275,7 +1506,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     <Button
                       type="button"
                       size="md"
-                      variant="secondary"
+                      variant={activeOrder.status === 'confirming' ? 'primary' : 'secondary'}
                       className="flex-1"
                       loading={isCheckingOrder}
                       onClick={() => void handleCheckActiveOrderStatus()}
@@ -1287,16 +1518,18 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                           : t('user.wallet.orderCheckStatusBtn')}
                       </span>
                     </Button>
-                    <Button
-                      type="button"
-                      size="md"
-                      variant="secondary"
-                      loading={isCancellingOrder}
-                      onClick={() => void handleCancelActiveOrder()}
-                    >
-                      <X className="w-4 h-4 shrink-0" />
-                      <span>{t('user.wallet.orderCancelBtn')}</span>
-                    </Button>
+                    {activeOrder.status === 'pending' && (
+                      <Button
+                        type="button"
+                        size="md"
+                        variant="secondary"
+                        loading={isCancellingOrder}
+                        onClick={() => void handleCancelActiveOrder()}
+                      >
+                        <X className="w-4 h-4 shrink-0" />
+                        <span>{t('user.wallet.orderCancelBtn')}</span>
+                      </Button>
+                    )}
                   </div>
                 </>
               )}
@@ -1388,7 +1621,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     <span className="text-[11px] text-brand-fg font-medium tnum">
                       {t('user.wallet.cryptoEstimatedUsd').replace(
                         '{usd}',
-                        (parsedAmount / npUsdRate).toFixed(2)
+                        (Math.ceil((parsedAmount * 100) / npUsdRate) / 100).toFixed(2)
                       )}
                     </span>
                   )}

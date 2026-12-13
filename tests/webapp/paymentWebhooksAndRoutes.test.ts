@@ -402,4 +402,87 @@ describe('WebApp Automated Payment Webhooks, User & Admin Routes', () => {
     expect(cancelRes.statusCode).toBe(200);
     expect(cancelRes.json().order.status).toBe('cancelled');
   });
+
+  it('wires v0.7.2 ForApp autoMatchRoundAmount, deposit search/relatedOrderId, NOWPayments rejection alerts, and ?npPaymentId= recovery', async () => {
+    // 1. PUT /api/admin/payment-gateways/forapp passes autoMatchRoundAmount
+    const updateFa = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/payment-gateways/forapp',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { enabled: true, autoMatchRoundAmount: true, orderExpiryMinutes: 25 },
+    });
+    expect(updateFa.statusCode).toBe(200);
+    expect(mockAutomatedPaymentService.updateForAppConfig).toHaveBeenCalledWith({
+      enabled: true,
+      autoMatchRoundAmount: true,
+      orderExpiryMinutes: 25,
+    });
+
+    // 2. GET /api/admin/payment-gateways/forapp/deposits forwards search & status
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/payment-gateways/forapp/deposits?status=unmatched&search=150000&page=1&limit=10',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(mockAutomatedPaymentService.listForAppDeposits).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'unmatched', search: '150000', page: 1, pageSize: 10 })
+    );
+
+    // 3. POST .../match forwards relatedOrderId
+    const matchRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/payment-gateways/forapp/deposits/fad_1/match',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { targetTelegramId: 55555, relatedOrderId: 'po_fa_99' },
+    });
+    expect(matchRes.statusCode).toBe(200);
+    expect(mockAutomatedPaymentService.manualMatchForAppDeposit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        depositId: 'fad_1',
+        targetTelegramId: 55555,
+        relatedOrderId: 'po_fa_99',
+      })
+    );
+
+    // 4. NOWPayments amount_mismatch webhook sends admin rejection alert
+    mockBotApi.sendMessage.mockClear();
+    mockAutomatedPaymentService.processNowPaymentsIpn!.mockResolvedValueOnce({
+      statusCode: 200,
+      outcome: 'amount_mismatch',
+      order: {
+        id: 'po_np_bad',
+        telegramId: 55555,
+        payableAmount: 850_000,
+        fiatAmountUsd: '10.00',
+        externalPaymentId: '777888',
+        payCurrency: 'usdttrc20',
+        payAmount: '10',
+        actuallyPaid: '5',
+      },
+    });
+    const mismatchRes = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/nowpayments',
+      headers: { 'x-nowpayments-sig': 'valid_sig' },
+      payload: { payment_id: 777888, payment_status: 'finished' },
+    });
+    expect(mismatchRes.statusCode).toBe(200);
+    expect(mismatchRes.json()).toMatchObject({ ok: true, outcome: 'amount_mismatch' });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(mockBotApi.sendMessage).toHaveBeenCalled();
+
+    // 5. GET /api/user/topup/orders/:id/status?npPaymentId=... forwards npPaymentId for missed-IPN recovery
+    const npCheck = await app.inject({
+      method: 'GET',
+      url: '/api/user/topup/orders/po_np_1/status?npPaymentId=99887766',
+      headers: { authorization: `Bearer ${userToken}` },
+    });
+    expect(npCheck.statusCode).toBe(200);
+    expect(mockAutomatedPaymentService.checkOrderStatusForUser).toHaveBeenCalledWith({
+      orderId: 'po_np_1',
+      telegramId: 55555,
+      npPaymentId: '99887766',
+    });
+  });
 });

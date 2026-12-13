@@ -61,8 +61,12 @@ export function buildForAppOrderInvoiceScreen(ctx: ConversationContext, order: O
   }
   fields.push(
     {
+      label: t(ctx, 'forapp_exact_toman_copy_label'),
+      value: `\`${sanitizeTelegramInlineCode(String(order.payableAmount))}\` ${currency}`,
+    },
+    {
       label: t(ctx, 'forapp_exact_rial_label'),
-      value: `\`${localizedNumber(payableRial, ctx)}\` ${rialUnit}`,
+      value: `\`${sanitizeTelegramInlineCode(String(payableRial))}\` ${rialUnit}`,
     },
     {
       label: t(ctx, 'auto_pay_expires_at_label'),

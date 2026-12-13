@@ -1697,6 +1697,7 @@ export const FA_TEXTS: Record<string, string> = {
   admin_home_status_label: 'وضعیت فوری',
   admin_home_status_healthy: '🟢 پایدار و آماده',
   admin_home_alert_receipts: '🧾 {count} رسید در انتظار',
+  admin_home_alert_forapp_unmatched: '⚡ {count} واریزی ForApp تطبیق‌نخورده',
   admin_home_alert_panels: '🔴 پنل سالم {healthy}/{total}',
   admin_sales_growth_button: '🎡 رشد و پاداش',
   admin_sales_packages_count_label: 'بسته‌های فعال',
@@ -1826,9 +1827,10 @@ export const FA_TEXTS: Record<string, string> = {
     'مبلغ شارژ را انتخاب یا وارد کنید تا مبلغ یکتا برای تأیید خودکار بدون نیاز به ارسال رسید ساخته شود.',
   forapp_invoice_title: 'فاکتور کارت‌به‌کارت خودکار',
   forapp_invoice_subtitle: 'پس از واریز مبلغ دقیق زیر، کیف پول شما خودکار شارژ می‌شود',
+  forapp_exact_toman_copy_label: 'مبلغ دقیق به تومان (کپی)',
   forapp_exact_rial_label: 'مبلغ دقیق به ریال',
   forapp_invoice_footer:
-    '⚡ نیازی به ارسال عکس رسید نیست؛ کافی است دقیقاً همین مبلغ یکتا را تا پیش از انقضا واریز کنید. اگر پس از ۵ دقیقه تأیید خودکار انجام نشد، از دکمهٔ «ارسال دستی فیش» زیر استفاده کنید.',
+    '⚠️ مبلغ را رند نکنید! دقیقاً همین مبلغ یکتا (تا رقم آخر) را تا پیش از انقضا واریز کنید تا کیف پول خودکار و بدون نیاز به رسید شارژ شود. اگر پس از ۵ دقیقه تأیید نشد، از «ارسال دستی فیش» استفاده کنید.',
   forapp_manual_fallback_button: '📸 ارسال دستی فیش',
   forapp_status_pending_delayed:
     '⏳ ۵ دقیقه گذشته و تأیید خودکار انجام نشده است. اگر واریز را انجام داده‌اید، از دکمهٔ «📸 ارسال دستی فیش» زیر فاکتور استفاده کنید.',
@@ -1898,10 +1900,32 @@ export const FA_TEXTS: Record<string, string> = {
   admin_forapp_expiry_label: 'مهلت انقضای فاکتور',
   admin_forapp_unmatched_label: 'واریزی‌های تطبیق‌نخورده',
   admin_forapp_sender_label: 'فرستندهٔ پیامک',
+  admin_forapp_connection_section: 'اتصال و تنظیمات',
+  admin_forapp_stats_section: 'آمار و وضعیت زنده',
+  admin_forapp_stats_24h_label: 'تطبیق‌شده (۲۴ ساعت)',
+  admin_forapp_stats_7d_label: 'حجم ۷ روز اخیر',
+  admin_forapp_last_webhook_label: 'آخرین وب‌هوک',
+  admin_forapp_last_webhook_never: 'هنوز دریافت نشده',
+  admin_forapp_toggle_short: 'وضعیت',
+  admin_forapp_round_auto_label: 'تطبیق خودکار مبلغ رند',
+  admin_forapp_round_auto_on: '🟢 فعال (فقط سفارش تک‌گزینه‌ای فعال)',
+  admin_forapp_round_auto_off: '⚪ خاموش (ارسال دکمه تطبیق یک‌کلیکی)',
+  admin_forapp_round_auto_btn: 'مبلغ رند خودکار',
+  admin_forapp_round_auto_matched_badge: 'تطبیق خودکار مبلغ رند',
   admin_forapp_rotate_key_button: '🔑 ساخت / چرخش کلید API',
+  admin_forapp_rotate_confirm_title: 'تأیید چرخش کلید API',
+  admin_forapp_rotate_confirm_subtitle:
+    'با ساخت کلید جدید، کلید قبلی فوراً از کار می‌افتد و باید کلید جدید را در اپلیکیشن ForApp ثبت کنید.',
+  admin_forapp_rotate_confirm_button: '🔑 بله، کلید جدید بساز',
   admin_forapp_edit_expiry_button: '⏳ تغییر مهلت انقضا',
-  admin_forapp_unmatched_button: '📥 واریزی‌های تطبیق‌نخورده',
-  admin_forapp_open_unmatched_button: '🔎 بررسی و تطبیق دستی',
+  admin_forapp_unmatched_button: '📥 تطبیق‌نخورده‌ها',
+  admin_forapp_history_button: '📜 تاریخچهٔ واریزی‌ها',
+  admin_forapp_history_title: 'تاریخچهٔ واریزی‌های تطبیق‌خورده',
+  admin_forapp_all_deposits_title: 'همهٔ واریزی‌های ForApp',
+  admin_forapp_filter_unmatched: 'تطبیق‌نخورده',
+  admin_forapp_filter_matched: 'تطبیق‌خورده',
+  admin_forapp_filter_all: 'همه',
+  admin_forapp_open_unmatched_button: '🔎 بررسی و جزئیات',
   admin_forapp_key_rotated_title: 'کلید جدید ForApp ساخته شد',
   admin_forapp_key_rotated_body:
     'این کلید را در تنظیمات اپلیکیشن ForApp (هدر `X-API-Key`) وارد کنید:\n\n🔑 کلید:\n`{api_key}`\n\n🌐 آدرس Webhook:\n`{webhook_url}`',
@@ -1910,15 +1934,41 @@ export const FA_TEXTS: Record<string, string> = {
   admin_forapp_webhook_missing_hint: 'ابتدا دامنهٔ HTTPS مینی‌اپ را تنظیم کنید',
   admin_forapp_unmatched_alert_title: 'واریزی تطبیق‌نخوردهٔ ForApp',
   admin_forapp_unmatched_alert_subtitle:
-    'واریزی بانکی دریافت شد اما سفارش فعالی با این مبلغ پیدا نشد.',
+    'واریزی بانکی دریافت شد اما سفارش فعالی با مبلغ یکتا پیدا نشد.',
   admin_forapp_unmatched_title: 'واریزی‌های تطبیق‌نخورده',
-  admin_forapp_unmatched_empty: 'هیچ واریزی تطبیق‌نخورده‌ای در صف وجود ندارد.',
+  admin_forapp_unmatched_empty: 'هیچ واریزی در این بخش وجود ندارد.',
   admin_forapp_deposit_detail_title: 'جزئیات واریزی ForApp',
   admin_forapp_deposit_id_label: 'شناسهٔ واریزی',
+  admin_forapp_deposit_status_label: 'وضعیت',
+  admin_forapp_status_matched: '🟢 تطبیق خودکار',
+  admin_forapp_status_manual: '✅ تطبیق دستی',
+  admin_forapp_status_unmatched: '🟡 تطبیق‌نخورده',
+  admin_forapp_status_dismissed: '⚪ بایگانی‌شده',
+  admin_forapp_status_ignored: '⚪ نادیده‌گرفته‌شده',
+  admin_forapp_smart_suggestion_title: 'پیشنهاد هوشمند تطبیق',
   admin_forapp_candidate_user_label: 'کاربر مرتبط احتمالی',
+  admin_forapp_compare_amounts: 'درخواستی {requested} / یکتا {payable} {currency}',
+  admin_forapp_candidate_has_receipt: 'دارای رسید دستی مرتبط',
+  admin_forapp_quick_match_prefix: '⚡ تطبیق فوری',
+  admin_forapp_quick_match_done_title: 'واریزی با موفقیت تطبیق داده شد',
+  admin_forapp_no_candidate_hint: '⚠️ گزینهٔ پیشنهادی معتبری برای این واریزی یافت نشد.',
   admin_forapp_deposit_sms_label: 'متن پیامک',
   admin_forapp_deposit_match_button: '✅ تطبیق دستی و شارژ کاربر',
+  admin_forapp_deposit_match_other_button: '👤 تطبیق با کاربر دیگر',
   admin_forapp_deposit_dismiss_button: '🗑 نادیده‌گرفتن واریزی',
+  admin_forapp_deposit_dismiss_short_button: '🗑 بایگانی',
+  admin_forapp_reason_exact_requested_amount:
+    'احتمال زیاد کاربر مبلغ رند درخواستی را به‌جای مبلغ یکتا واریز کرده است.',
+  admin_forapp_reason_late_or_cancelled:
+    'مبلغ یکتا دقیقاً با سفارش منقضی یا لغوشده مطابقت دارد (واریز با تأخیر).',
+  admin_forapp_reason_rial_instead_of_toman:
+    'احتمال واریز مبلغ به ریال به‌جای تومان (یک‌دهم مبلغ فاکتور).',
+  admin_forapp_reason_extra_zero_rial: 'احتمال واریز مبلغ با یک صفر اضافه (ده برابر مبلغ فاکتور).',
+  admin_forapp_reason_near_amount: 'مبلغ واریزی اختلاف جزئی با یکی از فاکتورهای اخیر دارد.',
+  admin_forapp_reason_bank_mismatch:
+    'مبلغ یکتا پیدا شد اما بانک پیامک با بانک کارت فاکتور متفاوت است.',
+  admin_forapp_reason_card_mismatch:
+    'مبلغ یکتا پیدا شد اما شماره کارت پیامک با کارت فاکتور همخوان نیست.',
   admin_forapp_deposit_match_prompt:
     'شناسهٔ تلگرام یا نام کاربری (`@username`) کاربری که باید کیف پولش شارژ شود را ارسال کنید:',
   admin_forapp_deposit_matched_notice:
@@ -1964,6 +2014,13 @@ export const FA_TEXTS: Record<string, string> = {
     'مهلت انقضای فاکتور NOWPayments را به دقیقه وارد کنید (۱۰ تا ۱۴۴۰):',
   admin_nowpayments_test_ok: 'اتصال NOWPayments برقرار است · نرخ دلار: {rate}',
   admin_nowpayments_test_failed: 'خطا در اتصال NOWPayments: {reason}',
+  admin_nowpayments_rejected_title: 'هشدار امنیتی IPN درگاه NOWPayments',
+  admin_nowpayments_rejected_amount:
+    'مبلغ دریافت‌شده با فاکتور سفارش مطابقت نداشت و تسویه رد شد (نیاز به بررسی دستی).',
+  admin_nowpayments_rejected_sandbox:
+    'محیط Sandbox/Live وب‌هوک با سفارش مطابقت نداشت و تسویه رد شد.',
+  admin_nowpayments_rejected_conflict:
+    'شناسه پرداخت (Payment ID) با سفارش دیگری در تعارض بود و تسویه رد شد.',
 
   // عضویت اجباری در کانال (Forced Join)
   forced_join_title: 'عضویت در کانال‌های ما',

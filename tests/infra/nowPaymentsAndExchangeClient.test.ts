@@ -125,6 +125,34 @@ describe('NowPaymentsClient & Signature Verification', () => {
       NowPaymentsApiError
     );
   });
+
+  it('verifies NOWPayments API key via authenticated /v1/currencies endpoint (200 OK vs 403 invalid)', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ currencies: ['usdttrc20', 'trx', 'btc'] }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 403 })
+      )
+      .mockRejectedValueOnce(new Error('network timeout'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new NowPaymentsClient();
+    const okRes = await client.verifyApiKey('np_valid_key_123', true);
+    expect(okRes).toMatchObject({ ok: true, status: 200 });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api-sandbox.nowpayments.io/v1/currencies?fixed_rate=true'
+    );
+    expect((fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>)['x-api-key']).toBe(
+      'np_valid_key_123'
+    );
+
+    const badRes = await client.verifyApiKey('np_bad_key', false);
+    expect(badRes).toEqual({ ok: false, status: 403, message: 'Invalid API key' });
+
+    await expect(client.verifyApiKey('np_valid_key_123', false)).rejects.toThrow('network timeout');
+  });
 });
 
 describe('ExchangeRateClient', () => {
