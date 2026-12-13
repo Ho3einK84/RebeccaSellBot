@@ -1,12 +1,12 @@
 # 1. Base runtime image with system tools (cached permanently across application builds)
-FROM node:24.18.0-alpine AS base
+FROM node:26.15.0-alpine AS base
 
-RUN apk add --no-cache postgresql16-client tar gzip && \
-    ln -sf /usr/libexec/postgresql16/pg_dump /usr/bin/pg_dump && \
-    ln -sf /usr/libexec/postgresql16/pg_restore /usr/bin/pg_restore
+RUN apk add --no-cache postgresql19-client tar gzip && \
+    ln -sf /usr/libexec/postgresql19/pg_dump /usr/bin/pg_dump && \
+    ln -sf /usr/libexec/postgresql19/pg_restore /usr/bin/pg_restore
 
 # 2. Production dependencies stage (cached whenever package.json/package-lock.json are unchanged)
-FROM node:24.18.0-alpine AS prod-deps
+FROM node:26.15.0-alpine AS prod-deps
 
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/root/.npm \
     chmod -R g-w,o-w /app/node_modules /app/package.json /app/package-lock.json
 
 # 3. Builder stage (compiles TypeScript source code with esbuild in <1s)
-FROM node:24.18.0-alpine AS builder
+FROM node:26.15.0-alpine AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json .npmrc tsconfig.json ./

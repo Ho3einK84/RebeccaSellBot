@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-13
+
+Runtime, database, and dependency modernization release — **PostgreSQL 19** (`postgres:19-alpine` + `postgresql19-client`) with automatic, rollback-protected `rsbot` major-version database migration, **Node.js 26.15.0 Active LTS**, merged Dependabot updates & latest compatible npm packages, and modern CSS standards polish.
+
+### Added
+
+- **Automatic PostgreSQL Major-Version Migration (`scripts/rsbot`, `tests/jobs/deployScripts.test.ts`):**
+  - Added `ensure_postgres_major_upgrade` (hooked into `rsbot update` and `rsbot up`) to detect legacy PostgreSQL 16/17/18 data volumes, freeze bot writes, export a validated `pg_dump -Fc` snapshot, save a permanent pre-upgrade safety backup bundle (`pre_pg<old>_to_<new>_*.tar.gz[.enc]`), atomically stash legacy volume files, initialize PostgreSQL 19 under the canonical `/var/lib/postgresql/19/docker` layout, restore transactionally, run `VACUUM ANALYZE`, verify table and Drizzle migration counts, refuse automatic downgrades, and roll back automatically on any failure.
+- **Dependabot Grouping (`.github/dependabot.yml`):**
+  - Added a dedicated `ui-sdk` group (`@ui-sdk/*`) so `@ui-sdk/core` and `@ui-sdk/react` updates are always coordinated in a single peer-compatible pull request.
+
+### Changed
+
+- **PostgreSQL 19 & Node.js 26.15.0 Active LTS (`Dockerfile`, `docker-compose.yml`, `BackupService.ts`, `install.sh`, `.github/workflows/{ci,release}.yml`, `package.json`):**
+  - Upgraded the database service from `postgres:16-alpine` (`/var/lib/postgresql/data`) to `postgres:19-alpine` (canonical PG 18+/19 `/var/lib/postgresql` mount) across Docker Compose, CI, and generated backup compose files.
+  - Upgraded container runtime, CI/release workflows, and `install.sh` fallback from Node `24.18.0` / `postgresql16-client` (and legacy `node:22-alpine` fallback) to **Node.js `26.15.0-alpine`** (`npm@11.21.3`) with `postgresql19-client`, keeping `engines.node` compatible with both Node 24 LTS and Node 26 LTS (`>=24 <27`).
+- **Dependencies & Dependabot Merges (`package.json`, `package-lock.json`):**
+  - Merged Dependabot PRs `#55`, `#56`, `#57`, and `#58` and upgraded packages to their latest compatible releases: `fastify` (`5.12.8` → `5.12.9`), `@tanstack/react-query` (`5.108.4` → `5.108.7`), `@ui-sdk/core` & `@ui-sdk/react` (`0.1.0-beta.13` → `0.1.0-beta.25`), `@vitejs/plugin-react` (`6.3.0` → `6.3.1`), `eslint` (`10.16.0` → `10.17.0`), `lucide-react` (`1.86.0` → `1.91.0`), `prettier` (`3.10.1` → `3.10.2`), `tsx` (`4.23.15` → `4.23.16`), `typescript-eslint` (`8.74.0` → `8.75.0`), `vite` (`8.4.1` → `8.4.2`), and `@types/node` (`26.6.11` → `26.6.12`). Note: `typescript` stays on `6.0.3` (latest 6.x) until `typescript-eslint` supports TypeScript 7.
+  - Removed the deprecated `@types/node-cron` stub (`node-cron@4.6.0` ships built-in TypeScript types) and unused `daisyui` devDependency.
+- **Modern Web CSS Polish (`webapp/src/styles/app.css`):**
+  - Upgraded scrollbars to standard `scrollbar-width` / `scrollbar-color` with `@supports not (scrollbar-color: auto)` WebKit fallbacks (removing legacy IE `-ms-overflow-style`), added `@layer base` `text-wrap: balance` for `h1`–`h3` headings, and added `overscroll-behavior: contain` to `.rs-modal-backdrop`.
+
 ## [0.7.0] - 2026-12-13
 
 Full **Rebecca Panel API `v0.3.0`** integration upgrade — canonical numeric `remote_user_id` & `/api/users/by-id/:id` endpoints, fail-closed `409` duplicate-username recovery & remote rename sync, HTTP `429` rate-limit backoff, N+1 worker/sync elimination, `/api/v2/services` auto-discovery & sync, live `/api/system` + `/api/nodes` panel telemetry, and expanded admin/user config controls.
@@ -329,7 +351,11 @@ First official GitHub release of **RebeccaSellBot** — delivering unified Teleg
 - **Financial Integrity:** 64-bit safe-integer minor-unit accounting (`DbNumber`) with a 3-phase `FOR UPDATE` purchase/renewal saga and automatic failure compensation.
 - **Parallel Verification Gate:** `scripts/verify.mjs` enforcing static layer boundaries (`architecture:check`), parallel incremental TypeScript checks, ESLint 10, Prettier, Vitest unit & PostgreSQL integration/concurrency suites, and esbuild + Vite production builds.
 
-[Unreleased]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.2...dev
+[Unreleased]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.1...dev
+[0.7.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.7...v0.6.0
 [0.5.2]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.4.1...v0.5.0

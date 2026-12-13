@@ -30,7 +30,7 @@ import {
 } from './_helpers/dbHarness.js';
 
 describeIntegration(
-  'v0.5.0 Rock-Solid Core & Scale — Real PostgreSQL 16 Integration Verification',
+  'v0.5.0 Rock-Solid Core & Scale — Real PostgreSQL 19 Integration Verification',
   () => {
     registerIntegrationLifecycleHooks();
 

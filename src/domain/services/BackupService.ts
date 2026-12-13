@@ -784,7 +784,7 @@ export class BackupService {
   private generateRuntimeCompose(): string {
     return `services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     container_name: \${INSTANCE_NAME:-rsbot}_db
     restart: unless-stopped
     environment:
@@ -792,7 +792,7 @@ export class BackupService {
       POSTGRES_PASSWORD: \${DB_PASSWORD:-rsbot_pass}
       POSTGRES_DB: \${DB_NAME:-rsbot_db}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U \${DB_USER:-rsbot_user} -d \${DB_NAME:-rsbot_db}']
       interval: 10s

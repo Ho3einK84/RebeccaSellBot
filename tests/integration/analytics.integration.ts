@@ -15,7 +15,7 @@ import {
   seedIntegrationUser,
 } from './_helpers/dbHarness.js';
 
-describeIntegration('AnalyticsService real PostgreSQL 16 integration', () => {
+describeIntegration('AnalyticsService real PostgreSQL 19 integration', () => {
   registerIntegrationLifecycleHooks();
 
   it('aggregates daily revenue, topups (excluding voided), new users, trials, packages, and payment methods in Asia/Tehran', async () => {

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Configuration Reference
 
-> **Last synced with version:** `v0.7.0`
+> **Last synced with version:** `v0.7.1`
 
 This reference covers all environment variables (`.env`) validated by [`src/infra/config.ts`](../src/infra/config.ts) and all runtime database settings (`settings` table and relational policy tables) managed in-bot via `/admin` or the Mini App Admin Portal.
 
@@ -26,7 +26,7 @@ This reference covers all environment variables (`.env`) validated by [`src/infr
 
 | Variable                | Type    | Default            | Description                                                                            |
 | :---------------------- | :------ | :----------------- | :------------------------------------------------------------------------------------- |
-| `DATABASE_URL`          | URI     | _Required_         | PostgreSQL 16 connection URI (`postgres://user:pass@host:5432/dbname`).                |
+| `DATABASE_URL`          | URI     | _Required_         | PostgreSQL 19 connection URI (`postgres://user:pass@host:5432/dbname`).                |
 | `DATABASE_POOL_SIZE`    | Integer | `20`               | Maximum concurrent PostgreSQL pool connections (`1–100`).                              |
 | `PANEL_CREDENTIALS_KEY` | Secret  | _Required in prod_ | `32–512` character key used for `AES-256-GCM` encryption of panel credentials at rest. |
 

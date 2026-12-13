@@ -1,6 +1,6 @@
 # Contributing to RebeccaSellBot
 
-> **Last synced with version:** `v0.7.0`
+> **Last synced with version:** `v0.7.1`
 
 Thank you for contributing to **RebeccaSellBot**. Keep changes focused, tested, and aligned with the project's layered architecture.
 
@@ -33,7 +33,7 @@ Common types: `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `style`, `chore
 
 ## Local Setup & Verification
 
-Requires **Node.js 24** (`npm 11`) and **PostgreSQL 16** (for integration tests).
+Requires **Node.js 24 or 26 LTS** (`npm 11`) and **PostgreSQL 19** (for integration tests).
 
 ```bash
 npm ci

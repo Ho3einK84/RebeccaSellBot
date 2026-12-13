@@ -1,6 +1,6 @@
 # RebeccaSellBot — Deployment & Operations Guide
 
-> **Last synced with version:** `v0.7.0`
+> **Last synced with version:** `v0.7.1`
 
 This guide covers production installation, single and multi-instance lifecycle management with `rsbot`, SemVer release-channel telemetry, reverse proxy integration (Caddy On-Demand TLS mesh and static proxies), and transactional disaster recovery.
 
@@ -85,23 +85,23 @@ curl -fsSL https://raw.githubusercontent.com/Ho3einK84/RebeccaSellBot/main/insta
 All instances under `/opt/RebeccaSellBot/<instance>` are managed through `/usr/local/bin/rsbot`.
 When `<instance>` is omitted (e.g. `rsbot update`), `rsbot` automatically targets `main` (or the sole installed instance). Pass `all` as the instance name (e.g. `rsbot all update`) to run a command across every installed instance.
 
-| Command                                               | Action                                                                                                                                                          |
-| :---------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rsbot list` (or `rsbot ls`)                          | List all instances, running state, published ports, delivery mode, and WebApp URL.                                                                              |
-| `rsbot [name] up`                                     | Ensure `.env` defaults & mesh resources, bake Git build metadata, build/start containers, and wait for `/readyz`.                                               |
-| `rsbot [name] down`                                   | Stop containers while preserving PostgreSQL volumes and `.env`.                                                                                                 |
-| `rsbot [name] restart`                                | Restart instance containers and verify readiness.                                                                                                               |
-| `rsbot [name] status`                                 | Display container states and health status.                                                                                                                     |
-| `rsbot [name] verify`                                 | Deep diagnostics: `.env` permissions (`0600`), port collisions, PostgreSQL readiness, internal `/readyz`, and host-side `/api/health` on `WEBAPP_HOST_PORT`.    |
-| `rsbot [name] env`                                    | Display sanitized instance configuration, SemVer version & release channel (`main`/`dev`), commit SHA, and ports.                                               |
-| `rsbot [name] logs [-f]`                              | View or follow (`-f`) container logs.                                                                                                                           |
-| `rsbot [name] update`                                 | Fetch tags, pull latest Git commits, self-reexec updated `rsbot`, rebuild image, migrate SQL, and verify `/readyz`.                                             |
-| `rsbot [name] backup`                                 | Create a compressed `0600` `.tar.gz` (or `RSBOTENC1` `.tar.gz.enc` when `BACKUP_ENCRYPTION_PASSPHRASE` is set) bundle in `/opt/RebeccaSellBot/backups/<name>/`. |
-| `rsbot [name] backups`                                | List available `.tar.gz`, `.tar.gz.enc` (`RSBOTENC1`), and `.dump` archives with timestamps, git commits, and sizes.                                            |
-| `rsbot [name] prune-backups [N]`                      | Retain the newest `N` backups (`.tar.gz`, `.tar.gz.enc`, `.dump`; default: `14`) and remove older archives.                                                     |
-| `rsbot [name] restore <file> [-y] [--passphrase <p>]` | Validate, decrypt (`RSBOTENC1`), and restore a `.tar.gz` / `.tar.gz.enc` bundle (or legacy `.dump`) with automatic pre-restore rollback protection.             |
-| `rsbot [name] uninstall`                              | Permanently remove the instance directory, containers, and database volume.                                                                                     |
-| `rsbot all <cmd>`                                     | Run `status`, `verify`, `update`, `backup`, `restart`, `up`, `down`, or `env` across all installed instances.                                                   |
+| Command                                               | Action                                                                                                                                                               |
+| :---------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rsbot list` (or `rsbot ls`)                          | List all instances, running state, published ports, delivery mode, and WebApp URL.                                                                                   |
+| `rsbot [name] up`                                     | Ensure `.env` defaults & mesh resources, bake Git build metadata, build/start containers, and wait for `/readyz`.                                                    |
+| `rsbot [name] down`                                   | Stop containers while preserving PostgreSQL volumes and `.env`.                                                                                                      |
+| `rsbot [name] restart`                                | Restart instance containers and verify readiness.                                                                                                                    |
+| `rsbot [name] status`                                 | Display container states and health status.                                                                                                                          |
+| `rsbot [name] verify`                                 | Deep diagnostics: `.env` permissions (`0600`), port collisions, PostgreSQL readiness, internal `/readyz`, and host-side `/api/health` on `WEBAPP_HOST_PORT`.         |
+| `rsbot [name] env`                                    | Display sanitized instance configuration, SemVer version & release channel (`main`/`dev`), commit SHA, and ports.                                                    |
+| `rsbot [name] logs [-f]`                              | View or follow (`-f`) container logs.                                                                                                                                |
+| `rsbot [name] update`                                 | Fetch tags, pull latest Git commits, self-reexec updated `rsbot`, rebuild image, auto-upgrade PostgreSQL major version if needed, migrate SQL, and verify `/readyz`. |
+| `rsbot [name] backup`                                 | Create a compressed `0600` `.tar.gz` (or `RSBOTENC1` `.tar.gz.enc` when `BACKUP_ENCRYPTION_PASSPHRASE` is set) bundle in `/opt/RebeccaSellBot/backups/<name>/`.      |
+| `rsbot [name] backups`                                | List available `.tar.gz`, `.tar.gz.enc` (`RSBOTENC1`), and `.dump` archives with timestamps, git commits, and sizes.                                                 |
+| `rsbot [name] prune-backups [N]`                      | Retain the newest `N` backups (`.tar.gz`, `.tar.gz.enc`, `.dump`; default: `14`) and remove older archives.                                                          |
+| `rsbot [name] restore <file> [-y] [--passphrase <p>]` | Validate, decrypt (`RSBOTENC1`), and restore a `.tar.gz` / `.tar.gz.enc` bundle (or legacy `.dump`) with automatic pre-restore rollback protection.                  |
+| `rsbot [name] uninstall`                              | Permanently remove the instance directory, containers, and database volume.                                                                                          |
+| `rsbot all <cmd>`                                     | Run `status`, `verify`, `update`, `backup`, `restart`, `up`, `down`, or `env` across all installed instances.                                                        |
 
 ### Release Channels & Health Telemetry
 
@@ -169,3 +169,11 @@ Running `rsbot [instance] restore <bundle.tar.gz|bundle.tar.gz.enc> -y [--passph
 3. **Pre-Restore Safety Snapshot:** Automatically creates a `pre_restore_<instance>_<timestamp>.tar.gz` bundle before modifying any state.
 4. **Single-Transaction Restore:** Restores `database.dump` inside a single PostgreSQL transaction (with automatic GUC compatibility fallback across PG versions), applies pending Drizzle migrations, and verifies `/readyz`.
 5. **Automatic Rollback:** If migration or health verification fails, the pre-restore snapshot is automatically restored.
+
+### Automatic PostgreSQL Major-Version Upgrades (`v16/17/18 -> v19`)
+
+When `rsbot update` or `rsbot up` detects an existing `pgdata` volume initialized by an older PostgreSQL major release (e.g., PostgreSQL 16 at `/var/lib/postgresql/data`) while `docker-compose.yml` targets **PostgreSQL 19** (`postgres:19-alpine`, `/var/lib/postgresql/19/docker`):
+
+1. **Write Freeze & Safety Snapshot:** Stops the `bot` container, exports a validated custom-format dump (`pg_dump -Fc`) from the existing PostgreSQL major version, and saves a permanent safety backup bundle (`pre_pg<old>_to_<new>_<instance>_<ts>.tar.gz[.enc]`) under `/opt/RebeccaSellBot/backups/<instance>/`.
+2. **Atomic Volume Stash & Re-Init:** Stashes legacy cluster files inside the volume, initializes a fresh PostgreSQL 19 cluster, restores the dump inside a single transaction, runs `VACUUM ANALYZE`, and verifies public table and Drizzle migration counts.
+3. **Fail-Closed Rollback:** Refuses automatic downgrades (`old > target`) and automatically restores the stashed cluster layout if initialization, restore, or verification fails.

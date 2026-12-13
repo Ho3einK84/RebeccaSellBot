@@ -1320,4 +1320,189 @@ exit 0
     expect(buildScript).toContain("process.env.NODE_ENV !== 'production'");
     expect(buildScript).toContain('RSBOT_SOURCEMAP');
   });
+
+  it('keeps PostgreSQL 19 & Node 26 LTS parity and runs safe automatic PG major upgrades with downgrade guard and rollback in rsbot', async () => {
+    // 1. Verify Dockerfile, docker-compose.yml, and BackupService.ts stay aligned on PG 19 & Node 26.15.0
+    const composeContent = await fs.readFile(path.join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
+    const dockerfileContent = await fs.readFile(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
+    const backupServiceSource = await fs.readFile(
+      path.join(REPO_ROOT, 'src/domain/services/BackupService.ts'),
+      'utf8'
+    );
+    expect(composeContent).toContain('image: postgres:19-alpine');
+    expect(composeContent).toContain('- pgdata:/var/lib/postgresql');
+    expect(composeContent).not.toContain('/var/lib/postgresql/data');
+    expect(dockerfileContent).toContain('FROM node:26.15.0-alpine AS base');
+    expect(dockerfileContent).toContain('postgresql19-client');
+    expect(dockerfileContent).not.toContain('postgresql16-client');
+    expect(backupServiceSource).toContain('image: postgres:19-alpine');
+    expect(backupServiceSource).toContain('- pgdata:/var/lib/postgresql');
+
+    // 2. Verify downgrade refusal when volume holds a newer PG major (e.g. v20 -> v19)
+    const setupPgUpgradeFixture = async (
+      volState: string,
+      opts: { failRestore?: boolean } = {}
+    ) => {
+      const baseDir = await makeTempDir('rsbot-pg-upg-');
+      const instDir = path.join(baseDir, 'main');
+      await fs.mkdir(instDir, { recursive: true });
+      await fs.writeFile(
+        path.join(instDir, '.env'),
+        'INSTANCE_NAME=main\nDB_USER=rsbot_user\nDB_PASSWORD=secret_pass\nDB_NAME=rsbot_db\n',
+        { mode: 0o600 }
+      );
+      await fs.writeFile(
+        path.join(instDir, 'docker-compose.yml'),
+        'services:\n  db:\n    image: postgres:19-alpine\n    volumes:\n      - pgdata:/var/lib/postgresql\n'
+      );
+      const traceFile = path.join(baseDir, 'docker-trace.log');
+      const stateFile = path.join(baseDir, 'db-major.txt');
+      await fs.writeFile(stateFile, '16', 'utf8');
+      const binDir = await makeTempDir('rsbot-pg-bin-');
+      const dockerStub = `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "${traceFile}"
+cmd="\${1:-}"
+case "$cmd" in
+  info|network|volume|pull) exit 0 ;;
+  image) exit 0 ;;
+  inspect)
+    if [[ "$*" == *"State.Running"* ]]; then
+      printf 'true\\n'
+    fi
+    exit 0
+    ;;
+  run)
+    if [[ "$*" == *"/pgvol:ro"* ]]; then
+      printf '%s\\n' "${volState}"
+      exit 0
+    fi
+    exit 0
+    ;;
+  exec)
+    if [[ "$*" == *"SHOW server_version_num"* ]]; then
+      maj="$(cat "${stateFile}")"
+      printf '%s0000\\n' "$maj"
+      exit 0
+    fi
+    if [[ "$*" == *"SELECT 1"* ]]; then
+      printf '1\\n'
+      exit 0
+    fi
+    if [[ "$*" == *"information_schema.tables"* ]]; then
+      printf '37\\n'
+      exit 0
+    fi
+    if [[ "$*" == *"__drizzle_migrations"* ]]; then
+      printf '26\\n'
+      exit 0
+    fi
+    if [[ "$*" == *"pg_dump"* ]]; then
+      printf 'PGDMP_TEST_STREAM\\n'
+      exit 0
+    fi
+    if [[ "$*" == *"pg_restore --list"* ]]; then
+      cat >/dev/null
+      exit 0
+    fi
+    exit 0
+    ;;
+  compose)
+    shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --env-file|-p|-f) shift 2 ;;
+        *) break ;;
+      esac
+    done
+    sub="\${1:-}"
+    shift || true
+    case "$sub" in
+      up)
+        printf '19' > "${stateFile}"
+        exit 0
+        ;;
+      exec)
+        shift || true # -T
+        svc="\${1:-}"
+        shift || true
+        if [[ "$svc" == "db" && "\${1:-}" == "pg_restore" ]]; then
+          cat >/dev/null
+          if [[ "${opts.failRestore ? '1' : '0'}" == "1" ]]; then
+            printf 'simulated restore failure\\n' >&2
+            exit 1
+          fi
+          exit 0
+        fi
+        if [[ "$svc" == "db" && "\${1:-}" == "psql" ]]; then
+          if [[ "$*" == *"information_schema.tables"* ]]; then
+            printf '37\\n'
+          elif [[ "$*" == *"__drizzle_migrations"* ]]; then
+            printf '26\\n'
+          fi
+          exit 0
+        fi
+        exit 0
+        ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 0
+`;
+      await fs.writeFile(path.join(binDir, 'docker'), dockerStub, { mode: 0o755 });
+      return { baseDir, binDir, traceFile };
+    };
+
+    // Downgrade guard
+    const downgrade = await setupPgUpgradeFixture('root:20');
+    await expect(
+      execFileAsync('bash', [RSBOT_PATH, 'main', 'up'], {
+        env: {
+          ...process.env,
+          PATH: `${downgrade.binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          RSBOT_BASE_PATH: downgrade.baseDir,
+          RSBOT_DISPATCHED: '1',
+        },
+      })
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining('refusing automatic downgrade'),
+    });
+
+    // Happy-path v16 -> v19 upgrade
+    const happy = await setupPgUpgradeFixture('root:16');
+    const happyRes = await execFileAsync('bash', [RSBOT_PATH, 'main', 'up'], {
+      env: {
+        ...process.env,
+        PATH: `${happy.binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        RSBOT_BASE_PATH: happy.baseDir,
+        RSBOT_DISPATCHED: '1',
+      },
+    });
+    expect(happyRes.stdout).toContain('PostgreSQL major upgrade required');
+    expect(happyRes.stdout).toContain('PostgreSQL upgraded cleanly from v16 to v19');
+    const backups = await fs.readdir(path.join(happy.baseDir, 'backups/main'));
+    expect(backups.some((f) => f.startsWith('pre_pg16_to_19_main_'))).toBe(true);
+    const happyTrace = await fs.readFile(happy.traceFile, 'utf8');
+    expect(happyTrace).toContain('VACUUM ANALYZE;');
+
+    // Rollback path when pg_restore fails
+    const fail = await setupPgUpgradeFixture('root:16', { failRestore: true });
+    let failErr = '';
+    try {
+      await execFileAsync('bash', [RSBOT_PATH, 'main', 'up'], {
+        env: {
+          ...process.env,
+          PATH: `${fail.binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          RSBOT_BASE_PATH: fail.baseDir,
+          RSBOT_DISPATCHED: '1',
+        },
+      });
+    } catch (err) {
+      failErr = (err as { stderr?: string }).stderr ?? '';
+    }
+    expect(failErr).toContain('Rolling back volume');
+    expect(failErr).toContain('rolled back to PostgreSQL v16 layout');
+    expect(failErr).toContain('Pre-upgrade safety backup preserved at:');
+  });
 });

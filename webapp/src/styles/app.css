@@ -365,6 +365,14 @@ body {
     color 220ms var(--ease-out-calm);
 }
 
+@layer base {
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+}
+
 /* Never apply letter-spacing across Arabic/Persian runs */
 [dir='rtl'],
 [dir='rtl'] h1,
@@ -415,6 +423,7 @@ body {
 .rs-modal-backdrop {
   -webkit-backdrop-filter: blur(14px) saturate(135%);
   backdrop-filter: blur(14px) saturate(135%);
+  overscroll-behavior: contain;
 }
 
 /* Primary Surface for Content Cards — calm, fast, lightweight CSS translucency */
@@ -647,32 +656,46 @@ body {
   animation: rs-shimmer 1.5s var(--ease-out-calm) infinite;
 }
 
-/* Scrollbar polish */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+/* Standard scrollbar polish with legacy WebKit fallback */
+:root {
+  --rs-scrollbar-thumb: var(--rs-line-strong);
+  --rs-scrollbar-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rs-scrollbar-thumb) var(--rs-scrollbar-track);
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
-}
+@supports not (scrollbar-color: auto) {
+  :root {
+    scrollbar-width: auto;
+  }
 
-::-webkit-scrollbar-thumb {
-  background: var(--rs-surface-3);
-  border-radius: 9999px;
-}
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
 
-::-webkit-scrollbar-thumb:hover {
-  background: var(--rs-line-strong);
+  ::-webkit-scrollbar-track {
+    background: var(--rs-scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--rs-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--rs-ink-muted);
+  }
 }
 
 .no-scrollbar {
-  -ms-overflow-style: none;
   scrollbar-width: none;
 }
 
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
+@supports not (scrollbar-width: none) {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* Safe-area harmony for WebGL2 GlassToaster region (subtract env() already applied inline by GlassToaster) */

@@ -10,8 +10,8 @@
   <a href="https://github.com/Ho3einK84/RebeccaSellBot/releases"><img src="https://img.shields.io/github/v/release/Ho3einK84/RebeccaSellBot?style=flat-square&color=7c3aed" alt="Latest Release" /></a>
   <a href="https://github.com/Ho3einK84/RebeccaSellBot/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ho3einK84/RebeccaSellBot/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Ho3einK84/RebeccaSellBot?style=flat-square&color=0ea5e9" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/node-24.x-339933?style=flat-square" alt="Node.js 24" />
-  <img src="https://img.shields.io/badge/postgres-16-336791?style=flat-square" alt="PostgreSQL 16" />
+  <img src="https://img.shields.io/badge/node-26%20LTS-339933?style=flat-square" alt="Node.js 26 LTS" />
+  <img src="https://img.shields.io/badge/postgres-19-336791?style=flat-square" alt="PostgreSQL 19" />
   <img src="https://img.shields.io/badge/telegram-grammY-0088cc?style=flat-square" alt="grammY" />
   <img src="https://img.shields.io/badge/webapp-Fastify%205%20%2B%20React%2019-111827?style=flat-square" alt="Fastify 5 + React 19" />
   <img src="https://img.shields.io/badge/docker-ready-2496ED?style=flat-square" alt="Docker" />
@@ -29,7 +29,7 @@
 
 ## Documentation
 
-> **Last synced with version:** `v0.7.0`
+> **Last synced with version:** `v0.7.1`
 
 | Document                                                    | Scope                                                                                                                                  |
 | :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
@@ -91,7 +91,7 @@ Or from a local clone:
 git clone https://github.com/Ho3einK84/RebeccaSellBot.git && cd RebeccaSellBot && ./install.sh
 ```
 
-The installer verifies Docker & Compose v2, asks only for your **Bot Token** and **Admin ID(s)**, auto-provisions PostgreSQL 16 + `AES-256-GCM` & JWT secrets, runs Drizzle migrations, and installs `/usr/local/bin/rsbot`. Afterward, send `/admin` → **Panels** to your bot in Telegram to connect your Rebecca panel(s).
+The installer verifies Docker & Compose v2, asks only for your **Bot Token** and **Admin ID(s)**, auto-provisions PostgreSQL 19 + `AES-256-GCM` & JWT secrets, runs Drizzle migrations, and installs `/usr/local/bin/rsbot`. Afterward, send `/admin` → **Panels** to your bot in Telegram to connect your Rebecca panel(s).
 
 ### 2. Unattended Provisioning (`--env-file`)
 
@@ -139,7 +139,7 @@ See [docs/deployment.md](docs/deployment.md) for the complete CLI and reverse-pr
 | :---------------------- | :------------------------------------------------------------- | :--------------- |
 | `BOT_TOKEN`             | Telegram Bot API token from `@BotFather`.                      | _Required_       |
 | `ADMIN_IDS`             | Comma-separated initial admin Telegram user IDs.               | _Required_       |
-| `DATABASE_URL`          | PostgreSQL 16 connection string.                               | Auto-provisioned |
+| `DATABASE_URL`          | PostgreSQL 19 connection string.                               | Auto-provisioned |
 | `PANEL_CREDENTIALS_KEY` | 32–512 char key for `AES-256-GCM` panel credential encryption. | Auto-generated   |
 | `ADMIN_SESSION_SECRET`  | 32+ char secret for Mini App admin JWT session cookies.        | Auto-generated   |
 | `DEFAULT_LOCALE`        | Default locale for new users (`fa` or `en`).                   | `fa`             |

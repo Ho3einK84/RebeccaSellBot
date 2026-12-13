@@ -1,8 +1,8 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v0.7.0`
+> **Last synced with version:** `v0.7.1`
 
-RebeccaSellBot is a multi-panel Telegram commerce and subscription management platform built for **Rebecca Panel** VPN infrastructures. It combines a clean-chat Telegram bot (`grammY`), an optional Telegram Mini App (`Fastify 5` + `React 19`), a 3-phase financial & inventory saga engine, SemVer release-channel telemetry, and automated lifecycle workers backed by **PostgreSQL 16** (`Drizzle ORM`).
+RebeccaSellBot is a multi-panel Telegram commerce and subscription management platform built for **Rebecca Panel** VPN infrastructures. It combines a clean-chat Telegram bot (`grammY`), an optional Telegram Mini App (`Fastify 5` + `React 19`), a 3-phase financial & inventory saga engine, SemVer release-channel telemetry, and automated lifecycle workers backed by **PostgreSQL 19** (`Drizzle ORM`).
 
 ---
 
@@ -52,7 +52,7 @@ flowchart TD
         end
 
         subgraph Infra["Infrastructure Layer (src/infra)"]
-            DB[(PostgreSQL 16\nDrizzle ORM)]
+            DB[(PostgreSQL 19\nDrizzle ORM)]
             Cipher["CredentialCipher\n(AES-256-GCM)"]
             RestClient["RebeccaApiClient\n(HTTPS REST)"]
         end
@@ -216,13 +216,13 @@ Public HTTPS (*.yourdomain.com)
 ```
 
 - **Backend (`src/webapp/server/`):** Fastify 5 server validating Telegram WebApp `initData` (`HMAC-SHA256`, with profile upsert, `registration_mode` enforcement, and first-touch `start_param` referral capture), issuing HTTP-only JWT cookies (`ADMIN_SESSION_SECRET`), enforcing centralized `userGuard` (`USER_BANNED`, `MAINTENANCE_MODE`, `REGISTRATION_INVITE_ONLY`/`CLOSED`, `CHANNEL_JOIN_REQUIRED`) and per-route rate limits, and serving `/api/user/*`, `/api/admin/*` (including groups, per-panel & per-service inventory limits via `PATCH /api/admin/panels/:id/services/:serviceId`, package inventory, payment gateways, forced join, and bulk gifts), `/api/health` (SemVer `version` & `channel`), and public gateway webhooks (`/api/webhooks/forapp`, `/api/webhooks/nowpayments`).
-- **Frontend (`webapp/src/`):** React 19 + Tailwind CSS v4 + DaisyUI v5 + TanStack Query SPA with a responsive header architecture (`TopBar`, `HeaderUtilityActions`, `AdminHeader`, `UserPortalHeader`) and white-label SemVer telemetry (`VersionBadge`, `AppVersionFooter`, `AdminVersionCard`), delivering full customer parity (Dashboard with group badge & credit/debt visibility, Services with personal labels / Sync All / Claim / per-node usage / P2P transfer / self-refund / SmartConnect, Shop with group pricing, stock badges, & flash-sale countdowns, Wallet 2.0 with ForApp & NOWPayments automated orders + manual receipt upload + positive-only P2P transfers, Rewards Hub with Lucky Wheel & Free Trial) alongside the Admin Portal (including Overview capacity alerts, User Groups, Payment Gateways, Forced Join, Bulk Gift, Bank Cards, Packages, Panels & Services, Receipts, and Users), synchronized with Telegram chat via `src/telegram/webappNotifications.ts`. See [docs/webapp-architecture.md](webapp-architecture.md) for the full Mini App reference.
+- **Frontend (`webapp/src/`):** React 19 + Tailwind CSS v4 + `@ui-sdk/react` Liquid Glass + TanStack Query SPA with a responsive header architecture (`TopBar`, `HeaderUtilityActions`, `AdminHeader`, `UserPortalHeader`) and white-label SemVer telemetry (`VersionBadge`, `AppVersionFooter`, `AdminVersionCard`), delivering full customer parity (Dashboard with group badge & credit/debt visibility, Services with personal labels / Sync All / Claim / per-node usage / P2P transfer / self-refund / SmartConnect, Shop with group pricing, stock badges, & flash-sale countdowns, Wallet 2.0 with ForApp & NOWPayments automated orders + manual receipt upload + positive-only P2P transfers, Rewards Hub with Lucky Wheel & Free Trial) alongside the Admin Portal (including Overview capacity alerts, User Groups, Payment Gateways, Forced Join, Bulk Gift, Bank Cards, Packages, Panels & Services, Receipts, and Users), synchronized with Telegram chat via `src/telegram/webappNotifications.ts`. See [docs/webapp-architecture.md](webapp-architecture.md) for the full Mini App reference.
 
 ---
 
 ## 6. Database Schema Overview (`src/infra/schema.ts`)
 
-32-table PostgreSQL 16 schema managed via Drizzle ORM (`drizzle/0000_*.sql` through `drizzle/0025_v070_rebecca_api_upgrade.sql`) plus advisory-locked idempotent startup guards in `src/infra/migrate.ts`:
+32-table PostgreSQL 19 schema managed via Drizzle ORM (`drizzle/0000_*.sql` through `drizzle/0025_v070_rebecca_api_upgrade.sql`) plus advisory-locked idempotent startup guards in `src/infra/migrate.ts`:
 
 | Category                  | Tables                                                                                                                                                                                                                                    |
 | :------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

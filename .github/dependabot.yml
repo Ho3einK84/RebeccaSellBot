@@ -11,6 +11,9 @@ updates:
         patterns:
           - 'vitest'
           - '@vitest/*'
+      ui-sdk:
+        patterns:
+          - '@ui-sdk/*'
       dev-dependencies:
         patterns:
           - '*'

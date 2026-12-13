@@ -34,7 +34,7 @@ function createMockPanelRegistry(service: Partial<RebeccaService>): RebeccaPanel
   } as unknown as RebeccaPanelRegistry;
 }
 
-describeIntegration('v0.7.0 Rebecca API v0.3.0 PostgreSQL 16 integration', () => {
+describeIntegration('v0.7.0 Rebecca API v0.3.0 PostgreSQL 19 integration', () => {
   registerIntegrationLifecycleHooks();
 
   it('enforces migration 0025 remote_user_id CHECK constraints and partial unique index', async () => {
@@ -423,7 +423,7 @@ describeIntegration('v0.7.0 Rebecca API v0.3.0 PostgreSQL 16 integration', () =>
     expect(intruderClaim.messageKey).toBe('claim_already_claimed');
   });
 
-  it('persists new services and audit_logs on syncPanelServicesFromRemote against PostgreSQL 16', async () => {
+  it('persists new services and audit_logs on syncPanelServicesFromRemote against PostgreSQL 19', async () => {
     const db = getDb();
     const registry = new RebeccaPanelRegistry(
       { serviceId: 1 },

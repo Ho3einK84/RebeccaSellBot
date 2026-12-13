@@ -1187,12 +1187,360 @@ verify_instance() {
   return 0
 }
 
+package_backup_bundle_from_dump() (
+  set -Eeuo pipefail
+  local dump_file="$1"
+  local label="${2:-backup}"
+  local allow_encrypt="${3:-true}"
+  local explicit_passphrase="${4:-}"
+  local timestamp output_file temp_dir temp_archive temp_encrypted git_commit enc_pass=""
+
+  [[ -s "$dump_file" ]] || die "Database dump file is missing or empty: $dump_file"
+  if [[ "$allow_encrypt" == true ]]; then
+    if [[ -n "$explicit_passphrase" ]]; then
+      enc_pass="$explicit_passphrase"
+    else
+      enc_pass="$(env_value_from_file "$ENV_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || printf '%s' "${BACKUP_ENCRYPTION_PASSPHRASE:-}")"
+    fi
+  fi
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+
+  timestamp="$(date -u +%Y%m%d_%H%M%S)"
+  output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}.tar.gz"
+  if [[ -n "$enc_pass" ]]; then
+    output_file="${output_file}.enc"
+  fi
+  if [[ -e "$output_file" ]]; then
+    if [[ -n "$enc_pass" ]]; then
+      output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}_$$.tar.gz.enc"
+    else
+      output_file="$BACKUP_DIR/${label}_${INSTANCE}_${timestamp}_$$.tar.gz"
+    fi
+  fi
+
+  temp_dir="$(mktemp -d "$BACKUP_DIR/.${label}_${INSTANCE}.${timestamp}.XXXXXX")"
+  temp_archive="$(mktemp "$BACKUP_DIR/.${label}_${INSTANCE}.${timestamp}.XXXXXX.tar.gz")"
+  temp_encrypted="${temp_archive}.enc"
+  cleanup() {
+    rm -rf -- "$temp_dir"
+    rm -f -- "$temp_archive" "$temp_encrypted"
+  }
+  trap cleanup EXIT
+
+  install -m 0600 "$dump_file" "$temp_dir/database.dump"
+  install -m 0600 "$ENV_FILE" "$temp_dir/.env"
+  install -m 0600 "$COMPOSE_FILE" "$temp_dir/docker-compose.yml"
+  git_commit="unknown"
+  if [[ -d "$INSTANCE_DIR/.git" ]]; then
+    git_commit="$(git -C "$INSTANCE_DIR" -c safe.directory="$INSTANCE_DIR" rev-parse --verify HEAD 2>/dev/null || printf 'unknown')"
+  fi
+  cat > "$temp_dir/manifest.txt" <<MANIFEST
+format_version=$BACKUP_FORMAT_VERSION
+instance=$INSTANCE
+created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+git_commit=$git_commit
+contents=database.dump,.env,docker-compose.yml,manifest.txt
+MANIFEST
+  if [[ -n "$enc_pass" ]]; then
+    printf 'encrypted=aes-256-gcm\n' >> "$temp_dir/manifest.txt"
+  fi
+  chmod 0600 "$temp_dir/database.dump" "$temp_dir/.env" "$temp_dir/docker-compose.yml" "$temp_dir/manifest.txt"
+
+  tar -C "$temp_dir" -czf "$temp_archive" database.dump .env docker-compose.yml manifest.txt
+  chmod 0600 "$temp_archive"
+  if [[ -n "$enc_pass" ]]; then
+    encrypt_backup_archive "$temp_archive" "$temp_encrypted" "$enc_pass"
+    rm -f -- "$temp_archive"
+    mv -- "$temp_encrypted" "$output_file"
+  else
+    mv -- "$temp_archive" "$output_file"
+  fi
+  rm -rf -- "$temp_dir"
+  trap - EXIT
+  printf '%s\n' "$output_file"
+)
+
+get_compose_postgres_image() {
+  awk '
+    /^[[:space:]]*db:[[:space:]]*$/ { in_db=1; next }
+    in_db && /^[[:space:]]{0,2}[a-zA-Z0-9_-]+:[[:space:]]*$/ { in_db=0 }
+    in_db && /^[[:space:]]*image:[[:space:]]*/ {
+      sub(/^[[:space:]]*image:[[:space:]]*/, "")
+      sub(/[[:space:]]*#.*$/, "")
+      gsub(/["'\''[:space:]]/, "")
+      print
+      exit
+    }
+  ' "$COMPOSE_FILE" 2>/dev/null || true
+}
+
+wait_for_postgres_container_ready() {
+  local container="$1" db_user="$2" db_password="$3" db_name="$4" max_wait="${5:-60}"
+  local i ready_val=""
+  for (( i=0; i<max_wait; i++ )); do
+    ready_val="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT 1;" 2>/dev/null || true)"
+    if [[ "$ready_val" == "1" ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+ensure_postgres_major_upgrade() {
+  local target_image target_major instance_env pg_volume db_container vol_state
+  target_image="$(get_compose_postgres_image)"
+  [[ "$target_image" =~ ^postgres:([0-9]+)([.-]|$) ]] || return 0
+  target_major="${BASH_REMATCH[1]}"
+
+  instance_env="$(env_value_from_file "$ENV_FILE" INSTANCE_NAME 2>/dev/null || printf '%s' "$INSTANCE")"
+  [[ -n "$instance_env" ]] || instance_env="$INSTANCE"
+  pg_volume="${instance_env}_pgdata"
+  db_container="${instance_env}_db"
+
+  "${DOCKER[@]}" volume inspect "$pg_volume" >/dev/null 2>&1 || return 0
+  if ! "${DOCKER[@]}" image inspect "$target_image" >/dev/null 2>&1; then
+    printf "Pulling target PostgreSQL image '%s'...\n" "$target_image"
+    "${DOCKER[@]}" pull "$target_image" >&2
+  fi
+
+  vol_state="$("${DOCKER[@]}" run --rm --entrypoint sh -v "${pg_volume}:/pgvol:ro" "$target_image" -c '
+    target="$1"
+    if [ -s "/pgvol/${target}/docker/PG_VERSION" ]; then
+      ver="$(tr -d "[:space:]" < "/pgvol/${target}/docker/PG_VERSION")"
+      printf "target:%s\n" "$ver"
+      exit 0
+    fi
+    if [ -s "/pgvol/PG_VERSION" ]; then
+      ver="$(tr -d "[:space:]" < "/pgvol/PG_VERSION")"
+      printf "root:%s\n" "$ver"
+      exit 0
+    fi
+    if [ -s "/pgvol/data/PG_VERSION" ]; then
+      ver="$(tr -d "[:space:]" < "/pgvol/data/PG_VERSION")"
+      printf "data:%s\n" "$ver"
+      exit 0
+    fi
+    for f in /pgvol/*/docker/PG_VERSION; do
+      if [ -s "$f" ]; then
+        ver="$(tr -d "[:space:]" < "$f")"
+        dir="$(basename "$(dirname "$(dirname "$f")")")"
+        printf "subdir:%s:%s\n" "$ver" "$dir"
+        exit 0
+      fi
+    done
+    printf "empty\n"
+  ' _ "$target_major" 2>/dev/null || true)"
+
+  case "$vol_state" in
+    ""|"empty"|"target:${target_major}")
+      return 0
+      ;;
+  esac
+
+  local old_layout="" old_major="" old_subdir=""
+  if [[ "$vol_state" =~ ^(root|data):([0-9]+)$ ]]; then
+    old_layout="${BASH_REMATCH[1]}"
+    old_major="${BASH_REMATCH[2]}"
+  elif [[ "$vol_state" =~ ^subdir:([0-9]+):([a-zA-Z0-9._-]+)$ ]]; then
+    old_layout="subdir"
+    old_major="${BASH_REMATCH[1]}"
+    old_subdir="${BASH_REMATCH[2]}"
+  else
+    return 0
+  fi
+
+  if (( old_major > target_major )); then
+    die "PostgreSQL volume '${pg_volume}' contains newer PostgreSQL ${old_major} data; refusing automatic downgrade to PostgreSQL ${target_major}."
+  fi
+  if (( old_major == target_major )); then
+    die "PostgreSQL volume '${pg_volume}' already contains PostgreSQL ${old_major} data in non-standard layout '${old_layout}'. Inspect volume before starting."
+  fi
+
+  local db_user db_password db_name
+  db_user="$(env_value DB_USER)"
+  db_password="$(env_value DB_PASSWORD)"
+  db_name="$(env_value DB_NAME)"
+  validate_pg_identifier "$db_user" || die "Invalid PostgreSQL user identifier: $db_user"
+  validate_pg_identifier "$db_name" || die "Invalid PostgreSQL database identifier: $db_name"
+
+  printf "PostgreSQL major upgrade required for '%s': v%s -> v%s (volume: %s).\n" "$INSTANCE" "$old_major" "$target_major" "$pg_volume"
+  printf "Stopping '%s' bot container to freeze writes during database upgrade...\n" "$INSTANCE"
+  dc stop bot >/dev/null 2>&1 || true
+
+  local upgrade_work timestamp stash_name safety_backup=""
+  local pre_table_count="" pre_migration_count="0" post_table_count="" post_migration_count="0"
+  local temp_old_db="" stashed=false
+  timestamp="$(date -u +%Y%m%d_%H%M%S)"
+  stash_name=".pg${old_major}-pre-upgrade-${timestamp}"
+  upgrade_work="$(mktemp -d)"
+  chmod 700 "$upgrade_work"
+
+  cleanup_pg_upgrade_work() {
+    if [[ -n "$temp_old_db" ]]; then
+      "${DOCKER[@]}" rm -f "$temp_old_db" >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "$upgrade_work"
+  }
+
+  rollback_pg_major_upgrade() {
+    local exit_code="${1:-$?}"
+    (( exit_code > 0 )) || exit_code=1
+    trap - ERR
+    set +e
+    printf "\nPostgreSQL v%s -> v%s upgrade failed. Rolling back volume '%s'...\n" "$old_major" "$target_major" "$pg_volume" >&2
+    dc stop db >/dev/null 2>&1 || true
+    dc rm -f db >/dev/null 2>&1 || true
+    if [[ "$stashed" == true ]]; then
+      "${DOCKER[@]}" run --rm --entrypoint sh -v "${pg_volume}:/pgvol" "$target_image" -eu -c '
+        layout="$1"
+        stash="$2"
+        target="$3"
+        old_sub="$4"
+        rm -rf "/pgvol/${target}"
+        if [ "$layout" = "root" ]; then
+          for entry in "/pgvol/${stash}"/* "/pgvol/${stash}"/.[!.]* "/pgvol/${stash}"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            mv "$entry" "/pgvol/"
+          done
+        elif [ "$layout" = "data" ]; then
+          mv "/pgvol/${stash}/data" "/pgvol/data"
+        elif [ "$layout" = "subdir" ]; then
+          mv "/pgvol/${stash}/${old_sub}" "/pgvol/${old_sub}"
+        fi
+        rmdir "/pgvol/${stash}" 2>/dev/null || true
+      ' _ "$old_layout" "$stash_name" "$target_major" "$old_subdir" >/dev/null 2>&1 || true
+      printf "Volume '%s' rolled back to PostgreSQL v%s layout.\n" "$pg_volume" "$old_major" >&2
+    fi
+    if [[ -n "$safety_backup" ]]; then
+      printf "Pre-upgrade safety backup preserved at: %s\n" "$safety_backup" >&2
+    fi
+    cleanup_pg_upgrade_work
+    exit "$exit_code"
+  }
+
+  fail_pg_upgrade() {
+    printf 'Error: %s\n' "$*" >&2
+    rollback_pg_major_upgrade 1
+  }
+
+  trap 'rollback_pg_major_upgrade $?' ERR
+
+  local running_old=false running_ver_num=""
+  if [[ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$db_container" 2>/dev/null || true)" == "true" ]]; then
+    running_ver_num="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SHOW server_version_num;" 2>/dev/null || true)"
+    if [[ "$running_ver_num" =~ ^[0-9]+$ ]] && (( running_ver_num / 10000 == old_major )); then
+      running_old=true
+    fi
+  fi
+
+  if [[ "$running_old" == true ]]; then
+    printf "Exporting PostgreSQL v%s database from running container '%s'...\n" "$old_major" "$db_container"
+    pre_table_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+    pre_migration_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
+    PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" pg_dump -Fc --no-owner --no-privileges -h 127.0.0.1 -U "$db_user" "$db_name" > "$upgrade_work/upgrade.dump"
+    "${DOCKER[@]}" exec -i "$db_container" pg_restore --list < "$upgrade_work/upgrade.dump" >/dev/null
+  else
+    printf "Starting temporary PostgreSQL v%s exporter for volume '%s'...\n" "$old_major" "$pg_volume"
+    dc stop db >/dev/null 2>&1 || true
+    dc rm -f db >/dev/null 2>&1 || true
+    local old_image="postgres:${old_major}-alpine"
+    local mount_args=()
+    if [[ "$old_layout" == "root" ]]; then
+      mount_args=(-v "${pg_volume}:/var/lib/postgresql/data")
+    elif [[ "$old_layout" == "data" ]]; then
+      mount_args=(-v "${pg_volume}:/var/lib/postgresql" -e "PGDATA=/var/lib/postgresql/data")
+    else
+      mount_args=(-v "${pg_volume}:/var/lib/postgresql" -e "PGDATA=/var/lib/postgresql/${old_subdir}/docker")
+    fi
+    temp_old_db="${INSTANCE}_pg${old_major}_upgrade_$$"
+    POSTGRES_PASSWORD="$db_password" "${DOCKER[@]}" run -d --name "$temp_old_db" --network none \
+      -e "POSTGRES_USER=$db_user" \
+      -e POSTGRES_PASSWORD \
+      -e "POSTGRES_DB=$db_name" \
+      "${mount_args[@]}" \
+      "$old_image" >/dev/null
+    wait_for_postgres_container_ready "$temp_old_db" "$db_user" "$db_password" "$db_name" 60 ||
+      fail_pg_upgrade "Temporary PostgreSQL v${old_major} container did not become ready for export."
+    pre_table_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$temp_old_db" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+    pre_migration_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$temp_old_db" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
+    PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$temp_old_db" pg_dump -Fc --no-owner --no-privileges -h 127.0.0.1 -U "$db_user" "$db_name" > "$upgrade_work/upgrade.dump"
+    "${DOCKER[@]}" exec -i "$temp_old_db" pg_restore --list < "$upgrade_work/upgrade.dump" >/dev/null
+    "${DOCKER[@]}" stop "$temp_old_db" >/dev/null 2>&1 || true
+    "${DOCKER[@]}" rm -f "$temp_old_db" >/dev/null 2>&1 || true
+    temp_old_db=""
+  fi
+
+  printf "Saving pre-upgrade safety backup bundle...\n"
+  safety_backup="$(package_backup_bundle_from_dump "$upgrade_work/upgrade.dump" "pre_pg${old_major}_to_${target_major}")"
+  printf "Safety backup saved: %s\n" "$safety_backup"
+
+  dc stop db >/dev/null 2>&1 || true
+  dc rm -f db >/dev/null 2>&1 || true
+
+  printf "Stashing PostgreSQL v%s cluster data for atomic rollback protection...\n" "$old_major"
+  "${DOCKER[@]}" run --rm --entrypoint sh -v "${pg_volume}:/pgvol" "$target_image" -eu -c '
+    layout="$1"
+    stash="$2"
+    old_sub="$3"
+    mkdir -p "/pgvol/${stash}"
+    if [ "$layout" = "root" ]; then
+      for entry in /pgvol/* /pgvol/.[!.]* /pgvol/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        base="$(basename "$entry")"
+        [ "$base" = "$stash" ] && continue
+        mv "$entry" "/pgvol/${stash}/"
+      done
+    elif [ "$layout" = "data" ]; then
+      mv "/pgvol/data" "/pgvol/${stash}/data"
+    elif [ "$layout" = "subdir" ]; then
+      mv "/pgvol/${old_sub}" "/pgvol/${stash}/${old_sub}"
+    fi
+  ' _ "$old_layout" "$stash_name" "$old_subdir"
+  stashed=true
+
+  printf "Initializing fresh PostgreSQL v%s cluster...\n" "$target_major"
+  wait_for_stack db
+  wait_for_postgres_container_ready "$db_container" "$db_user" "$db_password" "$db_name" 60 ||
+    fail_pg_upgrade "New PostgreSQL v${target_major} container did not become ready."
+
+  local new_ver_num=""
+  new_ver_num="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SHOW server_version_num;")"
+  if [[ ! "$new_ver_num" =~ ^[0-9]+$ ]] || (( new_ver_num / 10000 != target_major )); then
+    fail_pg_upgrade "Expected PostgreSQL v${target_major} after startup, got server_version_num='${new_ver_num:-unknown}'."
+  fi
+
+  printf "Restoring database transactionally into PostgreSQL v%s...\n" "$target_major"
+  dc exec -T db pg_restore \
+    --single-transaction \
+    --exit-on-error \
+    --no-owner \
+    --no-privileges \
+    -U "$db_user" \
+    -d "$db_name" < "$upgrade_work/upgrade.dump"
+  dc exec -T db psql -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "VACUUM ANALYZE;" >/dev/null
+
+  post_table_count="$(dc exec -T db psql -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+  post_migration_count="$(dc exec -T db psql -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
+  if [[ "$post_table_count" != "$pre_table_count" || "$post_migration_count" != "$pre_migration_count" ]]; then
+    fail_pg_upgrade "Post-upgrade verification mismatch: tables ${pre_table_count}->${post_table_count}, migrations ${pre_migration_count}->${post_migration_count}."
+  fi
+
+  "${DOCKER[@]}" run --rm --entrypoint sh -v "${pg_volume}:/pgvol" "$target_image" -eu -c 'rm -rf -- "/pgvol/$1"' _ "$stash_name"
+  stashed=false
+  trap - ERR
+  cleanup_pg_upgrade_work
+  printf "PostgreSQL upgraded cleanly from v%s to v%s (%s public tables, %s migrations verified).\n" "$old_major" "$target_major" "$post_table_count" "$post_migration_count"
+}
+
 case "$COMMAND" in
   up)
     printf "Starting '%s'...\n" "$INSTANCE"
     ensure_env_defaults
     ensure_mesh_resources
     export_git_build_metadata "$INSTANCE_DIR"
+    ensure_postgres_major_upgrade
     if ! dc up -d --build --wait; then
       show_failure_diagnostics
       exit 1
@@ -1240,6 +1588,7 @@ case "$COMMAND" in
     ensure_env_defaults
     export_git_build_metadata "$INSTANCE_DIR"
     dc build bot
+    ensure_postgres_major_upgrade
     wait_for_stack db
     dc run --rm --no-deps bot npm run db:migrate
     wait_for_stack

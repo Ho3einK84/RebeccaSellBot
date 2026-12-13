@@ -366,7 +366,7 @@ decrypt_backup_archive() {
     RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
       die "Failed to decrypt '$input_file'. Verify BACKUP_ENCRYPTION_PASSPHRASE."
   elif command -v docker >/dev/null 2>&1; then
-    RSBOT_CRYPTO_PASSPHRASE="$passphrase" docker run --rm -i -e RSBOT_CRYPTO_PASSPHRASE node:22-alpine node -e "$node_stdio_script" < "$input_file" > "$output_file" ||
+    RSBOT_CRYPTO_PASSPHRASE="$passphrase" docker run --rm -i -e RSBOT_CRYPTO_PASSPHRASE node:26.15.0-alpine node -e "$node_stdio_script" < "$input_file" > "$output_file" ||
       die "Failed to decrypt '$input_file' via Docker node container. Verify BACKUP_ENCRYPTION_PASSPHRASE."
   else
     die "Node.js (or Docker) is required to decrypt RSBOTENC1 backup archives."
@@ -1293,7 +1293,7 @@ if [[ -d "$INSTALL_DIR/.git" ]] && command -v git >/dev/null 2>&1; then
   export APP_BUILD_TIME="${APP_BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 fi
 dc build bot
-info "Starting PostgreSQL 16 and waiting for readiness..."
+info "Starting PostgreSQL 19 and waiting for readiness..."
 dc up -d --wait db
 
 if [[ -n "$BACKUP_INPUT" && -f "$BACKUP_WORKSPACE/database.dump" ]]; then

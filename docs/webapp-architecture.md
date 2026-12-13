@@ -1,8 +1,8 @@
 # RebeccaSellBot — Telegram Mini App Architecture (User & Admin Portal)
 
-> **Last synced with version:** `v0.7.0`
+> **Last synced with version:** `v0.7.1`
 
-RebeccaSellBot ships a unified **Telegram Mini App** (`Fastify 5` backend + `React 19` / `Tailwind CSS v4` / `DaisyUI v5` / `TanStack Query` frontend) that achieves full feature parity with the Telegram bot across both customer self-service and administration.
+RebeccaSellBot ships a unified **Telegram Mini App** (`Fastify 5` backend + `React 19` / `Tailwind CSS v4` / `@ui-sdk/react` Liquid Glass / `TanStack Query` frontend) that achieves full feature parity with the Telegram bot across both customer self-service and administration.
 
 ---
 
