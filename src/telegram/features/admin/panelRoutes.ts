@@ -321,6 +321,13 @@ async function panelDetailText(
       value: t(ctx, `admin_panel_credential_${panel.credentialMode}`),
     }
   );
+  if (panel.credentialMode === 'password') {
+    connectionFields.push({
+      emoji: '⚠️',
+      label: t(ctx, 'admin_panel_credential_label'),
+      value: t(ctx, 'admin_panel_legacy_password_warning'),
+    });
+  }
 
   const activeConfigsCount = panelCap?.activeConfigsCount ?? usageStats?.activeConfigsCount ?? 0;
   const maxConfigsVal = panelCap ? panelCap.maxConfigs : (panel.maxConfigs ?? null);
@@ -482,7 +489,10 @@ export function buildPanelServicesKeyboard(
     pageCallback: (p) => panelCallback('sm', panel.id, p),
   });
 
-  keyboard.text(t(ctx, 'admin_panel_add_service_button'), panelCallback('e', panel.id, 's')).row();
+  keyboard
+    .text(t(ctx, 'admin_panel_add_service_button'), panelCallback('e', panel.id, 's'))
+    .text(t(ctx, 'admin_panel_sync_services_button'), panelCallback('sync', panel.id))
+    .row();
   appendAdminFooterNav(keyboard, ctx, {
     backCallback: panelCallback('v', panel.id),
     backLabel: t(ctx, 'admin_panel_back_detail'),
@@ -1014,6 +1024,40 @@ export function registerAdminPanelRoutes(bot: Bot<MenuContext>): void {
   adminCallback(new RegExp(`^a:p:sm:${PANEL_ID_CAPTURE}(?::(\\d+))?$`, 'u'), async (ctx) => {
     await ctx.answerCallbackQuery();
     await renderPanelServicesMenu(ctx, ctx.match[1]!, Number(ctx.match[2]) || 1);
+  });
+  adminCallback(new RegExp(`^a:p:sync:${PANEL_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const panelId = ctx.match[1]!;
+    if (!ctx.services) return;
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
+    try {
+      const result = await ctx.services.panelRegistry.syncPanelServicesFromRemote(panelId, {
+        actorTelegramId: ctx.from?.id,
+      });
+      invalidatePanelHealthCache(ctx.services.panelRegistry);
+      const issueCount = new Set([...result.brokenServices, ...result.noHostServices]).size;
+      const noticeText =
+        issueCount > 0
+          ? t(ctx, 'admin_panel_sync_services_warnings', {
+              total: localizedNumber(result.totalRemote, ctx),
+              added: localizedNumber(result.added, ctx),
+              issues: localizedNumber(issueCount, ctx),
+            })
+          : t(ctx, 'admin_panel_sync_services_ok', {
+              total: localizedNumber(result.totalRemote, ctx),
+              added: localizedNumber(result.added, ctx),
+              updated: localizedNumber(result.updated, ctx),
+            });
+      await renderPanelServicesMenu(ctx, panelId, 1, {
+        tone: issueCount > 0 ? 'warning' : 'success',
+        text: noticeText,
+      });
+    } catch (err) {
+      logger.warn({ err, panelId }, 'Telegram admin panel remote service sync failed');
+      await renderPanelServicesMenu(ctx, panelId, 1, {
+        tone: 'error',
+        text: t(ctx, 'admin_panel_sync_services_failed'),
+      });
+    }
   });
   adminCallback(new RegExp(`^a:p:sd:${PANEL_ID_CAPTURE}:(\\d+)$`, 'u'), async (ctx) => {
     await ctx.answerCallbackQuery();

@@ -284,11 +284,26 @@ export interface UserConfigUsageNode {
   usedTraffic: number;
 }
 
+export interface UserConfigNextPlanDto {
+  id: number | null;
+  dataLimit: number | null;
+  expire: number | null;
+  onHoldExpireDuration: number | null;
+  duration: number | null;
+  addRemainingTraffic: boolean;
+  addRemainingTime: boolean;
+}
+
 export interface UserConfigUsageResponse {
   onlineAt: string | null;
+  isOnline?: boolean;
   subUpdatedAt: string | null;
+  subLastUserAgent?: string | null;
   lifetimeUsedTraffic: number | null;
   ipLimit?: number;
+  speedLimitKbps?: number;
+  dataLimitResetStrategy?: string;
+  nextPlans?: UserConfigNextPlanDto[];
   onlineIps?: string[];
   links?: string[];
   nodes: UserConfigUsageNode[];

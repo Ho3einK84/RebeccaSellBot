@@ -632,6 +632,12 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: 'main',
     sampleEn: 'main',
   },
+  issues: {
+    fa: 'تعداد سرویس‌های دارای هشدار',
+    en: 'Services with warnings count',
+    sampleFa: '۱',
+    sampleEn: '1',
+  },
   label: {
     fa: 'برچسب شخصی سرویس',
     en: 'Personal service label',
@@ -811,6 +817,12 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     en: 'Total pages count',
     sampleFa: '۴',
     sampleEn: '4',
+  },
+  updated: {
+    fa: 'تعداد موارد به‌روزرسانی‌شده',
+    en: 'Updated items count',
+    sampleFa: '۳',
+    sampleEn: '3',
   },
   url: {
     fa: 'آدرس اینترنتی (URL)',

@@ -10,7 +10,11 @@ import { purchaseIntents, userConfigs, users } from '../infra/schema.js';
 import { logger } from '../infra/logger.js';
 import { jobRunner, scheduleColdStartRun } from './workerRuntime.js';
 import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
-import { RebeccaApiError, RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
+import {
+  RebeccaApiError,
+  RebeccaOriginDownError,
+  rebeccaGetUser,
+} from '../domain/services/RebeccaService.js';
 import {
   RebeccaPanelNotConfiguredError,
   type RebeccaPanelRegistry,
@@ -76,6 +80,7 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
         panelId: userConfigs.panelId,
         serviceId: userConfigs.serviceId,
         configUsername: userConfigs.configUsername,
+        remoteUserId: userConfigs.remoteUserId,
         userLabel: userConfigs.userLabel,
         telegramId: userConfigs.telegramId,
         locale: users.locale,
@@ -299,9 +304,10 @@ export async function runAutoRenewalSweep(
     }
     summary.checked += 1;
     try {
-      const apiUser = await getRebeccaService(panels, config.panelId).getUser(
-        config.configUsername
-      );
+      const apiUser = await rebeccaGetUser(getRebeccaService(panels, config.panelId), {
+        username: config.configUsername,
+        remoteUserId: config.remoteUserId,
+      });
       if (apiUser.status === 'deleted') {
         if (candidateStore.disableAutoRenew) {
           await candidateStore.disableAutoRenew(config).catch(() => undefined);

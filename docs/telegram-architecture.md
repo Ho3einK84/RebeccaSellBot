@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.6.1`
+> **Last synced with version:** `v0.7.0`
 
 RebeccaSellBot treats Telegram strictly as an **ephemeral delivery and interaction layer**. Handlers, conversations, and keyboards under [`src/telegram/`](../src/telegram/) never query PostgreSQL directly or instantiate panel HTTP clients; every operation flows through typed domain services injected on `ctx.services`.
 
@@ -100,21 +100,21 @@ src/telegram/admin/
 
 ### Key Admin Route Families (`adm:*`)
 
-| Route Prefix                  | Module & Capabilities                                                                                                            |
-| :---------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
-| `adm:home` · `adm:stats`      | 1-tap Command Center with live KPIs/alerts, cached panel health, real-time DB/panel latency stats, and minimal SemVer badge.     |
-| `adm:rcpt:*`                  | Pending receipt queue (1-click approve, reject reasons, batch approve), searchable approved history & void.                      |
-| `adm:usr:*` · `adm:usr:grp:*` | Paginated user list (`all`, `active_subs`, `has_balance`, `banned`), search, CRM, wallet, & group/expiry assign.                 |
-| `adm:sales` · `adm:pkg:*`     | Sales Hub, Packages & Categories CRUD + stock/per-user caps, Custom Volume (`adm:cv`), Free Trial (`adm:trl`) & daily caps.      |
-| `adm:grp:*`                   | Stateless User Groups CRUD (`groupRoutes.ts`): discount/rate/credit editing, custom-volume discount toggle, 1-tap feature flags. |
-| `adm:prm:*` · `adm:dsc:*`     | Filterable Promo Center + single-card quick editor (`adm:prm:edit:*`); Flash Discounts w/ confirm guards.                        |
-| `adm:grw` · `adm:grw:wheel`   | Unified Growth & Rewards card (Referral bonus, Cashback %, Lucky Wheel toggle & detailed odds settings).                         |
-| `adm:pnl:*` · `adm:orp:*`     | Panel & service registry with pause toggles, concurrent capacity/creation/daily caps, orphan shortcut, & note-aware Assign.      |
-| `adm:msg` · `adm:gift:*`      | Messaging Hub: group-filterable broadcasts (`adm:msg:jobs:<p>`), DMs, and durable Bulk Gift campaigns (`adm:gift:*`).            |
-| `adm:cfg:*` · `adm:bc:*`      | 8-section Settings Hub (`registration_mode`, out-of-stock visibility, payment auto-delete, WebApp, phone gate) + Bank Cards.     |
-| `adm:cfg:fj` · `adm:fj:*`     | Forced Channel Join scope selector (`off`/`all`/`trial_only`/`purchase_and_trial`) and channel manager.                          |
-| `adm:pg:fa*` · `adm:pg:np*`   | Automated Payment Gateways: ForApp guide/key rotation/unmatched deposits & NOWPayments config/sandbox/test.                      |
-| `adm:txt:*`                   | Stateless bilingual text catalog browser with current-value copy view, placeholder checks & live preview.                        |
+| Route Prefix                  | Module & Capabilities                                                                                                                                                                                                          |
+| :---------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `adm:home` · `adm:stats`      | 1-tap Command Center with live KPIs/alerts, cached panel health, real-time DB/panel latency stats, and minimal SemVer badge.                                                                                                   |
+| `adm:rcpt:*`                  | Pending receipt queue (1-click approve, reject reasons, batch approve), searchable approved history & void.                                                                                                                    |
+| `adm:usr:*` · `adm:usr:grp:*` | Paginated user list (`all`, `active_subs`, `has_balance`, `banned`), search, CRM, wallet, & group/expiry assign.                                                                                                               |
+| `adm:sales` · `adm:pkg:*`     | Sales Hub, Packages & Categories CRUD + stock/per-user caps, Custom Volume (`adm:cv`), Free Trial (`adm:trl`) & daily caps.                                                                                                    |
+| `adm:grp:*`                   | Stateless User Groups CRUD (`groupRoutes.ts`): discount/rate/credit editing, custom-volume discount toggle, 1-tap feature flags.                                                                                               |
+| `adm:prm:*` · `adm:dsc:*`     | Filterable Promo Center + single-card quick editor (`adm:prm:edit:*`); Flash Discounts w/ confirm guards.                                                                                                                      |
+| `adm:grw` · `adm:grw:wheel`   | Unified Growth & Rewards card (Referral bonus, Cashback %, Lucky Wheel toggle & detailed odds settings).                                                                                                                       |
+| `adm:pnl:*` · `adm:orp:*`     | Panel & service registry with 1-tap `Sync from Rebecca` (`a:p:sync:<id>` via `/api/v2/services`), broken/no-host & legacy-password notices, pause toggles, capacity/creation/daily caps, orphan shortcut, & note-aware Assign. |
+| `adm:msg` · `adm:gift:*`      | Messaging Hub: group-filterable broadcasts (`adm:msg:jobs:<p>`), DMs, and durable Bulk Gift campaigns (`adm:gift:*`).                                                                                                          |
+| `adm:cfg:*` · `adm:bc:*`      | 8-section Settings Hub (`registration_mode`, out-of-stock visibility, payment auto-delete, WebApp, phone gate) + Bank Cards.                                                                                                   |
+| `adm:cfg:fj` · `adm:fj:*`     | Forced Channel Join scope selector (`off`/`all`/`trial_only`/`purchase_and_trial`) and channel manager.                                                                                                                        |
+| `adm:pg:fa*` · `adm:pg:np*`   | Automated Payment Gateways: ForApp guide/key rotation/unmatched deposits & NOWPayments config/sandbox/test.                                                                                                                    |
+| `adm:txt:*`                   | Stateless bilingual text catalog browser with current-value copy view, placeholder checks & live preview.                                                                                                                      |
 
 ### Power-Admin Quick Commands (`BotCommandScopeChat`)
 

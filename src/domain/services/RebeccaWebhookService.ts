@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { userConfigs, users } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
@@ -8,6 +8,7 @@ import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { WalletService } from './WalletService.js';
 import type { PricingService } from './PricingService.js';
 import type { ConfigReconciliationService } from './ConfigReconciliationService.js';
+import { hasValidRemoteUserId } from './RebeccaService.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import { formatTelegramConfigRef, formatWebhookAlertScreen } from './TelegramFormatting.js';
 
@@ -234,12 +235,23 @@ export class RebeccaWebhookService {
       'Processing Rebecca panel webhook event'
     );
 
+    const rawPayloadUserId =
+      payload.user && typeof payload.user === 'object' ? payload.user.id : undefined;
+    const payloadUserId =
+      typeof rawPayloadUserId === 'number' && hasValidRemoteUserId(rawPayloadUserId)
+        ? rawPayloadUserId
+        : typeof rawPayloadUserId === 'string' && /^[1-9]\d*$/u.test(rawPayloadUserId.trim())
+          ? Number(rawPayloadUserId.trim())
+          : null;
+    const validPayloadUserId = hasValidRemoteUserId(payloadUserId) ? payloadUserId : null;
+
     const rawMatches = await getDb()
       .select({
         configId: userConfigs.id,
         panelId: userConfigs.panelId,
         serviceId: userConfigs.serviceId,
         configUsername: userConfigs.configUsername,
+        remoteUserId: userConfigs.remoteUserId,
         userLabel: userConfigs.userLabel,
         panelStatus: userConfigs.panelStatus,
         remoteCreatedAt: userConfigs.remoteCreatedAt,
@@ -254,7 +266,12 @@ export class RebeccaWebhookService {
       .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
       .where(
         and(
-          eq(userConfigs.configUsername, username),
+          validPayloadUserId !== null
+            ? or(
+                eq(userConfigs.configUsername, username),
+                eq(userConfigs.remoteUserId, validPayloadUserId)
+              )
+            : eq(userConfigs.configUsername, username),
           sql`${userConfigs.panelStatus} IS DISTINCT FROM 'deleted'`,
           eq(users.isBanned, false),
           ...(panelId ? [eq(userConfigs.panelId, panelId)] : [])
@@ -268,16 +285,6 @@ export class RebeccaWebhookService {
 
     if (activeMatches.length === 0) {
       logger.info({ username, action }, 'Rebecca webhook received for unknown or untracked config');
-      return { matched: 0, actions: [] };
-    }
-
-    // Refuse ambiguous cross-panel fanout when webhook omitted panelId and
-    // multiple distinct panels carry the same config username.
-    if (!panelId && new Set(activeMatches.map((cfg) => cfg.panelId)).size > 1) {
-      logger.warn(
-        { username, action, panelIds: [...new Set(activeMatches.map((cfg) => cfg.panelId))] },
-        'Rebecca webhook omitted panelId and matched configs across multiple panels; skipping ambiguous delivery'
-      );
       return { matched: 0, actions: [] };
     }
 
@@ -296,7 +303,25 @@ export class RebeccaWebhookService {
       }
     }
 
-    const matchingConfigs = activeMatches.filter((cfg) => {
+    const verifiedMatches = activeMatches.filter((cfg) => {
+      if (
+        validPayloadUserId !== null &&
+        hasValidRemoteUserId(cfg.remoteUserId) &&
+        cfg.remoteUserId !== validPayloadUserId
+      ) {
+        logger.warn(
+          {
+            username,
+            action,
+            panelId: cfg.panelId,
+            configId: cfg.configId,
+            expectedRemoteUserId: cfg.remoteUserId,
+            receivedRemoteUserId: validPayloadUserId,
+          },
+          'Rebecca webhook ignored due to remote_user_id mismatch'
+        );
+        return false;
+      }
       if (payloadFingerprint && cfg.remoteCreatedAt && cfg.remoteCreatedAt !== payloadFingerprint) {
         logger.warn(
           {
@@ -312,9 +337,21 @@ export class RebeccaWebhookService {
       return true;
     });
 
-    if (matchingConfigs.length === 0) {
+    if (verifiedMatches.length === 0) {
       return { matched: 0, actions: [] };
     }
+
+    // Refuse ambiguous cross-panel fanout when webhook omitted panelId and
+    // multiple distinct panels carry matching configs after identity filtering.
+    if (!panelId && new Set(verifiedMatches.map((cfg) => cfg.panelId)).size > 1) {
+      logger.warn(
+        { username, action, panelIds: [...new Set(verifiedMatches.map((cfg) => cfg.panelId))] },
+        'Rebecca webhook omitted panelId and matched configs across multiple panels; skipping ambiguous delivery'
+      );
+      return { matched: 0, actions: [] };
+    }
+
+    const matchingConfigs = verifiedMatches;
 
     const actionsPerformed: string[] = [];
     let shouldScanDeleted = false;

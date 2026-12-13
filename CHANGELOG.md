@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
+Full **Rebecca Panel API `v0.3.0`** integration upgrade — canonical numeric `remote_user_id` & `/api/users/by-id/:id` endpoints, fail-closed `409` duplicate-username recovery & remote rename sync, HTTP `429` rate-limit backoff, N+1 worker/sync elimination, `/api/v2/services` auto-discovery & sync, live `/api/system` + `/api/nodes` panel telemetry, and expanded admin/user config controls.
+
+### Added
+
+- **Rebecca API `v0.3.0` Client, Schemas & Contracts (`RebeccaApiSchemas.ts`, `RebeccaApiClient.ts`, `RebeccaService.ts`):**
+  - Expanded user, list, and admin Zod schemas for Rebecca `v0.3.0` fields (`id`, `credential_key`, `key_subscription_url`, `is_online`, `data_limit_reset_strategy`, `speed_limit_kbps`, `on_hold_timeout`, `auto_delete_in_days`, `sub_last_user_agent`, `contact_number`, `admin_id`, `group`, `tags`, `next_plans`, `usage_total`, `online_total`, `periodic_usage_reset`, `allow_next_plan`, `advanced_actions`, `set_flow`, `allow_custom_key`, `manage_speed_limit`, `max_speed_limit_per_user`, `user_speed_limit_enabled`).
+  - Added strict Zod schemas for Services v2 (`GET /api/v2/services`, `GET /api/v2/services/:id`, `GET /api/v2/services/:id/users`), System Stats (`GET /api/system`, stripping historical time-series arrays), Nodes (`GET /api/nodes` & `GET /api/myaccount/nodes` with strict schemas stripping `node_certificate_key`, `node_certificate`, and proxy secrets), and Bulk User Actions (`POST /api/users/actions`, `POST /api/v2/services/:id/users/actions`).
+  - Added canonical numeric ID methods (`getUserById`, `updateUserById`, `patchUserById`, `deleteUserById`, `resetUserTrafficById`, `revokeSubscriptionById`, `getUserUsageById`, `getUserOnlineIpsById`, `activateNextPlanById`, `getUsersByIds`) and standalone ID-first domain dispatch helpers (`rebeccaGetUser`, `rebeccaUpdateUser`, `rebeccaPatchUser`, `rebeccaDeleteUser`, `rebeccaResetUserTraffic`, `rebeccaRevokeSubscription`, `rebeccaGetUserUsage`, `rebeccaGetUserOnlineIps`, `rebeccaEnableUser`, `rebeccaDisableUser`).
+- **Database Migration `0025` (`drizzle/0025_v070_rebecca_api_upgrade.sql`, `schema.ts`, `migrate.ts`):**
+  - Added nullable positive safe-integer `remote_user_id` (`BIGINT`) columns and CHECK constraints on `user_configs`, `purchase_intents`, and `config_reconciliation_issues`, plus a partial unique index `user_configs_panel_remote_user_id_unique` on `(panel_id, remote_user_id) WHERE remote_user_id IS NOT NULL` and idempotent startup guards in `src/infra/migrate.ts`.
+- **Services Auto-Discovery, Panel Telemetry & Admin/User Portal Upgrades (`RebeccaPanelRegistry.ts`, `adminRoutes.ts`, `user/configRoutes.ts`, `panelRoutes.ts`, `webapp/src/`):**
+  - Added `GET /api/admin/panels/:id/remote-services`, `POST /api/admin/panels/:id/services/sync` (non-destructive import from `/api/v2/services` with `brokenServices` & `noHostServices` health badges), and `GET /api/admin/panels/:id/telemetry` (`/api/system` + `/api/nodes`, falling back to `/api/myaccount/nodes` for reseller tokens), plus Telegram admin `Sync from Rebecca` (`a:p:sync:<panelId>`) and legacy password auth warnings.
+  - Extended Admin Config Create/Edit (`POST /api/admin/users/:id/configs`, `PATCH /api/admin/users/:id/configs/:configUsername`, `ConfigCreateEditModal.tsx`) with `speedLimitKbps`, `dataLimitResetStrategy`, `serviceId` reassignment (edit), and safe `newUsername` renaming via `PATCH /api/users/by-id/:id` (migrating `user_configs.config_username` and `notification_deliveries`).
+  - Enriched User Portal `GET /api/user/configs/:id/usage` & `ServiceManagementModal.tsx` with live `isOnline` badge, `speedLimitKbps`, `dataLimitResetStrategy`, `subLastUserAgent`, and `nextPlans` display.
+
+### Changed
+
+- **ID-First Lifecycle, `409` Recovery & Remote Rename Sync (`ConfigIncarnation.ts`, `ConfigService.ts`, `WalletPurchaseSaga.ts`, `WalletSupport.ts`, `TrialService.ts`, `RefundService.ts`, `BulkGiftService.ts`, `CleanupService.ts`, `PendingUsernameGrantService.ts`, `ConfigReconciliationService.ts`, `RebeccaWebhookService.ts`):**
+  - Switched all remote lookups, renewals, revocations, usage/IP queries, enable/disable toggles, refunds, bulk gifts, and deletions to prefer numeric `remote_user_id` (`/api/users/by-id/:id`) with opportunistic atomic `remote_user_id` backfill for legacy rows.
+  - Added fail-closed `409` duplicate-username handling (`isAmbiguousUsernameConflict` vs `isUsernameExistsConflict`), exact `subUrl`/`note` candidate resolution on `409` search recovery, `remote_user_id` incarnation verification (`ConfigIncarnationMismatchError`), and safe local username sync when a subscription is renamed on the Rebecca panel.
+  - Upgraded `checkHealth()` and `testConnection()` to verify active admin identity via `GET /api/admin` (`status === 'active'`, `404`-only fallback to `GET /api/users?offset=0&limit=1`) and surface `legacy_password_auth`, `service_broken:<id>`, and `service_no_hosts:<id>` diagnostics in `GET /api/admin/panels/:id/limits`.
+- **N+1 Elimination & Worker Efficiency (`reconciler.ts`, `notifier.ts`, `autoRenewal.ts`, `expiredConfigCleanup.ts`, `firstUseNudge.ts`, `ConfigReconciliationService.ts`, `ConfigService.ts`):**
+  - Replaced per-config N+1 `getUser()` sweeps in `notifier.ts` with one paginated bulk `GET /api/users?links=false` snapshot per panel (matched by `remoteUserId` then `configUsername`).
+  - Upgraded `POST /api/user/configs/sync-all` to batch-fetch numeric IDs via `GET /api/users?ids=...&links=false` (`batchRefreshOwnerConfigs`).
+  - Added server-side `serviceId` filtering in `ConfigReconciliationService` (`<= 10` services) with dual `byId`/`byUsername` matching and per-config absence verification.
+
+### Fixed
+
+- **Rebecca API `v0.3.0` Payload Hygiene, Error Redaction & `429` Retry (`RebeccaApiClient.ts`):**
+  - Stripped deprecated `inbounds` and `proxies` fields from create/update/patch payloads so Rebecca `v0.3.0` service-based provisioning works cleanly.
+  - Added bounded HTTP `429` backoff (`Retry-After` clamped `[100ms, 2000ms]`) for idempotent `GET` requests without tripping the panel circuit breaker.
+  - Parsed structured JSON `detail` messages in `RebeccaApiError` with credential/URL redaction and 200-char capping, and surfaced actionable structured errors on admin config mutations.
+
 ## [0.6.1] - 2026-12-08
 
 Comprehensive backend security hardening, financial/wallet race remediation, SSRF & Telegram injection defense, WebApp auth/handoff sealing, worker/pruning reliability fixes, and CLI/Docker hardening.

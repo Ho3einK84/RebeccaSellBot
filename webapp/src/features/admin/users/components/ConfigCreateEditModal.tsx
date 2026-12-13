@@ -12,7 +12,7 @@ import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
-import type { UserConfigItem } from '@/shared/types/admin.js';
+import type { RebeccaDataLimitResetStrategy, UserConfigItem } from '@/shared/types/admin.js';
 
 interface ConfigCreateEditModalProps {
   isOpen: boolean;
@@ -44,7 +44,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
   const { data: panelsData, isLoading: loadingPanels } = useQuery({
     queryKey: queryKeys.panels,
     queryFn: () => api.getAdminPanels(),
-    enabled: isOpen && mode === 'create',
+    enabled: isOpen,
     staleTime: 60_000,
   });
 
@@ -55,11 +55,15 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
 
   const [panelId, setPanelId] = useState('');
   const [serviceId, setServiceId] = useState('');
+  const [serviceDirty, setServiceDirty] = useState(false);
   const [configUsername, setConfigUsername] = useState('');
   const [gbStr, setGbStr] = useState('30');
   const [gbDirty, setGbDirty] = useState(false);
   const [daysStr, setDaysStr] = useState('30');
   const [ipLimitStr, setIpLimitStr] = useState('0');
+  const [speedLimitStr, setSpeedLimitStr] = useState('');
+  const [resetStrategy, setResetStrategy] = useState<RebeccaDataLimitResetStrategy>('no_reset');
+  const [resetStrategyDirty, setResetStrategyDirty] = useState(false);
   const [status, setStatus] = useState<'active' | 'disabled' | 'on_hold'>('active');
   const [statusDirty, setStatusDirty] = useState(false);
   const [note, setNote] = useState('');
@@ -72,11 +76,15 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     setError(null);
     setGbDirty(false);
     setStatusDirty(false);
+    setServiceDirty(false);
+    setResetStrategyDirty(false);
     if (mode === 'create') {
       setConfigUsername('');
       setGbStr('30');
       setDaysStr('30');
       setIpLimitStr('0');
+      setSpeedLimitStr('');
+      setResetStrategy('no_reset');
       setStatus('active');
       setNote('');
     } else if (existingConfig) {
@@ -90,6 +98,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       );
       setDaysStr('0');
       setIpLimitStr('');
+      setSpeedLimitStr('');
+      setResetStrategy('no_reset');
       setStatus(
         existingConfig.panelStatus === 'disabled'
           ? 'disabled'
@@ -113,7 +123,9 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     }
   }, [isOpen, mode, panels, panelId]);
 
-  const selectedPanel = panels.find((p) => p.id === panelId);
+  const selectedPanel =
+    (panelsData?.panels ?? []).find((p) => p.id === panelId) ??
+    panels.find((p) => p.id === panelId);
 
   const parseNumericField = (raw: string): number | null | typeof Number.NaN => {
     const clean = normalizeInputDigits(raw)
@@ -132,6 +144,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     const parsedGb = parseNumericField(gbStr);
     const parsedDays = parseNumericField(daysStr);
     const parsedIp = parseNumericField(ipLimitStr);
+    const parsedSpeed = parseNumericField(speedLimitStr);
+    const trimmedUsername = configUsername.trim();
 
     if (Number.isNaN(parsedGb) || (parsedGb !== null && parsedGb < 0)) {
       setError(
@@ -168,6 +182,32 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       );
       return;
     }
+    if (
+      Number.isNaN(parsedSpeed) ||
+      (parsedSpeed !== null &&
+        (!Number.isSafeInteger(parsedSpeed) || parsedSpeed < 0 || parsedSpeed > 10_000_000))
+    ) {
+      setError(
+        isFa
+          ? 'محدودیت سرعت باید عدد صحیح بر حسب Kbps باشد (۰ = نامحدود).'
+          : 'Speed limit must be an integer in Kbps (0 = unlimited).'
+      );
+      return;
+    }
+    if (
+      mode === 'edit' &&
+      existingConfig &&
+      trimmedUsername &&
+      trimmedUsername !== existingConfig.configUsername &&
+      !/^[A-Za-z0-9._@-]{3,32}$/u.test(trimmedUsername)
+    ) {
+      setError(
+        isFa
+          ? 'نام کاربری جدید باید بین ۳ تا ۳۲ کاراکتر لاتین مجاز باشد.'
+          : 'New username must be 3–32 characters (letters, digits, . _ @ -).'
+      );
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -181,10 +221,12 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
         await api.adminCreateUserConfig(telegramId, {
           panelId,
           serviceId: serviceId ? Number(serviceId) : undefined,
-          configUsername: configUsername.trim() || undefined,
+          configUsername: trimmedUsername || undefined,
           gbAmount: parsedGb && parsedGb > 0 ? parsedGb : null,
           durationDays: parsedDays && parsedDays > 0 ? parsedDays : null,
           ipLimit: parsedIp !== null && parsedIp > 0 ? parsedIp : undefined,
+          speedLimitKbps: parsedSpeed !== null && parsedSpeed > 0 ? parsedSpeed : undefined,
+          dataLimitResetStrategy: resetStrategy !== 'no_reset' ? resetStrategy : undefined,
           status: status === 'on_hold' ? 'on_hold' : 'active',
           note: note.trim() || undefined,
         });
@@ -193,13 +235,25 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           'success'
         );
       } else if (existingConfig) {
+        const parsedServiceId = serviceId ? Number(serviceId) : undefined;
         const updatePayload: Parameters<typeof api.adminUpdateUserConfig>[2] = {
           panelId: existingConfig.panelId,
+          ...(serviceDirty &&
+          parsedServiceId &&
+          Number.isSafeInteger(parsedServiceId) &&
+          parsedServiceId !== existingConfig.serviceId
+            ? { serviceId: parsedServiceId }
+            : {}),
+          ...(trimmedUsername && trimmedUsername !== existingConfig.configUsername
+            ? { newUsername: trimmedUsername }
+            : {}),
           ...(gbDirty && parsedGb !== null ? { dataLimitGb: parsedGb } : {}),
+          ...(resetStrategyDirty ? { dataLimitResetStrategy: resetStrategy } : {}),
           ...(parsedDays !== null && parsedDays !== 0
             ? { extendDays: Math.trunc(parsedDays) }
             : {}),
           ...(parsedIp !== null ? { ipLimit: parsedIp } : {}),
+          ...(parsedSpeed !== null ? { speedLimitKbps: parsedSpeed } : {}),
           ...(statusDirty ? { status } : {}),
           ...(note.trim() ? { note: note.trim() } : {}),
         };
@@ -335,6 +389,43 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           </>
         )}
 
+        {mode === 'edit' && existingConfig && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-ink block">
+                {isFa ? 'نام کاربری (تغییر نام ایمن)' : 'Username (safe rename)'}
+              </label>
+              <Input
+                dir="ltr"
+                value={configUsername}
+                onChange={(e) => setConfigUsername(e.target.value)}
+                maxLength={32}
+              />
+            </div>
+
+            {selectedPanel && selectedPanel.services.length > 0 && (
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-ink block">
+                  {isFa ? 'سرویس پنل' : 'Panel Service'}
+                </label>
+                <Select
+                  value={serviceId}
+                  onChange={(e) => {
+                    setServiceId(e.target.value);
+                    setServiceDirty(true);
+                  }}
+                >
+                  {selectedPanel.services.map((s) => (
+                    <option key={s.serviceId} value={String(s.serviceId)}>
+                      {s.name} (#{s.serviceId})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink block">
@@ -441,6 +532,40 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
               <option value="active">{isFa ? 'فعال' : 'Active'}</option>
               <option value="on_hold">{isFa ? 'شروع با اولین اتصال' : 'On-Hold'}</option>
               {mode === 'edit' && <option value="disabled">{isFa ? 'غیرفعال' : 'Disabled'}</option>}
+            </Select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-ink block">
+              {isFa ? 'محدودیت سرعت (Kbps · ۰ = نامحدود)' : 'Speed Limit (Kbps · 0 = unlimited)'}
+            </label>
+            <Input
+              dir="ltr"
+              inputMode="numeric"
+              placeholder={mode === 'edit' ? (isFa ? 'بدون تغییر' : 'unchanged') : '0'}
+              value={speedLimitStr}
+              onChange={(e) => setSpeedLimitStr(e.target.value)}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-ink block">
+              {isFa ? 'ریست دوره‌ای حجم' : 'Data Reset Strategy'}
+            </label>
+            <Select
+              value={resetStrategy}
+              onChange={(e) => {
+                setResetStrategy(e.target.value as RebeccaDataLimitResetStrategy);
+                setResetStrategyDirty(true);
+              }}
+            >
+              <option value="no_reset">{isFa ? 'بدون ریست' : 'No reset'}</option>
+              <option value="day">{isFa ? 'روزانه' : 'Daily'}</option>
+              <option value="week">{isFa ? 'هفتگی' : 'Weekly'}</option>
+              <option value="month">{isFa ? 'ماهانه' : 'Monthly'}</option>
+              <option value="year">{isFa ? 'سالانه' : 'Yearly'}</option>
             </Select>
           </div>
         </div>

@@ -9,8 +9,16 @@
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
-import type { RebeccaUserDetail } from '../domain/services/RebeccaService.js';
-import { RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
+import type { RebeccaUserDetail, RebeccaUserListItem } from '../domain/services/RebeccaService.js';
+import {
+  hasValidRemoteUserId,
+  RebeccaOriginDownError,
+  rebeccaGetUser,
+} from '../domain/services/RebeccaService.js';
+import {
+  remoteMatchesLocalIncarnationWithoutDb,
+  selectBulkRemoteCandidate,
+} from '../domain/services/ConfigIncarnation.js';
 import { normalizeDataLimit } from '../domain/services/TrafficLimit.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
 import type { RebeccaService } from '../domain/services/RebeccaService.js';
@@ -44,6 +52,9 @@ export type ConfigNotificationRecipient = {
   panelId: string;
   serviceId: number;
   configUsername: string;
+  remoteUserId?: number | null;
+  remoteCreatedAt?: string | null;
+  subUrl?: string | null;
   userLabel?: string | null;
   telegramId: number;
   /** Persisted from the latest Telegram update; legacy rows default to FA. */
@@ -102,6 +113,9 @@ export class PostgresNotificationDeliveryStore implements NotificationDeliverySt
           panelId: userConfigs.panelId,
           serviceId: userConfigs.serviceId,
           configUsername: userConfigs.configUsername,
+          remoteUserId: userConfigs.remoteUserId,
+          remoteCreatedAt: userConfigs.remoteCreatedAt,
+          subUrl: userConfigs.subUrl,
           userLabel: userConfigs.userLabel,
           telegramId: userConfigs.telegramId,
           locale: users.locale,
@@ -292,12 +306,106 @@ export async function runNotifierSweep(
     translationService.getSettingNum('expiry_warning_days', 3)
   );
 
+  type NotifierPanelSnapshot = {
+    byId: Map<number, RebeccaUserListItem>;
+    byUsername: Map<string, RebeccaUserListItem[]>;
+  };
+
   const downPanels = new Set<string>();
+  const panelSnapshots = new Map<string, NotifierPanelSnapshot | null>();
+
+  const loadPanelBulkSnapshot = async (panelId: string): Promise<NotifierPanelSnapshot | null> => {
+    if (panelSnapshots.has(panelId)) {
+      return panelSnapshots.get(panelId)!;
+    }
+    const service = getRebeccaService(panels, panelId);
+    if (typeof service.getUsers !== 'function') {
+      panelSnapshots.set(panelId, null);
+      return null;
+    }
+    const byId = new Map<number, RebeccaUserListItem>();
+    const byUsername = new Map<string, RebeccaUserListItem[]>();
+    let offset = 0;
+    const bulkLimit = 200;
+    try {
+      for (;;) {
+        if (signal?.aborted) return null;
+        const page = await service.getUsers(offset, bulkLimit, undefined, undefined, false);
+        if (!page || !Array.isArray(page.users)) {
+          panelSnapshots.set(panelId, null);
+          return null;
+        }
+        for (const u of page.users) {
+          if (hasValidRemoteUserId(u.id)) byId.set(u.id, u);
+          const bucket = byUsername.get(u.username) ?? [];
+          bucket.push(u);
+          byUsername.set(u.username, bucket);
+        }
+        offset += page.users.length;
+        if (page.users.length === 0 || offset >= page.total) break;
+      }
+      const snapshot = { byId, byUsername };
+      panelSnapshots.set(panelId, snapshot);
+      return snapshot;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        downPanels.add(panelId);
+        logger.warn(
+          { panelId },
+          'Notifier: Rebecca panel origin down during bulk fetch, skipping configs for panel'
+        );
+      } else {
+        logger.debug(
+          { panelId, err },
+          'Notifier: bulk user fetch unavailable, falling back to per-config lookup'
+        );
+      }
+      panelSnapshots.set(panelId, null);
+      return null;
+    }
+  };
+
+  // Pre-fetch one paginated snapshot per distinct panel (`links=false`) to avoid
+  // N+1 `GET /api/user/{username}` requests on hourly sweeps.
+  for (const panelId of new Set(configs.map((cfg) => cfg.panelId))) {
+    if (signal?.aborted) break;
+    if (downPanels.has(panelId)) continue;
+    await loadPanelBulkSnapshot(panelId);
+  }
+
   for (const cfg of configs) {
     if (signal?.aborted) break;
     if (downPanels.has(cfg.panelId)) continue;
     try {
-      const apiUser = await getRebeccaService(panels, cfg.panelId).getUser(cfg.configUsername);
+      const bulkSnapshot = panelSnapshots.get(cfg.panelId);
+      let apiUser: Pick<RebeccaUserDetail, 'status' | 'data_limit' | 'used_traffic' | 'expire'>;
+      if (bulkSnapshot !== undefined && bulkSnapshot !== null) {
+        const identity = {
+          configUsername: cfg.configUsername,
+          remoteUserId: cfg.remoteUserId ?? null,
+          remoteCreatedAt: cfg.remoteCreatedAt ?? null,
+          subUrl: cfg.subUrl ?? null,
+        };
+        const matched = selectBulkRemoteCandidate(identity, bulkSnapshot);
+        if (
+          !matched ||
+          (identity.remoteCreatedAt?.startsWith('created:') &&
+            !remoteMatchesLocalIncarnationWithoutDb(identity, matched))
+        ) {
+          // Confirm absence or ignore missing/mismatched/ambiguous config cleanly.
+          logger.debug(
+            { configUsername: cfg.configUsername, panelId: cfg.panelId },
+            'Notifier: config absent, ambiguous, or mismatched in panel bulk snapshot'
+          );
+          continue;
+        }
+        apiUser = matched;
+      } else {
+        apiUser = await rebeccaGetUser(getRebeccaService(panels, cfg.panelId), {
+          username: cfg.configUsername,
+          remoteUserId: cfg.remoteUserId,
+        });
+      }
       const assessment = assessNotificationConditions(apiUser, {
         thresholdGb,
         expiryWarningDays,
@@ -409,7 +517,7 @@ export async function runNotifierSweep(
 }
 
 export function assessNotificationConditions(
-  apiUser: RebeccaUserDetail,
+  apiUser: Pick<RebeccaUserDetail, 'status' | 'data_limit' | 'used_traffic' | 'expire'>,
   {
     thresholdGb,
     expiryWarningDays,

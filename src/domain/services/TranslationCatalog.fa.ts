@@ -1325,6 +1325,14 @@ export const FA_TEXTS: Record<string, string> = {
   admin_panel_edit_url_button: '🌐 آدرس',
   admin_panel_edit_key_button: '🔑 کلید API',
   admin_panel_add_service_button: '➕ سرویس',
+  admin_panel_sync_services_button: '🔄 همگام‌سازی از ربکا',
+  admin_panel_sync_services_ok:
+    '{total} سرویس از ربکا بررسی شد ({added} افزوده، {updated} به‌روزرسانی).',
+  admin_panel_sync_services_warnings:
+    '{total} سرویس بررسی شد ({added} افزوده). هشدار: {issues} سرویس معیوب یا بدون هاست است.',
+  admin_panel_sync_services_failed: 'همگام‌سازی سرویس‌ها از پنل ربکا ناموفق بود.',
+  admin_panel_legacy_password_warning:
+    'احراز هویت با رمز عبور قدیمی است؛ برای پایداری و پشتیبانی 2FA از کلید API استفاده کنید.',
   admin_panel_service_default_button: '⭐ پیش‌فرض',
   admin_panel_custom_target_button: '🎯 مقصد حجم دلخواه',
   admin_panel_custom_target_selected_button: '✅ مقصد حجم دلخواه',

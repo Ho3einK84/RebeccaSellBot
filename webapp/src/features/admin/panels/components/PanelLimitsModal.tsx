@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  Activity,
+  Cpu,
   Shield,
   RefreshCw,
   HardDrive,
@@ -9,6 +11,7 @@ import {
   XCircle,
   Clock,
   Infinity as InfinityIcon,
+  Server,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -75,6 +78,23 @@ function localizeWarningReason(
   formatNumber: (n: number) => string,
   formatDecimal: (n: number, d?: number) => string
 ): string {
+  if (reason === 'legacy_password_auth') {
+    return isFa
+      ? 'این پنل با نام کاربری و رمز عبور متصل است؛ توصیه می‌شود به کلید API ربکا (پشتیبانی 2FA و پایداری بیشتر) مهاجرت کنید.'
+      : 'This panel uses legacy password authentication; switch to a Rebecca API key for 2FA compatibility and stability.';
+  }
+  if (reason.startsWith('service_broken:')) {
+    const sid = Number(reason.split(':')[1]);
+    return isFa
+      ? `سرویس #${Number.isFinite(sid) ? formatNumber(sid) : reason.split(':')[1]} روی پنل ربکا معیوب (broken) گزارش شده است.`
+      : `Service #${reason.split(':')[1]} is reported as broken on Rebecca.`;
+  }
+  if (reason.startsWith('service_no_hosts:')) {
+    const sid = Number(reason.split(':')[1]);
+    return isFa
+      ? `سرویس #${Number.isFinite(sid) ? formatNumber(sid) : reason.split(':')[1]} هیچ هاست فعالی ندارد؛ ساخت اشتراک با خطا یا لینک خالی مواجه می‌شود.`
+      : `Service #${reason.split(':')[1]} has no hosts configured on Rebecca.`;
+  }
   if (reason.startsWith('service_not_allowed:')) {
     const sid = Number(reason.split(':')[1]);
     return isFa
@@ -134,14 +154,30 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
     staleTime: 30_000,
   });
 
+  const { data: telemetry, isFetching: isTelemetryFetching } = useQuery({
+    queryKey: queryKeys.panelTelemetry(panelId),
+    queryFn: () => api.getAdminPanelTelemetry(panelId, false),
+    enabled: isOpen && Boolean(panelId),
+    staleTime: 15_000,
+    retry: false,
+  });
+
   const handleForceRefresh = async () => {
     if (!panelId) return;
-    await queryClient
-      .fetchQuery({
-        queryKey: queryKeys.panelLimits(panelId),
-        queryFn: () => api.getAdminPanelLimits(panelId, true),
-      })
-      .catch(() => undefined);
+    await Promise.all([
+      queryClient
+        .fetchQuery({
+          queryKey: queryKeys.panelLimits(panelId),
+          queryFn: () => api.getAdminPanelLimits(panelId, true),
+        })
+        .catch(() => undefined),
+      queryClient
+        .fetchQuery({
+          queryKey: queryKeys.panelTelemetry(panelId),
+          queryFn: () => api.getAdminPanelTelemetry(panelId, true),
+        })
+        .catch(() => undefined),
+    ]);
   };
 
   if (!panel) return null;
@@ -209,6 +245,50 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
           label: isFa ? 'زمان نامحدود' : 'Unlimited Expiry',
           allowed: limits.userPermissions.allow_unlimited_expire,
         },
+        ...(limits.userPermissions.manage_speed_limit !== undefined
+          ? [
+              {
+                key: 'speed_limit',
+                label:
+                  limits.userPermissions.manage_speed_limit &&
+                  limits.userPermissions.max_speed_limit_per_user
+                    ? isFa
+                      ? `محدودیت سرعت (تا ${formatNumber(limits.userPermissions.max_speed_limit_per_user)} Kbps)`
+                      : `Speed Limit (max ${formatNumber(limits.userPermissions.max_speed_limit_per_user)} Kbps)`
+                    : isFa
+                      ? 'محدودیت سرعت'
+                      : 'Speed Limit',
+                allowed: limits.userPermissions.manage_speed_limit,
+              },
+            ]
+          : []),
+        ...(limits.userPermissions.periodic_usage_reset !== undefined
+          ? [
+              {
+                key: 'periodic_reset',
+                label: isFa ? 'ریست دوره‌ای ترافیک' : 'Periodic Traffic Reset',
+                allowed: limits.userPermissions.periodic_usage_reset,
+              },
+            ]
+          : []),
+        ...(limits.userPermissions.allow_next_plan !== undefined
+          ? [
+              {
+                key: 'next_plan',
+                label: isFa ? 'پلن بعدی (Next Plan)' : 'Next Plan Queue',
+                allowed: limits.userPermissions.allow_next_plan,
+              },
+            ]
+          : []),
+        ...(limits.userPermissions.allow_custom_key !== undefined
+          ? [
+              {
+                key: 'custom_key',
+                label: isFa ? 'کلید اشتراک دلخواه' : 'Custom Credential Key',
+                allowed: limits.userPermissions.allow_custom_key,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -217,7 +297,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="lg"
-      title={isFa ? `محدودیت نقش پنل — ${panel.name}` : `Panel Role & Quotas — ${panel.name}`}
+      title={isFa ? `سهمیه و تله‌متری — ${panel.name}` : `Role, Quotas & Telemetry — ${panel.name}`}
       subtitle={
         limits?.fetchedAt
           ? `${isFa ? 'بروزرسانی:' : 'Synced:'} ${formatIsoDate(limits.fetchedAt)}`
@@ -234,7 +314,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
             type="button"
             size="sm"
             variant="tonal"
-            loading={isFetching}
+            loading={isFetching || isTelemetryFetching}
             onClick={() => void handleForceRefresh()}
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -467,6 +547,166 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                 ) : null}
               </Card>
             )}
+
+            {/* Live System & Node Telemetry (Rebecca v0.3.0 /api/system + /api/nodes) */}
+            {telemetry &&
+              (telemetry.system ||
+                telemetry.nodes.length > 0 ||
+                telemetry.accountNodes.length > 0) && (
+                <Card subCard padding="md" className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5 text-brand-fg" />
+                      <span>
+                        {isFa ? 'تله‌متری زنده سرور و نودها' : 'Live System & Node Telemetry'}
+                      </span>
+                    </div>
+                    {telemetry.system && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {telemetry.system.version && (
+                          <Badge variant="neutral" size="xs">
+                            <bdi dir="ltr">{telemetry.system.version}</bdi>
+                          </Badge>
+                        )}
+                        <Badge
+                          variant={telemetry.system.xray_running ? 'success' : 'error'}
+                          size="xs"
+                          dot
+                        >
+                          <bdi dir="ltr">
+                            Xray{' '}
+                            {telemetry.system.xray_version ||
+                              (telemetry.system.xray_running ? 'OK' : 'DOWN')}
+                          </bdi>
+                        </Badge>
+                      </div>
+                    )}
+                  </div>
+
+                  {telemetry.system && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="p-2.5 rounded-tile bg-surface border border-line space-y-1">
+                        <div className="text-[10.5px] text-ink-muted flex items-center gap-1">
+                          <Users className="w-3 h-3 text-ok-fg" />
+                          <span>{isFa ? 'کاربران آنلاین' : 'Online Users'}</span>
+                        </div>
+                        <div className="text-sm font-bold text-ok-fg tnum">
+                          {formatNumber(telemetry.system.online_users)}
+                          <span className="text-[10.5px] font-normal text-ink-muted ms-1">
+                            / {formatNumber(telemetry.system.total_user)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-tile bg-surface border border-line space-y-1">
+                        <div className="text-[10.5px] text-ink-muted flex items-center gap-1">
+                          <Cpu className="w-3 h-3 text-brand-fg" />
+                          <span>CPU</span>
+                        </div>
+                        <div className="text-sm font-bold text-ink tnum">
+                          {formatDecimal(telemetry.system.cpu_usage, 1)}
+                          {isFa ? '٪' : '%'}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-tile bg-surface border border-line space-y-1">
+                        <div className="text-[10.5px] text-ink-muted">RAM</div>
+                        <div className="text-sm font-bold text-ink tnum">
+                          {telemetry.system.memory
+                            ? `${formatDecimal(telemetry.system.memory.percent, 1)}${isFa ? '٪' : '%'}`
+                            : '—'}
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-tile bg-surface border border-line space-y-1">
+                        <div className="text-[10.5px] text-ink-muted">
+                          {isFa ? 'پهنای باند زنده' : 'Live Speed'}
+                        </div>
+                        <div className="text-[11px] font-semibold text-ink tnum" dir="ltr">
+                          ↓ {formatBytes(telemetry.system.total_outgoing_bandwidth_speed)}/s
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {telemetry.nodes.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-line/60">
+                      <div className="text-[11px] font-semibold text-ink-soft flex items-center gap-1.5">
+                        <Server className="w-3 h-3 text-brand-fg" />
+                        <span>
+                          {isFa
+                            ? `نودها (${formatNumber(telemetry.nodes.length)})`
+                            : `Nodes (${formatNumber(telemetry.nodes.length)})`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {telemetry.nodes.map((node) => {
+                          const ok =
+                            node.status.toLowerCase() === 'connected' ||
+                            node.status.toLowerCase() === 'online';
+                          const hasHostMetrics =
+                            node.cpu_usage_percent > 0 || node.memory_usage_percent > 0;
+                          const totalTraffic = node.uplink + node.downlink;
+                          return (
+                            <div
+                              key={node.id}
+                              className="p-2.5 rounded-tile bg-surface border border-line flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-ink truncate">{node.name}</div>
+                                <div className="text-[10px] text-ink-muted tnum">
+                                  {hasHostMetrics ? (
+                                    <>
+                                      CPU {formatDecimal(node.cpu_usage_percent, 0)}% · RAM{' '}
+                                      {formatDecimal(node.memory_usage_percent, 0)}%
+                                    </>
+                                  ) : (
+                                    <>
+                                      {node.xray_version ? (
+                                        <bdi dir="ltr">Xray {node.xray_version}</bdi>
+                                      ) : (
+                                        <span>{node.xray_status ?? node.status}</span>
+                                      )}
+                                      {totalTraffic > 0 ? (
+                                        <> · {formatBytes(totalTraffic)}</>
+                                      ) : null}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <Badge variant={ok ? 'success' : 'error'} size="xs" dot>
+                                {node.status}
+                              </Badge>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {telemetry.nodes.length === 0 && telemetry.accountNodes.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-line/60">
+                      <div className="text-[11px] font-semibold text-ink-soft flex items-center gap-1.5">
+                        <Server className="w-3 h-3 text-brand-fg" />
+                        <span>{isFa ? 'مصرف نودهای اکانت' : 'Account Node Traffic'}</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {telemetry.accountNodes.map((n, idx) => (
+                          <div
+                            key={`${n.node_id ?? idx}`}
+                            className="px-2.5 py-1.5 rounded-ctl bg-surface border border-line flex items-center justify-between gap-2 text-[11px] tnum"
+                          >
+                            <span className="truncate text-ink-soft">{n.node_name}</span>
+                            <span className="font-semibold text-ink shrink-0">
+                              {formatBytes(n.used_traffic)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </Card>
+              )}
 
             {/* Per-Service Quota Cards */}
             {limits.serviceLimits.length > 0 && (

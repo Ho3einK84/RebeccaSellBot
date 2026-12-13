@@ -13,7 +13,11 @@ import { and, eq, gte, isNull, lte } from 'drizzle-orm';
 import { firstUseNudgeEnabled } from '../domain/services/FeatureSettings.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
-import { RebeccaOriginDownError, type RebeccaService } from '../domain/services/RebeccaService.js';
+import {
+  RebeccaOriginDownError,
+  rebeccaGetUser,
+  type RebeccaService,
+} from '../domain/services/RebeccaService.js';
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
 import { getDb } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
@@ -33,6 +37,7 @@ export interface FirstUseNudgeCandidate {
   telegramId: number;
   panelId: string;
   configUsername: string;
+  remoteUserId?: number | null;
   remoteCreatedAt?: string | null;
   userLabel?: string | null;
   createdAt: Date;
@@ -89,6 +94,7 @@ export class PostgresFirstUseNudgeStore implements FirstUseNudgeStore {
         telegramId: userConfigs.telegramId,
         panelId: userConfigs.panelId,
         configUsername: userConfigs.configUsername,
+        remoteUserId: userConfigs.remoteUserId,
         remoteCreatedAt: userConfigs.remoteCreatedAt,
         userLabel: userConfigs.userLabel,
         createdAt: userConfigs.createdAt,
@@ -217,9 +223,10 @@ export async function runFirstUseNudgeCycle(
 
     let remote;
     try {
-      remote = await getRebeccaService(deps.panels, candidate.panelId).getUser(
-        candidate.configUsername
-      );
+      remote = await rebeccaGetUser(getRebeccaService(deps.panels, candidate.panelId), {
+        username: candidate.configUsername,
+        remoteUserId: candidate.remoteUserId,
+      });
     } catch (err) {
       summary.skippedErrors += 1;
       if (err instanceof RebeccaOriginDownError) {

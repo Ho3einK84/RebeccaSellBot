@@ -176,6 +176,13 @@
       "when": 1796750000000,
       "tag": "0024_v061_security_and_stability",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797160000000,
+      "tag": "0025_v070_rebecca_api_upgrade",
+      "breakpoints": true
     }
   ]
 }

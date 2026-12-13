@@ -5,6 +5,7 @@ import { CredentialCipher } from '../../infra/CredentialCipher.js';
 import { RebeccaApiClient } from '../../infra/RebeccaApiClient.js';
 import { validateRebeccaBaseUrl } from '../../infra/rebeccaBaseUrl.js';
 import {
+  auditLogs,
   bulkGiftItems,
   bulkGiftJobs,
   inventoryReservations,
@@ -21,7 +22,15 @@ import {
   settings,
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
-import { RebeccaService, type RebeccaAdminLimitsSnapshot } from './RebeccaService.js';
+import {
+  RebeccaApiError,
+  RebeccaService,
+  type RebeccaAdminLimitsSnapshot,
+  type RebeccaNodeSummary,
+  type RebeccaServiceSummary,
+  type RebeccaSystemStats,
+  type RebeccaUserUsagePoint,
+} from './RebeccaService.js';
 import type { TranslationService } from './TranslationService.js';
 
 export const LEGACY_PANEL_ID = 'legacy';
@@ -92,6 +101,42 @@ export type CreateRebeccaPanelInput = {
   maxConfigs?: number | null;
   stockRemaining?: number | null;
   dailyCreateLimit?: number | null;
+};
+
+export type RebeccaPanelConnectionTestResult = {
+  ok: boolean;
+  latencyMs: number;
+  adminUsername?: string;
+  role?: string;
+  adminStatus?: string;
+  legacyPasswordAuth: boolean;
+};
+
+export type RebeccaRemotePanelServiceItem = RebeccaServiceSummary & {
+  alreadyImported: boolean;
+  localName: string | null;
+  localEnabled: boolean | null;
+  localIsDefault: boolean;
+};
+
+export type RebeccaPanelServiceSyncResult = {
+  added: number;
+  updated: number;
+  totalRemote: number;
+  brokenServices: number[];
+  noHostServices: number[];
+  services: RebeccaPanelServiceSummary[];
+};
+
+export type RebeccaPanelTelemetrySnapshot = {
+  fetchedAt: string;
+  panelId: string;
+  panelName: string;
+  credentialMode: 'api_key' | 'password' | 'none';
+  system: RebeccaSystemStats | null;
+  nodes: RebeccaNodeSummary[];
+  accountNodes: RebeccaUserUsagePoint[];
+  nodeSource: 'nodes' | 'myaccount_nodes' | 'unavailable';
 };
 
 type LoadedPanel = typeof rebeccaPanels.$inferSelect;
@@ -824,15 +869,45 @@ export class RebeccaPanelRegistry {
     await this.reload();
   }
 
-  async testConnection(panelId: string): Promise<{ ok: boolean; latencyMs: number }> {
+  async testConnection(panelId: string): Promise<RebeccaPanelConnectionTestResult> {
     const startedAt = performance.now();
+    const panel = this.getPanel(panelId);
+    const legacyPasswordAuth = panel?.credentialMode === 'password';
     try {
       const service = this.getService(panelId);
       service.resetCircuitBreaker();
+      if (typeof service.getCurrentAdmin === 'function') {
+        try {
+          const admin = await service.getCurrentAdmin();
+          const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+          const active = admin.status.trim().toLowerCase() === 'active';
+          return {
+            ok: active,
+            latencyMs,
+            adminUsername: admin.username,
+            role: admin.role,
+            adminStatus: admin.status,
+            legacyPasswordAuth,
+          };
+        } catch (err) {
+          if (!(err instanceof RebeccaApiError && err.status === 404)) {
+            throw err;
+          }
+          // Fall back to lightweight user listing only on 404 from very old Rebecca builds.
+        }
+      }
       await service.getUsers(0, 1);
-      return { ok: true, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) };
+      return {
+        ok: true,
+        latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+        legacyPasswordAuth,
+      };
     } catch {
-      return { ok: false, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) };
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+        legacyPasswordAuth,
+      };
     }
   }
 
@@ -1059,6 +1134,207 @@ export class RebeccaPanelRegistry {
   ): Promise<RebeccaAdminLimitsSnapshot> {
     const service = this.getService(panelId);
     return service.getAdminLimitsSnapshot(options);
+  }
+
+  /**
+   * Discover services available on the remote Rebecca panel via `GET /api/v2/services`
+   * and annotate each entry with its local import status.
+   */
+  async listRemotePanelServices(
+    panelId: string,
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<RebeccaRemotePanelServiceItem[]> {
+    const service = this.getService(panelId);
+    const localPanel = this.getPanel(panelId);
+    const localMap = new Map(
+      (localPanel?.services ?? []).map((entry) => [entry.serviceId, entry] as const)
+    );
+
+    const collected: RebeccaServiceSummary[] = [];
+    const seenIds = new Set<number>();
+    let offset = 0;
+    const limit = 200;
+    const maxPages = 5;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const response = await service.listServices({
+        offset,
+        limit,
+        forceRefresh: options.forceRefresh && page === 0,
+      });
+      for (const item of response.services) {
+        if (seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        collected.push(item);
+      }
+      offset += response.services.length;
+      if (response.services.length === 0 || offset >= response.total) break;
+    }
+
+    return collected.map((item) => {
+      const local = localMap.get(item.id);
+      return {
+        ...item,
+        alreadyImported: Boolean(local),
+        localName: local?.name ?? null,
+        localEnabled: local ? local.enabled : null,
+        localIsDefault: local?.isDefault ?? false,
+      };
+    });
+  }
+
+  /**
+   * Synchronize local `rebecca_panel_services` rows from remote `GET /api/v2/services`.
+   * Adds any missing remote services (and optionally updates names of existing ones)
+   * without auto-deleting local services that may carry foreign-key references.
+   */
+  async syncPanelServicesFromRemote(
+    panelId: string,
+    options: { updateExistingNames?: boolean; actorTelegramId?: number } = {}
+  ): Promise<RebeccaPanelServiceSyncResult> {
+    await this.requirePanelRow(panelId);
+    const remoteServices = await this.listRemotePanelServices(panelId, { forceRefresh: true });
+    const brokenServices = remoteServices.filter((s) => s.broken).map((s) => s.id);
+    const noHostServices = remoteServices.filter((s) => !s.has_hosts).map((s) => s.id);
+
+    let added = 0;
+    let updated = 0;
+    await getDb().transaction(async (tx) => {
+      const existingRows = await tx
+        .select()
+        .from(rebeccaPanelServices)
+        .where(eq(rebeccaPanelServices.panelId, panelId));
+      const existingMap = new Map(existingRows.map((row) => [row.serviceId, row] as const));
+      let hasDefault = existingRows.some((row) => row.isDefault);
+
+      for (const remote of remoteServices) {
+        if (!validServiceId(remote.id)) continue;
+        const normalizedName = (remote.name.trim() || `Service #${remote.id}`).slice(0, 80);
+        const existing = existingMap.get(remote.id);
+        if (!existing) {
+          await tx
+            .insert(rebeccaPanelServices)
+            .values({
+              panelId,
+              serviceId: remote.id,
+              name: normalizedName,
+              enabled: true,
+              isDefault: !hasDefault,
+            })
+            .onConflictDoNothing();
+          hasDefault = true;
+          added += 1;
+        } else if (options.updateExistingNames && existing.name !== normalizedName) {
+          await tx
+            .update(rebeccaPanelServices)
+            .set({ name: normalizedName, updatedAt: new Date() })
+            .where(
+              and(
+                eq(rebeccaPanelServices.panelId, panelId),
+                eq(rebeccaPanelServices.serviceId, remote.id)
+              )
+            );
+          updated += 1;
+        }
+      }
+
+      if (
+        typeof options.actorTelegramId === 'number' &&
+        Number.isSafeInteger(options.actorTelegramId) &&
+        options.actorTelegramId > 0
+      ) {
+        await tx.insert(auditLogs).values({
+          id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId: options.actorTelegramId,
+          action: 'admin_panel_services_sync',
+          entityType: 'rebecca_panel',
+          entityId: panelId,
+          metadata: JSON.stringify({
+            panelId,
+            totalRemote: remoteServices.length,
+            added,
+            updated,
+            brokenServices,
+            noHostServices,
+          }),
+        });
+      }
+    });
+
+    await this.reload();
+    return {
+      added,
+      updated,
+      totalRemote: remoteServices.length,
+      brokenServices,
+      noHostServices,
+      services: this.getPanel(panelId)?.services ?? [],
+    };
+  }
+
+  /**
+   * Live panel telemetry snapshot combining `GET /api/system` and `GET /api/nodes`
+   * (with automatic reseller fallback to `GET /api/myaccount/nodes` on 403/404).
+   */
+  async getPanelTelemetry(
+    panelId: string,
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<RebeccaPanelTelemetrySnapshot> {
+    const panel = this.getPanel(panelId);
+    if (!panel) throw new Error('PANEL_NOT_FOUND');
+    const service = this.getService(panelId);
+
+    const isPermissionOrMissing = (err: unknown): boolean =>
+      err instanceof RebeccaApiError && (err.status === 403 || err.status === 404);
+
+    const systemPromise =
+      typeof service.getSystemStats === 'function'
+        ? service.getSystemStats({ forceRefresh: options.forceRefresh }).catch((err: unknown) => {
+            if (isPermissionOrMissing(err)) return null;
+            throw err;
+          })
+        : Promise.resolve(null);
+
+    const nodesPromise = (async (): Promise<{
+      nodes: RebeccaNodeSummary[];
+      accountNodes: RebeccaUserUsagePoint[];
+      nodeSource: 'nodes' | 'myaccount_nodes' | 'unavailable';
+    }> => {
+      if (typeof service.listNodes === 'function') {
+        try {
+          const nodes = await service.listNodes();
+          return { nodes, accountNodes: [], nodeSource: 'nodes' };
+        } catch (err) {
+          if (!isPermissionOrMissing(err)) throw err;
+        }
+      }
+      if (typeof service.getMyAccountNodes === 'function') {
+        try {
+          const account = await service.getMyAccountNodes();
+          return {
+            nodes: [],
+            accountNodes: account.node_usages,
+            nodeSource: 'myaccount_nodes',
+          };
+        } catch (err) {
+          if (!isPermissionOrMissing(err)) throw err;
+        }
+      }
+      return { nodes: [], accountNodes: [], nodeSource: 'unavailable' };
+    })();
+
+    const [system, nodeResult] = await Promise.all([systemPromise, nodesPromise]);
+
+    return {
+      fetchedAt: new Date().toISOString(),
+      panelId: panel.id,
+      panelName: panel.name,
+      credentialMode: panel.credentialMode,
+      system,
+      nodes: nodeResult.nodes,
+      accountNodes: nodeResult.accountNodes,
+      nodeSource: nodeResult.nodeSource,
+    };
   }
 }
 

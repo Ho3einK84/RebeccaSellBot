@@ -27,7 +27,11 @@ import {
   getCachedPanelHealth,
   invalidatePanelHealthCache,
 } from '../../../domain/services/PanelHealthCache.js';
-import { RebeccaOriginDownError } from '../../../domain/services/RebeccaService.js';
+import {
+  RebeccaApiError,
+  RebeccaOriginDownError,
+  type RebeccaDataLimitResetStrategy,
+} from '../../../domain/services/RebeccaService.js';
 import {
   isValidTelegramUsername,
   normalizeTelegramUsername,
@@ -1615,6 +1619,12 @@ export function registerAdminRoutes(
             success: true,
             healthy: testRes.ok,
             latencyMs: testRes.latencyMs,
+            ...(testRes.adminUsername ? { adminUsername: testRes.adminUsername } : {}),
+            ...(testRes.role ? { role: testRes.role } : {}),
+            ...(testRes.adminStatus ? { adminStatus: testRes.adminStatus } : {}),
+            ...(testRes.legacyPasswordAuth !== undefined
+              ? { legacyPasswordAuth: testRes.legacyPasswordAuth }
+              : {}),
           });
         }
         if (typeof services.panelRegistry.getService === 'function') {
@@ -1645,7 +1655,10 @@ export function registerAdminRoutes(
     adminScope.post('/api/admin/panels/test-all', async (_request, reply) => {
       invalidatePanelHealthCache(services.panelRegistry);
       const panels = services.panelRegistry.listPanels();
-      const results: Record<string, { healthy: boolean; latencyMs?: number; error?: string }> = {};
+      const results: Record<
+        string,
+        { healthy: boolean; latencyMs?: number; legacyPasswordAuth?: boolean; error?: string }
+      > = {};
 
       await Promise.all(
         panels.map(async (panel) => {
@@ -1656,7 +1669,13 @@ export function registerAdminRoutes(
           try {
             if (typeof services.panelRegistry.testConnection === 'function') {
               const testRes = await services.panelRegistry.testConnection(panel.id);
-              results[panel.id] = { healthy: testRes.ok, latencyMs: testRes.latencyMs };
+              results[panel.id] = {
+                healthy: testRes.ok,
+                latencyMs: testRes.latencyMs,
+                ...(testRes.legacyPasswordAuth !== undefined
+                  ? { legacyPasswordAuth: testRes.legacyPasswordAuth }
+                  : {}),
+              };
             } else if (typeof services.panelRegistry.getService === 'function') {
               const service = services.panelRegistry.getService(panel.id);
               const start = Date.now();
@@ -2369,6 +2388,14 @@ export function registerAdminRoutes(
           const nowSec = Math.floor(Date.now() / 1000);
           const adminExpired = limits.expire !== null && limits.expire <= nowSec;
 
+          if (panel.credentialMode === 'password') {
+            warnings.push({
+              packageId: '__panel__',
+              packageName: panel.name,
+              reason: 'legacy_password_auth',
+            });
+          }
+
           if (limits.status !== 'active' || adminExpired) {
             warnings.push({
               packageId: '__panel__',
@@ -2382,6 +2409,31 @@ export function registerAdminRoutes(
               packageName: panel.name,
               reason: 'create_not_allowed',
             });
+          }
+
+          // Inspect live remote service health (broken / no_hosts) best-effort so admins
+          // are alerted before users hit provisioning failures on broken services.
+          if (typeof services.panelRegistry.listRemotePanelServices === 'function') {
+            const remoteServices = await services.panelRegistry
+              .listRemotePanelServices(panel.id, { forceRefresh })
+              .catch(() => []);
+            const configuredServiceIds = new Set(panel.services.map((s) => s.serviceId));
+            for (const remoteSvc of remoteServices) {
+              if (!configuredServiceIds.has(remoteSvc.id)) continue;
+              if (remoteSvc.broken) {
+                warnings.push({
+                  packageId: '__panel__',
+                  packageName: remoteSvc.name || `#${remoteSvc.id}`,
+                  reason: `service_broken:${remoteSvc.id}`,
+                });
+              } else if (!remoteSvc.has_hosts) {
+                warnings.push({
+                  packageId: '__panel__',
+                  packageName: remoteSvc.name || `#${remoteSvc.id}`,
+                  reason: `service_no_hosts:${remoteSvc.id}`,
+                });
+              }
+            }
           }
 
           const defaultPanelServiceId =
@@ -2459,6 +2511,132 @@ export function registerAdminRoutes(
       }
     );
 
+    // GET /api/admin/panels/:id/remote-services — discover Rebecca v2 services & health
+    adminScope.get<{
+      Params: { id: string };
+      Querystring: { refresh?: string };
+    }>(
+      '/api/admin/panels/:id/remote-services',
+      { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        const panel = services.panelRegistry.getPanel(request.params.id);
+        if (!panel) {
+          return reply.code(404).send({ error: 'Panel not found' });
+        }
+        if (typeof services.panelRegistry.listRemotePanelServices !== 'function') {
+          return reply.code(501).send({ error: 'Remote service discovery unavailable' });
+        }
+        const forceRefresh = request.query?.refresh === '1' || request.query?.refresh === 'true';
+        try {
+          const remoteServices = await services.panelRegistry.listRemotePanelServices(panel.id, {
+            forceRefresh,
+          });
+          return reply.code(200).send({
+            panelId: panel.id,
+            panelName: panel.name,
+            services: remoteServices,
+          });
+        } catch (err: unknown) {
+          if (err instanceof RebeccaOriginDownError) {
+            return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+          }
+          if (err instanceof RebeccaApiError) {
+            return reply.code(err.status === 403 ? 403 : 502).send({
+              error: err.detail ?? 'Failed to load remote services',
+              code: err.code,
+            });
+          }
+          request.log.warn({ err, panelId: panel.id }, 'Failed to load remote Rebecca services');
+          return reply.code(502).send({
+            error: 'Failed to load remote services',
+            code: 'REMOTE_SERVICES_FAILED',
+          });
+        }
+      }
+    );
+
+    // POST /api/admin/panels/:id/services/sync — import/sync services from Rebecca GET /api/v2/services
+    adminScope.post<{
+      Params: { id: string };
+      Body?: { updateExistingNames?: boolean };
+    }>(
+      '/api/admin/panels/:id/services/sync',
+      { config: { rateLimit: { max: 15, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        const panel = services.panelRegistry.getPanel(request.params.id);
+        if (!panel) {
+          return reply.code(404).send({ error: 'Panel not found' });
+        }
+        if (typeof services.panelRegistry.syncPanelServicesFromRemote !== 'function') {
+          return reply.code(501).send({ error: 'Remote service sync unavailable' });
+        }
+        try {
+          const result = await services.panelRegistry.syncPanelServicesFromRemote(panel.id, {
+            updateExistingNames: Boolean(request.body?.updateExistingNames),
+            actorTelegramId: request.userSession?.telegramId,
+          });
+          invalidatePanelHealthCache(services.panelRegistry);
+          return reply.code(200).send({
+            success: true,
+            panelId: panel.id,
+            ...result,
+          });
+        } catch (err: unknown) {
+          if (err instanceof RebeccaOriginDownError) {
+            return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+          }
+          if (err instanceof RebeccaApiError) {
+            return reply.code(err.status === 403 ? 403 : 502).send({
+              error: err.detail ?? 'Failed to sync remote services',
+              code: err.code,
+            });
+          }
+          const message = err instanceof Error ? err.message : 'Failed to sync remote services';
+          return reply.code(502).send({ error: message, code: 'REMOTE_SERVICES_SYNC_FAILED' });
+        }
+      }
+    );
+
+    // GET /api/admin/panels/:id/telemetry — live /api/system + /api/nodes (or /api/myaccount/nodes)
+    adminScope.get<{
+      Params: { id: string };
+      Querystring: { refresh?: string };
+    }>(
+      '/api/admin/panels/:id/telemetry',
+      { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        const panel = services.panelRegistry.getPanel(request.params.id);
+        if (!panel) {
+          return reply.code(404).send({ error: 'Panel not found' });
+        }
+        if (typeof services.panelRegistry.getPanelTelemetry !== 'function') {
+          return reply.code(501).send({ error: 'Panel telemetry unavailable' });
+        }
+        const forceRefresh = request.query?.refresh === '1' || request.query?.refresh === 'true';
+        try {
+          const telemetry = await services.panelRegistry.getPanelTelemetry(panel.id, {
+            forceRefresh,
+          });
+          return reply.code(200).send(telemetry);
+        } catch (err: unknown) {
+          if (err instanceof RebeccaOriginDownError) {
+            return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+          }
+          if (err instanceof RebeccaApiError) {
+            return reply.code(err.status === 403 ? 403 : 502).send({
+              error: err.detail ?? 'Failed to load panel telemetry',
+              code: err.code,
+            });
+          }
+          request.log.warn({ err, panelId: panel.id }, 'Failed to load Rebecca panel telemetry');
+          return reply.code(502).send({
+            error: 'Failed to load panel telemetry',
+            code: 'PANEL_TELEMETRY_FAILED',
+          });
+        }
+      }
+    );
+
     // POST /api/admin/users/:id/configs — create a Rebecca config directly and attach to user
     adminScope.post<{
       Params: { id: string };
@@ -2469,6 +2647,8 @@ export function registerAdminRoutes(
         gbAmount?: number | null;
         durationDays?: number | null;
         ipLimit?: number | null;
+        speedLimitKbps?: number | null;
+        dataLimitResetStrategy?: RebeccaDataLimitResetStrategy | null;
         status?: 'active' | 'on_hold';
         note?: string;
       };
@@ -2487,6 +2667,7 @@ export function registerAdminRoutes(
       }
 
       const body = request.body || {};
+      const validResetStrategies = new Set(['no_reset', 'day', 'week', 'month', 'year']);
       const parseOptionalBounded = (
         raw: unknown,
         max: number
@@ -2508,19 +2689,38 @@ export function registerAdminRoutes(
               body.ipLimit <= 1_000
             ? body.ipLimit
             : Number.NaN;
+      const speedLimitKbps =
+        body.speedLimitKbps === null || body.speedLimitKbps === undefined
+          ? undefined
+          : typeof body.speedLimitKbps === 'number' &&
+              Number.isSafeInteger(body.speedLimitKbps) &&
+              body.speedLimitKbps >= 0 &&
+              body.speedLimitKbps <= 10_000_000
+            ? body.speedLimitKbps
+            : Number.NaN;
+      const dataLimitResetStrategy =
+        body.dataLimitResetStrategy === null || body.dataLimitResetStrategy === undefined
+          ? undefined
+          : typeof body.dataLimitResetStrategy === 'string' &&
+              validResetStrategies.has(body.dataLimitResetStrategy)
+            ? (body.dataLimitResetStrategy as RebeccaDataLimitResetStrategy)
+            : null;
       if (
         Number.isNaN(gbAmount) ||
         Number.isNaN(durationDays) ||
         Number.isNaN(ipLimit) ||
+        Number.isNaN(speedLimitKbps) ||
+        dataLimitResetStrategy === null ||
         (body.serviceId !== undefined &&
           (typeof body.serviceId !== 'number' ||
             !Number.isSafeInteger(body.serviceId) ||
-            body.serviceId <= 0)) ||
+            body.serviceId <= 0 ||
+            body.serviceId > 2_147_483_647)) ||
         (body.status !== undefined && body.status !== 'active' && body.status !== 'on_hold')
       ) {
-        return reply
-          .code(400)
-          .send({ error: 'Invalid traffic, duration, IP limit, or status values' });
+        return reply.code(400).send({
+          error: 'Invalid traffic, duration, IP/speed limit, reset strategy, or status values',
+        });
       }
       if (body.status === 'on_hold' && (!durationDays || durationDays <= 0)) {
         return reply.code(400).send({
@@ -2541,6 +2741,8 @@ export function registerAdminRoutes(
           gbAmount,
           durationDays,
           ipLimit,
+          speedLimitKbps,
+          dataLimitResetStrategy,
           status: body.status === 'on_hold' ? 'on_hold' : 'active',
           note: typeof body.note === 'string' ? body.note : undefined,
           actorTelegramId: request.userSession!.telegramId,
@@ -2549,6 +2751,7 @@ export function registerAdminRoutes(
           success: true,
           config: created.config,
           remote: {
+            id: created.remote.id ?? null,
             username: created.remote.username,
             status: created.remote.status,
             subscriptionUrl: created.remote.subscription_url,
@@ -2557,6 +2760,11 @@ export function registerAdminRoutes(
       } catch (err: unknown) {
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        if (err instanceof RebeccaApiError) {
+          const status =
+            err.status === 403 ? 403 : err.status === 409 ? 409 : err.status === 429 ? 429 : 400;
+          return reply.code(status).send({ error: err.detail ?? err.message, code: err.code });
         }
         const message = err instanceof Error ? err.message : 'Failed to create config';
         return reply.code(400).send({ error: message });
@@ -2568,10 +2776,14 @@ export function registerAdminRoutes(
       Params: { id: string; configUsername: string };
       Body: {
         panelId?: string;
+        serviceId?: number | null;
+        newUsername?: string | null;
         dataLimitGb?: number | null;
+        dataLimitResetStrategy?: RebeccaDataLimitResetStrategy | null;
         expireTimestamp?: number | null;
         extendDays?: number | null;
         ipLimit?: number | null;
+        speedLimitKbps?: number | null;
         status?: 'active' | 'disabled' | 'on_hold';
         note?: string | null;
       };
@@ -2585,13 +2797,28 @@ export function registerAdminRoutes(
       }
 
       const body = request.body || {};
+      const validResetStrategies = new Set(['no_reset', 'day', 'week', 'month', 'year']);
       if (
+        (body.serviceId !== undefined &&
+          body.serviceId !== null &&
+          (typeof body.serviceId !== 'number' ||
+            !Number.isSafeInteger(body.serviceId) ||
+            body.serviceId <= 0 ||
+            body.serviceId > 2_147_483_647)) ||
+        (body.newUsername !== undefined &&
+          body.newUsername !== null &&
+          (typeof body.newUsername !== 'string' ||
+            !/^[A-Za-z0-9._@-]{3,32}$/u.test(body.newUsername.trim()))) ||
         (body.dataLimitGb !== undefined &&
           body.dataLimitGb !== null &&
           (typeof body.dataLimitGb !== 'number' ||
             !Number.isFinite(body.dataLimitGb) ||
             body.dataLimitGb < 0 ||
             body.dataLimitGb > 1_000_000)) ||
+        (body.dataLimitResetStrategy !== undefined &&
+          body.dataLimitResetStrategy !== null &&
+          (typeof body.dataLimitResetStrategy !== 'string' ||
+            !validResetStrategies.has(body.dataLimitResetStrategy))) ||
         (body.expireTimestamp !== undefined &&
           body.expireTimestamp !== null &&
           (typeof body.expireTimestamp !== 'number' ||
@@ -2609,6 +2836,12 @@ export function registerAdminRoutes(
             !Number.isSafeInteger(body.ipLimit) ||
             body.ipLimit < 0 ||
             body.ipLimit > 1_000)) ||
+        (body.speedLimitKbps !== undefined &&
+          body.speedLimitKbps !== null &&
+          (typeof body.speedLimitKbps !== 'number' ||
+            !Number.isSafeInteger(body.speedLimitKbps) ||
+            body.speedLimitKbps < 0 ||
+            body.speedLimitKbps > 10_000_000)) ||
         (body.status !== undefined &&
           body.status !== 'active' &&
           body.status !== 'disabled' &&
@@ -2626,10 +2859,14 @@ export function registerAdminRoutes(
             typeof body.panelId === 'string' && body.panelId.trim()
               ? body.panelId.trim()
               : undefined,
+          serviceId: body.serviceId,
+          newUsername: typeof body.newUsername === 'string' ? body.newUsername.trim() : undefined,
           dataLimitGb: body.dataLimitGb,
+          dataLimitResetStrategy: body.dataLimitResetStrategy,
           expireTimestamp: body.expireTimestamp,
           extendDays: body.extendDays,
           ipLimit: body.ipLimit,
+          speedLimitKbps: body.speedLimitKbps,
           status: body.status,
           note: body.note,
           actorTelegramId: request.userSession!.telegramId,
@@ -2637,12 +2874,16 @@ export function registerAdminRoutes(
         return reply.code(200).send({
           success: true,
           remote: {
+            id: updated.id ?? null,
             username: updated.username,
+            serviceId: updated.service_id,
             status: updated.status,
             dataLimit: updated.data_limit,
+            dataLimitResetStrategy: updated.data_limit_reset_strategy ?? 'no_reset',
             usedTraffic: updated.used_traffic,
             expire: updated.expire,
             ipLimit: updated.ip_limit,
+            speedLimitKbps: updated.speed_limit_kbps ?? 0,
             note: updated.note,
           },
         });
@@ -2650,8 +2891,26 @@ export function registerAdminRoutes(
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
         }
+        if (err instanceof RebeccaApiError) {
+          const status =
+            err.status === 404
+              ? 404
+              : err.status === 403
+                ? 403
+                : err.status === 409
+                  ? 409
+                  : err.status === 429
+                    ? 429
+                    : 400;
+          return reply.code(status).send({ error: err.detail ?? err.message, code: err.code });
+        }
         const message = err instanceof Error ? err.message : 'Failed to update config';
-        const status = message === 'CONFIG_NOT_FOUND' ? 404 : 400;
+        const status =
+          message === 'CONFIG_NOT_FOUND' || message === 'SERVICE_NOT_FOUND'
+            ? 404
+            : message === 'CONFIG_USERNAME_TAKEN' || message === 'CONFIG_HAS_ACTIVE_INTENTS'
+              ? 409
+              : 400;
         return reply.code(status).send({ error: message });
       }
     });

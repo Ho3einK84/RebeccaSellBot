@@ -85,6 +85,9 @@ import type {
   AssignUserGroupPayload,
   DeleteAdminUserGroupResponse,
   PanelLimitsResponse,
+  PanelTelemetryResponse,
+  RemotePanelServicesResponse,
+  SyncPanelServicesResponse,
   PendingUsernameGrantDto,
   CreateOrGrantUserPayload,
   AdminCreateConfigPayload,
@@ -781,6 +784,34 @@ export const api = {
   getAdminPanelLimits: (panelId: string, forceRefresh = false): Promise<PanelLimitsResponse> =>
     request<PanelLimitsResponse>(
       `/api/admin/panels/${encodeURIComponent(panelId)}/limits${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  getAdminPanelRemoteServices: (
+    panelId: string,
+    forceRefresh = false
+  ): Promise<RemotePanelServicesResponse> =>
+    request<RemotePanelServicesResponse>(
+      `/api/admin/panels/${encodeURIComponent(panelId)}/remote-services${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  syncAdminPanelServices: (
+    panelId: string,
+    options?: { updateExistingNames?: boolean }
+  ): Promise<SyncPanelServicesResponse> =>
+    request<SyncPanelServicesResponse>(
+      `/api/admin/panels/${encodeURIComponent(panelId)}/services/sync`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options ?? {}),
+      }
+    ),
+
+  getAdminPanelTelemetry: (
+    panelId: string,
+    forceRefresh = false
+  ): Promise<PanelTelemetryResponse> =>
+    request<PanelTelemetryResponse>(
+      `/api/admin/panels/${encodeURIComponent(panelId)}/telemetry${forceRefresh ? '?refresh=1' : ''}`
     ),
 
   adminCreateUserConfig: (

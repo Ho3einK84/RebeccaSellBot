@@ -198,7 +198,13 @@ export function isRemoteOutcomeIndeterminate(err: unknown): boolean {
   if (err instanceof RebeccaContractError) return true;
   if (err instanceof RebeccaApiError) {
     if (err.endpoint === '/api/admin/token') return false;
-    return err.status >= 500 || err.status === 409;
+    if (err.status >= 500) return true;
+    if (err.status === 409) {
+      return typeof err.isAmbiguousUsernameConflict === 'function'
+        ? !err.isAmbiguousUsernameConflict()
+        : true;
+    }
+    return false;
   }
   return false;
 }

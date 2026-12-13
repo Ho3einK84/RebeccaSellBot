@@ -15,8 +15,10 @@ import {
   type ConfigLockLease,
 } from './ConfigLock.js';
 import {
+  hasValidRemoteUserId,
   RebeccaApiError,
   RebeccaOriginDownError,
+  rebeccaDeleteUser,
   type RebeccaService,
   type RebeccaUserDetail,
 } from './RebeccaService.js';
@@ -564,7 +566,10 @@ export class TrialService {
 
     try {
       lease?.assertLeaseHeld();
-      await this.panels.getService(claim.panelId).deleteUser(claim.configUsername);
+      await rebeccaDeleteUser(this.panels.getService(claim.panelId), {
+        username: claim.configUsername,
+        remoteUserId: remoteState.remote.id,
+      });
       await this.completeCompensationAsFailed(claim);
       return {
         result: { success: false, messageKey: 'trial_creation_failed' },
@@ -615,6 +620,7 @@ export class TrialService {
     lease?: ConfigLockLease
   ): Promise<TrialClaimResult> {
     const subUrl = subscriptionUrl(remote);
+    const remoteUserId = hasValidRemoteUserId(remote.id) ? remote.id : null;
     const observedAt = new Date();
     try {
       const finalization = await getDb().transaction(async (tx) => {
@@ -659,6 +665,7 @@ export class TrialService {
             panelId: claim.panelId,
             serviceId: claim.serviceId,
             configUsername: claim.configUsername,
+            ...(remoteUserId !== null ? { remoteUserId } : {}),
             subUrl,
             isClaimed: true,
             claimedAt: new Date(),
@@ -688,6 +695,7 @@ export class TrialService {
           .set({
             subUrl,
             serviceId: claim.serviceId,
+            ...(remoteUserId !== null ? { remoteUserId } : {}),
             ...observedConfigLifecycle(remote, observedAt),
           })
           .where(
@@ -750,7 +758,12 @@ export class TrialService {
         'Failed to commit trial binding and audit'
       );
       if (compensateOnFailure) {
-        const idempotentResult = await this.compensateFailedTrial(claim, subUrl, lease);
+        const idempotentResult = await this.compensateFailedTrial(
+          claim,
+          subUrl,
+          lease,
+          remoteUserId
+        );
         if (idempotentResult) return idempotentResult;
       }
       return { success: false, messageKey: 'trial_creation_failed' };
@@ -765,7 +778,8 @@ export class TrialService {
   private async compensateFailedTrial(
     claim: PendingTrialClaim,
     fallbackSubUrl: string | undefined,
-    lease?: ConfigLockLease
+    lease?: ConfigLockLease,
+    remoteUserId?: number | null
   ): Promise<TrialClaimResult | undefined> {
     const db = getDb();
     const [compensating] = await db
@@ -805,7 +819,10 @@ export class TrialService {
 
     try {
       lease?.assertLeaseHeld();
-      await this.panels.getService(claim.panelId).deleteUser(claim.configUsername);
+      await rebeccaDeleteUser(this.panels.getService(claim.panelId), {
+        username: claim.configUsername,
+        remoteUserId,
+      });
       await this.completeCompensationAsFailed(claim);
     } catch (err) {
       if (err instanceof ConfigLeaseLostError) {

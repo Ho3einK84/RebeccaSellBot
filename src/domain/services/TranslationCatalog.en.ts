@@ -1337,6 +1337,14 @@ export const EN_TEXTS: Record<string, string> = {
   admin_panel_edit_url_button: '🌐 URL',
   admin_panel_edit_key_button: '🔑 API key',
   admin_panel_add_service_button: '➕ Service',
+  admin_panel_sync_services_button: '🔄 Sync from Rebecca',
+  admin_panel_sync_services_ok:
+    'Synced {total} services from Rebecca ({added} added, {updated} updated).',
+  admin_panel_sync_services_warnings:
+    'Synced {total} services ({added} added). Attention: {issues} service(s) are broken or have no hosts.',
+  admin_panel_sync_services_failed: 'Failed to sync services from Rebecca panel.',
+  admin_panel_legacy_password_warning:
+    'Password auth is legacy; switch to a Rebecca API key for 2FA & better stability.',
   admin_panel_service_default_button: '⭐ Default',
   admin_panel_custom_target_button: '🎯 Custom Volume Target',
   admin_panel_custom_target_selected_button: '✅ Custom Volume Target',

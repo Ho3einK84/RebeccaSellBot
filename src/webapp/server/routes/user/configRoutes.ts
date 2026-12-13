@@ -144,16 +144,25 @@ export function registerUserConfigRoutes(
       let synced = 0;
       let failed = 0;
 
-      for (const cfg of targets) {
-        try {
-          if (typeof options.configService.refreshConfig === 'function') {
-            await options.configService.refreshConfig(telegramId, cfg.id);
-          } else {
-            await options.configService.getRemoteConfigDetail(cfg);
+      if (typeof options.configService.batchRefreshOwnerConfigs === 'function') {
+        const batchResult = await options.configService.batchRefreshOwnerConfigs(
+          telegramId,
+          targets
+        );
+        synced = batchResult.syncedCount;
+        failed = batchResult.failedCount;
+      } else {
+        for (const cfg of targets) {
+          try {
+            if (typeof options.configService.refreshConfig === 'function') {
+              await options.configService.refreshConfig(telegramId, cfg.id);
+            } else {
+              await options.configService.getRemoteConfigDetail(cfg);
+            }
+            synced += 1;
+          } catch {
+            failed += 1;
           }
-          synced += 1;
-        } catch {
-          failed += 1;
         }
       }
 
@@ -748,18 +757,40 @@ export function registerUserConfigRoutes(
           usedTraffic: Number(u.used_traffic ?? 0),
         }));
         const onlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
+        const onlineAtMs = detailRes?.online_at ? Date.parse(detailRes.online_at) : Number.NaN;
+        const isRecentlyOnline = Number.isFinite(onlineAtMs) && Date.now() - onlineAtMs <= 90_000;
+        const isOnline =
+          typeof detailRes?.is_online === 'boolean'
+            ? detailRes.is_online
+            : onlineIps.length > 0 || isRecentlyOnline;
         const links = Array.isArray(detailRes?.links)
           ? detailRes.links.filter(
               (l): l is string => typeof l === 'string' && l.trim().includes('://')
             )
           : [];
+        const nextPlans = Array.isArray(detailRes?.next_plans)
+          ? detailRes.next_plans.map((plan) => ({
+              id: plan.id ?? null,
+              dataLimit: normalizeDataLimit(plan.data_limit) ?? null,
+              expire: plan.expire ?? null,
+              onHoldExpireDuration: plan.on_hold_expire_duration ?? null,
+              duration: plan.duration ?? null,
+              addRemainingTraffic: Boolean(plan.add_remaining_traffic),
+              addRemainingTime: Boolean(plan.add_remaining_time),
+            }))
+          : [];
 
         reply.header('Cache-Control', 'private, no-store');
         return reply.code(200).send({
           onlineAt: detailRes?.online_at ?? null,
+          isOnline,
           subUpdatedAt: detailRes?.sub_updated_at ?? null,
+          subLastUserAgent: detailRes?.sub_last_user_agent ?? null,
           lifetimeUsedTraffic: detailRes?.lifetime_used_traffic ?? null,
           ipLimit: detailRes?.ip_limit ?? 0,
+          speedLimitKbps: detailRes?.speed_limit_kbps ?? 0,
+          dataLimitResetStrategy: detailRes?.data_limit_reset_strategy ?? 'no_reset',
+          nextPlans,
           onlineIps,
           links,
           nodes,

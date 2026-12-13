@@ -17,21 +17,39 @@
  */
 
 import type {
+  RebeccaAccountNodesResponse,
   RebeccaAdminProfile,
   RebeccaAdminServiceLimit,
   RebeccaAdminUserPermissions,
   RebeccaApiClient,
+  RebeccaApiErrorCode,
+  RebeccaBulkUserActionPayload,
+  RebeccaBulkUserActionResponse,
+  RebeccaConnectionOptions,
+  RebeccaCreateUserPayload,
+  RebeccaDataLimitResetStrategy,
+  RebeccaDeleteResponse,
+  RebeccaListUsersOptions,
+  RebeccaListUsersQuery,
   RebeccaMyAccount,
+  RebeccaNextPlan,
+  RebeccaNextPlanInput,
+  RebeccaNodeSummary,
+  RebeccaPatchUserPayload,
+  RebeccaResourceUsage,
+  RebeccaServiceDetail,
+  RebeccaServiceHost,
+  RebeccaServiceSummary,
+  RebeccaServicesResponse,
+  RebeccaSystemStats,
+  RebeccaUpdateUserPayload,
   RebeccaUserDetail,
   RebeccaUserIpsResponse,
+  RebeccaUserListItem,
   RebeccaUsersResponse,
   RebeccaUserUsagePoint,
   RebeccaUserUsageQueryOptions,
   RebeccaUserUsageResponse,
-  RebeccaCreateUserPayload,
-  RebeccaUpdateUserPayload,
-  RebeccaDeleteResponse,
-  RebeccaConnectionOptions,
   UserStatus,
 } from '../../infra/RebeccaApiClient.js';
 import {
@@ -44,21 +62,48 @@ import { logger } from '../../infra/logger.js';
 // Re-export so callers don't need to reach into infra/
 export { RebeccaApiError, RebeccaContractError, RebeccaOriginDownError };
 export type {
+  RebeccaAccountNodesResponse,
   RebeccaAdminProfile,
   RebeccaAdminServiceLimit,
   RebeccaAdminUserPermissions,
+  RebeccaApiErrorCode,
+  RebeccaBulkUserActionPayload,
+  RebeccaBulkUserActionResponse,
+  RebeccaCreateUserPayload,
+  RebeccaDataLimitResetStrategy,
+  RebeccaDeleteResponse,
+  RebeccaListUsersOptions,
+  RebeccaListUsersQuery,
   RebeccaMyAccount,
+  RebeccaNextPlan,
+  RebeccaNextPlanInput,
+  RebeccaNodeSummary,
+  RebeccaPatchUserPayload,
+  RebeccaResourceUsage,
+  RebeccaServiceDetail,
+  RebeccaServiceHost,
+  RebeccaServiceSummary,
+  RebeccaServicesResponse,
+  RebeccaSystemStats,
+  RebeccaUpdateUserPayload,
   RebeccaUserDetail,
   RebeccaUserIpsResponse,
+  RebeccaUserListItem,
   RebeccaUsersResponse,
   RebeccaUserUsagePoint,
   RebeccaUserUsageQueryOptions,
   RebeccaUserUsageResponse,
-  RebeccaCreateUserPayload,
-  RebeccaUpdateUserPayload,
-  RebeccaDeleteResponse,
   UserStatus,
 };
+
+export interface RebeccaUserRef {
+  username: string;
+  remoteUserId?: number | null;
+}
+
+export function hasValidRemoteUserId(id: number | null | undefined): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
 
 export interface RebeccaAdminLimitsSnapshot {
   fetchedAt: string;
@@ -74,6 +119,7 @@ export interface RebeccaAdminLimitsSnapshot {
   currentUsersCount: number;
   remainingUsers: number | null;
   useServiceTrafficLimits: boolean;
+  userSpeedLimitEnabled?: boolean;
   allowedServices: number[];
   userPermissions: RebeccaAdminUserPermissions | null;
   serviceLimits: Array<{
@@ -90,6 +136,8 @@ export interface RebeccaAdminLimitsSnapshot {
 }
 
 const ADMIN_LIMITS_CACHE_TTL_MS = 60_000;
+const SERVICES_CACHE_TTL_MS = 30_000;
+const SYSTEM_STATS_CACHE_TTL_MS = 15_000;
 
 // Optional callback the bot can register to fire an admin Telegram alert
 // when the panel goes down. The domain emits structured, locale-neutral data;
@@ -167,6 +215,8 @@ function redactEndpoint(endpoint: string): string {
 export class RebeccaService {
   private adminLimitsCache: { snapshot: RebeccaAdminLimitsSnapshot; expiresAt: number } | null =
     null;
+  private servicesCache: { response: RebeccaServicesResponse; expiresAt: number } | null = null;
+  private systemStatsCache: { stats: RebeccaSystemStats; expiresAt: number } | null = null;
 
   constructor(
     private readonly client: RebeccaApiClient,
@@ -232,6 +282,26 @@ export class RebeccaService {
     }
   }
 
+  async getUserById(id: number): Promise<RebeccaUserDetail> {
+    try {
+      const result = await this.client.getUserById(id);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`GET /api/users/by-id/${id}`, err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getUserRef(ref: RebeccaUserRef): Promise<RebeccaUserDetail> {
+    if (hasValidRemoteUserId(ref.remoteUserId) && typeof this.client.getUserById === 'function') {
+      return this.getUserById(ref.remoteUserId);
+    }
+    return this.getUser(ref.username);
+  }
+
   async getUserUsage(
     username: string,
     options?: RebeccaUserUsageQueryOptions
@@ -248,6 +318,35 @@ export class RebeccaService {
     }
   }
 
+  async getUserUsageById(
+    id: number,
+    options?: RebeccaUserUsageQueryOptions
+  ): Promise<RebeccaUserUsageResponse> {
+    try {
+      const result = await this.client.getUserUsageById(id, options);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`GET /api/users/by-id/${id}/usage`, err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getUserUsageRef(
+    ref: RebeccaUserRef,
+    options?: RebeccaUserUsageQueryOptions
+  ): Promise<RebeccaUserUsageResponse> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.getUserUsageById === 'function'
+    ) {
+      return this.getUserUsageById(ref.remoteUserId, options);
+    }
+    return this.getUserUsage(ref.username, options);
+  }
+
   async getUserOnlineIps(username: string): Promise<RebeccaUserIpsResponse> {
     try {
       const result = await this.client.getUserOnlineIps(username);
@@ -259,6 +358,29 @@ export class RebeccaService {
       }
       throw err;
     }
+  }
+
+  async getUserOnlineIpsById(id: number): Promise<RebeccaUserIpsResponse> {
+    try {
+      const result = await this.client.getUserOnlineIpsById(id);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`GET /api/users/by-id/${id}/ips`, err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getUserOnlineIpsRef(ref: RebeccaUserRef): Promise<RebeccaUserIpsResponse> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.getUserOnlineIpsById === 'function'
+    ) {
+      return this.getUserOnlineIpsById(ref.remoteUserId);
+    }
+    return this.getUserOnlineIps(ref.username);
   }
 
   async getCurrentAdmin(): Promise<RebeccaAdminProfile> {
@@ -282,6 +404,106 @@ export class RebeccaService {
     } catch (err) {
       if (err instanceof RebeccaOriginDownError) {
         void fireAdminAlert(this.outageAlert('GET /api/myaccount', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async listServices(
+    options: { offset?: number; limit?: number; forceRefresh?: boolean } = {}
+  ): Promise<RebeccaServicesResponse> {
+    const offset = options.offset ?? 0;
+    const limit = options.limit ?? 200;
+    const useCache = offset === 0 && limit >= 100 && !options.forceRefresh;
+    const now = Date.now();
+    if (useCache && this.servicesCache && now < this.servicesCache.expiresAt) {
+      return this.servicesCache.response;
+    }
+    try {
+      const result = await this.client.listServices(offset, limit);
+      this.markHealthy();
+      if (offset === 0 && limit >= 100) {
+        this.servicesCache = { response: result, expiresAt: now + SERVICES_CACHE_TTL_MS };
+      }
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/v2/services', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getServiceDetail(serviceId: number): Promise<RebeccaServiceDetail> {
+    try {
+      const result = await this.client.getServiceDetail(serviceId);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`GET /api/v2/services/${serviceId}`, err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async listServiceUsers(
+    serviceId: number,
+    options?: RebeccaListUsersQuery
+  ): Promise<RebeccaUsersResponse> {
+    try {
+      const result = await this.client.listServiceUsers(serviceId, options);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(
+          this.outageAlert(`GET /api/v2/services/${serviceId}/users`, err.attempts)
+        );
+      }
+      throw err;
+    }
+  }
+
+  async getSystemStats(options: { forceRefresh?: boolean } = {}): Promise<RebeccaSystemStats> {
+    const now = Date.now();
+    if (!options.forceRefresh && this.systemStatsCache && now < this.systemStatsCache.expiresAt) {
+      return this.systemStatsCache.stats;
+    }
+    try {
+      const result = await this.client.getSystemStats();
+      this.markHealthy();
+      this.systemStatsCache = { stats: result, expiresAt: now + SYSTEM_STATS_CACHE_TTL_MS };
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/system', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async listNodes(): Promise<RebeccaNodeSummary[]> {
+    try {
+      const result = await this.client.listNodes();
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/nodes', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async getMyAccountNodes(): Promise<RebeccaAccountNodesResponse> {
+    try {
+      const result = await this.client.getMyAccountNodes();
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/myaccount/nodes', err.attempts));
       }
       throw err;
     }
@@ -383,6 +605,9 @@ export class RebeccaService {
       remainingUsers,
       useServiceTrafficLimits:
         myAccount?.use_service_traffic_limits ?? adminProfile.use_service_traffic_limits ?? false,
+      ...(adminProfile.user_speed_limit_enabled !== undefined
+        ? { userSpeedLimitEnabled: adminProfile.user_speed_limit_enabled }
+        : {}),
       allowedServices: adminProfile.services ?? [],
       userPermissions: adminProfile.permissions?.users ?? null,
       serviceLimits,
@@ -397,17 +622,41 @@ export class RebeccaService {
 
   invalidateAdminLimitsCache(): void {
     this.adminLimitsCache = null;
+    this.servicesCache = null;
+    this.systemStatsCache = null;
   }
 
+  async getUsers(options: RebeccaListUsersQuery): Promise<RebeccaUsersResponse>;
   async getUsers(
-    offset = 0,
+    offset?: number,
+    limit?: number,
+    search?: string,
+    status?: UserStatus,
+    includeLinks?: boolean,
+    extra?: RebeccaListUsersOptions
+  ): Promise<RebeccaUsersResponse>;
+  async getUsers(
+    offsetOrOptions: number | RebeccaListUsersQuery = 0,
     limit = 100,
     search?: string,
     status?: UserStatus,
-    includeLinks = false
+    includeLinks = false,
+    extra?: RebeccaListUsersOptions
   ): Promise<RebeccaUsersResponse> {
     try {
-      const result = await this.client.getUsers(offset, limit, search, status, includeLinks);
+      const result =
+        typeof offsetOrOptions === 'object' && offsetOrOptions !== null
+          ? await this.client.getUsers(offsetOrOptions)
+          : extra !== undefined
+            ? await this.client.getUsers(
+                offsetOrOptions,
+                limit,
+                search,
+                status,
+                includeLinks,
+                extra
+              )
+            : await this.client.getUsers(offsetOrOptions, limit, search, status, includeLinks);
       this.markHealthy();
       return result;
     } catch (err) {
@@ -416,6 +665,55 @@ export class RebeccaService {
       }
       throw err;
     }
+  }
+
+  async getUsersByIds(ids: number[], includeLinks = false): Promise<RebeccaUsersResponse> {
+    try {
+      const result = await this.client.getUsersByIds(ids, includeLinks);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert('GET /api/users', err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Recover candidate users when Rebecca returns HTTP 409 on username-based
+   * lookup (multiple accounts share a username or historical case-insensitive
+   * conflict exists). Prefers Rebecca v0.3.0's exact case-insensitive
+   * `username` query filter (immune to substring pagination truncation on large
+   * panels), falling back to `search` when zero matches return or when Rebecca
+   * responds with HTTP 409 for a reassigned exact `username` filter.
+   */
+  async resolveAmbiguousUsernameBySearch(username: string): Promise<RebeccaUserListItem[]> {
+    const lowered = username.toLowerCase();
+    try {
+      const byExactFilter = await this.getUsers({
+        offset: 0,
+        limit: 100,
+        usernames: [username],
+        links: false,
+      });
+      const exactMatches = byExactFilter.users.filter(
+        (user) => user.username.toLowerCase() === lowered
+      );
+      if (exactMatches.length > 0) return exactMatches;
+    } catch (err) {
+      if (!(err instanceof RebeccaApiError && err.status === 409)) {
+        throw err;
+      }
+    }
+
+    const bySearch = await this.getUsers({
+      offset: 0,
+      limit: 100,
+      search: username,
+      links: false,
+    });
+    return bySearch.users.filter((user) => user.username.toLowerCase() === lowered);
   }
 
   configureConnection(options: Partial<RebeccaConnectionOptions>): void {
@@ -438,7 +736,7 @@ export class RebeccaService {
       const result = await this.client.createUser(payload);
       this.markHealthy();
       logger.info(
-        { username: result.username, status: result.status },
+        { username: result.username, remoteUserId: result.id, status: result.status },
         'RebeccaService: user created'
       );
       return result;
@@ -476,6 +774,82 @@ export class RebeccaService {
     }
   }
 
+  async updateUserById(id: number, payload: RebeccaUpdateUserPayload): Promise<RebeccaUserDetail> {
+    logger.info(
+      { remoteUserId: id, fields: Object.keys(payload) },
+      'RebeccaService: updating user by id on panel'
+    );
+    try {
+      const result = await this.client.updateUserById(id, payload);
+      this.markHealthy();
+      logger.info(
+        { remoteUserId: id, username: result.username, status: result.status },
+        'RebeccaService: user updated by id'
+      );
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`PUT /api/users/by-id/${id}`, err.attempts));
+      }
+      logger.error(
+        { error: safeRebeccaError(err), remoteUserId: id },
+        'RebeccaService: updateUserById failed'
+      );
+      throw err;
+    }
+  }
+
+  async updateUserRef(
+    ref: RebeccaUserRef,
+    payload: RebeccaUpdateUserPayload
+  ): Promise<RebeccaUserDetail> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.updateUserById === 'function'
+    ) {
+      return this.updateUserById(ref.remoteUserId, payload);
+    }
+    return this.updateUser(ref.username, payload);
+  }
+
+  async patchUserById(id: number, payload: RebeccaPatchUserPayload): Promise<RebeccaUserDetail> {
+    logger.info(
+      { remoteUserId: id, fields: Object.keys(payload) },
+      'RebeccaService: patching user by id on panel'
+    );
+    try {
+      const result = await this.client.patchUserById(id, payload);
+      this.markHealthy();
+      logger.info(
+        { remoteUserId: id, username: result.username, status: result.status },
+        'RebeccaService: user patched by id'
+      );
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`PATCH /api/users/by-id/${id}`, err.attempts));
+      }
+      logger.error(
+        { error: safeRebeccaError(err), remoteUserId: id },
+        'RebeccaService: patchUserById failed'
+      );
+      throw err;
+    }
+  }
+
+  async patchUserRef(
+    ref: RebeccaUserRef,
+    payload: RebeccaPatchUserPayload
+  ): Promise<RebeccaUserDetail> {
+    if (hasValidRemoteUserId(ref.remoteUserId) && typeof this.client.patchUserById === 'function') {
+      return this.patchUserById(ref.remoteUserId, payload);
+    }
+    if (payload.username !== undefined) {
+      throw new Error('REMOTE_USER_ID_REQUIRED_FOR_RENAME');
+    }
+    return this.updateUser(ref.username, payload);
+  }
+
   async deleteUser(username: string): Promise<RebeccaDeleteResponse> {
     logger.info({ username }, 'RebeccaService: deleting user from panel');
     try {
@@ -492,6 +866,38 @@ export class RebeccaService {
     }
   }
 
+  async deleteUserById(id: number): Promise<RebeccaDeleteResponse> {
+    logger.info({ remoteUserId: id }, 'RebeccaService: deleting user by id from panel');
+    try {
+      const result = await this.client.deleteUserById(id);
+      this.markHealthy();
+      logger.info(
+        { remoteUserId: id, username: result.username, status: result.status },
+        'RebeccaService: user deleted by id'
+      );
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`DELETE /api/users/by-id/${id}`, err.attempts));
+      }
+      logger.error(
+        { error: safeRebeccaError(err), remoteUserId: id },
+        'RebeccaService: deleteUserById failed'
+      );
+      throw err;
+    }
+  }
+
+  async deleteUserRef(ref: RebeccaUserRef): Promise<RebeccaDeleteResponse> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.deleteUserById === 'function'
+    ) {
+      return this.deleteUserById(ref.remoteUserId);
+    }
+    return this.deleteUser(ref.username);
+  }
+
   async resetUserTraffic(username: string): Promise<RebeccaUserDetail> {
     logger.info({ username }, 'RebeccaService: resetting user traffic');
     try {
@@ -504,6 +910,30 @@ export class RebeccaService {
       }
       throw err;
     }
+  }
+
+  async resetUserTrafficById(id: number): Promise<RebeccaUserDetail> {
+    logger.info({ remoteUserId: id }, 'RebeccaService: resetting user traffic by id');
+    try {
+      const result = await this.client.resetUserTrafficById(id);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(this.outageAlert(`POST /api/users/by-id/${id}/reset`, err.attempts));
+      }
+      throw err;
+    }
+  }
+
+  async resetUserTrafficRef(ref: RebeccaUserRef): Promise<RebeccaUserDetail> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.resetUserTrafficById === 'function'
+    ) {
+      return this.resetUserTrafficById(ref.remoteUserId);
+    }
+    return this.resetUserTraffic(ref.username);
   }
 
   async revokeSubscription(username: string): Promise<RebeccaUserDetail> {
@@ -522,6 +952,105 @@ export class RebeccaService {
     }
   }
 
+  async revokeSubscriptionById(id: number): Promise<RebeccaUserDetail> {
+    logger.info({ remoteUserId: id }, 'RebeccaService: revoking subscription key by id');
+    try {
+      const result = await this.client.revokeSubscriptionById(id);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(
+          this.outageAlert(`POST /api/users/by-id/${id}/revoke_sub`, err.attempts)
+        );
+      }
+      throw err;
+    }
+  }
+
+  async revokeSubscriptionRef(ref: RebeccaUserRef): Promise<RebeccaUserDetail> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.revokeSubscriptionById === 'function'
+    ) {
+      return this.revokeSubscriptionById(ref.remoteUserId);
+    }
+    return this.revokeSubscription(ref.username);
+  }
+
+  async activateNextPlan(username: string): Promise<RebeccaUserDetail> {
+    logger.info({ username }, 'RebeccaService: activating next plan');
+    try {
+      const result = await this.client.activateNextPlan(username);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(
+          this.outageAlert(`POST /api/user/${username}/active-next`, err.attempts)
+        );
+      }
+      throw err;
+    }
+  }
+
+  async activateNextPlanById(id: number): Promise<RebeccaUserDetail> {
+    logger.info({ remoteUserId: id }, 'RebeccaService: activating next plan by id');
+    try {
+      const result = await this.client.activateNextPlanById(id);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(
+          this.outageAlert(`POST /api/users/by-id/${id}/active-next`, err.attempts)
+        );
+      }
+      throw err;
+    }
+  }
+
+  async activateNextPlanRef(ref: RebeccaUserRef): Promise<RebeccaUserDetail> {
+    if (
+      hasValidRemoteUserId(ref.remoteUserId) &&
+      typeof this.client.activateNextPlanById === 'function'
+    ) {
+      return this.activateNextPlanById(ref.remoteUserId);
+    }
+    return this.activateNextPlan(ref.username);
+  }
+
+  async runBulkUserAction(
+    payload: RebeccaBulkUserActionPayload,
+    serviceId?: number
+  ): Promise<RebeccaBulkUserActionResponse> {
+    logger.info(
+      { action: payload.action, serviceId: serviceId ?? payload.service_id },
+      'RebeccaService: running bulk user action'
+    );
+    try {
+      const result = await this.client.runBulkUserAction(payload, serviceId);
+      this.markHealthy();
+      return result;
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        void fireAdminAlert(
+          this.outageAlert(
+            serviceId !== undefined
+              ? `POST /api/v2/services/${serviceId}/users/actions`
+              : 'POST /api/users/actions',
+            err.attempts
+          )
+        );
+      }
+      logger.error(
+        { error: safeRebeccaError(err), action: payload.action },
+        'RebeccaService: runBulkUserAction failed'
+      );
+      throw err;
+    }
+  }
+
   async enableUser(username: string): Promise<RebeccaUserDetail> {
     logger.info({ username }, 'RebeccaService: enabling user');
     return this.updateUser(username, { status: 'active' });
@@ -530,6 +1059,22 @@ export class RebeccaService {
   async disableUser(username: string): Promise<RebeccaUserDetail> {
     logger.info({ username }, 'RebeccaService: disabling user');
     return this.updateUser(username, { status: 'disabled' });
+  }
+
+  async enableUserRef(ref: RebeccaUserRef): Promise<RebeccaUserDetail> {
+    logger.info(
+      { username: ref.username, remoteUserId: ref.remoteUserId },
+      'RebeccaService: enabling user'
+    );
+    return this.updateUserRef(ref, { status: 'active' });
+  }
+
+  async disableUserRef(ref: RebeccaUserRef): Promise<RebeccaUserDetail> {
+    logger.info(
+      { username: ref.username, remoteUserId: ref.remoteUserId },
+      'RebeccaService: disabling user'
+    );
+    return this.updateUserRef(ref, { status: 'disabled' });
   }
 
   // ── Health ─────────────────────────────────────────────────────────────────
@@ -625,4 +1170,161 @@ function parsePlausibleCounter(rawDigits: string): number | null {
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// ── Mock-safe ID-first dispatch helpers ─────────────────────────────────────
+// Prefer `/api/users/by-id/{id}` whenever a valid numeric remoteUserId is known,
+// while degrading seamlessly on minimal unit-test stubs that only implement
+// legacy username methods.
+
+export async function rebeccaGetUser(
+  service: Pick<RebeccaService, 'getUser'> &
+    Partial<Pick<RebeccaService, 'getUserRef' | 'getUserById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaUserDetail> {
+  if (typeof service.getUserRef === 'function') return service.getUserRef(ref);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.getUserById === 'function') {
+    return service.getUserById(ref.remoteUserId);
+  }
+  return service.getUser(ref.username);
+}
+
+export async function rebeccaUpdateUser(
+  service: Pick<RebeccaService, 'updateUser'> &
+    Partial<Pick<RebeccaService, 'updateUserRef' | 'updateUserById'>>,
+  ref: RebeccaUserRef,
+  payload: RebeccaUpdateUserPayload
+): Promise<RebeccaUserDetail> {
+  if (typeof service.updateUserRef === 'function') return service.updateUserRef(ref, payload);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.updateUserById === 'function') {
+    return service.updateUserById(ref.remoteUserId, payload);
+  }
+  return service.updateUser(ref.username, payload);
+}
+
+export async function rebeccaPatchUser(
+  service: Pick<RebeccaService, 'updateUser'> &
+    Partial<Pick<RebeccaService, 'patchUserRef' | 'patchUserById'>>,
+  ref: RebeccaUserRef,
+  payload: RebeccaPatchUserPayload
+): Promise<RebeccaUserDetail> {
+  if (typeof service.patchUserRef === 'function') return service.patchUserRef(ref, payload);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.patchUserById === 'function') {
+    return service.patchUserById(ref.remoteUserId, payload);
+  }
+  if (payload.username !== undefined) {
+    throw new Error('REMOTE_USER_ID_REQUIRED_FOR_RENAME');
+  }
+  return service.updateUser(ref.username, payload);
+}
+
+export async function rebeccaDeleteUser(
+  service: Pick<RebeccaService, 'deleteUser'> &
+    Partial<Pick<RebeccaService, 'deleteUserRef' | 'deleteUserById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaDeleteResponse> {
+  if (typeof service.deleteUserRef === 'function') return service.deleteUserRef(ref);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.deleteUserById === 'function') {
+    return service.deleteUserById(ref.remoteUserId);
+  }
+  return service.deleteUser(ref.username);
+}
+
+export async function rebeccaResetUserTraffic(
+  service: Pick<RebeccaService, 'resetUserTraffic'> &
+    Partial<Pick<RebeccaService, 'resetUserTrafficRef' | 'resetUserTrafficById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaUserDetail> {
+  if (typeof service.resetUserTrafficRef === 'function') return service.resetUserTrafficRef(ref);
+  if (
+    hasValidRemoteUserId(ref.remoteUserId) &&
+    typeof service.resetUserTrafficById === 'function'
+  ) {
+    return service.resetUserTrafficById(ref.remoteUserId);
+  }
+  return service.resetUserTraffic(ref.username);
+}
+
+export async function rebeccaRevokeSubscription(
+  service: Pick<RebeccaService, 'revokeSubscription'> &
+    Partial<Pick<RebeccaService, 'revokeSubscriptionRef' | 'revokeSubscriptionById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaUserDetail> {
+  if (typeof service.revokeSubscriptionRef === 'function') {
+    return service.revokeSubscriptionRef(ref);
+  }
+  if (
+    hasValidRemoteUserId(ref.remoteUserId) &&
+    typeof service.revokeSubscriptionById === 'function'
+  ) {
+    return service.revokeSubscriptionById(ref.remoteUserId);
+  }
+  return service.revokeSubscription(ref.username);
+}
+
+export async function rebeccaGetUserUsage(
+  service: Pick<RebeccaService, 'getUserUsage'> &
+    Partial<Pick<RebeccaService, 'getUserUsageRef' | 'getUserUsageById'>>,
+  ref: RebeccaUserRef,
+  options?: RebeccaUserUsageQueryOptions
+): Promise<RebeccaUserUsageResponse> {
+  if (typeof service.getUserUsageRef === 'function') return service.getUserUsageRef(ref, options);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.getUserUsageById === 'function') {
+    return service.getUserUsageById(ref.remoteUserId, options);
+  }
+  return service.getUserUsage(ref.username, options);
+}
+
+export async function rebeccaGetUserOnlineIps(
+  service: Pick<RebeccaService, 'getUserOnlineIps'> &
+    Partial<Pick<RebeccaService, 'getUserOnlineIpsRef' | 'getUserOnlineIpsById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaUserIpsResponse> {
+  if (typeof service.getUserOnlineIpsRef === 'function') return service.getUserOnlineIpsRef(ref);
+  if (
+    hasValidRemoteUserId(ref.remoteUserId) &&
+    typeof service.getUserOnlineIpsById === 'function'
+  ) {
+    return service.getUserOnlineIpsById(ref.remoteUserId);
+  }
+  return service.getUserOnlineIps(ref.username);
+}
+
+export async function rebeccaEnableUser(
+  service: Pick<RebeccaService, 'enableUser'> &
+    Partial<Pick<RebeccaService, 'enableUserRef' | 'updateUserById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaUserDetail> {
+  if (typeof service.enableUserRef === 'function') return service.enableUserRef(ref);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.updateUserById === 'function') {
+    return service.updateUserById(ref.remoteUserId, { status: 'active' });
+  }
+  return service.enableUser(ref.username);
+}
+
+export async function rebeccaDisableUser(
+  service: Pick<RebeccaService, 'disableUser'> &
+    Partial<Pick<RebeccaService, 'disableUserRef' | 'updateUserById'>>,
+  ref: RebeccaUserRef
+): Promise<RebeccaUserDetail> {
+  if (typeof service.disableUserRef === 'function') return service.disableUserRef(ref);
+  if (hasValidRemoteUserId(ref.remoteUserId) && typeof service.updateUserById === 'function') {
+    return service.updateUserById(ref.remoteUserId, { status: 'disabled' });
+  }
+  return service.disableUser(ref.username);
+}
+
+export async function rebeccaResolveAmbiguousUsername(
+  service: Partial<Pick<RebeccaService, 'resolveAmbiguousUsernameBySearch' | 'getUsers'>>,
+  username: string
+): Promise<RebeccaUserListItem[]> {
+  if (typeof service.resolveAmbiguousUsernameBySearch === 'function') {
+    return service.resolveAmbiguousUsernameBySearch(username);
+  }
+  if (typeof service.getUsers === 'function') {
+    const response = await service.getUsers(0, 100, username, undefined, false);
+    const lowered = username.toLowerCase();
+    return response.users.filter((user) => user.username.toLowerCase() === lowered);
+  }
+  return [];
 }

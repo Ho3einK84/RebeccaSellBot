@@ -14,6 +14,7 @@ import { logger } from '../../infra/logger.js';
 import { activeConfigCountSql, observedConfigLifecycle } from './ConfigLifecycle.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
+import { hasValidRemoteUserId } from './RebeccaService.js';
 
 export function normalizeTelegramUsername(raw: string): string {
   return raw.trim().replace(/^@+/u, '').toLowerCase();
@@ -352,6 +353,9 @@ export class PendingUsernameGrantService {
               panelId: grant.assignedConfigPanelId,
               serviceId: resolvedServiceId,
               configUsername: grant.assignedConfigUsername,
+              ...(hasValidRemoteUserId(prefetchedRemote?.id)
+                ? { remoteUserId: prefetchedRemote.id }
+                : {}),
               ...(subUrl ? { subUrl } : {}),
               ...(prefetchedFingerprint ? { remoteCreatedAt: prefetchedFingerprint } : {}),
               ...(prefetchedRemote ? observedConfigLifecycle(prefetchedRemote, now) : {}),

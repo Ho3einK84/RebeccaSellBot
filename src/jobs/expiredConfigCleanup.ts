@@ -35,6 +35,7 @@ import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegist
 import {
   RebeccaApiError,
   RebeccaOriginDownError,
+  rebeccaGetUser,
   type RebeccaService,
   type RebeccaUserDetail,
 } from '../domain/services/RebeccaService.js';
@@ -69,6 +70,7 @@ export interface ExpiredConfigCandidate {
   telegramId: number;
   panelId: string;
   configUsername: string;
+  remoteUserId?: number | null;
   remoteCreatedAt?: string | null;
   userLabel?: string | null;
   panelStatus: string | null;
@@ -189,6 +191,7 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         telegramId: userConfigs.telegramId,
         panelId: userConfigs.panelId,
         configUsername: userConfigs.configUsername,
+        remoteUserId: userConfigs.remoteUserId,
         remoteCreatedAt: userConfigs.remoteCreatedAt,
         userLabel: userConfigs.userLabel,
         panelStatus: userConfigs.panelStatus,
@@ -457,9 +460,10 @@ export async function runExpiredConfigCleanupCycle(
     let remote: RebeccaUserDetail | null = null;
     let remoteMissing = false;
     try {
-      remote = await getRebeccaService(deps.panels, candidate.panelId).getUser(
-        candidate.configUsername
-      );
+      remote = await rebeccaGetUser(getRebeccaService(deps.panels, candidate.panelId), {
+        username: candidate.configUsername,
+        remoteUserId: candidate.remoteUserId,
+      });
       if (remote.status === 'deleted') {
         remoteMissing = true;
       }

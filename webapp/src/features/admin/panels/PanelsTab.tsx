@@ -72,9 +72,11 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
     addService,
     updateService,
     isMutatingService,
+    isSyncingServices,
     setDefaultService,
     setCustomTarget,
     deleteService,
+    syncServices,
   } = useAdminPanels();
 
   // Modal states
@@ -256,6 +258,37 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
     try {
       await deleteService(panelId, serviceId);
       onNotify(t('admin.panels.deleteServiceSuccessNotify'), 'success');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      onNotify(message, 'error');
+      throw err;
+    }
+  };
+
+  // Handle sync services from Rebecca GET /api/v2/services
+  const handleSyncServices = async (panelId: string) => {
+    try {
+      const res = await syncServices(panelId, false);
+      const issuesCount = new Set([...res.brokenServices, ...res.noHostServices]).size;
+      if (issuesCount > 0) {
+        onNotify(
+          t('admin.panels.syncServicesWarnNotify', {
+            total: formatNumber(res.totalRemote),
+            added: formatNumber(res.added),
+            issues: formatNumber(issuesCount),
+          }),
+          'error'
+        );
+      } else {
+        onNotify(
+          t('admin.panels.syncServicesSuccessNotify', {
+            total: formatNumber(res.totalRemote),
+            added: formatNumber(res.added),
+            updated: formatNumber(res.updated),
+          }),
+          'success'
+        );
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
       onNotify(message, 'error');
@@ -568,6 +601,8 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
         onSetDefaultService={handleSetDefaultService}
         onSetCustomTarget={handleSetCustomTarget}
         onDeleteService={handleDeleteService}
+        onSyncServices={handleSyncServices}
+        isSyncingServices={isSyncingServices}
         loading={isMutatingService}
       />
 

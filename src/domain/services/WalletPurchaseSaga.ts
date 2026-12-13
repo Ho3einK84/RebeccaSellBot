@@ -12,9 +12,15 @@ import {
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import {
+  hasValidRemoteUserId,
   RebeccaApiError,
   RebeccaContractError,
   RebeccaOriginDownError,
+  rebeccaDeleteUser,
+  rebeccaGetUser,
+  rebeccaResetUserTraffic,
+  rebeccaResolveAmbiguousUsername,
+  rebeccaUpdateUser,
   type RebeccaUserDetail,
 } from './RebeccaService.js';
 import {
@@ -33,7 +39,12 @@ import type { UserGroupService } from './UserGroupService.js';
 import type { InventoryService } from './InventoryService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import { purchaseOwnershipMarker, remoteFingerprint } from './RebeccaOwnership.js';
-import { verifyOrEstablishConfigIncarnation } from './ConfigIncarnation.js';
+import {
+  backfillRemoteUserIdBestEffort,
+  ConfigIncarnationUnverifiedError,
+  matchRemoteCandidateForConfig,
+  verifyOrEstablishConfigIncarnation,
+} from './ConfigIncarnation.js';
 import {
   ConfigLeaseLostError,
   ConfigMutationBusyError,
@@ -462,7 +473,6 @@ export class WalletPurchaseSaga {
             subUrl = res.subscription_url || Object.values(res.subscription_urls ?? {})[0];
           }
         } else {
-          const existing = await rebeccaService.getUser(params.configUsername);
           const [foundConfig] = await db
             .select()
             .from(userConfigs)
@@ -478,7 +488,44 @@ export class WalletPurchaseSaga {
           if (localConfig.telegramId !== params.telegramId && !params.allowAdminOverride) {
             throw new Error('CONFIG_NOT_OWNED');
           }
+          let existing: RebeccaUserDetail;
+          try {
+            existing = await rebeccaGetUser(rebeccaService, {
+              username: params.configUsername,
+              remoteUserId: localConfig.remoteUserId,
+            });
+          } catch (lookupErr) {
+            const isAmbiguous409 =
+              lookupErr instanceof RebeccaApiError &&
+              lookupErr.status === 409 &&
+              !hasValidRemoteUserId(localConfig.remoteUserId) &&
+              (typeof lookupErr.isAmbiguousUsernameConflict === 'function'
+                ? lookupErr.isAmbiguousUsernameConflict()
+                : true);
+            if (!isAmbiguous409) throw lookupErr;
+            const candidates = await rebeccaResolveAmbiguousUsername(
+              rebeccaService,
+              params.configUsername
+            );
+            const matched = await matchRemoteCandidateForConfig(
+              localConfig,
+              candidates,
+              rebeccaService
+            );
+            if (!matched || !hasValidRemoteUserId(matched.id)) {
+              throw new ConfigIncarnationUnverifiedError();
+            }
+            await backfillRemoteUserIdBestEffort(localConfig, matched.id);
+            existing = await rebeccaGetUser(rebeccaService, {
+              username: matched.username,
+              remoteUserId: matched.id,
+            });
+          }
           await verifyOrEstablishConfigIncarnation(localConfig, existing);
+          const renewRef = {
+            username: params.configUsername,
+            remoteUserId: localConfig.remoteUserId ?? existing.id,
+          };
           if (existing.status === 'disabled') {
             throw new Error('CONFIG_DISABLED_CANNOT_RENEW');
           }
@@ -542,6 +589,9 @@ export class WalletPurchaseSaga {
           const prepared = await db
             .update(purchaseIntents)
             .set({
+              ...(hasValidRemoteUserId(renewRef.remoteUserId)
+                ? { remoteUserId: renewRef.remoteUserId }
+                : {}),
               previousDataLimit: renewalBefore.dataLimit,
               previousExpire: renewalBefore.expire,
               previousStatus: renewalBefore.status,
@@ -560,10 +610,10 @@ export class WalletPurchaseSaga {
             throw new PurchaseIntentAlreadySettledError(await getIntentStatus());
           }
 
-          await invokeRemoteMutation(() => rebeccaService.resetUserTraffic(params.configUsername));
+          await invokeRemoteMutation(() => rebeccaResetUserTraffic(rebeccaService, renewRef));
           renewalTrafficReset = true;
           const res = await invokeRemoteMutation(() =>
-            rebeccaService.updateUser(params.configUsername, {
+            rebeccaUpdateUser(rebeccaService, renewRef, {
               expire: expectedExpire,
               status: 'active',
               data_limit: expectedDataLimit,
@@ -625,6 +675,9 @@ export class WalletPurchaseSaga {
       }
 
       if (!confirmedRemote) throw new Error('PANEL_PURCHASE_RESULT_MISSING');
+      const confirmedRemoteUserId = hasValidRemoteUserId(confirmedRemote.id)
+        ? confirmedRemote.id
+        : null;
       const observedAt = new Date();
 
       // Step 3: atomically claim the pending intent, debit the reservation, write
@@ -636,6 +689,7 @@ export class WalletPurchaseSaga {
             .update(purchaseIntents)
             .set({
               status: 'completed',
+              ...(confirmedRemoteUserId !== null ? { remoteUserId: confirmedRemoteUserId } : {}),
               errorMessage: null,
               leaseExpiresAt: null,
               completedAt: new Date(),
@@ -685,6 +739,7 @@ export class WalletPurchaseSaga {
                 panelId,
                 serviceId,
                 configUsername: params.configUsername,
+                ...(confirmedRemoteUserId !== null ? { remoteUserId: confirmedRemoteUserId } : {}),
                 subUrl,
                 isClaimed: true,
                 claimedAt: new Date(),
@@ -716,6 +771,9 @@ export class WalletPurchaseSaga {
                   .update(userConfigs)
                   .set({
                     ...(subUrl ? { subUrl } : {}),
+                    ...(confirmedRemoteUserId !== null
+                      ? { remoteUserId: confirmedRemoteUserId }
+                      : {}),
                     serviceId,
                     ...observedConfigLifecycle(confirmedRemote, observedAt),
                   })
@@ -745,6 +803,9 @@ export class WalletPurchaseSaga {
               .update(userConfigs)
               .set({
                 ...(subUrl ? { subUrl } : {}),
+                ...(confirmedRemoteUserId !== null && !localConfig?.remoteUserId
+                  ? { remoteUserId: confirmedRemoteUserId }
+                  : {}),
                 serviceId,
                 ...observedConfigLifecycle(confirmedRemote, observedAt),
               })
@@ -815,7 +876,10 @@ export class WalletPurchaseSaga {
         try {
           if (params.type === 'new_config') {
             lease.assertLeaseHeld();
-            await rebeccaService.deleteUser(params.configUsername);
+            await rebeccaDeleteUser(rebeccaService, {
+              username: params.configUsername,
+              remoteUserId: confirmedRemoteUserId,
+            });
             compensationConfirmed = true;
           } else {
             // Consumed traffic cannot be restored after resetUserTraffic; do not claim full compensation

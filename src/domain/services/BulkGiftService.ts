@@ -32,7 +32,10 @@ import {
   observedConfigLifecycle,
 } from './ConfigLifecycle.js';
 import {
+  hasValidRemoteUserId,
   RebeccaApiError,
+  rebeccaGetUser,
+  rebeccaUpdateUser,
   type RebeccaService,
   type RebeccaUpdateUserPayload,
   type RebeccaUserDetail,
@@ -702,7 +705,10 @@ export class BulkGiftService {
         const rebeccaService = this.panels.getService(item.panelId);
         let remote: RebeccaUserDetail;
         try {
-          remote = await rebeccaService.getUser(item.configUsername);
+          remote = await rebeccaGetUser(rebeccaService, {
+            username: localConfig.configUsername,
+            remoteUserId: localConfig.remoteUserId,
+          });
         } catch (err) {
           if (err instanceof RebeccaApiError && err.status === 404) {
             await this.finishItem(job, item, 'skipped', { lastError: 'REMOTE_CONFIG_NOT_FOUND' });
@@ -782,7 +788,16 @@ export class BulkGiftService {
         }
 
         lease.assertLeaseHeld();
-        const updatedRemote = await rebeccaService.updateUser(item.configUsername, plan.payload);
+        const updatedRemote = await rebeccaUpdateUser(
+          rebeccaService,
+          {
+            username: localConfig.configUsername,
+            remoteUserId: hasValidRemoteUserId(localConfig.remoteUserId)
+              ? localConfig.remoteUserId
+              : remote.id,
+          },
+          plan.payload
+        );
 
         await this.syncLocalConfigAndCompleteItem(job, item, localConfig, updatedRemote, {
           alreadyApplied: false,

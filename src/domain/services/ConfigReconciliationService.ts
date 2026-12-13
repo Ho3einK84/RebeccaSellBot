@@ -14,7 +14,12 @@ import {
   users,
 } from '../../infra/schema.js';
 import type { RebeccaUsersResponse } from './RebeccaService.js';
-import { RebeccaApiError } from './RebeccaService.js';
+import {
+  hasValidRemoteUserId,
+  RebeccaApiError,
+  rebeccaGetUser,
+  rebeccaResolveAmbiguousUsername,
+} from './RebeccaService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { RebeccaService } from './RebeccaService.js';
 import {
@@ -31,6 +36,9 @@ import { remoteFingerprint } from './RebeccaOwnership.js';
 import {
   ConfigIncarnationMismatchError,
   ConfigIncarnationUnverifiedError,
+  matchRemoteCandidateForConfig,
+  migrateNotificationDeliveriesOnRename,
+  selectBulkRemoteCandidate,
   verifyOrEstablishConfigIncarnation,
 } from './ConfigIncarnation.js';
 import { logger } from '../../infra/logger.js';
@@ -117,20 +125,21 @@ export class ConfigReconciliationService {
       if (signal?.aborted) break;
       try {
         const scanStartedAt = new Date();
+        const allowedServiceIds = this.resolveAllowedServiceIds(panelId, serviceScoped);
         // Snapshot each panel before mutating its observations. A failed panel
         // cannot generate false missing-remote issues for another panel.
-        const remoteUsers = await this.listAllRemoteUsers(panelId, signal);
+        const remoteUsers = await this.listAllRemoteUsers(panelId, signal, allowedServiceIds);
         if (signal?.aborted) break;
         const localConfigs = await getDb()
           .select()
           .from(userConfigs)
           .where(eq(userConfigs.panelId, panelId));
-        const allowedServiceIds = this.resolveAllowedServiceIds(panelId, serviceScoped);
         localMissingRemote += await this.reconcileLocalBindings(
           panelId,
           localConfigs,
           remoteUsers,
-          scanStartedAt
+          scanStartedAt,
+          allowedServiceIds !== null
         );
         const remoteResult = await this.reconcileRemoteBindings(
           panelId,
@@ -258,10 +267,14 @@ export class ConfigReconciliationService {
 
   async getRemoteServiceSnapshot(
     panelId: string,
-    configUsername: string
+    configUsername: string,
+    remoteUserId?: number | null
   ): Promise<RemoteOrphanSnapshot | null> {
     try {
-      const remote = await this.panels.getService(panelId).getUser(configUsername);
+      const remote = await rebeccaGetUser(this.panels.getService(panelId), {
+        username: configUsername,
+        remoteUserId,
+      });
       if (!remote || remote.status === 'deleted') return null;
       return {
         status: remote.status,
@@ -371,7 +384,10 @@ export class ConfigReconciliationService {
       // with the same username only cancels the issue when it is provably the
       // SAME incarnation; a recreated username must not keep a stale local owner.
       try {
-        const remote = await this.panels.getService(issue.panelId).getUser(issue.configUsername);
+        const remote = await rebeccaGetUser(this.panels.getService(issue.panelId), {
+          username: issue.configUsername,
+          remoteUserId: issue.remoteUserId,
+        });
         if (remote.status !== 'deleted') {
           const [local] = await db
             .select()
@@ -513,14 +529,25 @@ export class ConfigReconciliationService {
 
       await this.assertNoActiveConfigReferences(issue.panelId, issue.configUsername);
 
-      const remote = await this.panels.getService(issue.panelId).getUser(issue.configUsername);
+      const remote = await rebeccaGetUser(this.panels.getService(issue.panelId), {
+        username: issue.configUsername,
+        remoteUserId: issue.remoteUserId,
+      });
       if (remote.status === 'deleted') throw new Error('ORPHAN_REMOTE_DELETED');
+      if (
+        hasValidRemoteUserId(issue.remoteUserId) &&
+        hasValidRemoteUserId(remote.id) &&
+        issue.remoteUserId !== remote.id
+      ) {
+        throw new Error('ORPHAN_REMOTE_CHANGED');
+      }
       const remoteCreatedAt = remoteFingerprint(remote);
       if (issue.remoteCreatedAt && issue.remoteCreatedAt !== remoteCreatedAt) {
         await this.upsertIssue({
           panelId: issue.panelId,
           kind: 'remote_unbound',
-          configUsername: issue.configUsername,
+          configUsername: remote.username || issue.configUsername,
+          remoteUserId: hasValidRemoteUserId(remote.id) ? remote.id : null,
           remoteCreatedAt,
           seenAt: new Date(),
         });
@@ -567,7 +594,12 @@ export class ConfigReconciliationService {
           telegramId: targetTelegramId,
           panelId: issue.panelId,
           serviceId: resolvedServiceId,
-          configUsername: issue.configUsername,
+          configUsername: remote.username || issue.configUsername,
+          ...(hasValidRemoteUserId(remote.id)
+            ? { remoteUserId: remote.id }
+            : hasValidRemoteUserId(issue.remoteUserId)
+              ? { remoteUserId: issue.remoteUserId }
+              : {}),
           subUrl,
           isClaimed: true,
           claimedAt: observedAt,
@@ -713,9 +745,9 @@ export class ConfigReconciliationService {
     for (const panelId of this.panels.getEnabledPanelIds()) {
       if (options.signal?.aborted) break;
       const establishedAt = new Date();
-      const remoteUsers = await this.listAllRemoteUsers(panelId, options.signal);
-      if (options.signal?.aborted) break;
       const allowedServiceIds = this.resolveAllowedServiceIds(panelId, serviceScoped);
+      const remoteUsers = await this.listAllRemoteUsers(panelId, options.signal, allowedServiceIds);
+      if (options.signal?.aborted) break;
       // Legacy-incarnation verification needs the old local subscription URL
       // and owner metadata as continuity evidence. Load the complete binding
       // rather than only username/fingerprint so safe rows can be upgraded in
@@ -724,14 +756,21 @@ export class ConfigReconciliationService {
         .select()
         .from(userConfigs)
         .where(eq(userConfigs.panelId, panelId));
-      const currentRemoteByUsername = new Map(
-        remoteUsers
-          .filter((remote) => remote.status !== 'deleted')
-          .map((remote) => [remote.username, remote])
-      );
+      const currentRemoteById = new Map<number, RebeccaUsersResponse['users'][number]>();
+      const currentRemoteByUsername = new Map<string, RebeccaUsersResponse['users']>();
+      for (const remote of remoteUsers) {
+        if (remote.status === 'deleted') continue;
+        if (hasValidRemoteUserId(remote.id)) currentRemoteById.set(remote.id, remote);
+        const bucket = currentRemoteByUsername.get(remote.username) ?? [];
+        bucket.push(remote);
+        currentRemoteByUsername.set(remote.username, bucket);
+      }
       for (const local of localConfigs) {
         if (local.remoteCreatedAt?.startsWith('created:')) continue;
-        const remote = currentRemoteByUsername.get(local.configUsername);
+        const remote = selectBulkRemoteCandidate(local, {
+          byId: currentRemoteById,
+          byUsername: currentRemoteByUsername,
+        });
         if (!remote) continue;
         try {
           local.remoteCreatedAt = await this.verifyReconciliationIncarnation(
@@ -755,7 +794,12 @@ export class ConfigReconciliationService {
           }
         }
       }
-      const bound = new Map(localConfigs.map((config) => [config.configUsername, config]));
+      const boundById = new Map<number, typeof userConfigs.$inferSelect>();
+      const boundByUsername = new Map<string, typeof userConfigs.$inferSelect>();
+      for (const config of localConfigs) {
+        if (hasValidRemoteUserId(config.remoteUserId)) boundById.set(config.remoteUserId, config);
+        boundByUsername.set(config.configUsername, config);
+      }
       const currentRemote = remoteUsers.filter((remote) => {
         if (remote.status === 'deleted') return false;
         if (
@@ -783,7 +827,9 @@ export class ConfigReconciliationService {
           }
           throw err;
         }
-        const local = bound.get(remote.username);
+        const local =
+          (hasValidRemoteUserId(remote.id) ? boundById.get(remote.id) : undefined) ??
+          boundByUsername.get(remote.username);
         if (!local || local.remoteCreatedAt == null || local.remoteCreatedAt !== fingerprint) {
           unbound.push({ remote, fingerprint });
         }
@@ -791,9 +837,21 @@ export class ConfigReconciliationService {
 
       if (options.signal?.aborted) break;
 
+      // Deduplicate by username so panels carrying multiple remote accounts with
+      // the same username never trigger PostgreSQL 21000 (`ON CONFLICT DO UPDATE
+      // command cannot affect row a second time`) within one batch INSERT.
+      const dedupedUnboundMap = new Map<
+        string,
+        { remote: RebeccaUsersResponse['users'][number]; fingerprint: string }
+      >();
+      for (const entry of unbound) {
+        dedupedUnboundMap.set(entry.remote.username, entry);
+      }
+      const dedupedUnbound = Array.from(dedupedUnboundMap.values());
+
       await getDb().transaction(async (tx) => {
-        for (let i = 0; i < unbound.length; i += UPSERT_BATCH_SIZE) {
-          const chunk = unbound.slice(i, i + UPSERT_BATCH_SIZE);
+        for (let i = 0; i < dedupedUnbound.length; i += UPSERT_BATCH_SIZE) {
+          const chunk = dedupedUnbound.slice(i, i + UPSERT_BATCH_SIZE);
           await tx
             .insert(configReconciliationIssues)
             .values(
@@ -801,6 +859,7 @@ export class ConfigReconciliationService {
                 panelId,
                 kind: 'remote_unbound' as const,
                 configUsername: remote.username,
+                remoteUserId: hasValidRemoteUserId(remote.id) ? remote.id : null,
                 remoteCreatedAt: fingerprint,
                 status: 'ignored' as const,
                 firstSeenAt: establishedAt,
@@ -817,6 +876,7 @@ export class ConfigReconciliationService {
               set: {
                 localConfigId: null,
                 localOwnerTelegramId: null,
+                remoteUserId: sql`excluded.remote_user_id`,
                 remoteCreatedAt: sql`excluded.remote_created_at`,
                 status: 'ignored',
                 lastSeenAt: establishedAt,
@@ -856,39 +916,105 @@ export class ConfigReconciliationService {
 
   private async listAllRemoteUsers(
     panelId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    allowedServiceIds?: Set<number> | null
   ): Promise<RebeccaUsersResponse['users']> {
-    const byUsername = new Map<string, RebeccaUsersResponse['users'][number]>();
-    let offset = 0;
+    const byKey = new Map<string, RebeccaUsersResponse['users'][number]>();
+    const service = this.panels.getService(panelId);
     const limit = 200;
+
+    const recordPage = (usersPage: RebeccaUsersResponse['users']) => {
+      for (const user of usersPage) {
+        const key = hasValidRemoteUserId(user.id) ? `id:${user.id}` : `u:${user.username}`;
+        byKey.set(key, user);
+      }
+    };
+
+    if (allowedServiceIds && allowedServiceIds.size > 0 && allowedServiceIds.size <= 10) {
+      for (const serviceId of allowedServiceIds) {
+        let offset = 0;
+        for (;;) {
+          if (signal?.aborted) break;
+          const page = await service.getUsers(offset, limit, undefined, undefined, false, {
+            serviceId,
+          });
+          recordPage(page.users);
+          offset += page.users.length;
+          if (page.users.length === 0 || offset >= page.total) break;
+        }
+        if (signal?.aborted) break;
+      }
+      return Array.from(byKey.values());
+    }
+
+    let offset = 0;
     for (;;) {
       if (signal?.aborted) break;
-      const page = await this.panels
-        .getService(panelId)
-        .getUsers(offset, limit, undefined, undefined, false);
-      for (const user of page.users) {
-        byUsername.set(user.username, user);
-      }
+      const page = await service.getUsers(offset, limit, undefined, undefined, false);
+      recordPage(page.users);
       offset += page.users.length;
       if (page.users.length === 0 || offset >= page.total) break;
     }
-    return Array.from(byUsername.values());
+    return Array.from(byKey.values());
   }
 
   private async reconcileLocalBindings(
     panelId: string,
     localConfigs: Array<typeof userConfigs.$inferSelect>,
     remoteUsers: RebeccaUsersResponse['users'],
-    scanStartedAt: Date
+    scanStartedAt: Date,
+    serviceFilteredScan = false
   ): Promise<number> {
     const db = getDb();
-    const remoteByUsername = new Map(remoteUsers.map((user) => [user.username, user]));
+    const service = this.panels.getService(panelId);
+    const remoteById = new Map<number, RebeccaUsersResponse['users'][number]>();
+    const remoteByUsername = new Map<string, RebeccaUsersResponse['users']>();
+    for (const user of remoteUsers) {
+      if (hasValidRemoteUserId(user.id)) remoteById.set(user.id, user);
+      const bucket = remoteByUsername.get(user.username) ?? [];
+      bucket.push(user);
+      remoteByUsername.set(user.username, bucket);
+    }
+    const localUsernames = new Set(localConfigs.map((cfg) => cfg.configUsername));
     const affectedTelegramIds = new Set<number>();
     const missingIssuesToUpsert: UpsertIssueInput[] = [];
     const healedLocalUsernames: string[] = [];
     let missing = 0;
     for (const config of localConfigs) {
-      const remote = remoteByUsername.get(config.configUsername);
+      let remote: RebeccaUsersResponse['users'][number] | undefined = selectBulkRemoteCandidate(
+        config,
+        { byId: remoteById, byUsername: remoteByUsername }
+      );
+
+      // If the panel scan was filtered by allowed service IDs, confirm an absent
+      // local config individually before marking it deleted (e.g. moved service).
+      if (!remote && serviceFilteredScan) {
+        try {
+          const direct = await rebeccaGetUser(service, {
+            username: config.configUsername,
+            remoteUserId: config.remoteUserId,
+          });
+          remote = direct;
+        } catch (err) {
+          if (
+            err instanceof RebeccaApiError &&
+            err.status === 409 &&
+            !hasValidRemoteUserId(config.remoteUserId)
+          ) {
+            const candidates = await rebeccaResolveAmbiguousUsername(
+              service,
+              config.configUsername
+            );
+            const matched = await matchRemoteCandidateForConfig(config, candidates, service);
+            if (matched) {
+              remote = matched;
+            }
+          } else if (!(err instanceof RebeccaApiError && err.status === 404)) {
+            throw err;
+          }
+        }
+      }
+
       let isVerified = false;
       let skipUnavailableIncarnation = false;
       if (remote && remote.status !== 'deleted') {
@@ -940,6 +1066,7 @@ export class ConfigReconciliationService {
           panelId,
           kind: 'local_missing_remote',
           configUsername: config.configUsername,
+          remoteUserId: config.remoteUserId ?? null,
           localConfigId: config.id,
           localOwnerTelegramId: config.telegramId,
           seenAt: scanStartedAt,
@@ -947,11 +1074,34 @@ export class ConfigReconciliationService {
         continue;
       }
 
+      // Detect and safely synchronize verified remote username renames (matched via remote_user_id).
+      let renamedFrom: string | null = null;
+      let renamedTo: string | null = null;
+      if (
+        hasValidRemoteUserId(remote.id) &&
+        hasValidRemoteUserId(config.remoteUserId) &&
+        remote.id === config.remoteUserId &&
+        remote.username &&
+        remote.username !== config.configUsername &&
+        !localUsernames.has(remote.username)
+      ) {
+        renamedFrom = config.configUsername;
+        renamedTo = remote.username;
+        localUsernames.delete(config.configUsername);
+        localUsernames.add(remote.username);
+        config.configUsername = remote.username;
+      }
+
       affectedTelegramIds.add(config.telegramId);
       healedLocalUsernames.push(config.configUsername);
+      if (renamedFrom) healedLocalUsernames.push(renamedFrom);
       await db
         .update(userConfigs)
         .set({
+          ...(renamedTo ? { configUsername: renamedTo } : {}),
+          ...(hasValidRemoteUserId(remote.id) && !hasValidRemoteUserId(config.remoteUserId)
+            ? { remoteUserId: remote.id }
+            : {}),
           ...observedConfigLifecycle(remote, scanStartedAt, config),
           subUrl: remote.subscription_url || config.subUrl,
         })
@@ -961,6 +1111,19 @@ export class ConfigReconciliationService {
             or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
           )
         );
+      if (renamedFrom && renamedTo) {
+        await migrateNotificationDeliveriesOnRename(db, {
+          telegramId: config.telegramId,
+          panelId,
+          fromUsername: renamedFrom,
+          toUsername: renamedTo,
+          observedAt: scanStartedAt,
+        });
+        logger.info(
+          { panelId, configId: config.id, remoteUserId: remote.id, renamedFrom, renamedTo },
+          'Synchronized remote username rename during reconciliation scan'
+        );
+      }
     }
 
     if (missingIssuesToUpsert.length > 0) {
@@ -1004,7 +1167,12 @@ export class ConfigReconciliationService {
     allowedServiceIds: Set<number> | null
   ): Promise<{ open: number; ignored: number }> {
     const db = getDb();
-    const bound = new Map(localConfigs.map((config) => [config.configUsername, config]));
+    const boundById = new Map<number, typeof userConfigs.$inferSelect>();
+    const boundByUsername = new Map<string, typeof userConfigs.$inferSelect>();
+    for (const config of localConfigs) {
+      if (hasValidRemoteUserId(config.remoteUserId)) boundById.set(config.remoteUserId, config);
+      boundByUsername.set(config.configUsername, config);
+    }
     const resolvedRemoteUsernames: string[] = [];
     const unboundIssuesToUpsert: UpsertIssueInput[] = [];
 
@@ -1030,7 +1198,9 @@ export class ConfigReconciliationService {
         }
         throw err;
       }
-      const local = bound.get(remote.username);
+      const local =
+        (hasValidRemoteUserId(remote.id) ? boundById.get(remote.id) : undefined) ??
+        boundByUsername.get(remote.username);
       const isBoundMatch =
         local && local.remoteCreatedAt != null && local.remoteCreatedAt === fingerprint;
       if (isBoundMatch) {
@@ -1041,6 +1211,7 @@ export class ConfigReconciliationService {
         panelId,
         kind: 'remote_unbound',
         configUsername: remote.username,
+        remoteUserId: hasValidRemoteUserId(remote.id) ? remote.id : null,
         remoteCreatedAt: fingerprint,
         seenAt: scanStartedAt,
       });
@@ -1087,7 +1258,10 @@ export class ConfigReconciliationService {
       // rows are proven from their cached subscription URL without this extra
       // request; only ambiguous rows pay for one detail lookup so a purchase or
       // trial marker can still recover a legitimate pre-migration binding.
-      const detail = await this.panels.getService(panelId).getUser(config.configUsername);
+      const detail = await rebeccaGetUser(this.panels.getService(panelId), {
+        username: config.configUsername,
+        remoteUserId: config.remoteUserId ?? remote.id,
+      });
       return verifyOrEstablishConfigIncarnation(config, detail);
     }
   }
@@ -1135,9 +1309,17 @@ export class ConfigReconciliationService {
     items: UpsertIssueInput[]
   ): Promise<Array<'open' | 'ignored' | 'resolved'>> {
     if (items.length === 0) return [];
+    // Deduplicate by the unique conflict key `(panelId, kind, configUsername)`
+    // so duplicate-username remote users on a Rebecca panel never cause PG 21000
+    // (`ON CONFLICT DO UPDATE command cannot affect row a second time`).
+    const dedupedMap = new Map<string, UpsertIssueInput>();
+    for (const item of items) {
+      dedupedMap.set(`${item.panelId}\0${item.kind}\0${item.configUsername}`, item);
+    }
+    const dedupedItems = Array.from(dedupedMap.values());
     const results: Array<'open' | 'ignored' | 'resolved'> = [];
-    for (let i = 0; i < items.length; i += UPSERT_BATCH_SIZE) {
-      const chunk = items.slice(i, i + UPSERT_BATCH_SIZE);
+    for (let i = 0; i < dedupedItems.length; i += UPSERT_BATCH_SIZE) {
+      const chunk = dedupedItems.slice(i, i + UPSERT_BATCH_SIZE);
       const rows = await getDb()
         .insert(configReconciliationIssues)
         .values(
@@ -1145,6 +1327,7 @@ export class ConfigReconciliationService {
             panelId: params.panelId,
             kind: params.kind,
             configUsername: params.configUsername,
+            remoteUserId: params.remoteUserId ?? null,
             localConfigId: params.localConfigId ?? null,
             localOwnerTelegramId: params.localOwnerTelegramId ?? null,
             remoteCreatedAt: params.remoteCreatedAt ?? null,
@@ -1160,6 +1343,7 @@ export class ConfigReconciliationService {
             configReconciliationIssues.configUsername,
           ],
           set: {
+            remoteUserId: sql`excluded.remote_user_id`,
             localConfigId: sql`excluded.local_config_id`,
             localOwnerTelegramId: sql`excluded.local_owner_telegram_id`,
             remoteCreatedAt: sql`excluded.remote_created_at`,
@@ -1203,6 +1387,7 @@ type UpsertIssueInput = {
   panelId: string;
   kind: 'local_missing_remote' | 'remote_unbound';
   configUsername: string;
+  remoteUserId?: number | null;
   localConfigId?: string;
   localOwnerTelegramId?: number;
   remoteCreatedAt?: string | null;

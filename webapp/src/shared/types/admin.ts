@@ -890,14 +890,135 @@ export interface PanelAdminUserPermissionsDto {
   create: boolean;
   delete: boolean;
   reset_usage: boolean;
+  periodic_usage_reset?: boolean;
   revoke: boolean;
   create_on_hold: boolean;
   allow_unlimited_data: boolean;
   allow_unlimited_expire: boolean;
+  allow_next_plan?: boolean;
+  advanced_actions?: boolean;
+  set_flow?: boolean;
+  allow_custom_key?: boolean;
   max_data_limit_per_user: number | null;
   min_data_limit_per_user: number | null;
+  manage_speed_limit?: boolean;
+  max_speed_limit_per_user?: number | null;
   manage_ip_limit: boolean;
   max_ip_limit_per_user: number | null;
+}
+
+export interface RemotePanelServiceDto {
+  id: number;
+  name: string;
+  description: string | null;
+  usage_coefficient: number;
+  used_traffic: number;
+  lifetime_used_traffic: number;
+  host_count: number;
+  user_count: number;
+  has_hosts: boolean;
+  broken: boolean;
+  alreadyImported: boolean;
+  localName: string | null;
+  localEnabled: boolean | null;
+  localIsDefault: boolean;
+}
+
+export interface RemotePanelServicesResponse {
+  panelId: string;
+  panelName: string;
+  services: RemotePanelServiceDto[];
+}
+
+export interface SyncPanelServicesResponse {
+  success: boolean;
+  panelId: string;
+  added: number;
+  updated: number;
+  totalRemote: number;
+  brokenServices: number[];
+  noHostServices: number[];
+  services: PanelServiceSummary[];
+}
+
+export interface PanelTelemetryResourceDto {
+  current: number;
+  total: number;
+  percent: number;
+}
+
+export interface PanelTelemetrySystemDto {
+  version: string | null;
+  channel: string | null;
+  os: string | null;
+  cpu_cores: number;
+  cpu_threads: number;
+  cpu_usage: number;
+  total_user: number;
+  online_users: number;
+  online_users_usage: number;
+  online_users_upload_speed: number;
+  online_users_download_speed: number;
+  users_active: number;
+  users_on_hold: number;
+  users_disabled: number;
+  users_expired: number;
+  users_limited: number;
+  incoming_bandwidth: number;
+  outgoing_bandwidth: number;
+  incoming_bandwidth_speed: number;
+  outgoing_bandwidth_speed: number;
+  total_incoming_bandwidth_speed: number;
+  total_outgoing_bandwidth_speed: number;
+  memory: PanelTelemetryResourceDto | null;
+  swap: PanelTelemetryResourceDto | null;
+  disk: PanelTelemetryResourceDto | null;
+  load_avg: number[];
+  uptime_seconds: number;
+  panel_uptime_seconds: number;
+  xray_running: boolean;
+  xray_version: string | null;
+  panel_cpu_percent: number;
+  panel_memory_percent: number;
+  last_xray_error: string | null;
+  last_telegram_error: string | null;
+}
+
+export interface PanelTelemetryNodeDto {
+  id: number;
+  name: string;
+  address: string | null;
+  port: number | null;
+  status: string;
+  agent_status: string | null;
+  xray_status: string | null;
+  xray_version: string | null;
+  uplink: number;
+  downlink: number;
+  upload_speed: number;
+  download_speed: number;
+  cpu_usage_percent: number;
+  memory_usage_percent: number;
+  usage_coefficient: number;
+  uptime_seconds: number;
+  message: string | null;
+  applied_revision: number | null;
+  desired_revision: number | null;
+}
+
+export interface PanelTelemetryResponse {
+  fetchedAt: string;
+  panelId: string;
+  panelName: string;
+  credentialMode: 'api_key' | 'password' | 'none';
+  system: PanelTelemetrySystemDto | null;
+  nodes: PanelTelemetryNodeDto[];
+  accountNodes: Array<{
+    node_id: number | null;
+    node_name: string;
+    used_traffic: number;
+  }>;
+  nodeSource: 'nodes' | 'myaccount_nodes' | 'unavailable';
 }
 
 export interface PanelAdminServiceLimitDto {
@@ -929,6 +1050,7 @@ export interface PanelLimitsResponse {
     currentUsersCount: number;
     remainingUsers: number | null;
     useServiceTrafficLimits: boolean;
+    userSpeedLimitEnabled?: boolean;
     allowedServices: number[];
     userPermissions: PanelAdminUserPermissionsDto | null;
     serviceLimits: PanelAdminServiceLimitDto[];
@@ -965,6 +1087,8 @@ export interface CreateOrGrantUserPayload {
   note?: string | null;
 }
 
+export type RebeccaDataLimitResetStrategy = 'no_reset' | 'day' | 'week' | 'month' | 'year';
+
 export interface AdminCreateConfigPayload {
   panelId?: string;
   serviceId?: number;
@@ -972,16 +1096,22 @@ export interface AdminCreateConfigPayload {
   gbAmount?: number | null;
   durationDays?: number | null;
   ipLimit?: number | null;
+  speedLimitKbps?: number | null;
+  dataLimitResetStrategy?: RebeccaDataLimitResetStrategy | null;
   status?: 'active' | 'on_hold';
   note?: string;
 }
 
 export interface AdminUpdateConfigPayload {
   panelId?: string;
+  serviceId?: number | null;
+  newUsername?: string | null;
   dataLimitGb?: number | null;
+  dataLimitResetStrategy?: RebeccaDataLimitResetStrategy | null;
   expireTimestamp?: number | null;
   extendDays?: number | null;
   ipLimit?: number | null;
+  speedLimitKbps?: number | null;
   status?: 'active' | 'disabled' | 'on_hold';
   note?: string | null;
 }

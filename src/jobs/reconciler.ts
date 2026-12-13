@@ -27,7 +27,19 @@ import {
   walletTransactions,
 } from '../infra/schema.js';
 import type { RebeccaService, RebeccaUserDetail } from '../domain/services/RebeccaService.js';
-import { RebeccaApiError, RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
+import {
+  hasValidRemoteUserId,
+  RebeccaApiError,
+  RebeccaOriginDownError,
+  rebeccaGetUser,
+  rebeccaResolveAmbiguousUsername,
+} from '../domain/services/RebeccaService.js';
+import {
+  matchRemoteCandidateForConfig,
+  migrateNotificationDeliveriesOnRename,
+  remoteMatchesLocalIncarnationWithoutDb,
+  selectBulkRemoteCandidate,
+} from '../domain/services/ConfigIncarnation.js';
 import {
   ConfigMutationBusyError,
   withConfigLock,
@@ -500,13 +512,15 @@ export async function syncSubscriptionStatuses(
   const syncStartedAt = new Date();
   const affectedOwners = new Set<number>();
   const downPanels = new Set<string>();
-  const bulkRemoteCache = new Map<string, Map<string, RebeccaUserDetail> | null>();
+  type BulkPanelSnapshot = {
+    byId: Map<number, RebeccaUserDetail>;
+    byUsername: Map<string, RebeccaUserDetail[]>;
+  };
+  const bulkRemoteCache = new Map<string, BulkPanelSnapshot | null>();
   let synced = 0;
   let cursor: string | undefined;
 
-  const loadPanelBulkSnapshot = async (
-    panelId: string
-  ): Promise<Map<string, RebeccaUserDetail> | null> => {
+  const loadPanelBulkSnapshot = async (panelId: string): Promise<BulkPanelSnapshot | null> => {
     if (bulkRemoteCache.has(panelId)) {
       return bulkRemoteCache.get(panelId)!;
     }
@@ -515,21 +529,33 @@ export async function syncSubscriptionStatuses(
       bulkRemoteCache.set(panelId, null);
       return null;
     }
-    const remoteMap = new Map<string, RebeccaUserDetail>();
+    const byId = new Map<number, RebeccaUserDetail>();
+    const byUsername = new Map<string, RebeccaUserDetail[]>();
     let offset = 0;
     const bulkLimit = 200;
     try {
       for (;;) {
         if (signal?.aborted) return null;
         const page = await service.getUsers(offset, bulkLimit, undefined, undefined, false);
+        if (!page || !Array.isArray(page.users)) {
+          bulkRemoteCache.set(panelId, null);
+          return null;
+        }
         for (const u of page.users) {
-          remoteMap.set(u.username, u as unknown as RebeccaUserDetail);
+          const detailLike = u as unknown as RebeccaUserDetail;
+          if (hasValidRemoteUserId(u.id)) {
+            byId.set(u.id, detailLike);
+          }
+          const bucket = byUsername.get(u.username) ?? [];
+          bucket.push(detailLike);
+          byUsername.set(u.username, bucket);
         }
         offset += page.users.length;
         if (page.users.length === 0 || offset >= page.total) break;
       }
-      bulkRemoteCache.set(panelId, remoteMap);
-      return remoteMap;
+      const snapshot = { byId, byUsername };
+      bulkRemoteCache.set(panelId, snapshot);
+      return snapshot;
     } catch (err) {
       if (err instanceof RebeccaOriginDownError) {
         downPanels.add(panelId);
@@ -544,6 +570,104 @@ export async function syncSubscriptionStatuses(
       bulkRemoteCache.set(panelId, null);
       return null;
     }
+  };
+
+  const applyObservedRemoteUpdate = async (
+    config: typeof userConfigs.$inferSelect,
+    remote: RebeccaUserDetail,
+    observedAt: Date
+  ): Promise<boolean> => {
+    // Refuse to stamp lifecycle or remote_user_id from a mismatched incarnation
+    // (e.g. a deleted username recreated by another user on Rebecca).
+    if (
+      hasValidRemoteUserId(config.remoteUserId) &&
+      hasValidRemoteUserId(remote.id) &&
+      config.remoteUserId !== remote.id
+    ) {
+      return false;
+    }
+    const incarnationMatches = remoteMatchesLocalIncarnationWithoutDb(config, remote);
+    if (config.remoteCreatedAt?.startsWith('created:') && !incarnationMatches) {
+      logger.warn(
+        {
+          panelId: config.panelId,
+          configId: config.id,
+          configUsername: config.configUsername,
+          remoteUserId: remote.id,
+        },
+        'Skipped status sync update: remote incarnation does not match local config'
+      );
+      return false;
+    }
+
+    const lifecycle = observedConfigLifecycle(remote, observedAt, config);
+    const shouldBackfillId =
+      hasValidRemoteUserId(remote.id) &&
+      !hasValidRemoteUserId(config.remoteUserId) &&
+      incarnationMatches;
+    const remoteRenamed =
+      hasValidRemoteUserId(config.remoteUserId) &&
+      hasValidRemoteUserId(remote.id) &&
+      remote.id === config.remoteUserId &&
+      remote.username &&
+      remote.username !== config.configUsername
+        ? remote.username
+        : undefined;
+
+    let safeRenamedTo: string | undefined;
+    if (remoteRenamed) {
+      const [collision] = await db
+        .select({ id: userConfigs.id })
+        .from(userConfigs)
+        .where(
+          and(
+            eq(userConfigs.panelId, config.panelId),
+            eq(userConfigs.configUsername, remoteRenamed)
+          )
+        )
+        .limit(1);
+      if (!collision) {
+        safeRenamedTo = remoteRenamed;
+      }
+    }
+
+    const updatePayload = {
+      ...lifecycle,
+      ...(shouldBackfillId ? { remoteUserId: remote.id } : {}),
+      ...(safeRenamedTo ? { configUsername: safeRenamedTo } : {}),
+    };
+
+    try {
+      await db.update(userConfigs).set(updatePayload).where(eq(userConfigs.id, config.id));
+    } catch (err) {
+      if (shouldBackfillId) {
+        // If another local row already holds (panel_id, remote_user_id), still persist lifecycle.
+        await db.update(userConfigs).set(lifecycle).where(eq(userConfigs.id, config.id));
+      } else {
+        throw err;
+      }
+    }
+
+    if (safeRenamedTo) {
+      await migrateNotificationDeliveriesOnRename(db, {
+        telegramId: config.telegramId,
+        panelId: config.panelId,
+        fromUsername: config.configUsername,
+        toUsername: safeRenamedTo,
+        observedAt,
+      });
+      logger.info(
+        {
+          panelId: config.panelId,
+          configId: config.id,
+          remoteUserId: remote.id,
+          oldUsername: config.configUsername,
+          newUsername: safeRenamedTo,
+        },
+        'Synchronized remote username rename during subscription status sync'
+      );
+    }
+    return true;
   };
 
   for (;;) {
@@ -581,31 +705,30 @@ export async function syncSubscriptionStatuses(
 
         const bulkSnapshot = bulkRemoteCache.get(panelKey);
         if (bulkSnapshot !== undefined && bulkSnapshot !== null) {
-          const remote = bulkSnapshot.get(config.configUsername);
+          const remote = selectBulkRemoteCandidate(config, bulkSnapshot);
           const observedAt = new Date();
           if (remote) {
-            await db
-              .update(userConfigs)
-              .set(observedConfigLifecycle(remote, observedAt, config))
-              .where(eq(userConfigs.id, config.id));
-            affectedOwners.add(config.telegramId);
-            synced += 1;
+            const applied = await applyObservedRemoteUpdate(config, remote, observedAt);
+            if (applied) {
+              affectedOwners.add(config.telegramId);
+              synced += 1;
+            }
           } else if (!(
             config.createdAt instanceof Date && config.createdAt.getTime() > syncStartedAt.getTime()
           )) {
             // Confirm absence with a targeted GET before marking deleted so offset-pagination
             // drift on the Rebecca panel never permanently marks an active config as deleted.
             try {
-              const directRemote = await getRebeccaService(panels, config.panelId).getUser(
-                config.configUsername
-              );
+              const directRemote = await rebeccaGetUser(getRebeccaService(panels, config.panelId), {
+                username: config.configUsername,
+                remoteUserId: config.remoteUserId,
+              });
               if (directRemote.status !== 'deleted') {
-                await db
-                  .update(userConfigs)
-                  .set(observedConfigLifecycle(directRemote, observedAt, config))
-                  .where(eq(userConfigs.id, config.id));
-                affectedOwners.add(config.telegramId);
-                synced += 1;
+                const applied = await applyObservedRemoteUpdate(config, directRemote, observedAt);
+                if (applied) {
+                  affectedOwners.add(config.telegramId);
+                  synced += 1;
+                }
                 return;
               }
             } catch (confirmErr) {
@@ -615,7 +738,7 @@ export async function syncSubscriptionStatuses(
                 downPanels.add(panelKey);
                 return;
               } else {
-                // Transient error — leave local row untouched until next cycle.
+                // Transient error (including 409 ambiguous username) — leave local row untouched.
                 return;
               }
             }
@@ -641,16 +764,16 @@ export async function syncSubscriptionStatuses(
 
         // Fallback for mocks without getUsers()
         try {
-          const remote = await getRebeccaService(panels, config.panelId).getUser(
-            config.configUsername
-          );
+          const remote = await rebeccaGetUser(getRebeccaService(panels, config.panelId), {
+            username: config.configUsername,
+            remoteUserId: config.remoteUserId,
+          });
           const observedAt = new Date();
-          await db
-            .update(userConfigs)
-            .set(observedConfigLifecycle(remote, observedAt, config))
-            .where(eq(userConfigs.id, config.id));
-          affectedOwners.add(config.telegramId);
-          synced += 1;
+          const applied = await applyObservedRemoteUpdate(config, remote, observedAt);
+          if (applied) {
+            affectedOwners.add(config.telegramId);
+            synced += 1;
+          }
         } catch (err) {
           if (err instanceof RebeccaApiError && err.status === 404) {
             const observedAt = new Date();
@@ -718,7 +841,13 @@ async function lookupRemoteUser(
   }
 
   try {
-    return { kind: 'known', user: await rebeccaService.getUser(intent.configUsername) };
+    return {
+      kind: 'known',
+      user: await rebeccaGetUser(rebeccaService, {
+        username: intent.configUsername,
+        remoteUserId: intent.remoteUserId,
+      }),
+    };
   } catch (err) {
     if (err instanceof RebeccaOriginDownError) {
       logger.warn({ intentId: intent.id }, 'Reconciliation deferred: Rebecca is unavailable');
@@ -726,6 +855,68 @@ async function lookupRemoteUser(
     }
     if (err instanceof RebeccaApiError && err.status === 404) {
       return { kind: 'known', user: null };
+    }
+    if (
+      err instanceof RebeccaApiError &&
+      err.status === 409 &&
+      !hasValidRemoteUserId(intent.remoteUserId)
+    ) {
+      try {
+        const candidates = await rebeccaResolveAmbiguousUsername(
+          rebeccaService,
+          intent.configUsername
+        );
+        if (intent.type === 'new_config' && candidates.length > 0 && candidates.length <= 10) {
+          const expectedMarker = purchaseOwnershipMarker(intent.id);
+          const matched: RebeccaUserDetail[] = [];
+          for (const candidate of candidates) {
+            if (!hasValidRemoteUserId(candidate.id)) continue;
+            const detail = await rebeccaGetUser(rebeccaService, {
+              username: candidate.username,
+              remoteUserId: candidate.id,
+            });
+            if (remoteMatchesOwnershipMarker(detail, expectedMarker)) {
+              matched.push(detail);
+            }
+          }
+          if (matched.length === 1) {
+            return { kind: 'known', user: matched[0]! };
+          }
+          if (matched.length === 0 && candidates.every((c) => hasValidRemoteUserId(c.id))) {
+            return { kind: 'known', user: null };
+          }
+        } else if (intent.type === 'renew_config' && candidates.length > 0) {
+          const [localConfig] = await getDb()
+            .select()
+            .from(userConfigs)
+            .where(
+              and(
+                eq(userConfigs.panelId, intent.panelId),
+                eq(userConfigs.configUsername, intent.configUsername)
+              )
+            )
+            .limit(1);
+          if (localConfig) {
+            const matched = await matchRemoteCandidateForConfig(
+              localConfig,
+              candidates,
+              rebeccaService
+            );
+            if (matched && hasValidRemoteUserId(matched.id)) {
+              const detail = await rebeccaGetUser(rebeccaService, {
+                username: matched.username,
+                remoteUserId: matched.id,
+              });
+              return { kind: 'known', user: detail };
+            }
+          }
+        }
+      } catch (recoveryErr) {
+        logger.warn(
+          { err: recoveryErr, intentId: intent.id },
+          'Reconciliation 409 recovery deferred'
+        );
+      }
     }
 
     // Authentication, validation, and unexpected panel errors cannot prove an
@@ -807,10 +998,12 @@ async function completePendingIntent(
   return db.transaction(async (tx) => {
     const observedAt = new Date();
     const subUrl = subscriptionUrl(remote);
+    const remoteUserId = hasValidRemoteUserId(remote.id) ? remote.id : null;
     const transitioned = await tx
       .update(purchaseIntents)
       .set({
         status: 'completed',
+        ...(remoteUserId !== null ? { remoteUserId } : {}),
         errorMessage: null,
         leaseExpiresAt: null,
         nextRetryAt: null,
@@ -860,6 +1053,7 @@ async function completePendingIntent(
           panelId: intent.panelId,
           serviceId: intent.serviceId,
           configUsername: intent.configUsername,
+          ...(remoteUserId !== null ? { remoteUserId } : {}),
           subUrl,
           isClaimed: true,
           claimedAt: new Date(),
@@ -900,6 +1094,7 @@ async function completePendingIntent(
         .update(userConfigs)
         .set({
           ...(subUrl ? { subUrl } : {}),
+          ...(remoteUserId !== null ? { remoteUserId } : {}),
           serviceId: remote.service_id ?? intent.serviceId,
           ...observedConfigLifecycle(remote, observedAt),
         })
@@ -1056,7 +1251,10 @@ export async function resolveManualReviewIntent(params: {
     if (params.resolution === 'complete' && params.panels && intent.configUsername) {
       try {
         const rebeccaService = getRebeccaService(params.panels, intent.panelId);
-        remoteUser = await rebeccaService.getUser(intent.configUsername);
+        remoteUser = await rebeccaGetUser(rebeccaService, {
+          username: intent.configUsername,
+          remoteUserId: intent.remoteUserId,
+        });
       } catch (err) {
         logger.warn(
           {
@@ -1200,6 +1398,7 @@ export async function resolveManualReviewIntent(params: {
       });
 
       const subUrl = remoteUser ? subscriptionUrl(remoteUser) : undefined;
+      const resolvedRemoteUserId = hasValidRemoteUserId(remoteUser?.id) ? remoteUser.id : null;
       if (intent.type === 'new_config' && intent.configUsername) {
         const inserted = await tx
           .insert(userConfigs)
@@ -1209,6 +1408,7 @@ export async function resolveManualReviewIntent(params: {
             panelId: intent.panelId,
             serviceId: remoteUser?.service_id ?? intent.serviceId,
             configUsername: intent.configUsername,
+            ...(resolvedRemoteUserId !== null ? { remoteUserId: resolvedRemoteUserId } : {}),
             subUrl,
             isClaimed: true,
             claimedAt: now,

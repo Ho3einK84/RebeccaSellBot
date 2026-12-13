@@ -301,6 +301,7 @@ export const purchaseIntents = pgTable(
     type: text('type').notNull(), // 'new_config', 'renew_config'
     status: text('status').notNull(), // 'pending', 'completed', 'failed'
     configUsername: text('config_username'),
+    remoteUserId: bigint('remote_user_id', { mode: 'number' }),
     packageName: text('package_name'),
     gbAmount: integer('gb_amount'),
     durationDays: integer('duration_days'),
@@ -418,6 +419,10 @@ export const purchaseIntents = pgTable(
       'purchase_intents_credit_limit_safe',
       sql`${table.creditLimit} >= 0 AND ${table.creditLimit} <= 9007199254740991`
     ),
+    check(
+      'purchase_intents_remote_user_id_safe',
+      sql`${table.remoteUserId} IS NULL OR (${table.remoteUserId} > 0 AND ${table.remoteUserId} <= 9007199254740991)`
+    ),
     // A generated new-config name changes on every tap, so a per-config
     // uniqueness constraint does not prevent duplicate purchases. One active
     // financial intent per wallet is the race-safe re-entry guard.
@@ -465,6 +470,7 @@ export const userConfigs = pgTable(
       .references(() => rebeccaPanels.id),
     serviceId: integer('service_id').notNull().default(1),
     configUsername: text('config_username').notNull(),
+    remoteUserId: bigint('remote_user_id', { mode: 'number' }),
     userLabel: text('user_label'),
     subUrl: text('sub_url'),
     isClaimed: boolean('is_claimed').notNull().default(false),
@@ -530,6 +536,9 @@ export const userConfigs = pgTable(
       table.panelStatus
     ),
     uniqueIndex('user_configs_panel_username_unique').on(table.panelId, table.configUsername),
+    uniqueIndex('user_configs_panel_remote_user_id_unique')
+      .on(table.panelId, table.remoteUserId)
+      .where(sql`${table.remoteUserId} IS NOT NULL`),
     index('user_configs_first_use_pending_idx')
       .on(table.createdAt)
       .where(sql`${table.firstUseCheckedAt} IS NULL`),
@@ -550,6 +559,10 @@ export const userConfigs = pgTable(
     check(
       'user_configs_user_label_valid_chk',
       sql`${table.userLabel} IS NULL OR (char_length(btrim(${table.userLabel})) BETWEEN 1 AND 40)`
+    ),
+    check(
+      'user_configs_remote_user_id_safe',
+      sql`${table.remoteUserId} IS NULL OR (${table.remoteUserId} > 0 AND ${table.remoteUserId} <= 9007199254740991)`
     ),
     foreignKey({
       columns: [table.panelId, table.serviceId],
@@ -728,6 +741,7 @@ export const configReconciliationIssues = pgTable(
     // incarnation. Baseline/ignored rows only suppress that exact incarnation,
     // so a later service reusing the same username can be surfaced again.
     remoteCreatedAt: text('remote_created_at'),
+    remoteUserId: bigint('remote_user_id', { mode: 'number' }),
     status: text('status').notNull().default('open'),
     firstSeenAt: timestamp('first_seen_at').notNull().defaultNow(),
     lastSeenAt: timestamp('last_seen_at').notNull().defaultNow(),
@@ -758,6 +772,10 @@ export const configReconciliationIssues = pgTable(
     check(
       'config_reconciliation_issue_status_supported',
       sql`${table.status} IN ('open', 'ignored', 'resolved')`
+    ),
+    check(
+      'config_reconciliation_issues_remote_user_id_safe',
+      sql`${table.remoteUserId} IS NULL OR (${table.remoteUserId} > 0 AND ${table.remoteUserId} <= 9007199254740991)`
     ),
   ]
 );

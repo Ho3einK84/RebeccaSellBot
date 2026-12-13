@@ -16,9 +16,12 @@ import {
   walletTransactions,
 } from '../../infra/schema.js';
 import {
+  hasValidRemoteUserId,
   RebeccaApiError,
   RebeccaContractError,
   RebeccaOriginDownError,
+  rebeccaDeleteUser,
+  rebeccaGetUser,
   type RebeccaService,
 } from './RebeccaService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
@@ -166,7 +169,10 @@ export class RefundService {
 
     let remote;
     try {
-      remote = await this.panels.getService(config.panelId).getUser(config.configUsername);
+      remote = await rebeccaGetUser(this.panels.getService(config.panelId), {
+        username: config.configUsername,
+        remoteUserId: config.remoteUserId,
+      });
     } catch (err) {
       if (
         err instanceof RebeccaApiError ||
@@ -312,6 +318,7 @@ export class RefundService {
       // stale quote. A 404 is already the desired deleted state.
       let deleteRequired: boolean;
       let verifiedConfigId: string | undefined;
+      let resolvedRemoteUserId: number | null = null;
       const rebeccaService = this.panels.getService(authoritativeQuote.panelId);
       try {
         lease.assertLeaseHeld();
@@ -335,8 +342,15 @@ export class RefundService {
           return { eligible: false, reason: 'service_suspended' };
         }
         verifiedConfigId = localConfig.id;
+        resolvedRemoteUserId = localConfig.remoteUserId ?? null;
 
-        const latest = await rebeccaService.getUser(authoritativeQuote.configUsername);
+        const latest = await rebeccaGetUser(rebeccaService, {
+          username: authoritativeQuote.configUsername,
+          remoteUserId: localConfig.remoteUserId,
+        });
+        if (hasValidRemoteUserId(latest.id)) {
+          resolvedRemoteUserId = latest.id;
+        }
         if (latest.status === 'disabled') {
           await this.failIntent(refundId, 'Refund rejected: remote service is disabled');
           return { eligible: false, reason: 'service_suspended' };
@@ -386,7 +400,10 @@ export class RefundService {
           lease.assertLeaseHeld();
           await this.refreshLease(refundId);
           lease.assertLeaseHeld();
-          await rebeccaService.deleteUser(authoritativeQuote.configUsername);
+          await rebeccaDeleteUser(rebeccaService, {
+            username: authoritativeQuote.configUsername,
+            remoteUserId: resolvedRemoteUserId,
+          });
         }
       } catch (err) {
         if (err instanceof RebeccaApiError && err.status === 404) {
@@ -683,8 +700,44 @@ export class RefundService {
       'panelId' | 'configUsername' | 'purchaseIntentId'
     >
   ): Promise<'absent' | 'recreated' | 'original_present' | 'unknown'> {
+    const loadLocalConfig = async () => {
+      const [row] = await getDb()
+        .select({
+          remoteCreatedAt: userConfigs.remoteCreatedAt,
+          remoteUserId: userConfigs.remoteUserId,
+        })
+        .from(userConfigs)
+        .where(
+          and(
+            eq(userConfigs.panelId, intent.panelId),
+            eq(userConfigs.configUsername, intent.configUsername)
+          )
+        )
+        .limit(1);
+      return row;
+    };
+
     try {
-      const remote = await this.panels.getService(intent.panelId).getUser(intent.configUsername);
+      const service = this.panels.getService(intent.panelId);
+      let localConfig: { remoteCreatedAt: string | null; remoteUserId: number | null } | undefined;
+      let remote;
+      try {
+        remote = await service.getUser(intent.configUsername);
+      } catch (lookupErr) {
+        if (lookupErr instanceof RebeccaApiError && lookupErr.status === 409) {
+          localConfig = await loadLocalConfig();
+          if (hasValidRemoteUserId(localConfig?.remoteUserId)) {
+            remote = await rebeccaGetUser(service, {
+              username: intent.configUsername,
+              remoteUserId: localConfig.remoteUserId,
+            });
+          } else {
+            throw lookupErr;
+          }
+        } else {
+          throw lookupErr;
+        }
+      }
       if (remote.status === 'deleted') return 'absent';
 
       // If another purchase recreated the same username after the original
@@ -696,16 +749,17 @@ export class RefundService {
         return 'recreated';
       }
 
-      const [localConfig] = await getDb()
-        .select({ remoteCreatedAt: userConfigs.remoteCreatedAt })
-        .from(userConfigs)
-        .where(
-          and(
-            eq(userConfigs.panelId, intent.panelId),
-            eq(userConfigs.configUsername, intent.configUsername)
-          )
-        )
-        .limit(1);
+      if (localConfig === undefined) {
+        localConfig = await loadLocalConfig();
+      }
+      if (
+        hasValidRemoteUserId(localConfig?.remoteUserId) &&
+        hasValidRemoteUserId(remote.id) &&
+        localConfig.remoteUserId !== remote.id
+      ) {
+        return 'recreated';
+      }
+
       const storedFingerprint = localConfig?.remoteCreatedAt?.trim();
       if (storedFingerprint?.startsWith('created:')) {
         try {

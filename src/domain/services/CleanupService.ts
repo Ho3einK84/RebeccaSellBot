@@ -19,7 +19,12 @@ import { remoteFingerprint } from './RebeccaOwnership.js';
 import type { ConfigReconciliationService } from './ConfigReconciliationService.js';
 import type { TranslationService } from './TranslationService.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
-import { RebeccaApiError } from './RebeccaService.js';
+import {
+  hasValidRemoteUserId,
+  RebeccaApiError,
+  rebeccaDeleteUser,
+  rebeccaGetUser,
+} from './RebeccaService.js';
 import type { PromoService } from './PromoService.js';
 import type { InventoryService } from './InventoryService.js';
 import type { ReferralService } from './ReferralService.js';
@@ -546,7 +551,8 @@ export class CleanupService {
 
     const snapshot = await this.deps.configReconciliationService.getRemoteServiceSnapshot(
       issue.panelId,
-      issue.configUsername
+      issue.configUsername,
+      issue.remoteUserId
     );
 
     let noteSuggestedOwner: OrphanUserSummary | null = null;
@@ -741,8 +747,22 @@ export class CleanupService {
 
         const service = this.deps.panelRegistry!.getService(issue.panelId);
         let deleteRemote = true;
+        let resolvedRemoteUserId: number | null = issue.remoteUserId ?? null;
         try {
-          const remote = await service.getUser(issue.configUsername);
+          const remote = await rebeccaGetUser(service, {
+            username: issue.configUsername,
+            remoteUserId: issue.remoteUserId,
+          });
+          if (
+            hasValidRemoteUserId(issue.remoteUserId) &&
+            hasValidRemoteUserId(remote.id) &&
+            issue.remoteUserId !== remote.id
+          ) {
+            throw new Error('CONFIG_INCARNATION_MISMATCH');
+          }
+          if (hasValidRemoteUserId(remote.id)) {
+            resolvedRemoteUserId = remote.id;
+          }
           const observedFp = remoteFingerprint(remote);
           if (!observedFp) {
             throw new Error('CONFIG_INCARNATION_UNVERIFIED');
@@ -761,7 +781,10 @@ export class CleanupService {
         if (deleteRemote) {
           lease.assertLeaseHeld();
           try {
-            await service.deleteUser(issue.configUsername);
+            await rebeccaDeleteUser(service, {
+              username: issue.configUsername,
+              remoteUserId: resolvedRemoteUserId,
+            });
           } catch (err) {
             if (!(err instanceof RebeccaApiError && err.status === 404)) {
               throw err;

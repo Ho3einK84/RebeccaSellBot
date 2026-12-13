@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
+import { Badge } from '@/shared/components/ui/Badge.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Switch } from '@/shared/components/ui/Switch.js';
@@ -57,6 +58,21 @@ interface ServiceManagementModalProps {
   onOpenQr: (subUrl: string, configUsername: string) => void;
   onRenewConfig?: (config: UserConfigRecord) => void;
   onNotify: (message: string, type?: 'success' | 'error') => void;
+}
+
+function localizeResetStrategy(strategy: string, isFa: boolean): string {
+  switch (strategy.toLowerCase()) {
+    case 'day':
+      return isFa ? 'روزانه' : 'Daily';
+    case 'week':
+      return isFa ? 'هفتگی' : 'Weekly';
+    case 'month':
+      return isFa ? 'ماهانه' : 'Monthly';
+    case 'year':
+      return isFa ? 'سالانه' : 'Yearly';
+    default:
+      return strategy;
+  }
 }
 
 export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
@@ -397,10 +413,15 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
 
           {usageData && (
             <div className="p-3 rounded-tile border border-line bg-surface-2 flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
                 <span className="font-semibold text-ink-soft inline-flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5 text-brand-fg shrink-0" />
                   <span>{t('user.services.usageBreakdownTitle')}</span>
+                  {usageData.isOnline && (
+                    <Badge variant="success" size="xs" dot>
+                      {t('user.services.onlineNowBadge')}
+                    </Badge>
+                  )}
                 </span>
                 <span className="text-[11px] text-ink-muted tnum">
                   {t('user.services.lastOnlineLabel')}{' '}
@@ -411,6 +432,34 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   </strong>
                 </span>
               </div>
+
+              {((usageData.speedLimitKbps && usageData.speedLimitKbps > 0) ||
+                (usageData.dataLimitResetStrategy &&
+                  usageData.dataLimitResetStrategy !== 'no_reset') ||
+                (usageData.nextPlans && usageData.nextPlans.length > 0)) && (
+                <div className="flex flex-wrap gap-1.5 text-[10.5px]">
+                  {usageData.speedLimitKbps && usageData.speedLimitKbps > 0 ? (
+                    <Badge variant="info" size="xs" className="tnum">
+                      {t('user.services.speedLimitLabel')}{' '}
+                      <bdi dir="ltr">{formatNumber(usageData.speedLimitKbps)} Kbps</bdi>
+                    </Badge>
+                  ) : null}
+                  {usageData.dataLimitResetStrategy &&
+                  usageData.dataLimitResetStrategy !== 'no_reset' ? (
+                    <Badge variant="neutral" size="xs">
+                      {t('user.services.resetCycleLabel')}{' '}
+                      {localizeResetStrategy(usageData.dataLimitResetStrategy, locale === 'fa')}
+                    </Badge>
+                  ) : null}
+                  {usageData.nextPlans && usageData.nextPlans.length > 0 ? (
+                    <Badge variant="warning" size="xs" className="tnum">
+                      {t('user.services.nextPlanQueuedLabel', {
+                        count: formatNumber(usageData.nextPlans.length),
+                      })}
+                    </Badge>
+                  ) : null}
+                </div>
+              )}
 
               {usageData.nodes.length > 0 ? (
                 <div className="flex flex-col gap-1.5 pt-1 border-t border-line">

@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   ChevronDown,
   Layers,
   PackageCheck,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Sliders,
@@ -14,6 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Input } from '@/shared/components/ui/Input.js';
 import { Button } from '@/shared/components/ui/Button.js';
@@ -26,7 +29,13 @@ import { ProgressBar } from '@/shared/components/ui/ProgressBar.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
-import type { PanelServiceSummary, PanelSummary } from '@/shared/types/admin.js';
+import { api } from '@/shared/lib/api.js';
+import { queryKeys } from '@/shared/lib/queryKeys.js';
+import type {
+  PanelServiceSummary,
+  PanelSummary,
+  RemotePanelServiceDto,
+} from '@/shared/types/admin.js';
 import type { AddPanelServicePayload, UpdatePanelServicePayload } from '@/shared/types/api.js';
 
 interface ManageServicesModalProps {
@@ -42,6 +51,8 @@ interface ManageServicesModalProps {
   onSetDefaultService: (panelId: string, serviceId: number) => Promise<void>;
   onSetCustomTarget: (panelId: string, serviceId: number) => Promise<void>;
   onDeleteService: (panelId: string, serviceId: number) => Promise<void>;
+  onSyncServices?: (panelId: string) => Promise<void>;
+  isSyncingServices?: boolean;
   loading: boolean;
 }
 
@@ -54,10 +65,29 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
   onSetDefaultService,
   onSetCustomTarget,
   onDeleteService,
+  onSyncServices,
+  isSyncingServices = false,
   loading,
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
+  const panelId = panel?.id ?? '';
+
+  const { data: remoteServicesData } = useQuery({
+    queryKey: queryKeys.panelRemoteServices(panelId),
+    queryFn: () => api.getAdminPanelRemoteServices(panelId, false),
+    enabled: isOpen && Boolean(panelId) && panel?.enabled === true,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const remoteServiceMap = useMemo(() => {
+    const map = new Map<number, RemotePanelServiceDto>();
+    for (const svc of remoteServicesData?.services ?? []) {
+      map.set(svc.id, svc);
+    }
+    return map;
+  }, [remoteServicesData?.services]);
 
   const [newServiceId, setNewServiceId] = useState('');
   const [newServiceName, setNewServiceName] = useState('');
@@ -211,18 +241,43 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
 
         {/* Connected Services Section */}
         <div className="space-y-2.5 text-start">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="text-xs font-semibold text-ink-soft">
-              {t('admin.panels.connectedServices')}
-            </span>
-            <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 border border-line px-2 text-[11px] font-semibold text-ink-muted">
-              <bdi dir="ltr">{formatNumber(panel.services.length)}</bdi>
-            </span>
+          <div className="flex items-center justify-between gap-2 px-0.5 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-ink-soft">
+                {t('admin.panels.connectedServices')}
+              </span>
+              <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface-2 border border-line px-2 text-[11px] font-semibold text-ink-muted">
+                <bdi dir="ltr">{formatNumber(panel.services.length)}</bdi>
+              </span>
+            </div>
+            {onSyncServices && panel.enabled && (
+              <Button
+                type="button"
+                size="xs"
+                variant="tonal"
+                loading={isSyncingServices}
+                disabled={loading || isSyncingServices}
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    await onSyncServices(panel.id);
+                  } catch (err: unknown) {
+                    setError(
+                      err instanceof Error ? err.message : t('admin.notifications.saveFailed')
+                    );
+                  }
+                }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{t('admin.panels.syncServicesBtn')}</span>
+              </Button>
+            )}
           </div>
 
           <div className="space-y-3">
             {panel.services.map((service) => {
               const svcEnabled = service.enabled !== false;
+              const remoteMeta = remoteServiceMap.get(service.serviceId);
               const isEditingThis = editingServiceId === service.serviceId;
               const usedCount = (service.activeConfigsCount ?? 0) + (service.reservedCount ?? 0);
               const capacityPct =
@@ -286,6 +341,26 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
                                 <Target className="w-3 h-3" />
                                 <span>{t('admin.panels.customTargetBadge')}</span>
                               </Badge>
+                            )}
+                            {remoteMeta?.broken && (
+                              <Badge variant="error" size="xs">
+                                <AlertTriangle className="w-3 h-3" />
+                                <span>{t('admin.panels.serviceBrokenBadge')}</span>
+                              </Badge>
+                            )}
+                            {remoteMeta && !remoteMeta.broken && !remoteMeta.has_hosts && (
+                              <Badge variant="warning" size="xs">
+                                <AlertTriangle className="w-3 h-3" />
+                                <span>{t('admin.panels.serviceNoHostsBadge')}</span>
+                              </Badge>
+                            )}
+                            {remoteMeta && (
+                              <span className="text-[10.5px] text-ink-muted tnum">
+                                {t('admin.panels.remoteHostsUsersHint', {
+                                  hosts: formatNumber(remoteMeta.host_count),
+                                  users: formatNumber(remoteMeta.user_count),
+                                })}
+                              </span>
                             )}
                           </div>
                         </div>

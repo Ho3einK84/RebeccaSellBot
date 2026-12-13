@@ -253,6 +253,32 @@ export function useAdminPanels() {
     },
   });
 
+  const syncServicesMutation = useMutation({
+    mutationFn: ({
+      panelId,
+      updateExistingNames,
+    }: {
+      panelId: string;
+      updateExistingNames?: boolean;
+    }) => {
+      triggerHaptic('medium');
+      return api.syncAdminPanelServices(panelId, { updateExistingNames });
+    },
+    onSuccess: (_data, variables) => {
+      triggerHaptic('success');
+      invalidatePanelSurface();
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.panelRemoteServices(variables.panelId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.panelLimits(variables.panelId),
+      });
+    },
+    onError: () => {
+      triggerHaptic('error');
+    },
+  });
+
   return {
     panels: query.data?.panels ?? [],
     fleetSummary: query.data?.fleetSummary,
@@ -275,12 +301,14 @@ export function useAdminPanels() {
     isSettingDefault: setDefaultPanelMutation.isPending,
     isDeleting: deletePanelMutation.isPending,
     isAddingService: addServiceMutation.isPending,
+    isSyncingServices: syncServicesMutation.isPending,
     isMutatingService:
       addServiceMutation.isPending ||
       updateServiceMutation.isPending ||
       setDefaultServiceMutation.isPending ||
       setCustomTargetMutation.isPending ||
-      deleteServiceMutation.isPending,
+      deleteServiceMutation.isPending ||
+      syncServicesMutation.isPending,
     testPanel: (panelId: string) => testMutation.mutateAsync(panelId),
     testAllPanels: () => testAllMutation.mutateAsync(),
     createPanel: (payload: CreatePanelPayload) => createPanelMutation.mutateAsync(payload),
@@ -300,5 +328,7 @@ export function useAdminPanels() {
       setCustomTargetMutation.mutateAsync({ panelId, serviceId }),
     deleteService: (panelId: string, serviceId: number) =>
       deleteServiceMutation.mutateAsync({ panelId, serviceId }),
+    syncServices: (panelId: string, updateExistingNames = false) =>
+      syncServicesMutation.mutateAsync({ panelId, updateExistingNames }),
   };
 }

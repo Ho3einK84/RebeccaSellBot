@@ -22,10 +22,25 @@ import {
 import { withConfigLock, type ConfigLockLease } from './ConfigLock.js';
 import { resolveEffectivePolicyFromRows } from './UserGroupService.js';
 import {
+  hasValidRemoteUserId,
   RebeccaApiError,
+  rebeccaDeleteUser,
+  rebeccaDisableUser,
+  rebeccaEnableUser,
+  rebeccaGetUser,
+  rebeccaGetUserOnlineIps,
+  rebeccaGetUserUsage,
+  rebeccaPatchUser,
+  rebeccaResetUserTraffic,
+  rebeccaResolveAmbiguousUsername,
+  rebeccaRevokeSubscription,
+  rebeccaUpdateUser,
+  type RebeccaDataLimitResetStrategy,
+  type RebeccaPatchUserPayload,
   type RebeccaService,
   type RebeccaUpdateUserPayload,
   type RebeccaUserDetail,
+  type RebeccaUserListItem,
   type RebeccaUserIpsResponse,
   type RebeccaUserUsageQueryOptions,
   type RebeccaUserUsageResponse,
@@ -39,8 +54,11 @@ import {
 import type { TranslationService } from './TranslationService.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import {
+  backfillRemoteUserIdBestEffort,
   ConfigIncarnationMismatchError,
   ConfigIncarnationUnverifiedError,
+  matchRemoteCandidateForConfig,
+  migrateNotificationDeliveriesOnRename,
   verifyOrEstablishConfigIncarnation,
 } from './ConfigIncarnation.js';
 import { logger } from '../../infra/logger.js';
@@ -65,6 +83,15 @@ const CUSTOM_NAME_COLLISION_ATTEMPTS = 10;
 
 export const CUSTOM_SERVICE_NAME_RE = /^[a-z][a-z0-9_]{2,20}$/u;
 export const MAX_CONFIG_USER_LABEL_LENGTH = 40;
+const ADMIN_RENAME_USERNAME_RE = /^[A-Za-z0-9._@-]{3,32}$/u;
+const MAX_SPEED_LIMIT_KBPS = 10_000_000;
+const VALID_DATA_LIMIT_RESET_STRATEGIES = new Set<RebeccaDataLimitResetStrategy>([
+  'no_reset',
+  'day',
+  'week',
+  'month',
+  'year',
+]);
 
 export type SanitizeConfigUserLabelResult =
   { valid: true; value: string | null } | { valid: false; reason: 'too_long' | 'invalid' };
@@ -215,7 +242,8 @@ export type AutoRenewPreference = {
 };
 
 type ConfigRecord = typeof userConfigs.$inferSelect;
-export type ConfigRemoteReference = Pick<ConfigRecord, 'panelId' | 'configUsername'>;
+export type ConfigRemoteReference = Pick<ConfigRecord, 'panelId' | 'configUsername'> &
+  Partial<Pick<ConfigRecord, 'id' | 'telegramId' | 'remoteUserId' | 'subUrl' | 'remoteCreatedAt'>>;
 
 export class ConfigService {
   private readonly claimCooldowns = new Map<number, number>();
@@ -669,6 +697,9 @@ export class ConfigService {
           if (err instanceof RebeccaApiError && err.status === 404) {
             return true;
           }
+          if (err instanceof RebeccaApiError && err.status === 409) {
+            return false;
+          }
           throw err;
         }
       }
@@ -759,6 +790,9 @@ export class ConfigService {
       } catch (err) {
         if (err instanceof RebeccaApiError && err.status === 404) {
           return true;
+        }
+        if (err instanceof RebeccaApiError && err.status === 409) {
+          return false;
         }
         throw err;
       }
@@ -875,13 +909,57 @@ export class ConfigService {
     return rows.length === 1 ? rows[0] : undefined;
   }
 
+  private async fetchRemoteUserForConfig(
+    config: ConfigRemoteReference
+  ): Promise<RebeccaUserDetail> {
+    const service = this.panels.getService(config.panelId);
+    const ref = { username: config.configUsername, remoteUserId: config.remoteUserId };
+    try {
+      return await rebeccaGetUser(service, ref);
+    } catch (err) {
+      const isAmbiguous409 =
+        err instanceof RebeccaApiError &&
+        err.status === 409 &&
+        !hasValidRemoteUserId(config.remoteUserId) &&
+        (typeof err.isAmbiguousUsernameConflict === 'function'
+          ? err.isAmbiguousUsernameConflict()
+          : true);
+
+      if (isAmbiguous409 && config.id && config.telegramId !== undefined) {
+        const candidates = await rebeccaResolveAmbiguousUsername(service, config.configUsername);
+        const matched = await matchRemoteCandidateForConfig(
+          {
+            id: config.id,
+            telegramId: config.telegramId,
+            panelId: config.panelId,
+            configUsername: config.configUsername,
+            subUrl: config.subUrl ?? null,
+            remoteCreatedAt: config.remoteCreatedAt ?? null,
+            remoteUserId: config.remoteUserId ?? null,
+          },
+          candidates,
+          service
+        );
+        if (!matched || !hasValidRemoteUserId(matched.id)) {
+          throw new ConfigIncarnationUnverifiedError();
+        }
+        await backfillRemoteUserIdBestEffort(config, matched.id);
+        return rebeccaGetUser(service, {
+          username: matched.username,
+          remoteUserId: matched.id,
+        });
+      }
+      throw err;
+    }
+  }
+
   /**
    * Read the panel-authoritative subscription record for a known local binding.
    * Telegram code uses this boundary instead of reaching through the panel
    * registry to a RebeccaService instance itself.
    */
   async getRemoteConfigDetail(config: ConfigRemoteReference): Promise<RebeccaUserDetail> {
-    return this.panels.getService(config.panelId).getUser(config.configUsername);
+    return this.fetchRemoteUserForConfig(config);
   }
 
   /**
@@ -891,14 +969,86 @@ export class ConfigService {
     config: ConfigRemoteReference,
     options?: RebeccaUserUsageQueryOptions
   ): Promise<RebeccaUserUsageResponse> {
-    return this.panels.getService(config.panelId).getUserUsage(config.configUsername, options);
+    const service = this.panels.getService(config.panelId);
+    try {
+      return await rebeccaGetUserUsage(
+        service,
+        { username: config.configUsername, remoteUserId: config.remoteUserId },
+        options
+      );
+    } catch (err) {
+      if (
+        err instanceof RebeccaApiError &&
+        err.status === 409 &&
+        !hasValidRemoteUserId(config.remoteUserId) &&
+        config.id &&
+        config.telegramId !== undefined
+      ) {
+        const remote = await this.fetchRemoteUserForConfig(config);
+        await verifyOrEstablishConfigIncarnation(
+          {
+            id: config.id,
+            telegramId: config.telegramId,
+            panelId: config.panelId,
+            configUsername: config.configUsername,
+            subUrl: config.subUrl ?? null,
+            remoteCreatedAt: config.remoteCreatedAt ?? null,
+            remoteUserId: config.remoteUserId ?? null,
+          },
+          remote
+        );
+        if (hasValidRemoteUserId(remote.id)) {
+          return rebeccaGetUserUsage(
+            service,
+            { username: remote.username, remoteUserId: remote.id },
+            options
+          );
+        }
+      }
+      throw err;
+    }
   }
 
   /**
-   * Read currently connected live client IPs from Rebecca (`GET /api/user/:username/ips`).
+   * Read currently connected live client IPs from Rebecca (`GET /api/users/by-id/:id/ips`
+   * when `remoteUserId` is known, with graceful fallback and verified backfill for legacy rows).
    */
   async getRemoteConfigOnlineIps(config: ConfigRemoteReference): Promise<RebeccaUserIpsResponse> {
-    return this.panels.getService(config.panelId).getUserOnlineIps(config.configUsername);
+    const service = this.panels.getService(config.panelId);
+    if (hasValidRemoteUserId(config.remoteUserId)) {
+      return rebeccaGetUserOnlineIps(service, {
+        username: config.configUsername,
+        remoteUserId: config.remoteUserId,
+      });
+    }
+    try {
+      return await rebeccaGetUserOnlineIps(service, { username: config.configUsername });
+    } catch (err) {
+      if (err instanceof RebeccaApiError && (err.status === 404 || err.status === 409)) {
+        const remote = await this.fetchRemoteUserForConfig(config);
+        if (config.id && config.telegramId !== undefined) {
+          await verifyOrEstablishConfigIncarnation(
+            {
+              id: config.id,
+              telegramId: config.telegramId,
+              panelId: config.panelId,
+              configUsername: config.configUsername,
+              subUrl: config.subUrl ?? null,
+              remoteCreatedAt: config.remoteCreatedAt ?? null,
+              remoteUserId: config.remoteUserId ?? null,
+            },
+            remote
+          );
+        }
+        if (hasValidRemoteUserId(remote.id)) {
+          return rebeccaGetUserOnlineIps(service, {
+            username: remote.username,
+            remoteUserId: remote.id,
+          });
+        }
+      }
+      throw err;
+    }
   }
 
   /**
@@ -913,6 +1063,8 @@ export class ConfigService {
     gbAmount: number | null;
     durationDays: number | null;
     ipLimit?: number | null;
+    speedLimitKbps?: number | null;
+    dataLimitResetStrategy?: RebeccaDataLimitResetStrategy | null;
     status?: 'active' | 'on_hold';
     note?: string | null;
     actorTelegramId: number;
@@ -959,6 +1111,22 @@ export class ConfigService {
     ) {
       throw new Error('INVALID_IP_LIMIT');
     }
+    if (
+      params.speedLimitKbps !== undefined &&
+      params.speedLimitKbps !== null &&
+      (!Number.isSafeInteger(params.speedLimitKbps) ||
+        params.speedLimitKbps < 0 ||
+        params.speedLimitKbps > MAX_SPEED_LIMIT_KBPS)
+    ) {
+      throw new Error('INVALID_SPEED_LIMIT');
+    }
+    if (
+      params.dataLimitResetStrategy !== undefined &&
+      params.dataLimitResetStrategy !== null &&
+      !VALID_DATA_LIMIT_RESET_STRATEGIES.has(params.dataLimitResetStrategy)
+    ) {
+      throw new Error('INVALID_RESET_STRATEGY');
+    }
 
     const dataLimitBytes =
       params.gbAmount !== null && params.gbAmount > 0
@@ -974,9 +1142,18 @@ export class ConfigService {
     const nowSec = Math.floor(Date.now() / 1000);
     const expire = status === 'on_hold' ? null : durationSec > 0 ? nowSec + durationSec : null;
     const onHoldDuration = status === 'on_hold' && durationSec > 0 ? durationSec : null;
-    // Omit ip_limit when 0/unset so standard Rebecca resellers without manage_ip_limit permission succeed.
+    // Omit ip_limit and speed_limit_kbps when 0/unset so resellers without those
+    // permissions still succeed on creation.
     const ipLimit =
       typeof params.ipLimit === 'number' && params.ipLimit > 0 ? params.ipLimit : undefined;
+    const speedLimitKbps =
+      typeof params.speedLimitKbps === 'number' && params.speedLimitKbps > 0
+        ? params.speedLimitKbps
+        : undefined;
+    const resetStrategy =
+      params.dataLimitResetStrategy && params.dataLimitResetStrategy !== 'no_reset'
+        ? params.dataLimitResetStrategy
+        : undefined;
     const note = params.note?.trim() ? params.note.trim().slice(0, 300) : undefined;
 
     return withConfigLock(panelId, username, async (lease: ConfigLockLease) => {
@@ -990,11 +1167,14 @@ export class ConfigService {
         expire,
         ...(onHoldDuration !== null ? { on_hold_expire_duration: onHoldDuration } : {}),
         ...(ipLimit !== undefined ? { ip_limit: ipLimit } : {}),
+        ...(speedLimitKbps !== undefined ? { speed_limit_kbps: speedLimitKbps } : {}),
+        ...(resetStrategy !== undefined ? { data_limit_reset_strategy: resetStrategy } : {}),
         ...(note ? { note } : {}),
       });
 
       const observedAt = new Date();
       const subUrl = remote.subscription_url || Object.values(remote.subscription_urls ?? {})[0];
+      const remoteUserId = hasValidRemoteUserId(remote.id) ? remote.id : null;
       let config: typeof userConfigs.$inferSelect;
       try {
         let persistedServiceId = serviceId;
@@ -1021,6 +1201,7 @@ export class ConfigService {
               panelId,
               serviceId: persistedServiceId,
               configUsername: remote.username,
+              remoteUserId,
               subUrl,
               isClaimed: true,
               claimedAt: observedAt,
@@ -1048,9 +1229,12 @@ export class ConfigService {
             metadata: JSON.stringify({
               panelId,
               serviceId: persistedServiceId,
+              remoteUserId,
               gbAmount: params.gbAmount,
               durationDays: params.durationDays,
               ipLimit: ipLimit ?? 0,
+              speedLimitKbps: speedLimitKbps ?? 0,
+              dataLimitResetStrategy: resetStrategy ?? 'no_reset',
               status,
             }),
           });
@@ -1059,10 +1243,10 @@ export class ConfigService {
         });
       } catch (dbErr) {
         try {
-          await service.deleteUser(remote.username);
+          await rebeccaDeleteUser(service, { username: remote.username, remoteUserId });
         } catch (cleanupErr) {
           logger.error(
-            { err: cleanupErr, panelId, username: remote.username },
+            { err: cleanupErr, panelId, username: remote.username, remoteUserId },
             'ConfigService: failed compensating remote delete after adminCreateConfig DB error'
           );
         }
@@ -1075,17 +1259,23 @@ export class ConfigService {
   }
 
   /**
-   * Directly edit an existing Rebecca panel config (`data_limit`, `expire`,
-   * `ip_limit`, `status`, `note`) under `withConfigLock` and sync local cache.
+   * Directly edit an existing Rebecca panel config (`service_id`, `data_limit`,
+   * `data_limit_reset_strategy`, `expire`, `ip_limit`, `speed_limit_kbps`,
+   * `status`, `note`, and safe ID-based `username` rename) under
+   * `withConfigLock` and sync local cache.
    */
   async adminUpdateConfig(params: {
     telegramId: number;
     configUsername: string;
     panelId?: string;
+    serviceId?: number | null;
+    newUsername?: string | null;
     dataLimitGb?: number | null;
+    dataLimitResetStrategy?: RebeccaDataLimitResetStrategy | null;
     expireTimestamp?: number | null;
     extendDays?: number | null;
     ipLimit?: number | null;
+    speedLimitKbps?: number | null;
     status?: 'active' | 'disabled' | 'on_hold';
     note?: string | null;
     actorTelegramId: number;
@@ -1123,6 +1313,41 @@ export class ConfigService {
       (!Number.isSafeInteger(params.ipLimit) || params.ipLimit < 0 || params.ipLimit > 1_000)
     ) {
       throw new Error('INVALID_IP_LIMIT');
+    }
+    if (
+      params.speedLimitKbps !== undefined &&
+      params.speedLimitKbps !== null &&
+      (!Number.isSafeInteger(params.speedLimitKbps) ||
+        params.speedLimitKbps < 0 ||
+        params.speedLimitKbps > MAX_SPEED_LIMIT_KBPS)
+    ) {
+      throw new Error('INVALID_SPEED_LIMIT');
+    }
+    if (
+      params.dataLimitResetStrategy !== undefined &&
+      params.dataLimitResetStrategy !== null &&
+      !VALID_DATA_LIMIT_RESET_STRATEGIES.has(params.dataLimitResetStrategy)
+    ) {
+      throw new Error('INVALID_RESET_STRATEGY');
+    }
+    if (
+      params.serviceId !== undefined &&
+      params.serviceId !== null &&
+      (!Number.isSafeInteger(params.serviceId) ||
+        params.serviceId <= 0 ||
+        params.serviceId > MAX_COUNTER)
+    ) {
+      throw new Error('INVALID_SERVICE_ID');
+    }
+    const requestedNewUsername =
+      params.newUsername !== undefined && params.newUsername !== null
+        ? params.newUsername.trim()
+        : undefined;
+    if (
+      requestedNewUsername !== undefined &&
+      !ADMIN_RENAME_USERNAME_RE.test(requestedNewUsername)
+    ) {
+      throw new Error('INVALID_USERNAME');
     }
     if (
       params.status !== undefined &&
@@ -1166,16 +1391,68 @@ export class ConfigService {
         throw new Error('CONFIG_NOT_FOUND');
       }
 
+      if (params.serviceId !== undefined && params.serviceId !== null) {
+        const [knownTargetSvc] = await db
+          .select({ serviceId: rebeccaPanelServices.serviceId })
+          .from(rebeccaPanelServices)
+          .where(
+            and(
+              eq(rebeccaPanelServices.panelId, panelId),
+              eq(rebeccaPanelServices.serviceId, params.serviceId)
+            )
+          )
+          .limit(1);
+        if (!knownTargetSvc) {
+          throw new Error('SERVICE_NOT_FOUND');
+        }
+      }
+
+      const isRename =
+        requestedNewUsername !== undefined && requestedNewUsername !== currentLocal.configUsername;
+      if (isRename) {
+        const [conflictRow] = await db
+          .select({ id: userConfigs.id })
+          .from(userConfigs)
+          .where(
+            and(
+              eq(userConfigs.panelId, panelId),
+              eq(userConfigs.configUsername, requestedNewUsername)
+            )
+          )
+          .limit(1);
+        if (conflictRow && conflictRow.id !== currentLocal.id) {
+          throw new Error('CONFIG_USERNAME_TAKEN');
+        }
+        if (await this.hasActiveIntentsForConfig(panelId, currentLocal.configUsername)) {
+          throw new Error('CONFIG_HAS_ACTIVE_INTENTS');
+        }
+      }
+
       const service = this.panels.getService(panelId);
-      const current = await service.getUser(currentLocal.configUsername);
+      const current = await this.fetchRemoteUserForConfig(currentLocal);
       await verifyOrEstablishConfigIncarnation(currentLocal, current);
+      const resolvedRemoteUserId = hasValidRemoteUserId(currentLocal.remoteUserId)
+        ? currentLocal.remoteUserId
+        : hasValidRemoteUserId(current.id)
+          ? current.id
+          : null;
+
+      if (isRename && !hasValidRemoteUserId(resolvedRemoteUserId)) {
+        throw new Error('REMOTE_USER_ID_REQUIRED_FOR_RENAME');
+      }
 
       const payload: RebeccaUpdateUserPayload = {};
+      if (params.serviceId !== undefined && params.serviceId !== null) {
+        payload.service_id = params.serviceId;
+      }
       if (params.dataLimitGb !== undefined) {
         payload.data_limit =
           params.dataLimitGb === null || params.dataLimitGb === 0
             ? 0
             : Math.round(params.dataLimitGb * 1024 * 1024 * 1024);
+      }
+      if (params.dataLimitResetStrategy !== undefined && params.dataLimitResetStrategy !== null) {
+        payload.data_limit_reset_strategy = params.dataLimitResetStrategy;
       }
 
       const targetIsOnHold =
@@ -1218,6 +1495,10 @@ export class ConfigService {
       if (params.ipLimit !== undefined && params.ipLimit !== null) {
         payload.ip_limit = params.ipLimit;
       }
+      if (params.speedLimitKbps !== undefined) {
+        payload.speed_limit_kbps =
+          params.speedLimitKbps === null ? 0 : Math.trunc(params.speedLimitKbps);
+      }
       if (params.status !== undefined) {
         payload.status = params.status;
         if (params.status === 'on_hold' && payload.on_hold_expire_duration === undefined) {
@@ -1229,28 +1510,49 @@ export class ConfigService {
       }
 
       lease.assertLeaseHeld();
-      const updated = await service.updateUser(currentLocal.configUsername, payload);
+      const targetRef = {
+        username: currentLocal.configUsername,
+        remoteUserId: resolvedRemoteUserId,
+      };
+      const updated = isRename
+        ? await rebeccaPatchUser(service, targetRef, {
+            ...payload,
+            username: requestedNewUsername,
+          } satisfies RebeccaPatchUserPayload)
+        : await rebeccaUpdateUser(service, targetRef, payload);
+
       const observedAt = new Date();
       const subUrl = updated.subscription_url || Object.values(updated.subscription_urls ?? {})[0];
+      const nextRemoteUserId = hasValidRemoteUserId(updated.id) ? updated.id : resolvedRemoteUserId;
       let validUpdatedServiceId: number | undefined;
-      if (updated.service_id && updated.service_id !== currentLocal.serviceId) {
+      const candidateServiceId = updated.service_id ?? params.serviceId ?? undefined;
+      if (candidateServiceId && candidateServiceId !== currentLocal.serviceId) {
         const [knownSvc] = await db
           .select({ serviceId: rebeccaPanelServices.serviceId })
           .from(rebeccaPanelServices)
           .where(
             and(
               eq(rebeccaPanelServices.panelId, panelId),
-              eq(rebeccaPanelServices.serviceId, updated.service_id)
+              eq(rebeccaPanelServices.serviceId, candidateServiceId)
             )
           )
           .limit(1);
         if (knownSvc) validUpdatedServiceId = knownSvc.serviceId;
       }
 
+      const renamedTo =
+        updated.username && updated.username !== currentLocal.configUsername
+          ? updated.username
+          : undefined;
+
       await db.transaction(async (tx) => {
         await tx
           .update(userConfigs)
           .set({
+            ...(renamedTo ? { configUsername: renamedTo } : {}),
+            ...(nextRemoteUserId !== null && currentLocal.remoteUserId === null
+              ? { remoteUserId: nextRemoteUserId }
+              : {}),
             ...(subUrl ? { subUrl } : {}),
             ...(validUpdatedServiceId !== undefined ? { serviceId: validUpdatedServiceId } : {}),
             ...observedConfigLifecycle(updated, observedAt, currentLocal),
@@ -1262,6 +1564,16 @@ export class ConfigService {
                 : {}),
           })
           .where(eq(userConfigs.id, currentLocal.id));
+
+        if (renamedTo) {
+          await migrateNotificationDeliveriesOnRename(tx, {
+            telegramId: currentLocal.telegramId,
+            panelId,
+            fromUsername: currentLocal.configUsername,
+            toUsername: renamedTo,
+            observedAt,
+          });
+        }
 
         await tx
           .update(users)
@@ -1276,14 +1588,20 @@ export class ConfigService {
           actorTelegramId: params.actorTelegramId,
           action: 'admin_edit_user_config',
           entityType: 'user_config',
-          entityId: currentLocal.configUsername,
+          entityId: renamedTo ?? currentLocal.configUsername,
           targetTelegramId: currentLocal.telegramId,
           metadata: JSON.stringify({
             panelId,
-            fields: Object.keys(payload),
+            fields: [...Object.keys(payload), ...(isRename ? ['username'] : [])],
+            ...(renamedTo
+              ? { oldUsername: currentLocal.configUsername, newUsername: renamedTo }
+              : {}),
+            serviceId: validUpdatedServiceId ?? params.serviceId,
             dataLimitGb: params.dataLimitGb,
+            dataLimitResetStrategy: params.dataLimitResetStrategy,
             extendDays: params.extendDays,
             ipLimit: params.ipLimit,
+            speedLimitKbps: params.speedLimitKbps,
             status: params.status,
           }),
         });
@@ -1348,16 +1666,29 @@ export class ConfigService {
       }
       const { remote: matchedUser, panelId } = match;
       const matchedUsername = matchedUser.username;
+      const matchedRemoteUserId = hasValidRemoteUserId(matchedUser.id) ? matchedUser.id : null;
+      const claimOwnerCondition =
+        matchedRemoteUserId !== null
+          ? and(
+              eq(userConfigs.panelId, panelId),
+              or(
+                eq(userConfigs.configUsername, matchedUsername),
+                eq(userConfigs.remoteUserId, matchedRemoteUserId)
+              )
+            )
+          : and(eq(userConfigs.panelId, panelId), eq(userConfigs.configUsername, matchedUsername));
 
       // Do an explicit owner check so a purchased config (not only a previous
-      // manual claim) cannot be rebound. `config_username` is also UNIQUE in
-      // the DB, and the insert below is conflict-safe for concurrent requests.
+      // manual claim) cannot be rebound. Both `(panel_id, config_username)` and
+      // `(panel_id, remote_user_id)` are UNIQUE in the DB, and the insert below
+      // is conflict-safe for concurrent requests across both constraints.
       const [existingClaim] = await db
-        .select({ telegramId: userConfigs.telegramId })
+        .select({
+          telegramId: userConfigs.telegramId,
+          configUsername: userConfigs.configUsername,
+        })
         .from(userConfigs)
-        .where(
-          and(eq(userConfigs.panelId, panelId), eq(userConfigs.configUsername, matchedUsername))
-        )
+        .where(claimOwnerCondition)
         .limit(1);
 
       if (existingClaim) {
@@ -1365,7 +1696,7 @@ export class ConfigService {
           return {
             success: true,
             messageKey: 'claimed_success',
-            username: matchedUsername,
+            username: existingClaim.configUsername,
             panelId,
           };
         }
@@ -1376,8 +1707,8 @@ export class ConfigService {
         return { success: false, messageKey: 'claim_already_claimed' };
       }
 
-      // New claim — INSERT only. onConflictDoNothing makes the UNIQUE
-      // config_username constraint the final permanent-owner guard.
+      // New claim — INSERT only. onConflictDoNothing guards both unique constraints
+      // `(panel_id, config_username)` and `(panel_id, remote_user_id)`.
       const id = `uc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       let serviceId = (await this.panels.resolveTarget(panelId)).serviceId;
       if (matchedUser.service_id && matchedUser.service_id !== serviceId) {
@@ -1403,13 +1734,14 @@ export class ConfigService {
             panelId,
             serviceId,
             configUsername: matchedUsername,
+            remoteUserId: matchedRemoteUserId,
             subUrl: normalizedSubUrl.toString(),
             isClaimed: true,
             claimedAt: new Date(),
             remoteCreatedAt: remoteFingerprint(matchedUser),
             ...observedConfigLifecycle(matchedUser, observedAt),
           })
-          .onConflictDoNothing({ target: [userConfigs.panelId, userConfigs.configUsername] })
+          .onConflictDoNothing()
           .returning({ telegramId: userConfigs.telegramId });
         if (created.length > 0) {
           await tx
@@ -1429,17 +1761,18 @@ export class ConfigService {
 
       if (inserted.length === 0) {
         const [ownerAfterConflict] = await db
-          .select({ telegramId: userConfigs.telegramId })
+          .select({
+            telegramId: userConfigs.telegramId,
+            configUsername: userConfigs.configUsername,
+          })
           .from(userConfigs)
-          .where(
-            and(eq(userConfigs.panelId, panelId), eq(userConfigs.configUsername, matchedUsername))
-          )
+          .where(claimOwnerCondition)
           .limit(1);
         if (ownerAfterConflict?.telegramId === telegramId) {
           return {
             success: true,
             messageKey: 'claimed_success',
-            username: matchedUsername,
+            username: ownerAfterConflict.configUsername,
             panelId,
           };
         }
@@ -1513,7 +1846,10 @@ export class ConfigService {
           true
         );
         for (const candidate of candidates.users) {
-          const remote = await rebeccaService.getUser(candidate.username);
+          const remote = await rebeccaGetUser(rebeccaService, {
+            username: candidate.username,
+            remoteUserId: candidate.id,
+          });
           if (subscriptionUrlBelongsToUser(submittedUrl, remote)) return { panelId, remote };
         }
       } catch (err) {
@@ -1530,24 +1866,29 @@ export class ConfigService {
     submittedUrl: URL
   ): Promise<{ panelId: string; remote: RebeccaUserDetail } | null> {
     const [localConfig] = await getDb()
-      .select({ panelId: userConfigs.panelId, configUsername: userConfigs.configUsername })
+      .select({
+        panelId: userConfigs.panelId,
+        configUsername: userConfigs.configUsername,
+        remoteUserId: userConfigs.remoteUserId,
+      })
       .from(userConfigs)
       .where(eq(userConfigs.subUrl, submittedUrl.toString()))
       .limit(1);
     if (!localConfig) return null;
 
     try {
-      const remote = await this.panels
-        .getService(localConfig.panelId)
-        .getUser(localConfig.configUsername);
+      const remote = await rebeccaGetUser(this.panels.getService(localConfig.panelId), {
+        username: localConfig.configUsername,
+        remoteUserId: localConfig.remoteUserId,
+      });
       return subscriptionUrlBelongsToUser(submittedUrl, remote)
         ? { panelId: localConfig.panelId, remote }
         : null;
     } catch (err) {
-      // A stale local binding must not turn into a permanent false negative.
-      // Panel/network errors still propagate; only a definite remote 404 may
-      // fall through to Rebecca's targeted credential/token lookup.
-      if (err instanceof RebeccaApiError && err.status === 404) return null;
+      // A stale or 409-ambiguous local binding must not turn into a permanent
+      // false negative. Panel/network errors still propagate; definite remote
+      // 404 or 409 falls through to Rebecca's targeted credential/token lookup.
+      if (err instanceof RebeccaApiError && (err.status === 404 || err.status === 409)) return null;
       throw err;
     }
   }
@@ -1557,15 +1898,15 @@ export class ConfigService {
     const config = await this.resolveLocalConfig(configUsername, panelId);
     return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
-      const remote = await this.panels
-        .getService(currentConfig.panelId)
-        .getUser(currentConfig.configUsername);
+      const service = this.panels.getService(currentConfig.panelId);
+      const remote = await this.fetchRemoteUserForConfig(currentConfig);
       await this.assertConfigIncarnation(currentConfig, remote);
 
       lease.assertLeaseHeld();
-      const updated = await this.panels
-        .getService(currentConfig.panelId)
-        .revokeSubscription(currentConfig.configUsername);
+      const updated = await rebeccaRevokeSubscription(service, {
+        username: currentConfig.configUsername,
+        remoteUserId: currentConfig.remoteUserId ?? remote.id,
+      });
       const newSubUrl = canonicalSubscriptionUrls(updated)[0];
       const observedAt = new Date();
       await getDb().transaction(async (tx) => {
@@ -1601,8 +1942,45 @@ export class ConfigService {
       await this.assertConfigIncarnation(currentConfig, remote);
       const observedAt = new Date();
       const lifecycle = observedConfigLifecycle(remote, observedAt, currentConfig);
+      const remoteRenamed =
+        hasValidRemoteUserId(remote.id) &&
+        remote.username &&
+        remote.username !== currentConfig.configUsername
+          ? remote.username
+          : undefined;
       await getDb().transaction(async (tx) => {
-        await tx.update(userConfigs).set(lifecycle).where(eq(userConfigs.id, currentConfig.id));
+        let safeRenamedTo: string | undefined;
+        if (remoteRenamed) {
+          const [collision] = await tx
+            .select({ id: userConfigs.id })
+            .from(userConfigs)
+            .where(
+              and(
+                eq(userConfigs.panelId, currentConfig.panelId),
+                eq(userConfigs.configUsername, remoteRenamed)
+              )
+            )
+            .limit(1);
+          if (!collision) {
+            safeRenamedTo = remoteRenamed;
+          }
+        }
+        await tx
+          .update(userConfigs)
+          .set({
+            ...lifecycle,
+            ...(safeRenamedTo ? { configUsername: safeRenamedTo } : {}),
+          })
+          .where(eq(userConfigs.id, currentConfig.id));
+        if (safeRenamedTo) {
+          await migrateNotificationDeliveriesOnRename(tx, {
+            telegramId: currentConfig.telegramId,
+            panelId: currentConfig.panelId,
+            fromUsername: currentConfig.configUsername,
+            toUsername: safeRenamedTo,
+            observedAt,
+          });
+        }
         await tx
           .update(users)
           .set({
@@ -1623,18 +2001,154 @@ export class ConfigService {
     });
   }
 
+  /**
+   * Batch-refresh all configs owned by a user in minimal Rebecca HTTP calls:
+   * configs that already have a numeric `remoteUserId` are fetched per-panel in
+   * one `GET /api/users?user_id=...&links=false` call; legacy rows without
+   * `remoteUserId` (or mocks lacking `getUsersByIds`) fall back to `refreshConfig`.
+   */
+  async batchRefreshOwnerConfigs(
+    telegramId: number,
+    configs: ConfigRecord[]
+  ): Promise<{ syncedCount: number; failedCount: number }> {
+    let syncedCount = 0;
+    let failedCount = 0;
+
+    const batchableByPanel = new Map<string, ConfigRecord[]>();
+    const fallbackConfigs: ConfigRecord[] = [];
+
+    for (const cfg of configs) {
+      if (!hasValidRemoteUserId(cfg.remoteUserId)) {
+        fallbackConfigs.push(cfg);
+        continue;
+      }
+      let service: RebeccaService;
+      try {
+        service = this.panels.getService(cfg.panelId);
+      } catch {
+        failedCount += 1;
+        continue;
+      }
+      if (typeof service.getUsersByIds !== 'function') {
+        fallbackConfigs.push(cfg);
+        continue;
+      }
+      const bucket = batchableByPanel.get(cfg.panelId) ?? [];
+      bucket.push(cfg);
+      batchableByPanel.set(cfg.panelId, bucket);
+    }
+
+    const db = getDb();
+    for (const [panelId, panelConfigs] of batchableByPanel) {
+      const service = this.panels.getService(panelId);
+      const ids = panelConfigs.map((cfg) => cfg.remoteUserId!);
+      let remoteById: Map<number, RebeccaUserDetail | RebeccaUserListItem>;
+      try {
+        const response = await service.getUsersByIds(ids, false);
+        remoteById = new Map();
+        for (const item of response.users) {
+          if (hasValidRemoteUserId(item.id)) {
+            remoteById.set(item.id, item);
+          }
+        }
+      } catch {
+        fallbackConfigs.push(...panelConfigs);
+        continue;
+      }
+
+      for (const cfg of panelConfigs) {
+        const remote = remoteById.get(cfg.remoteUserId!);
+        if (!remote) {
+          // Confirm missing/stale configs individually so 404 handling stays exact.
+          fallbackConfigs.push(cfg);
+          continue;
+        }
+        try {
+          await withConfigLock(cfg.panelId, cfg.configUsername, async () => {
+            const currentConfig = await this.getOwnedConfigById(telegramId, cfg.id);
+            if (!currentConfig) return;
+            await verifyOrEstablishConfigIncarnation(currentConfig, remote);
+            const observedAt = new Date();
+            const lifecycle = observedConfigLifecycle(remote, observedAt, currentConfig);
+            const remoteRenamed =
+              remote.username && remote.username !== currentConfig.configUsername
+                ? remote.username
+                : undefined;
+            await db.transaction(async (tx) => {
+              let safeRenamedTo: string | undefined;
+              if (remoteRenamed) {
+                const [collision] = await tx
+                  .select({ id: userConfigs.id })
+                  .from(userConfigs)
+                  .where(
+                    and(
+                      eq(userConfigs.panelId, currentConfig.panelId),
+                      eq(userConfigs.configUsername, remoteRenamed)
+                    )
+                  )
+                  .limit(1);
+                if (!collision) safeRenamedTo = remoteRenamed;
+              }
+              await tx
+                .update(userConfigs)
+                .set({
+                  ...lifecycle,
+                  ...(safeRenamedTo ? { configUsername: safeRenamedTo } : {}),
+                })
+                .where(eq(userConfigs.id, currentConfig.id));
+              if (safeRenamedTo) {
+                await migrateNotificationDeliveriesOnRename(tx, {
+                  telegramId: currentConfig.telegramId,
+                  panelId: currentConfig.panelId,
+                  fromUsername: currentConfig.configUsername,
+                  toUsername: safeRenamedTo,
+                  observedAt,
+                });
+              }
+              await tx
+                .update(users)
+                .set({
+                  activeSubscriptionCount: activeConfigCountSql(currentConfig.telegramId),
+                  updatedAt: observedAt,
+                })
+                .where(eq(users.telegramId, currentConfig.telegramId));
+            });
+            this.notifyInvalidation(currentConfig.telegramId);
+          });
+          syncedCount += 1;
+        } catch (err) {
+          if (err instanceof ConfigIncarnationMismatchError) {
+            await this.markLocalConfigStale(cfg);
+          }
+          failedCount += 1;
+        }
+      }
+    }
+
+    for (const cfg of fallbackConfigs) {
+      try {
+        await this.refreshConfig(telegramId, cfg.id);
+        syncedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    return { syncedCount, failedCount };
+  }
+
   async resetUsage(configUsername: string, panelId?: string): Promise<void> {
     const config = await this.resolveLocalConfig(configUsername, panelId);
     return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
-      const remote = await this.panels
-        .getService(currentConfig.panelId)
-        .getUser(currentConfig.configUsername);
+      const service = this.panels.getService(currentConfig.panelId);
+      const remote = await this.fetchRemoteUserForConfig(currentConfig);
       await this.assertConfigIncarnation(currentConfig, remote);
       lease.assertLeaseHeld();
-      await this.panels
-        .getService(currentConfig.panelId)
-        .resetUserTraffic(currentConfig.configUsername);
+      await rebeccaResetUserTraffic(service, {
+        username: currentConfig.configUsername,
+        remoteUserId: currentConfig.remoteUserId ?? remote.id,
+      });
 
       const observedAt = new Date();
       const nextStatus = remote.status === 'limited' ? 'active' : remote.status;
@@ -1762,9 +2276,8 @@ export class ConfigService {
       await this.assertUserMayEnableConfig(config);
     }
 
-    const remoteUser =
-      remoteSnapshot ??
-      (await this.panels.getService(config.panelId).getUser(config.configUsername));
+    const service = this.panels.getService(config.panelId);
+    const remoteUser = remoteSnapshot ?? (await this.fetchRemoteUserForConfig(config));
     await this.assertConfigIncarnation(config, remoteUser);
 
     if (
@@ -1779,9 +2292,13 @@ export class ConfigService {
     }
 
     lease?.assertLeaseHeld();
+    const targetRef = {
+      username: config.configUsername,
+      remoteUserId: config.remoteUserId ?? remoteUser.id,
+    };
     const remote = enabled
-      ? await this.panels.getService(config.panelId).enableUser(config.configUsername)
-      : await this.panels.getService(config.panelId).disableUser(config.configUsername);
+      ? await rebeccaEnableUser(service, targetRef)
+      : await rebeccaDisableUser(service, targetRef);
     const observedAt = new Date();
     const disabledReason: ConfigDisabledReason | null = enabled ? null : actor;
     await getDb().transaction(async (tx) => {
@@ -1950,8 +2467,15 @@ export class ConfigService {
         }
 
         let deleteRemote = true;
+        let resolvedRemoteUserId: number | null = local?.remoteUserId ?? null;
         try {
-          const remote = await this.panels.getService('legacy').getUser(configUsername);
+          const legacyService = this.panels.getService('legacy');
+          const remote = local
+            ? await this.fetchRemoteUserForConfig(local)
+            : await legacyService.getUser(configUsername);
+          if (hasValidRemoteUserId(remote.id)) {
+            resolvedRemoteUserId = remote.id;
+          }
           if (!local) {
             // Never let the legacy compatibility path become a generic Rebecca
             // deletion primitive for manually-created services.
@@ -1997,7 +2521,10 @@ export class ConfigService {
         if (deleteRemote) {
           lease.assertLeaseHeld();
           try {
-            await this.panels.getService('legacy').deleteUser(configUsername);
+            await rebeccaDeleteUser(this.panels.getService('legacy'), {
+              username: configUsername,
+              remoteUserId: resolvedRemoteUserId,
+            });
           } catch (err) {
             if (!(err instanceof RebeccaApiError && err.status === 404)) throw err;
           }
@@ -2078,10 +2605,12 @@ export class ConfigService {
       }
 
       let deleteRemote = true;
+      let resolvedRemoteUserId: number | null = currentConfig.remoteUserId ?? null;
       try {
-        const remote = await this.panels
-          .getService(currentConfig.panelId)
-          .getUser(currentConfig.configUsername);
+        const remote = await this.fetchRemoteUserForConfig(currentConfig);
+        if (hasValidRemoteUserId(remote.id)) {
+          resolvedRemoteUserId = remote.id;
+        }
         let incarnationVerified = false;
         try {
           await verifyOrEstablishConfigIncarnation(currentConfig, remote);
@@ -2122,9 +2651,10 @@ export class ConfigService {
       if (deleteRemote) {
         lease.assertLeaseHeld();
         try {
-          await this.panels
-            .getService(currentConfig.panelId)
-            .deleteUser(currentConfig.configUsername);
+          await rebeccaDeleteUser(this.panels.getService(currentConfig.panelId), {
+            username: currentConfig.configUsername,
+            remoteUserId: resolvedRemoteUserId,
+          });
         } catch (err) {
           if (!(err instanceof RebeccaApiError && err.status === 404)) throw err;
         }
@@ -2580,7 +3110,7 @@ function canonicalSubscriptionUrls(user: RebeccaUserDetail): string[] {
     variants && typeof variants === 'object'
       ? Object.values(variants).filter((value): value is string => typeof value === 'string')
       : [];
-  return [user.subscription_url, ...aliases].filter(
+  return [user.subscription_url, user.key_subscription_url, ...aliases].filter(
     (value): value is string => typeof value === 'string' && value.length > 0
   );
 }

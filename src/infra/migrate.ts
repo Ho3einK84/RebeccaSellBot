@@ -937,6 +937,26 @@ END $$;`,
 EXCEPTION
   WHEN duplicate_object THEN NULL;
 END $$;`,
+  // v0.7.0: Rebecca API v0.3.0 ID-first support (`remote_user_id` columns, checks, & partial unique index).
+  `ALTER TABLE "user_configs" ADD COLUMN IF NOT EXISTS "remote_user_id" bigint;`,
+  `DO $$ BEGIN
+  ALTER TABLE "user_configs" ADD CONSTRAINT "user_configs_remote_user_id_safe" CHECK ("user_configs"."remote_user_id" IS NULL OR ("user_configs"."remote_user_id" > 0 AND "user_configs"."remote_user_id" <= 9007199254740991));
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "user_configs_panel_remote_user_id_unique" ON "user_configs" USING btree ("panel_id", "remote_user_id") WHERE "user_configs"."remote_user_id" IS NOT NULL;`,
+  `ALTER TABLE "purchase_intents" ADD COLUMN IF NOT EXISTS "remote_user_id" bigint;`,
+  `DO $$ BEGIN
+  ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_remote_user_id_safe" CHECK ("purchase_intents"."remote_user_id" IS NULL OR ("purchase_intents"."remote_user_id" > 0 AND "purchase_intents"."remote_user_id" <= 9007199254740991));
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
+  `ALTER TABLE "config_reconciliation_issues" ADD COLUMN IF NOT EXISTS "remote_user_id" bigint;`,
+  `DO $$ BEGIN
+  ALTER TABLE "config_reconciliation_issues" ADD CONSTRAINT "config_reconciliation_issues_remote_user_id_safe" CHECK ("config_reconciliation_issues"."remote_user_id" IS NULL OR ("config_reconciliation_issues"."remote_user_id" > 0 AND "config_reconciliation_issues"."remote_user_id" <= 9007199254740991));
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;`,
 ];
 
 export async function ensureFeatureSchemaMigrations(
