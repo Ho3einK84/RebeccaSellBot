@@ -1317,6 +1317,11 @@ export class ForAppProcessor {
       }
       // Only genuinely `unmatched` deposits may be manually matched; `ignored`, `matched`,
       // `manual_matched`, and `dismissed` deposits are strictly rejected.
+      // Preserve the specific `RECEIPT_ALREADY_APPROVED` error code when a deposit was
+      // auto-dismissed after its linked manual receipt was approved.
+      if (deposit.status === 'dismissed' && deposit.note?.startsWith('superseded_by_receipt:')) {
+        throw new AutomatedPaymentError('RECEIPT_ALREADY_APPROVED');
+      }
       if (deposit.status !== 'unmatched') {
         throw new AutomatedPaymentError('DEPOSIT_NOT_UNMATCHED');
       }

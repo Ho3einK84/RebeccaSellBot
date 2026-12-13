@@ -1311,6 +1311,17 @@ describe('AutomatedPaymentService', () => {
       })
     ).toEqual([]);
 
+    // 1b. Exact unique payableAmount on a superseded order STILL correlates as late_or_cancelled_order (Race A/B safety)
+    expect(
+      correlateForAppDepositCandidates({
+        amountRial: 1_502_080,
+        amountToman: 150_208,
+        now,
+        recentOrders: [supersededOrder],
+        bank: 'بانک ملی',
+      })
+    ).toMatchObject([{ reason: 'late_or_cancelled_order', order: { id: 'po_superseded_round' } }]);
+
     // 2. Active pending + recently expired (<30m grace) orders are returned ranked (active pending first)
     const recentExpiredOrder = {
       ...baseOrder,

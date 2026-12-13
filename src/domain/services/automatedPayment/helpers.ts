@@ -151,12 +151,11 @@ export function correlateForAppDepositCandidates(params: {
   const maxCandidates = Math.max(1, params.maxCandidates ?? MAX_FORAPP_CANDIDATES);
   const nowMs = now.getTime();
 
-  // Require strict bank & card compatibility and skip orders already superseded by a manual receipt.
+  // Require strict bank & card compatibility.
   // Sort newest-first deterministically so callers do not implicitly depend on query ordering.
   const compatibleOrders = recentOrders
     .filter(
       (order) =>
-        !isOrderSupersededByReceipt(order) &&
         areIranianBanksCompatible(bank, order.bankName, order.cardNumber) &&
         isForAppCardCompatible(payload ?? {}, order.cardNumber)
     )
@@ -199,6 +198,7 @@ export function correlateForAppDepositCandidates(params: {
     const activePendingMatches: PaymentOrderRow[] = [];
     const recentExpiredMatches: PaymentOrderRow[] = [];
     for (const order of compatibleOrders) {
+      if (isOrderSupersededByReceipt(order)) continue;
       if (order.requestedAmount !== amountToman) continue;
       const expiresMs = new Date(order.expiresAt).getTime();
       if (order.status === 'pending' && expiresMs > nowMs) {
@@ -224,6 +224,7 @@ export function correlateForAppDepositCandidates(params: {
 
   // 3. Classic 10x unit mistake: customer typed invoice Toman figure into Rial field (or added extra 0).
   for (const order of compatibleOrders) {
+    if (isOrderSupersededByReceipt(order)) continue;
     const createdMs = new Date(order.createdAt).getTime();
     if (nowMs - createdMs > FORAPP_UNIT_MISTAKE_LOOKBACK_MS) continue;
     if (order.payableAmount === amountRial) {
@@ -237,6 +238,7 @@ export function correlateForAppDepositCandidates(params: {
   //    cancelled/expired orders, and never fuzzy-match odd-Rial or `% 10 === 0` personal transfers).
   if (amountToman !== null && amountToman > 0 && amountToman % 10 !== 0) {
     for (const order of compatibleOrders) {
+      if (isOrderSupersededByReceipt(order)) continue;
       if (order.status !== 'pending') continue;
       const expiresMs = new Date(order.expiresAt).getTime();
       if (expiresMs <= nowMs) continue;
