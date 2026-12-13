@@ -48,8 +48,9 @@ type PendingReceipt = {
   telegramId: number;
   amount: number;
   photoFileId?: string;
-  mediaType?: 'photo' | 'document';
+  mediaType?: 'photo' | 'document' | 'forapp' | string;
   status?: string;
+  reviewedBy?: number | null;
   duplicateOfReceiptId?: string | null;
   cardId?: string | null;
   cardNumber?: string | null;
@@ -57,6 +58,11 @@ type PendingReceipt = {
   voidedBy?: number | null;
   voidReason?: string | null;
   createdAt?: Date;
+  source?: 'manual_receipt' | 'forapp_auto' | 'forapp_manual';
+  bankName?: string | null;
+  forappCode?: string | null;
+  matchedOrderId?: string | null;
+  rawBody?: string | null;
 };
 
 type ReceiptPage = {
@@ -186,6 +192,15 @@ export function registerReceiptAdminRoutes(bot: Bot<MenuContext>): void {
 
   registerAdminRoute(/^adm:rcpt:h:(\d+)$/u, async (ctx, match, notice) => {
     await showApprovedReceiptHistory(ctx, Number(match?.[1]) || 1, notice);
+  });
+
+  registerAdminRoute(/^adm:rcpt:hs:(all|manual|forapp)$/u, async (ctx, match) => {
+    const raw = match?.[1];
+    if (ctx.session) {
+      ctx.session.adminReceiptHistorySource =
+        raw === 'manual' ? 'manual_receipt' : raw === 'forapp' ? 'forapp' : 'all';
+    }
+    await showApprovedReceiptHistory(ctx, 1);
   });
 
   registerAdminRoute('adm:rcpt:h:search', async (ctx) => {
@@ -566,10 +581,12 @@ async function showApprovedReceiptHistory(
     return;
   }
   const search = ctx.session?.adminReceiptHistorySearch?.trim() || undefined;
+  const sourceFilter = ctx.session?.adminReceiptHistorySource ?? 'all';
   const result = await ctx.services.walletService.listTopupsPage({
     page: requestedPage,
     pageSize: RECEIPT_PAGE_SIZE,
     status: 'approved',
+    source: sourceFilter,
     search,
   });
   const breadcrumb = buildBreadcrumb(
@@ -578,8 +595,21 @@ async function showApprovedReceiptHistory(
     t(ctx, 'admin_receipt_history_button')
   );
 
+  const appendSourceFilterRow = (kb: InlineKeyboard): void => {
+    const mark = (id: 'all' | 'manual_receipt' | 'forapp', label: string) =>
+      sourceFilter === id ? `✓ ${label}` : label;
+    kb.text(mark('all', t(ctx, 'admin_receipt_history_source_all')), 'adm:rcpt:hs:all')
+      .text(
+        mark('manual_receipt', t(ctx, 'admin_receipt_history_source_manual')),
+        'adm:rcpt:hs:manual'
+      )
+      .text(mark('forapp', t(ctx, 'admin_receipt_history_source_forapp')), 'adm:rcpt:hs:forapp')
+      .row();
+  };
+
   if (result.items.length === 0) {
     const emptyKb = new InlineKeyboard();
+    appendSourceFilterRow(emptyKb);
     if (search) {
       emptyKb.text(t(ctx, 'admin_receipt_history_clear_search'), 'adm:rcpt:h:clear').row();
     } else {
@@ -595,7 +625,9 @@ async function showApprovedReceiptHistory(
       buildAdminEmptyState(
         '📭',
         t(ctx, 'admin_receipt_history_button'),
-        t(ctx, 'admin_receipt_history_empty'),
+        search
+          ? `🔍 \`${sanitizeTelegramInlineCode(search)}\`\n\n${t(ctx, 'admin_receipt_history_empty')}`
+          : t(ctx, 'admin_receipt_history_empty'),
         {
           breadcrumb,
           notice,
@@ -607,18 +639,23 @@ async function showApprovedReceiptHistory(
   }
 
   const keyboard = new InlineKeyboard();
+  appendSourceFilterRow(keyboard);
   for (const receipt of result.items) {
     const shortId = formatReceiptShortId(receipt.id);
-    keyboard
-      .text(
-        t(ctx, 'admin_receipt_queue_item_label', {
-          amount: localizedNumber(receipt.amount, ctx),
-          telegram_id: receipt.telegramId,
-          short_id: shortId,
-        }),
-        callbackData('adm', 'rcpt', 'va', receipt.id, result.page)
-      )
-      .row();
+    const isForApp =
+      receipt.source === 'forapp_auto' ||
+      receipt.source === 'forapp_manual' ||
+      receipt.id.toLowerCase().startsWith('fad_');
+    const itemLabel = t(
+      ctx,
+      isForApp ? 'admin_receipt_forapp_queue_item_label' : 'admin_receipt_queue_item_label',
+      {
+        amount: localizedNumber(receipt.amount, ctx),
+        telegram_id: receipt.telegramId,
+        short_id: shortId,
+      }
+    );
+    keyboard.text(itemLabel, callbackData('adm', 'rcpt', 'va', receipt.id, result.page)).row();
   }
   appendAdminPagination(keyboard, ctx, {
     page: result.page,
@@ -660,12 +697,20 @@ async function showApprovedReceiptHistory(
         {
           fields: result.items.map((receipt) => {
             const shortId = formatReceiptShortId(receipt.id);
+            const isForAppManual = receipt.source === 'forapp_manual';
+            const isForApp =
+              receipt.source === 'forapp_auto' ||
+              isForAppManual ||
+              receipt.id.toLowerCase().startsWith('fad_');
+            const sourceSuffix = isForApp
+              ? ` · ${t(ctx, isForAppManual ? 'admin_receipt_forapp_manual_badge' : 'admin_receipt_forapp_auto_badge')}${receipt.bankName ? ` (${escapeTelegramMarkdown(receipt.bankName)})` : ''}`
+              : '';
             const duplicateSuffix = receipt.duplicateOfReceiptId
               ? `\n${formatReceiptDuplicateWarning(ctx, receipt.duplicateOfReceiptId)}`
               : '';
             return {
               label: `${localizedNumber(receipt.amount, ctx)} ${t(ctx, 'currency_toman')}`,
-              value: `\`${receipt.telegramId}\` · \`#${shortId}\`${duplicateSuffix}`,
+              value: `\`${receipt.telegramId}\` · \`#${shortId}\`${sourceSuffix}${duplicateSuffix}`,
             };
           }),
         },
@@ -683,9 +728,12 @@ async function showApprovedReceiptDetail(
   if (!ctx.services) return;
   markAdminContext(ctx);
   const receipt =
-    typeof ctx.services.walletService.getTopupById === 'function'
-      ? ((await ctx.services.walletService.getTopupById(receiptId)) as PendingReceipt | undefined)
-      : undefined;
+    typeof ctx.services.walletService.getUnifiedTopupById === 'function'
+      ? ((await ctx.services.walletService.getUnifiedTopupById(receiptId)) as
+          PendingReceipt | null | undefined)
+      : typeof ctx.services.walletService.getTopupById === 'function'
+        ? ((await ctx.services.walletService.getTopupById(receiptId)) as PendingReceipt | undefined)
+        : undefined;
   if (!receipt) {
     await ctx
       .answerCallbackQuery({ text: t(ctx, 'admin_receipt_void_not_approved'), show_alert: true })
@@ -695,6 +743,9 @@ async function showApprovedReceiptDetail(
 
   await ctx.answerCallbackQuery().catch(() => {});
   const shortId = formatReceiptShortId(receipt.id);
+  const isForAppAuto = receipt.source === 'forapp_auto';
+  const isForAppManual = receipt.source === 'forapp_manual';
+  const isForApp = isForAppAuto || isForAppManual || receipt.id.toLowerCase().startsWith('fad_');
   const duplicateBanner = receipt.duplicateOfReceiptId
     ? formatReceiptDuplicateWarning(ctx, receipt.duplicateOfReceiptId)
     : undefined;
@@ -720,7 +771,7 @@ async function showApprovedReceiptDetail(
   }
 
   const keyboard = new InlineKeyboard();
-  if (isApproved) {
+  if (isApproved && !isForApp) {
     keyboard
       .text(t(ctx, 'admin_receipt_void_button'), callbackData('rcpt', 'vp', receipt.id, page))
       .row();
@@ -728,9 +779,128 @@ async function showApprovedReceiptDetail(
   keyboard.text(t(ctx, 'admin_receipt_view_user_button'), `adm:usr:v:${receipt.telegramId}`).row();
   appendAdminFooterNav(keyboard, ctx, { backCallback, backLabel, showHome: true });
 
+  const detailLocale = resolveContextLocale(ctx);
+  const cardLabel =
+    receipt.cardNumber || receipt.cardId
+      ? (ctx.services?.paymentService?.resolveCardDisplayLabel?.(
+          { cardId: receipt.cardId, cardNumber: receipt.cardNumber },
+          detailLocale
+        ) ?? (receipt.cardNumber ? formatCardNumberGrouped(receipt.cardNumber) : null))
+      : null;
+
+  const detailFields: Array<{ label: string; value: string }> = [
+    {
+      label: t(ctx, 'admin_receipt_user_label'),
+      value: `\`${receipt.telegramId}\``,
+    },
+    {
+      label: t(ctx, 'admin_receipt_id_label'),
+      value: `\`${sanitizeTelegramInlineCode(receipt.id)}\` (#${shortId})`,
+    },
+    ...(isForApp
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_source_label'),
+            value: isForAppManual
+              ? t(ctx, 'admin_receipt_source_forapp_manual')
+              : t(ctx, 'admin_receipt_source_forapp_auto'),
+          },
+        ]
+      : []),
+    ...(isForApp && receipt.bankName
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_forapp_bank_label'),
+            value: escapeTelegramMarkdown(receipt.bankName),
+          },
+        ]
+      : []),
+    ...(cardLabel
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_destination_card_label'),
+            value: escapeTelegramMarkdown(cardLabel),
+          },
+        ]
+      : []),
+    ...(isForApp && receipt.forappCode && receipt.forappCode !== '000'
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_forapp_code_label'),
+            value: `\`${sanitizeTelegramInlineCode(receipt.forappCode)}\``,
+          },
+        ]
+      : []),
+    ...(isForApp && receipt.matchedOrderId
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_forapp_order_label'),
+            value: `\`#${sanitizeTelegramInlineCode(formatReceiptShortId(receipt.matchedOrderId))}\``,
+          },
+        ]
+      : []),
+    {
+      label: t(ctx, 'admin_receipt_created_label'),
+      value: receipt.createdAt ? localizedDateTime(new Date(receipt.createdAt), ctx) : '—',
+    },
+    ...(isForAppAuto
+      ? [
+          {
+            label: t(ctx, 'admin_user_receipt_reviewer_label'),
+            value: t(ctx, 'admin_receipt_forapp_auto_reviewer'),
+          },
+        ]
+      : receipt.reviewedBy
+        ? [
+            {
+              label: t(ctx, 'admin_user_receipt_reviewer_label'),
+              value: `\`#${receipt.reviewedBy}\``,
+            },
+          ]
+        : []),
+    ...(isVoided && receipt.voidedBy
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_voided_by_label'),
+            value: `\`#${receipt.voidedBy}\``,
+          },
+        ]
+      : []),
+    ...(isVoided && receipt.voidedAt
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_voided_at_label'),
+            value: localizedDateTime(new Date(receipt.voidedAt), ctx),
+          },
+        ]
+      : []),
+    ...(isVoided && receipt.voidReason
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_void_reason_label'),
+            value: escapeTelegramMarkdown(receipt.voidReason),
+          },
+        ]
+      : []),
+    ...(isForApp && receipt.rawBody
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_forapp_sms_label'),
+            value: escapeTelegramMarkdown(
+              receipt.rawBody.length > 260 ? `${receipt.rawBody.slice(0, 257)}...` : receipt.rawBody
+            ),
+          },
+        ]
+      : []),
+  ];
+
   const text = buildAdminScreen({
-    emoji: isVoided ? '🚫' : '🧾',
-    title: isVoided ? t(ctx, 'admin_receipt_void_title') : t(ctx, 'admin_receipt_review_title'),
+    emoji: isForApp ? '⚡' : isVoided ? '🚫' : '🧾',
+    title: isForApp
+      ? t(ctx, 'admin_receipt_forapp_detail_title')
+      : isVoided
+        ? t(ctx, 'admin_receipt_void_title')
+        : t(ctx, 'admin_receipt_review_title'),
     breadcrumb: buildBreadcrumb(
       t(ctx, 'admin_home_title'),
       t(ctx, 'admin_nav_receipts'),
@@ -747,20 +917,7 @@ async function showApprovedReceiptDetail(
     sections: [
       {
         title: t(ctx, 'admin_receipt_user_section'),
-        fields: [
-          {
-            label: t(ctx, 'admin_receipt_user_label'),
-            value: `\`${receipt.telegramId}\``,
-          },
-          {
-            label: t(ctx, 'admin_receipt_id_label'),
-            value: `\`${receipt.id}\` (#${shortId})`,
-          },
-          {
-            label: t(ctx, 'admin_receipt_created_label'),
-            value: receipt.createdAt ? localizedDateTime(new Date(receipt.createdAt), ctx) : '—',
-          },
-        ],
+        fields: detailFields,
       },
     ],
   });

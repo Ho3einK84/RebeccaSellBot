@@ -47,6 +47,7 @@ interface ReceiptsTabProps {
 }
 
 type ReceiptStatusFilter = 'pending' | 'approved' | 'rejected' | 'voided' | 'all';
+type ReceiptSourceFilter = 'all' | 'manual_receipt' | 'forapp';
 
 export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
   onInspectUser,
@@ -59,15 +60,23 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
   const { formatNumber, formatMoney } = useFormatters();
 
   const [status, setStatus] = useState<ReceiptStatusFilter>('pending');
+  const [source, setSource] = useState<ReceiptSourceFilter>('all');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 15;
 
+  const showSourceFilter = status === 'approved' || status === 'all';
+  const effectiveSource: ReceiptSourceFilter = showSourceFilter ? source : 'all';
+
   useEffect(() => {
+    const trimmed = search.trim();
     const timer = setTimeout(() => {
-      setDebouncedSearch(search.trim());
-      setPage(1);
+      setDebouncedSearch((prev) => {
+        if (prev === trimmed) return prev;
+        setPage(1);
+        return trimmed;
+      });
     }, 300);
     return () => clearTimeout(timer);
   }, [search]);
@@ -88,6 +97,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
     page,
     limit: pageSize,
     status,
+    source: effectiveSource,
     search: debouncedSearch || undefined,
   });
 
@@ -239,9 +249,10 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
   const handleConfirmBatchApprove = async (receiptsToApprove: TopupReceipt[]) => {
     try {
       const ids = receiptsToApprove.map((r) => r.id);
-      await batchActionMutation.mutateAsync({ ids, action: 'approve' });
+      const res = await batchActionMutation.mutateAsync({ ids, action: 'approve' });
+      const approvedCount = typeof res?.approvedCount === 'number' ? res.approvedCount : ids.length;
       onNotify(
-        t('admin.receipts.batchApproveSuccess', { count: formatNumber(ids.length) }),
+        t('admin.receipts.batchApproveSuccess', { count: formatNumber(approvedCount) }),
         'success'
       );
       setSelectedIds(new Set());
@@ -362,6 +373,40 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
           }}
           ariaLabel={t('admin.receipts.queueTitle')}
         />
+
+        {/* Source Filter Pills (Manual Receipts vs Confirmed ForApp Auto Card-to-Card) */}
+        {showSourceFilter && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar overscroll-x-contain touch-pan-x">
+            {(
+              [
+                { id: 'all', label: t('admin.receipts.sourceAll') },
+                { id: 'manual_receipt', label: t('admin.receipts.sourceManual') },
+                { id: 'forapp', label: t('admin.receipts.sourceForApp') },
+              ] as Array<{ id: ReceiptSourceFilter; label: string }>
+            ).map((opt) => {
+              const active = source === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setSource(opt.id);
+                    setPage(1);
+                  }}
+                  aria-pressed={active}
+                  className={`inline-flex items-center gap-1 h-8 px-3 rounded-full text-xs shrink-0 border cursor-pointer press rs-focus transition-colors ${
+                    active
+                      ? 'bg-brand-soft border-brand/35 text-brand-fg font-semibold'
+                      : 'bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink font-medium'
+                  }`}
+                >
+                  {opt.id === 'forapp' && <Zap className="w-3 h-3 shrink-0" />}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Batch Actions Bar */}

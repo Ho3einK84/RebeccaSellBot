@@ -13,9 +13,17 @@ import {
   Ban,
   FileText,
   CreditCard,
+  Zap,
+  Building2,
+  Hash,
+  MessageSquareText,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { useCopy } from '@/shared/hooks/useCopy.js';
+import { useToast } from '@/shared/components/ui/Toast.js';
 import { useThemeTokens } from '@/shared/theme/useThemeTokens.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
@@ -49,14 +57,24 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
   const { t } = useLanguage();
   const { formatMoney, formatId, formatIsoDate, formatReceiptShortId, sanitizeDisplayName } =
     useFormatters();
+  const { copy, isCopied } = useCopy();
+  const { notify } = useToast();
   const { textPrimary, textSecondary, textMuted } = useThemeTokens();
 
   if (!receipt) return null;
+
+  const handleCopyValue = async (value: string, key: string) => {
+    const ok = await copy(value, key);
+    if (ok) notify(t('common.copied'), 'success');
+  };
 
   const isPending = receipt.status === 'pending';
   const isApproved = receipt.status === 'approved';
   const isRejected = receipt.status === 'rejected';
   const isVoided = receipt.status === 'voided';
+  const isForAppAuto = receipt.source === 'forapp_auto';
+  const isForAppManual = receipt.source === 'forapp_manual';
+  const isForApp = isForAppAuto || isForAppManual;
 
   const { displayName: userDisplayName } = sanitizeDisplayName(
     receipt.user?.firstName,
@@ -114,7 +132,7 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
               <span>{t('admin.receipts.approve')}</span>
             </Button>
           </div>
-        ) : isApproved && onVoid ? (
+        ) : isApproved && onVoid && !isForApp ? (
           <div className="flex gap-2.5">
             <Button
               type="button"
@@ -178,21 +196,33 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
             </div>
           </div>
 
-          <Badge
-            variant={
-              isApproved ? 'success' : isRejected ? 'error' : isVoided ? 'neutral' : 'warning'
-            }
-            dot
-            className="text-xs px-3 py-1 font-semibold"
-          >
-            {isApproved
-              ? t('common.statusApproved')
-              : isRejected
-                ? t('common.statusRejected')
-                : isVoided
-                  ? t('common.statusVoided')
-                  : t('common.statusPending')}
-          </Badge>
+          <div className="flex flex-col items-end gap-1.5">
+            <Badge
+              variant={
+                isApproved ? 'success' : isRejected ? 'error' : isVoided ? 'neutral' : 'warning'
+              }
+              dot
+              className="text-xs px-3 py-1 font-semibold"
+            >
+              {isApproved
+                ? t('common.statusApproved')
+                : isRejected
+                  ? t('common.statusRejected')
+                  : isVoided
+                    ? t('common.statusVoided')
+                    : t('common.statusPending')}
+            </Badge>
+            {isForApp && (
+              <Badge variant="info" size="xs">
+                <Zap className="w-3 h-3" />
+                <span>
+                  {isForAppManual
+                    ? t('admin.receipts.badgeForAppManual')
+                    : t('admin.receipts.badgeForAppAuto')}
+                </span>
+              </Badge>
+            )}
+          </div>
         </div>
 
         {hasDuplicateWarning && (
@@ -264,15 +294,83 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
 
         {/* Receipt Audit & Metadata */}
         <Card subCard padding="md" className="space-y-2 text-xs">
-          <div className="flex justify-between items-center text-[11px]">
-            <span className={`flex items-center gap-1.5 ${textMuted}`}>
+          <div className="flex justify-between items-center text-[11px] gap-2">
+            <span className={`flex items-center gap-1.5 shrink-0 ${textMuted}`}>
               <FileText className="w-3.5 h-3.5" />
               <span>{t('common.receiptCode')}</span>
             </span>
-            <bdi dir="ltr" className={`tnum font-medium ${textPrimary}`}>
-              #{formatId(receipt.id)}
-            </bdi>
+            <button
+              type="button"
+              onClick={() => void handleCopyValue(receipt.id, `detail-id-${receipt.id}`)}
+              title={t('common.copy')}
+              className="inline-flex items-center gap-1 min-w-0 max-w-[65%] px-1.5 py-0.5 rounded border border-line bg-surface hover:border-line-strong cursor-pointer rs-focus"
+            >
+              <bdi
+                dir="ltr"
+                className={`font-mono text-[11px] font-medium truncate ${textPrimary}`}
+              >
+                #{receipt.id}
+              </bdi>
+              {isCopied(`detail-id-${receipt.id}`) ? (
+                <Check className="w-3 h-3 text-ok-fg shrink-0" />
+              ) : (
+                <Copy className="w-3 h-3 text-ink-muted shrink-0" />
+              )}
+            </button>
           </div>
+
+          {isForApp && receipt.bankName && (
+            <div className="flex justify-between items-center text-[11px] gap-2">
+              <span className={`flex items-center gap-1.5 shrink-0 ${textMuted}`}>
+                <Building2 className="w-3.5 h-3.5 text-brand-fg" />
+                <span>{t('admin.receipts.forappBank')}</span>
+              </span>
+              <span className={`font-medium text-end truncate ${textPrimary}`}>
+                {receipt.bankName}
+              </span>
+            </div>
+          )}
+
+          {isForApp && receipt.forappCode && receipt.forappCode !== '000' && (
+            <div className="flex justify-between items-center text-[11px] gap-2">
+              <span className={`flex items-center gap-1.5 shrink-0 ${textMuted}`}>
+                <Hash className="w-3.5 h-3.5 text-brand-fg" />
+                <span>{t('admin.receipts.forappCode')}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyValue(receipt.forappCode!, `detail-code-${receipt.id}`)
+                }
+                title={t('common.copy')}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-surface hover:border-line-strong cursor-pointer rs-focus"
+              >
+                <bdi dir="ltr" className={`font-mono font-semibold ${textPrimary}`}>
+                  {receipt.forappCode}
+                </bdi>
+                {isCopied(`detail-code-${receipt.id}`) ? (
+                  <Check className="w-3 h-3 text-ok-fg shrink-0" />
+                ) : (
+                  <Copy className="w-3 h-3 text-ink-muted shrink-0" />
+                )}
+              </button>
+            </div>
+          )}
+
+          {isForApp && receipt.matchedOrderId && (
+            <div className="flex justify-between items-center text-[11px] gap-2">
+              <span className={`flex items-center gap-1.5 shrink-0 ${textMuted}`}>
+                <FileText className="w-3.5 h-3.5" />
+                <span>{t('admin.receipts.forappOrderId')}</span>
+              </span>
+              <bdi
+                dir="ltr"
+                className={`font-mono text-[11px] font-medium truncate ${textPrimary}`}
+              >
+                #{formatReceiptShortId(receipt.matchedOrderId)}
+              </bdi>
+            </div>
+          )}
 
           {(receipt.cardSummary || receipt.cardNumber) && (
             <div className="flex justify-between items-center text-[11px] gap-2">
@@ -296,15 +394,39 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
             </bdi>
           </div>
 
-          {receipt.reviewedBy && (
+          {isForAppAuto ? (
             <div className="flex justify-between items-center text-[11px]">
               <span className={`flex items-center gap-1.5 ${textMuted}`}>
-                <ShieldCheck className="w-3.5 h-3.5 text-ok-fg" />
+                <Zap className="w-3.5 h-3.5 text-ok-fg" />
                 <span>{t('admin.receipts.reviewedBy')}</span>
               </span>
-              <bdi dir="ltr" className={`tnum font-medium ${textPrimary}`}>
-                #{formatId(receipt.reviewedBy)}
-              </bdi>
+              <span className="font-medium text-ok-fg">
+                {t('admin.receipts.forappAutoApprovedBy')}
+              </span>
+            </div>
+          ) : (
+            receipt.reviewedBy && (
+              <div className="flex justify-between items-center text-[11px]">
+                <span className={`flex items-center gap-1.5 ${textMuted}`}>
+                  <ShieldCheck className="w-3.5 h-3.5 text-ok-fg" />
+                  <span>{t('admin.receipts.reviewedBy')}</span>
+                </span>
+                <bdi dir="ltr" className={`tnum font-medium ${textPrimary}`}>
+                  #{formatId(receipt.reviewedBy)}
+                </bdi>
+              </div>
+            )
+          )}
+
+          {isForApp && receipt.rawBody && (
+            <div className="flex flex-col gap-1.5 pt-2 border-t border-line">
+              <span className={`flex items-center gap-1.5 text-[11px] font-medium ${textMuted}`}>
+                <MessageSquareText className="w-3.5 h-3.5 text-brand-fg" />
+                <span>{t('admin.receipts.forappSmsText')}</span>
+              </span>
+              <pre className="m-0 p-2.5 rounded-ctl bg-surface border border-line text-[11px] leading-relaxed text-ink-soft whitespace-pre-wrap break-words font-sans">
+                {receipt.rawBody}
+              </pre>
             </div>
           )}
 
@@ -364,6 +486,12 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
             </div>
           )}
         </Card>
+
+        {isForApp && (
+          <AlertBanner tone="info" icon={<Zap />}>
+            {t('admin.receipts.forappImmutableNote')}
+          </AlertBanner>
+        )}
 
         {receipt.photoFileId && onViewPhoto && (
           <Button

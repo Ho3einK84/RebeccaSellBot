@@ -1099,6 +1099,8 @@ export async function createWebAppServer(
     paymentService: services.paymentService,
     panelRegistry: services.panelRegistry,
     inventoryService: services.inventoryService,
+    catalogDiscountService: services.catalogDiscountService ?? new CatalogDiscountService(),
+    purchaseCheckoutService: services.purchaseCheckoutService,
     botToken: config.BOT_TOKEN,
     adminService: services.adminService,
     adminIds: services.adminIds,

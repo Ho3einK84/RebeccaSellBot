@@ -143,13 +143,24 @@ export function formatTransactionDescription(
     return `${actionLabel}: ${username} (${details})${promoSuffix}`;
   }
 
-  // 4. Cashback
+  // 4. Cashback (purchase cashback + automated payment gateway cashback)
   // e.g. "Cashback 5% for purchase pi_1791222385825_5ffcb0"
+  // e.g. "NOWPayments gateway cashback (5%) for po_..."
   if ((m = desc.match(/Cashback\s+(\d+)%\s+for purchase/i))) {
     const percent = m[1];
     return isFa
       ? `کش‌بک ${toPersianDigits(percent)}٪ خرید اشتراک`
       : `${percent}% purchase cashback`;
+  }
+  if ((m = desc.match(/(NOWPayments|ForApp)?\s*gateway cashback(?:\s*\((\d+)%\))?/i))) {
+    const gw = m[1] ? m[1] : null;
+    const pct = m[2];
+    if (isFa) {
+      const pctPart = pct ? ` ${toPersianDigits(pct)}٪` : '';
+      return gw ? `کش‌بک${pctPart} درگاه پرداخت (${gw})` : `کش‌بک${pctPart} درگاه پرداخت`;
+    }
+    const pctPart = pct ? ` (${pct}%)` : '';
+    return gw ? `${gw} gateway cashback${pctPart}` : `Gateway cashback${pctPart}`;
   }
 
   // 5. Promo gift code
@@ -159,7 +170,7 @@ export function formatTransactionDescription(
     return isFa ? `اعتبار هدیه با کد تخفیف: ${code}` : `Gift promo code credit: ${code}`;
   }
 
-  // 6. Top-up receipt approved / voided
+  // 6. Top-up receipt approved / voided & automated card-to-card (ForApp) / NOWPayments
   // e.g. "Top-up receipt approved by admin 123"
   // e.g. "Top-up receipt rec_123 voided by admin 456"
   if (/Top-up receipt approved/i.test(desc)) {
@@ -167,6 +178,22 @@ export function formatTransactionDescription(
   }
   if (/Void approved top-up receipt/i.test(desc) || /Top-up receipt\s+\S+\s+voided/i.test(desc)) {
     return isFa ? 'ابطال رسید تأییدشده توسط مدیریت' : 'Approved receipt voided by admin';
+  }
+  if (/ForApp/i.test(desc) || /forapp_card/i.test(desc)) {
+    if (/manual/i.test(desc)) {
+      return isFa
+        ? 'واریز کارت‌به‌کارت ForApp (تطبیق دستی)'
+        : 'ForApp card-to-card deposit (manual match)';
+    }
+    if (/round-amount/i.test(desc)) {
+      return isFa
+        ? 'واریز کارت‌به‌کارت هوشمند ForApp (مبلغ رُند)'
+        : 'Smart ForApp round-amount card-to-card deposit';
+    }
+    return isFa ? 'واریز کارت‌به‌کارت خودکار (ForApp)' : 'Auto card-to-card deposit (ForApp)';
+  }
+  if (/NOWPayments/i.test(desc)) {
+    return isFa ? 'شارژ ارز دیجیتال (NOWPayments)' : 'Crypto deposit (NOWPayments)';
   }
 
   // 7. Lucky wheel spin
@@ -236,8 +263,21 @@ export function formatTransactionDescription(
 
   // 13. Admin adjustment: Admin <id>: <operation>; <note>
   if ((m = desc.match(/^Admin\s+(\d+):\s*([^;]+)(?:;\s*(.*))?/i))) {
+    const op = m[2]?.trim().toLowerCase() ?? '';
     const note = m[3]?.trim();
     if (note && note !== m[2].trim()) {
+      if (/^Admin dashboard manual/i.test(note)) {
+        if (op === 'deduct') {
+          return isFa ? 'کسر دستی از پنل مدیریت' : 'Admin panel manual debit';
+        }
+        if (op === 'add') {
+          return isFa ? 'شارژ دستی از پنل مدیریت' : 'Admin panel manual credit';
+        }
+        return isFa ? 'تنظیم دستی موجودی از پنل مدیریت' : 'Admin panel manual balance adjustment';
+      }
+      if (/^Admin quick user grant$/i.test(note) || /^Admin initial balance$/i.test(note)) {
+        return isFa ? 'اعتبار اولیه توسط مدیریت' : 'Initial balance granted by admin';
+      }
       return isFa ? `تنظیم مدیریت: ${note}` : `Admin adjustment: ${note}`;
     }
     return isFa ? 'تنظیم موجودی توسط مدیریت' : 'Admin balance adjustment';

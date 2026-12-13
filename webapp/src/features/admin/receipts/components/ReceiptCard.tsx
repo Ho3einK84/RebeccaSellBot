@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   CreditCard,
   Ban,
+  Zap,
+  Building2,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -56,6 +58,9 @@ export const ReceiptCard: React.FC<ReceiptCardProps> = ({
   const isApproved = receipt.status === 'approved';
   const isRejected = receipt.status === 'rejected';
   const isVoided = receipt.status === 'voided';
+  const isForAppAuto = receipt.source === 'forapp_auto';
+  const isForAppManual = receipt.source === 'forapp_manual';
+  const isForApp = isForAppAuto || isForAppManual;
 
   const badgeVariant = isApproved
     ? ('success' as const)
@@ -193,9 +198,21 @@ export const ReceiptCard: React.FC<ReceiptCardProps> = ({
             <span className="text-xs text-ink-muted">{t('common.currency')}</span>
           </div>
 
-          <Badge variant={badgeVariant} dot size="xs">
-            {statusLabel}
-          </Badge>
+          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+            {isForApp && (
+              <Badge variant="info" size="xs">
+                <Zap className="w-3 h-3" />
+                <span>
+                  {isForAppManual
+                    ? t('admin.receipts.badgeForAppManual')
+                    : t('admin.receipts.badgeForAppAuto')}
+                </span>
+              </Badge>
+            )}
+            <Badge variant={badgeVariant} dot size="xs">
+              {statusLabel}
+            </Badge>
+          </div>
         </Card>
 
         {hasDuplicateWarning && (
@@ -233,16 +250,42 @@ export const ReceiptCard: React.FC<ReceiptCardProps> = ({
             </div>
           )}
 
-          {receipt.reviewedBy && (
-            <div className="flex items-center gap-1 text-[11px] text-brand-fg">
-              <ShieldCheck className="w-3.5 h-3.5 text-ok-fg shrink-0" />
-              <span>
-                {t('admin.receipts.reviewedBy')}:{' '}
-                <bdi dir="ltr" className="tnum font-medium">
-                  #{formatId(receipt.reviewedBy)}
-                </bdi>
-              </span>
+          {isForApp &&
+            (receipt.bankName || (receipt.forappCode && receipt.forappCode !== '000')) && (
+              <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-ink-soft">
+                <Building2 className="w-3 h-3 text-brand-fg shrink-0" />
+                {receipt.bankName && <span>{receipt.bankName}</span>}
+                {receipt.forappCode && receipt.forappCode !== '000' && (
+                  <>
+                    {receipt.bankName && <span className="opacity-40">·</span>}
+                    <span className="tnum">
+                      {t('admin.receipts.forappCode')}:{' '}
+                      <bdi dir="ltr" className="font-mono font-medium">
+                        {receipt.forappCode}
+                      </bdi>
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+
+          {isForAppAuto ? (
+            <div className="flex items-center gap-1 text-[11px] text-ok-fg">
+              <Zap className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('admin.receipts.forappAutoApprovedBy')}</span>
             </div>
+          ) : (
+            receipt.reviewedBy && (
+              <div className="flex items-center gap-1 text-[11px] text-brand-fg">
+                <ShieldCheck className="w-3.5 h-3.5 text-ok-fg shrink-0" />
+                <span>
+                  {t('admin.receipts.reviewedBy')}:{' '}
+                  <bdi dir="ltr" className="tnum font-medium">
+                    #{formatId(receipt.reviewedBy)}
+                  </bdi>
+                </span>
+              </div>
+            )
           )}
 
           {isVoided && (receipt.voidedBy || receipt.voidReason) && (

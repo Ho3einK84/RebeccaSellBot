@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Search, X, Users, Filter, ArrowUpDown, Tags, UserPlus } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -37,6 +37,29 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
+
+  // Debounced live search so admins don't have to tap Search every time on mobile.
+  // Cancels cleanly when Enter / Search / Clear triggers immediately.
+  const didMountRef = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPendingDebounce = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  };
+  useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    cancelPendingDebounce();
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      onSearch(searchQuery);
+    }, 320);
+    return cancelPendingDebounce;
+  }, [searchQuery, onSearch]);
 
   const filterOptions: Array<{ id: UserFilterType; label: string }> = [
     { id: 'all', label: t('admin.users.filterAll') },
@@ -101,21 +124,35 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') onSearch();
+              if (e.key === 'Enter') {
+                cancelPendingDebounce();
+                onSearch(searchQuery);
+              }
             }}
           />
           {searchQuery && (
             <button
               type="button"
               className="absolute end-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full text-ink-muted hover:text-ink hover:bg-surface-2/85 cursor-pointer rs-focus"
-              onClick={onClear}
+              onClick={() => {
+                cancelPendingDebounce();
+                onClear();
+              }}
               aria-label={t('common.clearSearch')}
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
-        <Button type="button" variant="primary" size="md" onClick={() => onSearch()}>
+        <Button
+          type="button"
+          variant="primary"
+          size="md"
+          onClick={() => {
+            cancelPendingDebounce();
+            onSearch(searchQuery);
+          }}
+        >
           <Search className="w-4 h-4" />
           <span>{t('admin.users.searchBtn')}</span>
         </Button>

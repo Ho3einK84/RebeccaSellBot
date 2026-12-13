@@ -92,6 +92,9 @@ import type {
   CreateOrGrantUserPayload,
   AdminCreateConfigPayload,
   AdminUpdateConfigPayload,
+  AdminConfigRenewalOptionsResponse,
+  AdminRenewConfigPayload,
+  AdminRenewConfigResponse,
   AdminBroadcastJobDto,
   ManagedChannelDto,
   ChannelPostDto,
@@ -385,6 +388,7 @@ export const api = {
       page?: number;
       limit?: number;
       status?: 'pending' | 'approved' | 'rejected' | 'voided' | 'all';
+      source?: 'all' | 'manual_receipt' | 'forapp';
       search?: string;
     } = {}
   ): Promise<ReceiptsResponse> => {
@@ -392,6 +396,7 @@ export const api = {
     if (params.page) searchParams.set('page', String(params.page));
     if (params.limit) searchParams.set('limit', String(params.limit));
     if (params.status) searchParams.set('status', params.status);
+    if (params.source && params.source !== 'all') searchParams.set('source', params.source);
     if (params.search) searchParams.set('search', params.search);
     const qs = searchParams.toString();
     return request<ReceiptsResponse>(`/api/admin/receipts${qs ? `?${qs}` : ''}`);
@@ -843,6 +848,36 @@ export const api = {
       `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}`,
       {
         method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  adminGetConfigRenewalOptions: (
+    telegramId: number,
+    configUsername: string,
+    panelId?: string,
+    customGb?: number
+  ): Promise<AdminConfigRenewalOptionsResponse> => {
+    const searchParams = new URLSearchParams();
+    if (panelId) searchParams.set('panelId', panelId);
+    if (typeof customGb === 'number' && Number.isSafeInteger(customGb) && customGb > 0) {
+      searchParams.set('customGb', String(customGb));
+    }
+    const qs = searchParams.toString();
+    return request<AdminConfigRenewalOptionsResponse>(
+      `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}/renewal-options${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  adminRenewUserConfig: (
+    telegramId: number,
+    configUsername: string,
+    payload: AdminRenewConfigPayload
+  ): Promise<AdminRenewConfigResponse> =>
+    request<AdminRenewConfigResponse>(
+      `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}/renew`,
+      {
+        method: 'POST',
         body: JSON.stringify(payload),
       }
     ),

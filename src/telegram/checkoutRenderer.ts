@@ -57,6 +57,8 @@ export interface UnifiedCheckoutViewModel {
   rollover?: RolloverPreview;
   catalogDiscount?: ResolvedCatalogDiscount;
   promo?: UnifiedCheckoutPromo;
+  /** When an admin renews/buys on behalf of another user, identifies whose wallet is debited. */
+  actingForTelegramId?: number;
 }
 
 export interface InsufficientBalanceViewModel {
@@ -64,6 +66,8 @@ export interface InsufficientBalanceViewModel {
   balance: number;
   creditLimit?: number;
   includePromoHint?: boolean;
+  /** When an admin acts on behalf of another user, shows user-targeted wallet guidance. */
+  actingForTelegramId?: number;
 }
 
 const BYTES_PER_GB = 1024 ** 3;
@@ -428,6 +432,10 @@ export function buildUnifiedCheckoutScreen(
     });
   }
 
+  const footerNote = input.actingForTelegramId
+    ? `${t(ctx, 'admin_renew_acting_for_user_notice', { telegram_id: String(input.actingForTelegramId) })}\n${t(ctx, renewal ? 'checkout_confirmation_hint' : 'purchase_confirmation_hint')}`
+    : t(ctx, renewal ? 'checkout_confirmation_hint' : 'purchase_confirmation_hint');
+
   return buildUserScreen({
     emoji: renewal ? '🔄' : '🧾',
     title: t(ctx, renewal ? 'renewal_review_title' : 'purchase_review_title'),
@@ -438,7 +446,7 @@ export function buildUnifiedCheckoutScreen(
       emphasizeValue: true,
     },
     sections,
-    footer: t(ctx, renewal ? 'checkout_confirmation_hint' : 'purchase_confirmation_hint'),
+    footer: footerNote,
   });
 }
 
@@ -454,12 +462,26 @@ export function buildUnifiedInsufficientBalanceScreen(
   const purchasingPower = Math.max(0, input.balance + creditLimit);
   const deficit = computePurchaseShortfall(input.packagePrice, input.balance, creditLimit);
   const currency = t(ctx, 'currency_toman');
-  const footerParts = [t(ctx, 'insufficient_balance_continue_hint')];
+  const footerParts = [
+    input.actingForTelegramId
+      ? t(ctx, 'admin_renew_insufficient_balance_hint', {
+          telegram_id: String(input.actingForTelegramId),
+        })
+      : t(ctx, 'insufficient_balance_continue_hint'),
+  ];
   if (input.includePromoHint) {
     footerParts.push(t(ctx, 'insufficient_balance_promo_hint'));
   }
 
   const walletFields: UserScreenField[] = [
+    ...(input.actingForTelegramId
+      ? [
+          {
+            label: t(ctx, 'admin_receipt_user_label'),
+            value: `\`${input.actingForTelegramId}\``,
+          },
+        ]
+      : []),
     {
       label: t(ctx, 'insufficient_balance_price_label'),
       value: `${localizedNumber(input.packagePrice, ctx)} ${currency}`,
@@ -511,9 +533,16 @@ export function buildInsufficientBalanceKeyboard(
     backLabelKey: string;
     backCallback: string;
     promoCallback?: string;
+    topupCallback?: string | null;
+    topupLabelKey?: string;
   }
 ): InlineKeyboard {
-  const kb = new InlineKeyboard().text(t(ctx, 'direct_topup_button'), 'topup:direct').row();
+  const kb = new InlineKeyboard();
+  const topupCallback =
+    options.topupCallback === undefined ? 'topup:direct' : options.topupCallback;
+  if (topupCallback) {
+    kb.text(t(ctx, options.topupLabelKey ?? 'direct_topup_button'), topupCallback).row();
+  }
   if (options.promoCallback) {
     kb.text(t(ctx, 'shop_apply_promo_button'), options.promoCallback).row();
   }

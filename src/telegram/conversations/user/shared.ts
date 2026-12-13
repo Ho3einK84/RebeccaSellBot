@@ -72,7 +72,7 @@ export function getCustomVolumeBounds(ctx: ConversationContext): { minGb: number
 export async function promptCustomVolumeGb(
   conversation: MyConversation,
   ctx: ConversationContext,
-  options: { cancelDestination?: 'home' | 'shop' | 'wallet' } = {}
+  options: { cancelDestination?: 'home' | 'shop' | 'wallet'; targetTelegramId?: number } = {}
 ): Promise<number | undefined> {
   const config = await conversation.external(async (outsideCtx) => {
     const targetCtx = outsideCtx ?? ctx;
@@ -83,7 +83,7 @@ export async function promptCustomVolumeGb(
       typeof ts?.getSettingNum === 'function' ? ts.getSettingNum('price_per_gb', 5000) : 5000;
     const userPolicy = await safeGetEffectiveUserPolicy(
       targetCtx.services?.userGroupService,
-      targetCtx.from?.id
+      options.targetTelegramId ?? targetCtx.from?.id
     );
     const hasGroupCustomRate =
       userPolicy.customPricePerGb !== null || userPolicy.customPricePerDay !== null;
@@ -281,6 +281,7 @@ export function buildCustomCheckoutScreen(
     rolloverEnabled?: boolean;
     rollover?: RolloverPreview;
     catalogDiscount?: ResolvedCatalogDiscount;
+    actingForTelegramId?: number;
   }
 ): string {
   return buildUnifiedCheckoutScreen(ctx, {
@@ -300,6 +301,7 @@ export function buildCustomCheckoutScreen(
     serviceUsername: input.username,
     requestedUsername: input.requestedUsername,
     startOnFirstUse: input.startOnFirstUse,
+    actingForTelegramId: input.actingForTelegramId,
     rollover: input.rollover ?? (input.rolloverEnabled ? { enabled: true } : undefined),
     catalogDiscount: input.catalogDiscount,
     promo: input.promo ?? (input.promoCode ? { code: input.promoCode } : undefined),

@@ -45,6 +45,11 @@ import {
   startAdminInput,
 } from '../../admin/adminInput.js';
 import { formatReceiptShortId } from './receiptRoutes.js';
+import {
+  effectiveStatus,
+  localizedSubscriptionStatusLabel,
+  statusEmoji,
+} from '../subscriptions/routes.js';
 import { acquireUserActionCooldown } from '../../middleware/actionCooldown.js';
 import {
   formatUserGroupDisplayLabel,
@@ -1507,15 +1512,18 @@ async function renderUserSubscriptions(
           remainingStr = t(ctx, 'traffic_unavailable');
         }
 
+        const resolvedStatus = effectiveStatus(
+          remote?.status ?? config.panelStatus ?? 'unknown',
+          traffic.remainingBytes ?? undefined,
+          remote?.expire ?? (config.panelExpire != null ? Number(config.panelExpire) : null)
+        );
         return {
-          emoji: isConfigActive(remote, config) ? '🟢' : '⚪️',
+          emoji: statusEmoji(resolvedStatus),
           title: `\`${sanitizeTelegramInlineCode(config.configUsername)}\``,
           fields: [
             {
               label: t(ctx, 'subscription_status_label'),
-              value: escapeTelegramMarkdown(
-                remote?.status ?? config.panelStatus ?? t(ctx, 'subscription_status_unknown_short')
-              ),
+              value: localizedSubscriptionStatusLabel(ctx, resolvedStatus),
             },
             {
               label: t(ctx, 'remaining'),
@@ -1898,13 +1906,17 @@ function getAuditActionEmoji(action: string): string {
       return '✅';
     case 'receipt_rejected':
     case 'topup_receipt_rejected':
+    case 'topup_receipt_rejected_with_reason':
       return '❌';
     case 'receipt_voided':
     case 'topup_receipt_voided':
+    case 'topup_receipt_void_configs_disabled':
       return '🚫';
     case 'user_banned':
+    case 'admin_ban_user_with_reason':
       return '🚫';
     case 'user_unbanned':
+    case 'admin_unban_user_with_reason':
       return '🟢';
     case 'config_transferred_out':
     case 'subscription_transferred':
@@ -1915,6 +1927,7 @@ function getAuditActionEmoji(action: string): string {
     case 'subscription_refunded_deleted':
       return '↩️';
     case 'direct_message_sent':
+    case 'admin_direct_message':
       return '✉️';
     case 'broadcast_created':
     case 'broadcast_cancelled':
@@ -1922,6 +1935,50 @@ function getAuditActionEmoji(action: string): string {
     case 'admin_added':
     case 'admin_removed':
       return '👑';
+    case 'admin_config_renewed':
+      return '🔄';
+    case 'admin_config_created':
+    case 'admin_create_user_config':
+    case 'admin_config_updated':
+    case 'admin_edit_user_config':
+    case 'admin_config_toggled':
+    case 'admin_toggle_user_config':
+    case 'admin_config_reset_usage':
+    case 'admin_reset_user_config_usage':
+    case 'admin_config_sub_revoked':
+    case 'admin_revoke_user_config_sub_url':
+      return '⚙️';
+    case 'admin_balance_adjustment':
+      return '💳';
+    case 'admin_config_deleted':
+    case 'expired_config_cleanup':
+    case 'admin_cleanup_expired_configs':
+    case 'orphan_remote_service_deleted':
+      return '🗑️';
+    case 'user_group_assigned':
+    case 'user_group_cleared':
+    case 'admin_user_group_assigned':
+      return '🏷️';
+    case 'admin_resolve_manual_review_intent':
+      return '🛠️';
+    case 'forapp_deposit_matched':
+    case 'forapp_topup_matched':
+    case 'forapp_topup_round_matched':
+    case 'forapp_deposit_manual_matched':
+    case 'nowpayments_topup_completed':
+      return '⚡';
+    case 'forapp_deposit_dismissed':
+    case 'nowpayments_settlement_rejected':
+    case 'nowpayments_settlement_rejected_receipt_approved':
+      return '❌';
+    case 'nowpayments_partially_paid':
+    case 'topup_receipt_superseded_by_forapp_match':
+    case 'topup_receipt_superseded_by_nowpayments':
+    case 'topup_receipt_auto_rejected_order_completed':
+      return 'ℹ️';
+    case 'bulk_gift_applied':
+    case 'pending_username_grant_claimed':
+      return '🎁';
     default:
       return '🛡️';
   }
@@ -1930,8 +1987,10 @@ function getAuditActionEmoji(action: string): string {
 function formatAuditAction(ctx: MenuContext, action: string): string {
   switch (action) {
     case 'user_banned':
+    case 'admin_ban_user_with_reason':
       return t(ctx, 'admin_user_audit_action_banned');
     case 'user_unbanned':
+    case 'admin_unban_user_with_reason':
       return t(ctx, 'admin_user_audit_action_unbanned');
     case 'manual_topup':
     case 'wallet_deposit':
@@ -1943,15 +2002,24 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
     case 'balance_set':
     case 'wallet_set':
       return t(ctx, 'admin_user_audit_action_balance_set');
+    case 'admin_balance_adjustment':
+      return t(ctx, 'admin_user_audit_action_balance_adjustment');
     case 'receipt_approved':
     case 'topup_receipt_approved':
       return t(ctx, 'admin_user_audit_action_receipt_approved');
     case 'receipt_rejected':
     case 'topup_receipt_rejected':
+    case 'topup_receipt_rejected_with_reason':
       return t(ctx, 'admin_user_audit_action_receipt_rejected');
     case 'receipt_voided':
     case 'topup_receipt_voided':
       return t(ctx, 'admin_user_audit_action_receipt_voided');
+    case 'topup_receipt_void_configs_disabled':
+      return t(ctx, 'admin_user_audit_action_receipt_void_configs');
+    case 'topup_receipt_superseded_by_forapp_match':
+    case 'topup_receipt_superseded_by_nowpayments':
+    case 'topup_receipt_auto_rejected_order_completed':
+      return t(ctx, 'admin_user_audit_action_receipt_superseded');
     case 'config_transferred_out':
     case 'subscription_transferred':
       return t(ctx, 'admin_user_audit_action_config_transfer_out');
@@ -1970,12 +2038,64 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
       return t(ctx, 'admin_user_audit_action_orphan_removed');
     case 'orphan_remote_service_assigned':
       return t(ctx, 'admin_user_audit_action_orphan_assigned');
+    case 'orphan_remote_service_deleted':
+      return t(ctx, 'admin_user_audit_action_orphan_deleted');
     case 'direct_message_sent':
+    case 'admin_direct_message':
       return t(ctx, 'admin_user_audit_action_direct_message');
     case 'broadcast_created':
       return t(ctx, 'admin_user_audit_action_broadcast_created');
     case 'broadcast_cancelled':
       return t(ctx, 'admin_user_audit_action_broadcast_cancelled');
+    case 'admin_config_renewed':
+      return t(ctx, 'admin_user_audit_action_config_renewed');
+    case 'admin_config_created':
+    case 'admin_create_user_config':
+      return t(ctx, 'admin_user_audit_action_config_created');
+    case 'admin_config_updated':
+    case 'admin_edit_user_config':
+      return t(ctx, 'admin_user_audit_action_config_updated');
+    case 'admin_config_deleted':
+      return t(ctx, 'admin_user_audit_action_config_deleted');
+    case 'admin_config_toggled':
+    case 'admin_toggle_user_config':
+      return t(ctx, 'admin_user_audit_action_config_toggled');
+    case 'admin_config_reset_usage':
+    case 'admin_reset_user_config_usage':
+      return t(ctx, 'admin_user_audit_action_config_reset_usage');
+    case 'admin_config_sub_revoked':
+    case 'admin_revoke_user_config_sub_url':
+      return t(ctx, 'admin_user_audit_action_config_revoked');
+    case 'user_group_assigned':
+    case 'admin_user_group_assigned':
+      return t(ctx, 'admin_user_audit_action_group_assigned');
+    case 'user_group_cleared':
+      return t(ctx, 'admin_user_audit_action_group_cleared');
+    case 'admin_resolve_manual_review_intent':
+      return t(ctx, 'admin_user_audit_action_manual_review_resolved');
+    case 'forapp_deposit_matched':
+    case 'forapp_topup_matched':
+      return t(ctx, 'admin_user_audit_action_forapp_matched');
+    case 'forapp_topup_round_matched':
+      return t(ctx, 'admin_user_audit_action_forapp_round_matched');
+    case 'forapp_deposit_manual_matched':
+      return t(ctx, 'admin_user_audit_action_forapp_manual_matched');
+    case 'forapp_deposit_dismissed':
+      return t(ctx, 'admin_user_audit_action_forapp_dismissed');
+    case 'nowpayments_topup_completed':
+      return t(ctx, 'admin_user_audit_action_nowpayments_completed');
+    case 'nowpayments_partially_paid':
+      return t(ctx, 'admin_user_audit_action_nowpayments_partial');
+    case 'nowpayments_settlement_rejected':
+    case 'nowpayments_settlement_rejected_receipt_approved':
+      return t(ctx, 'admin_user_audit_action_nowpayments_rejected');
+    case 'bulk_gift_applied':
+      return t(ctx, 'admin_user_audit_action_bulk_gift_applied');
+    case 'pending_username_grant_claimed':
+      return t(ctx, 'admin_user_audit_action_pending_grant_claimed');
+    case 'expired_config_cleanup':
+    case 'admin_cleanup_expired_configs':
+      return t(ctx, 'admin_user_audit_action_expired_cleanup');
     default:
       return escapeTelegramMarkdown(action.replace(/_/g, ' '));
   }
@@ -2006,6 +2126,9 @@ function formatAuditMetadata(ctx: MenuContext, rawMetadata?: string | null): str
     }
     if (typeof meta.configUsername === 'string' && meta.configUsername.trim()) {
       parts.push(`\`${sanitizeTelegramInlineCode(meta.configUsername.trim())}\``);
+    }
+    if (typeof meta.packageName === 'string' && meta.packageName.trim()) {
+      parts.push(escapeTelegramMarkdown(meta.packageName.trim()));
     }
     if (typeof meta.description === 'string' && meta.description.trim()) {
       parts.push(escapeTelegramMarkdown(meta.description.trim()));
@@ -2125,6 +2248,14 @@ export async function renderUserReportsHub(ctx: MenuContext, targetId: number): 
               pending: localizedNumber(summary.receiptsPendingCount, ctx),
             }),
           },
+          ...((summary.forappApprovedCount ?? 0) > 0
+            ? [
+                {
+                  label: t(ctx, 'admin_user_reports_receipts_forapp_label'),
+                  value: `⚡ ${localizedNumber(summary.forappApprovedCount ?? 0, ctx)}`,
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -2400,11 +2531,20 @@ export async function renderUserReportsReceipts(
   );
   actionable.forEach((rec, idx) => {
     const shortId = formatReceiptShortId(rec.id);
+    const isForApp =
+      rec.source === 'forapp_auto' ||
+      rec.source === 'forapp_manual' ||
+      rec.id.toLowerCase().startsWith('fad_');
     const cb =
       rec.status === 'pending'
         ? callbackData('adm', 'rcpt', 'v', rec.id, 1)
         : callbackData('adm', 'rcpt', 'va', rec.id, 1);
-    keyboard.text(t(ctx, 'admin_user_view_receipt_button', { short_id: shortId }), cb);
+    const btnLabel = t(
+      ctx,
+      isForApp ? 'admin_user_view_forapp_button' : 'admin_user_view_receipt_button',
+      { short_id: shortId }
+    );
+    keyboard.text(btnLabel, cb);
     if (idx % 2 === 1 || idx === actionable.length - 1) keyboard.row();
   });
 
@@ -2425,7 +2565,10 @@ export async function renderUserReportsReceipts(
     breadcrumb,
     subtitle: t(ctx, 'admin_user_audit_subtitle', { telegram_id: targetId }),
     sections: result.receipts.map((rec) => {
-      let statusEmoji = '✅';
+      const isForAppAuto = rec.source === 'forapp_auto';
+      const isForAppManual = rec.source === 'forapp_manual';
+      const isForApp = isForAppAuto || isForAppManual || rec.id.toLowerCase().startsWith('fad_');
+      let statusEmoji = isForApp ? '⚡' : '✅';
       let statusLabel = t(ctx, 'admin_user_receipt_status_approved');
       if (rec.status === 'rejected') {
         statusEmoji = '❌';
@@ -2446,18 +2589,43 @@ export async function renderUserReportsReceipts(
             label: t(ctx, 'receipt_result_amount_label'),
             value: `${localizedNumber(rec.amount, ctx)} ${t(ctx, 'currency_toman')}`,
           },
+          ...(isForApp
+            ? [
+                {
+                  label: t(ctx, 'admin_receipt_source_label'),
+                  value: isForAppManual
+                    ? t(ctx, 'admin_receipt_source_forapp_manual')
+                    : t(ctx, 'admin_receipt_source_forapp_auto'),
+                },
+              ]
+            : []),
+          ...(isForApp && rec.bankName
+            ? [
+                {
+                  label: t(ctx, 'admin_receipt_forapp_bank_label'),
+                  value: escapeTelegramMarkdown(rec.bankName),
+                },
+              ]
+            : []),
           {
             label: t(ctx, 'admin_receipt_id_label'),
             value: `\`${sanitizeTelegramInlineCode(rec.id)}\``,
           },
-          ...(rec.reviewedBy
+          ...(isForAppAuto
             ? [
                 {
                   label: t(ctx, 'admin_user_receipt_reviewer_label'),
-                  value: formatAuditActor(ctx, rec.reviewedBy),
+                  value: t(ctx, 'admin_receipt_forapp_auto_reviewer'),
                 },
               ]
-            : []),
+            : rec.reviewedBy
+              ? [
+                  {
+                    label: t(ctx, 'admin_user_receipt_reviewer_label'),
+                    value: formatAuditActor(ctx, rec.reviewedBy),
+                  },
+                ]
+              : []),
         ],
       };
     }),

@@ -159,6 +159,7 @@ const ADMIN_USERS_RECEIPTS_PREFIXES = [
   'admin_target_',
   'admin_invalid_telegram_id',
   'admin_receipt_',
+  'admin_renew_',
   'admin_balance_',
   'admin_new_balance_',
   'admin_invalid_balance',
@@ -698,6 +699,12 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     sampleFa: '۶',
     sampleEn: '6',
   },
+  package: {
+    fa: 'نام بستهٔ انتخاب‌شده',
+    en: 'Selected package name',
+    sampleFa: '۵۰ گیگ · ۳۰ روز',
+    sampleEn: '50 GB · 30d',
+  },
   page: {
     fa: 'شماره صفحه فعلی',
     en: 'Current page number',
@@ -787,6 +794,12 @@ export const PLACEHOLDER_METADATA: Readonly<Record<string, PlaceholderMeta>> = {
     en: 'Search query',
     sampleFa: 'فروشگاه',
     sampleEn: 'shop',
+  },
+  service: {
+    fa: 'نام یا شناسهٔ سرویس',
+    en: 'Service name or identifier',
+    sampleFa: 'reb1042',
+    sampleEn: 'reb1042',
   },
   serverIp: {
     fa: 'آی‌پی سرور',

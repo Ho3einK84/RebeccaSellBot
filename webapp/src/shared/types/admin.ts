@@ -20,6 +20,8 @@ export interface PanelHealth {
   latencyMs?: number;
 }
 
+export type ReceiptDepositSource = 'manual_receipt' | 'forapp_auto' | 'forapp_manual';
+
 export interface TopupReceipt {
   id: string;
   telegramId: number;
@@ -39,6 +41,11 @@ export interface TopupReceipt {
   cardId?: string | null;
   cardNumber?: string | null;
   cardSummary?: string | null;
+  source?: ReceiptDepositSource;
+  bankName?: string | null;
+  forappCode?: string | null;
+  matchedOrderId?: string | null;
+  rawBody?: string | null;
   user?: {
     username?: string | null;
     firstName?: string | null;
@@ -153,6 +160,7 @@ export interface UserReportSummary {
   receiptsApprovedCount: number;
   receiptsRejectedCount: number;
   receiptsPendingCount: number;
+  forappApprovedCount?: number;
   totalReceiptsCount: number;
   auditEventsCount: number;
 }
@@ -174,9 +182,21 @@ export interface UserReceiptItem {
   amount: number;
   status: string;
   createdAt: string;
+  updatedAt?: string;
   photoFileId?: string | null;
   mediaType?: string | null;
   reviewedBy?: number | null;
+  cardNumber?: string | null;
+  duplicateOfReceiptId?: string | null;
+  voidedAt?: string | null;
+  voidedBy?: number | null;
+  voidReason?: string | null;
+  source?: ReceiptDepositSource;
+  bankName?: string | null;
+  forappCode?: string | null;
+  matchedOrderId?: string | null;
+  rawBody?: string | null;
+  cardSummary?: string | null;
 }
 
 export type InventoryUnavailableReason =
@@ -1347,4 +1367,96 @@ export interface OrphanIssueDto {
   suggestedOwnerTelegramId?: number | null;
   suggestedOwner?: OrphanUserSummaryDto | null;
   localOwner?: OrphanUserSummaryDto | null;
+}
+
+export interface AdminRenewalPackageOptionDto {
+  id: string;
+  name: string;
+  gbAmount: number;
+  durationDays: number;
+  originalPrice: number;
+  effectivePrice: number;
+  discountAmount: number;
+  groupDiscountPercent: number;
+  activeDiscountTitle: string | null;
+  rolloverEnabled: boolean;
+  projectedTotalGb: number | null;
+  projectedTotalDays: number | null;
+  available: boolean;
+  remainingStock: number | null;
+  unavailableReason: string | null;
+  canAfford: boolean;
+  shortfall: number;
+}
+
+export interface AdminRenewalCustomQuoteDto {
+  gbAmount: number;
+  durationDays: number;
+  originalPrice: number;
+  effectivePrice: number;
+  discountAmount: number;
+  groupDiscountPercent: number;
+  activeDiscountTitle: string | null;
+  pricePerGb: number;
+  pricePerDay: number;
+  rolloverEnabled: boolean;
+  projectedTotalGb: number | null;
+  projectedTotalDays: number | null;
+  canAfford: boolean;
+  shortfall: number;
+}
+
+export interface AdminConfigRenewalOptionsResponse {
+  config: {
+    id: string;
+    panelId: string;
+    panelName: string;
+    serviceId: number;
+    configUsername: string;
+    userLabel: string | null;
+    panelStatus: string | null;
+    panelDataLimit: number | null;
+    panelUsedTraffic: number | null;
+    panelExpire: number | null;
+    panelOnHoldExpireDuration: number | null;
+  };
+  wallet: {
+    availableBalance: number;
+    creditLimit: number;
+    purchasingPower: number;
+  };
+  userGroup: {
+    label: string | null;
+    discountPercent: number;
+    applyDiscountToCustomVolume: boolean;
+  };
+  rolloverDefault: boolean;
+  packages: AdminRenewalPackageOptionDto[];
+  customVolume: {
+    enabled: boolean;
+    pricePerGb: number;
+    pricePerDay?: number;
+    minGb: number;
+    maxGb: number;
+    defaultDays: number;
+    quote?: AdminRenewalCustomQuoteDto | null;
+  };
+}
+
+export interface AdminRenewConfigPayload {
+  panelId?: string;
+  mode: 'package' | 'custom';
+  packageId?: string;
+  gbAmount?: number;
+  notifyUser?: boolean;
+}
+
+export interface AdminRenewConfigResponse {
+  success: boolean;
+  configUsername: string;
+  amount: number;
+  packageName: string;
+  gbAmount: number;
+  durationDays: number;
+  balanceAfter: number;
 }

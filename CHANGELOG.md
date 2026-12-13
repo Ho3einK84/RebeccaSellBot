@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-13
+
+Unified **Admin Service Renewal** across Telegram and WebApp (with transparent user-wallet billing, target-user balance shortcut, admin audit logging, and user push notifications), **Unified Deposits & Receipts** merging confirmed ForApp card-to-card deposits into Receipts across WebApp and Telegram, and a full **Admin User Management & Dossier UI/UX overhaul**.
+
+### Added
+
+- **Unified Paid Admin Service Renewal (Telegram + WebApp Parity):**
+  - Added `GET /api/admin/users/:id/configs/:configUsername/renewal-options` (with live remote panel rollover refresh & authoritative server-side `?customGb=` pricing quotes via `resolveCustomPriceWithDiscount`) and `POST /api/admin/users/:id/configs/:configUsername/renew` (including `202 PURCHASE_OUTCOME_PENDING` reconciliation safety) in `adminRoutes.ts`, plus `AdminRenewConfigModal.tsx` in the User Dossier so admins can renew a user's service using packages or custom volume directly from the **target user's wallet** (with group/catalog discounts, volume tiers, rollover preview, shortfall checks, 1-tap user balance top-up shortcut, 2-step confirmation, `admin_config_renewed` audit log, and target-locale Telegram push notice via `sendAdminConfigRenewNotification`).
+  - Upgraded Telegram admin renewal (`subscriptions/routes.ts`, `renewalConversations.ts`, `shared.ts`, `checkoutRenderer.ts`) with explicit target-user wallet notices (`admin_renew_acting_for_user_notice`), target-user group policy pricing during custom-volume prompts, replacing `topup:direct` on insufficient user balance with a direct `adm:usr:bal:<targetTelegramId>` shortcut, recording `admin_config_renewed` audit logs, and notifying the renewed user in their own locale.
+- **Unified Receipts with Confirmed ForApp Card-to-Card Deposits (`WalletService.ts`, `UserService.ts`, `adminRoutes.ts`, `receiptRoutes.ts`, `userRoutes.ts`, `ReceiptsTab.tsx`, `ReceiptCard.tsx`, `ReceiptDetailModal.tsx`, `UserDossierModal.tsx`):**
+  - Merged confirmed `forapp_deposits` (`matched` and `manual_matched`) into `WalletService.listTopupsPage` (with Persian/Arabic digit & `#` search normalization and deterministic SQL tie-breaking), `WalletService.getUnifiedTopupById`, `UserService.listReceiptsForUser`, and `UserService.getUserReportSummary` (`forappApprovedCount`), plus case-insensitive `fad_` ID search in `UserService`.
+  - Added deposit source filter controls (`All` / `Manual Receipts` / `Auto Card-to-Card (ForApp)`) in both WebApp `ReceiptsTab` and Telegram Approved Receipt History (`adm:rcpt:hs:*`), distinct single-emoji ForApp auto/manual badges, bank name, tracking code, payment order reference, tap-to-copy IDs/codes, raw bank SMS preview in `ReceiptDetailModal` and Telegram `adm:rcpt:va:fad_*`, ForApp counts in Telegram User Reports Hub, and immutability guards across single and batch manual receipt actions.
+- **Human-Readable Localized Audit Log & Transaction Formatters (`webapp/src/shared/lib/auditFormatters.ts`, `transactionFormatters.ts`, `userRoutes.ts`):**
+  - Synced both WebApp and Telegram audit log formatters across all live backend audit action keys (`forapp_topup_matched`, `forapp_topup_round_matched`, `nowpayments_topup_completed`, `admin_balance_adjustment`, `admin_create_user_config`, `admin_toggle_user_config`, etc.), preserving config usernames intact without ID mangling, and added gateway cashback + smart round-amount ForApp transaction descriptions.
+
+### Changed
+
+- **Admin Users & Dossier Mobile UI/UX Overhaul (`UserDossierModal.tsx`, `UserMobileCard.tsx`, `UserTable.tsx`, `UserSearchBar.tsx`, `useAdminUsers.ts`, `userRoutes.ts`):**
+  - Rebuilt Dossier Transactions cards into a clean 3-row hierarchy so Persian titles never truncate to 1–3 letters on mobile and config usernames render cleanly without RTL clipping; stabilized Dossier modal height across tabs and added truncated-list indicators (`showingLatestOf`) plus complete receipt metadata forwarding.
+  - Rebuilt Dossier Orders cards to always show consistent order-type pills (`Renewal` / `New Service`) alongside package specs and tap-to-copy ASCII short IDs (fixing mixed Persian digits inside `pi_...` IDs).
+  - Upgraded Dossier Finances with a hero wallet/group/purchasing-power summary banner, join date, and ForApp deposit breakdown; added distinct `Renew (Wallet)` vs `Edit Panel` actions in Configs; streamlined the mobile footer into a symmetric action bar; added icons to dossier tabs, total spend metrics, accessible semantic table markup, clickable headers to user cards/tables, and flicker-free debounced search with stable pagination to `UserSearchBar`.
+  - Localized raw English service statuses (`active` → `فعال`, etc.) in Telegram's admin user services screen (`renderUserSubscriptions`).
+
 ## [0.7.2] - 2026-12-13
 
 Smart **ForApp** round-amount matching & 1-tap reconciliation, professional **ForApp UI overhaul** across Telegram and Mini App (Admin & User portals), strict privacy preservation keeping unrelated external transfers `ignored`, and **NOWPayments** diagnostics, confirmation grace, cashback policy, and IPN recovery fixes.

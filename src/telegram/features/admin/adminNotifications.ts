@@ -21,7 +21,9 @@ import {
   localizedNumberForLocale,
   resolveServiceLocale,
   tForLocale,
+  tmForLocale,
 } from '../../locale.js';
+import { formatTelegramConfigRef } from '../../../domain/services/TelegramFormatting.js';
 
 export interface AdminNotificationServices {
   userService: UserService;
@@ -1197,5 +1199,96 @@ export async function sendNowPaymentsPartialPaymentNotification(
         'Failed to deliver NOWPayments partial payment alert to admin'
       );
     }
+  }
+}
+
+/**
+ * Notify a user when an administrator renews their service from their wallet
+ * (via either Telegram admin panel or WebApp admin panel). Best-effort; never throws.
+ */
+export async function sendAdminConfigRenewNotification(
+  api: Pick<Api, 'sendMessage'> | undefined,
+  services: AdminNotificationServices | undefined,
+  params: {
+    telegramId: number;
+    configId: string;
+    configUsername: string;
+    userLabel?: string | null;
+    packageName: string;
+    gbAmount?: number;
+    durationDays?: number;
+    isCustom?: boolean;
+    amount: number;
+    balanceAfter?: number;
+  }
+): Promise<void> {
+  if (!api || typeof api.sendMessage !== 'function' || !services?.translationService) return;
+  try {
+    const ts = services.translationService;
+    const locale =
+      (typeof services.userService?.getLocale === 'function'
+        ? await services.userService.getLocale(params.telegramId)
+        : undefined) ?? resolveServiceLocale(ts);
+    const currency = tForLocale(ts, locale, 'currency_toman');
+    const resolvedPackageName =
+      params.isCustom &&
+      typeof params.gbAmount === 'number' &&
+      params.gbAmount > 0 &&
+      typeof params.durationDays === 'number' &&
+      params.durationDays > 0
+        ? tForLocale(ts, locale, 'custom_package_name', {
+            gb: localizedNumberForLocale(params.gbAmount, locale),
+            days: localizedNumberForLocale(params.durationDays, locale),
+          })
+        : params.packageName;
+    const serviceRef = formatTelegramConfigRef(params.configUsername, params.userLabel);
+    const fields: Array<{ label: string; value: string }> = [
+      {
+        label: tForLocale(ts, locale, 'renewal_success_service_label'),
+        value: serviceRef,
+      },
+      {
+        label: tForLocale(ts, locale, 'renewal_success_package_label'),
+        value: escapeTelegramMarkdown(resolvedPackageName),
+      },
+      {
+        label: tForLocale(ts, locale, 'checkout_total_label'),
+        value: `${localizedNumberForLocale(params.amount, locale)} ${currency}`,
+      },
+    ];
+    if (typeof params.balanceAfter === 'number' && Number.isFinite(params.balanceAfter)) {
+      fields.push({
+        label: tForLocale(ts, locale, 'renewal_success_balance_label'),
+        value: `${localizedNumberForLocale(params.balanceAfter, locale)} ${currency}`,
+      });
+    }
+    const text = buildUserScreen({
+      emoji: '🔄',
+      title: tForLocale(ts, locale, 'admin_renew_user_notice_title'),
+      subtitle: tmForLocale(ts, locale, 'admin_renew_user_notice_body', {
+        service: serviceRef,
+        package: escapeTelegramMarkdown(resolvedPackageName),
+      }),
+      sections: [{ fields }],
+      direction: locale === 'fa' ? 'rtl' : 'ltr',
+    });
+    const keyboard = new InlineKeyboard()
+      .text(
+        tForLocale(ts, locale, 'subscription_view_detail'),
+        callbackData('config', 'view', params.configId)
+      )
+      .text(tForLocale(ts, locale, 'menu_close'), 'ui:dismiss');
+    const sent = await withUiMessageRole('notification', () =>
+      api.sendMessage(params.telegramId, text, {
+        parse_mode: 'Markdown',
+        reply_markup: keyboard,
+      })
+    );
+    registerDurablePushMessage(params.telegramId, sent?.message_id);
+  } catch (err) {
+    logger.warn(
+      { err, telegramId: params.telegramId, configUsername: params.configUsername },
+      'Failed to deliver admin-initiated renewal notice to user'
+    );
   }
 }

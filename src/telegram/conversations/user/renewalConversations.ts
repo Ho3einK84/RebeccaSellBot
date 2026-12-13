@@ -35,6 +35,7 @@ import {
   buildUnifiedInsufficientBalanceScreen,
   computeRolloverPreview,
 } from '../../checkoutRenderer.js';
+import { sendAdminConfigRenewNotification } from '../../features/admin/adminNotifications.js';
 import {
   buildCustomCheckoutScreen,
   customDurationDays,
@@ -77,7 +78,7 @@ export async function renewConfigConversation(
   const isAdminActingForOther = isAdmin && targetTelegramId !== actorTelegramId;
 
   // Step 1: prompt for a custom traffic quota with quick presets and configured bounds.
-  const gbAmount = await promptCustomVolumeGb(conversation, ctx);
+  const gbAmount = await promptCustomVolumeGb(conversation, ctx, { targetTelegramId });
   if (gbAmount === undefined) return;
 
   // Use the admin-configured default duration instead of prompting for custom days
@@ -150,6 +151,7 @@ export async function renewConfigConversation(
         packagePrice: displayedCost,
         balance,
         creditLimit: userPolicy.creditLimit,
+        ...(isAdminActingForOther ? { actingForTelegramId: targetTelegramId } : {}),
       }),
       {
         parse_mode: 'Markdown',
@@ -158,6 +160,12 @@ export async function renewConfigConversation(
           backCallback: isAdminActingForOther
             ? `admin:user:subscriptions:${targetTelegramId}:1`
             : `config:view:${config.id}`,
+          ...(isAdminActingForOther
+            ? {
+                topupCallback: `adm:usr:bal:${targetTelegramId}`,
+                topupLabelKey: 'admin_renew_manage_user_balance_button',
+              }
+            : {}),
         }),
       }
     );
@@ -241,6 +249,7 @@ export async function renewConfigConversation(
           }
         : undefined,
       rollover: rolloverPreview,
+      ...(isAdminActingForOther ? { actingForTelegramId: targetTelegramId } : {}),
     }),
     { parse_mode: 'Markdown', reply_markup: confirmKeyboard }
   );
@@ -382,6 +391,60 @@ export async function renewConfigConversation(
     }
     return balance - checkout.quotedAmount;
   });
+
+  if (isAdminActingForOther) {
+    await conversation.external(async (outsideCtx) => {
+      const services = outsideCtx?.services ?? ctx.services;
+      if (typeof services?.userService?.recordAdminAction === 'function') {
+        await services.userService
+          .recordAdminAction({
+            actorTelegramId,
+            action: 'admin_config_renewed',
+            entityType: 'user_config',
+            entityId: config.id,
+            targetTelegramId: config.telegramId,
+            metadata: {
+              configUsername: config.configUsername,
+              panelId: config.panelId,
+              packageId: checkout.packageId,
+              packageName: checkout.packageName,
+              gbAmount: checkout.gbAmount,
+              durationDays: checkout.durationDays,
+              amount: checkout.quotedAmount,
+              source: 'telegram_custom',
+              billedFromUserWallet: true,
+            },
+          })
+          .catch((auditErr) => {
+            logger.warn(
+              { err: auditErr, configId: config.id, adminId: actorTelegramId },
+              'Failed to record admin custom renewal audit log'
+            );
+          });
+      }
+      await sendAdminConfigRenewNotification(
+        outsideCtx?.api ?? ctx.api,
+        services
+          ? {
+              userService: services.userService,
+              translationService: services.translationService,
+            }
+          : undefined,
+        {
+          telegramId: config.telegramId,
+          configId: config.id,
+          configUsername: config.configUsername,
+          userLabel: config.userLabel ?? null,
+          packageName: customPackageName(ctx, gbAmount, durationDays),
+          gbAmount,
+          durationDays,
+          isCustom: true,
+          amount: checkout.quotedAmount,
+          balanceAfter,
+        }
+      );
+    });
+  }
   const renewalSuccessText = buildUserScreen({
     emoji: '✅',
     title: t(ctx, 'renewal_success_title'),
@@ -490,7 +553,9 @@ export async function autoRenewCustomConversation(
   }
 
   // Step 1: prompt for a custom traffic quota with quick presets and configured bounds.
-  const gbAmount = await promptCustomVolumeGb(conversation, ctx);
+  const gbAmount = await promptCustomVolumeGb(conversation, ctx, {
+    targetTelegramId: config.telegramId,
+  });
   if (gbAmount === undefined) return;
 
   const durationDays = await conversation.external((outsideCtx) => customDurationDays(outsideCtx));

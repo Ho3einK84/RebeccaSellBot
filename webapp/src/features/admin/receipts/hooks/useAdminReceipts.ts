@@ -7,6 +7,7 @@ export interface UseAdminReceiptsOptions {
   page?: number;
   limit?: number;
   status?: 'pending' | 'approved' | 'rejected' | 'voided' | 'all';
+  source?: 'all' | 'manual_receipt' | 'forapp';
   search?: string;
 }
 
@@ -16,11 +17,18 @@ export function useAdminReceipts(options: number | UseAdminReceiptsOptions = 20)
 
   const normalizedOptions =
     typeof options === 'number'
-      ? { page: 1, limit: options, status: 'pending' as const, search: undefined }
+      ? {
+          page: 1,
+          limit: options,
+          status: 'pending' as const,
+          source: 'all' as const,
+          search: undefined,
+        }
       : {
           page: options.page ?? 1,
           limit: options.limit ?? 20,
           status: options.status ?? 'pending',
+          source: options.source ?? 'all',
           search: options.search,
         };
 
@@ -47,6 +55,7 @@ export function useAdminReceipts(options: number | UseAdminReceiptsOptions = 20)
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'userDossier'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'configRenewalOptions'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bankCards });
     },
     onError: () => {
@@ -63,6 +72,7 @@ export function useAdminReceipts(options: number | UseAdminReceiptsOptions = 20)
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'userDossier'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'configRenewalOptions'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bankCards });
     },
     onError: () => {

@@ -89,6 +89,7 @@ import {
   formatCompactDiscountedPackageLabel,
   type RolloverPreview,
 } from '../../checkoutRenderer.js';
+import { sendAdminConfigRenewNotification } from '../admin/adminNotifications.js';
 
 const SUBSCRIPTION_PAGE_SIZE = 4;
 const CONFIG_ID_CAPTURE = '([a-zA-Z0-9_]{3,40})';
@@ -439,7 +440,9 @@ export async function renderRenewalSelection(
           }
         : {}),
       footer: hasChoices
-        ? t(ctx, 'renewal_selection_hint')
+        ? isAdminActingForOther
+          ? `${t(ctx, 'admin_renew_acting_for_user_notice', { telegram_id: String(targetTelegramId) })}\n${t(ctx, 'renewal_selection_hint')}`
+          : t(ctx, 'renewal_selection_hint')
         : `⚠️ ${t(ctx, 'renewal_selection_empty')}`,
     }),
     keyboard
@@ -541,12 +544,19 @@ async function renderRenewalCheckoutForResolvedPackage(
         balance,
         creditLimit: userPolicy.creditLimit,
         includePromoHint: !isAdminActingForOther && userPolicy.allowPromoCodes,
+        ...(isAdminActingForOther ? { actingForTelegramId: targetTelegramId } : {}),
       }),
       buildInsufficientBalanceKeyboard(ctx, {
         backLabelKey: 'menu_back',
         backCallback: isAdminActingForOther
           ? `admin:user:subscriptions:${targetTelegramId}:1`
           : callbackData('renew', 'open', config.id),
+        ...(isAdminActingForOther
+          ? {
+              topupCallback: `adm:usr:bal:${targetTelegramId}`,
+              topupLabelKey: 'admin_renew_manage_user_balance_button',
+            }
+          : {}),
         ...(!isAdminActingForOther && userPolicy.allowPromoCodes
           ? { promoCallback: 'shop:apply_promo' }
           : {}),
@@ -654,6 +664,7 @@ async function renderRenewalCheckoutForResolvedPackage(
       promoCode: pendingPromo.quote?.code,
       rolloverEnabled,
       rollover,
+      ...(isAdminActingForOther ? { actingForTelegramId: targetTelegramId } : {}),
     }),
     confirmKeyboard
   );
@@ -941,6 +952,55 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         label: t(ctx, 'renewal_success_balance_label'),
         value: `${localizedNumber(remainingBalance, ctx)} ${t(ctx, 'currency_toman')}`,
       });
+    }
+
+    if (isAdminActingForOtherSuccess && ctx.from) {
+      if (typeof ctx.services.userService?.recordAdminAction === 'function') {
+        await ctx.services.userService
+          .recordAdminAction({
+            actorTelegramId: ctx.from.id,
+            action: 'admin_config_renewed',
+            entityType: 'user_config',
+            entityId: config.id,
+            targetTelegramId: config.telegramId,
+            metadata: {
+              configUsername: config.configUsername,
+              panelId: config.panelId,
+              packageId: checkout.packageId,
+              packageName: checkout.packageName,
+              gbAmount: checkout.gbAmount,
+              durationDays: checkout.durationDays,
+              amount: checkout.quotedAmount,
+              source: 'telegram',
+              billedFromUserWallet: true,
+            },
+          })
+          .catch((auditErr) => {
+            logger.warn(
+              { err: auditErr, configId: config.id, adminId: ctx.from?.id },
+              'Failed to record admin renewal audit log'
+            );
+          });
+      }
+      await sendAdminConfigRenewNotification(
+        ctx.api,
+        {
+          userService: ctx.services.userService,
+          translationService: ctx.services.translationService,
+        },
+        {
+          telegramId: config.telegramId,
+          configId: config.id,
+          configUsername: config.configUsername,
+          userLabel: config.userLabel ?? null,
+          packageName: localizedPackageName(ctx, checkout.packageId, checkout.packageName),
+          gbAmount: checkout.gbAmount,
+          durationDays: checkout.durationDays,
+          isCustom: checkout.packageId?.startsWith('custom_'),
+          amount: checkout.quotedAmount,
+          balanceAfter: remainingBalance,
+        }
+      );
     }
 
     const successMarkup =
@@ -2084,7 +2144,7 @@ function resolveAutoRenewPackageLabel(
     : undefined;
 }
 
-function effectiveStatus(
+export function effectiveStatus(
   status: string,
   remainingBytes: number | undefined,
   expire: number | null | undefined
@@ -2123,11 +2183,15 @@ function formatOnline(ctx: MenuContext, onlineAt: string | undefined): string {
   return `${localizedDate(date, ctx)} ${date.toLocaleTimeString(resolveContextLocale(ctx) === 'fa' ? 'fa-IR' : 'en-US', { hour: '2-digit', minute: '2-digit' })}`;
 }
 
-function localizedSubscriptionStatusLabel(ctx: MenuContext, status: string): string {
+export function localizedSubscriptionStatusLabel(ctx: MenuContext, rawStatus: string): string {
+  if (!rawStatus || rawStatus === 'unknown') {
+    return t(ctx, 'subscription_status_unknown_short');
+  }
+  const status = rawStatus === 'limited' ? 'depleted' : rawStatus;
   const key = `subscription_state_${status}`;
   const translated = t(ctx, key);
   return translated === key
-    ? t(ctx, 'subscription_state_unknown', { status: escapeTelegramMarkdown(status) })
+    ? t(ctx, 'subscription_state_unknown', { status: escapeTelegramMarkdown(rawStatus) })
     : translated;
 }
 
@@ -2139,7 +2203,7 @@ function statusBadgeType(status: string): StatusType {
   return 'warning';
 }
 
-function statusEmoji(status: string): string {
+export function statusEmoji(status: string): string {
   if (status === 'active') return '🟢';
   if (status === 'disabled') return '⚪️';
   if (status === 'on_hold') return '⏳';
@@ -2169,6 +2233,7 @@ export function buildRenewalCheckoutScreen(
     promoCode?: string;
     rolloverEnabled?: boolean;
     rollover?: RolloverPreview;
+    actingForTelegramId?: number;
   }
 ): string {
   const effectivePrice =
@@ -2198,6 +2263,7 @@ export function buildRenewalCheckoutScreen(
     groupDiscountAmount: input.groupDiscountAmount,
     catalogDiscount: input.catalogDiscount,
     rollover,
+    actingForTelegramId: input.actingForTelegramId,
     ...(input.promoCode
       ? {
           promo: {

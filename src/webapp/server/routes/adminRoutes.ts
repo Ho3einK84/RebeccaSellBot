@@ -4,7 +4,19 @@ import { adminGuardWithCheck } from '../middleware/adminGuard.js';
 import type { WalletService } from '../../../domain/services/WalletService.js';
 import type { UserService } from '../../../domain/services/UserService.js';
 import type { ConfigService } from '../../../domain/services/ConfigService.js';
-import type { PricingService } from '../../../domain/services/PricingService.js';
+import {
+  resolveEffectiveCustomPerGbRate,
+  resolvePackagePolicyPricing,
+  type PricingService,
+} from '../../../domain/services/PricingService.js';
+import {
+  resolveBestCatalogDiscount,
+  safeListActiveDiscounts,
+  type CatalogDiscountService,
+} from '../../../domain/services/CatalogDiscountService.js';
+import type { PurchaseCheckoutService } from '../../../domain/services/PurchaseCheckoutService.js';
+import { computePurchaseShortfall } from '../../../domain/services/WalletSupport.js';
+import { computeRolloverPreview } from '../../../telegram/checkoutRenderer.js';
 import {
   detectIranianBankName,
   generateBankCardId,
@@ -20,6 +32,7 @@ import {
   RebeccaPanelInUseError,
 } from '../../../domain/services/RebeccaPanelRegistry.js';
 import {
+  InventoryUnavailableError,
   MAX_INVENTORY_VALUE,
   type InventoryService,
 } from '../../../domain/services/InventoryService.js';
@@ -40,15 +53,19 @@ import {
 import type { AdminService } from '../../../domain/services/AdminService.js';
 import type { TranslationService } from '../../../domain/services/TranslationService.js';
 import {
+  formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
   type UserGroupService,
 } from '../../../domain/services/UserGroupService.js';
 import {
+  PurchaseInProgressError,
   TopupVoidError,
   type AdminBalanceOperation,
 } from '../../../domain/services/WalletContracts.js';
 import {
+  customVolumeEnabled,
   receiptDuplicatePolicy,
+  renewalRolloverEnabled,
   uniqueTopupAmountEnabled,
 } from '../../../domain/services/FeatureSettings.js';
 import { validateRebeccaBaseUrl } from '../../../infra/rebeccaBaseUrl.js';
@@ -57,6 +74,7 @@ import { logger } from '../../../infra/logger.js';
 import { downloadTelegramFile, extensionForContentType } from '../../../infra/telegramFiles.js';
 import {
   formatDuplicateReceiptBanner,
+  sendAdminConfigRenewNotification,
   sendReceiptApprovalNotification,
   sendReceiptRejectionNotification,
   sendReceiptVoidedNotification,
@@ -86,6 +104,8 @@ export function registerAdminRoutes(
     paymentService?: PaymentService;
     panelRegistry: RebeccaPanelRegistry;
     inventoryService?: InventoryService;
+    catalogDiscountService?: CatalogDiscountService;
+    purchaseCheckoutService?: PurchaseCheckoutService;
     botToken?: string;
     adminService?: Pick<AdminService, 'isAdmin'> & { adminIds?: number[] };
     adminIds?: number[];
@@ -149,12 +169,16 @@ export function registerAdminRoutes(
         page?: string;
         limit?: string;
         status?: 'pending' | 'approved' | 'rejected' | 'voided' | 'all';
+        source?: 'all' | 'manual_receipt' | 'forapp';
         search?: string;
       };
     }>('/api/admin/receipts', async (request, reply) => {
       const page = clampPositiveInt(request.query.page, 1, 1_000_000);
       const limit = clampPositiveInt(request.query.limit, 10, 50);
       const status = request.query.status ?? 'pending';
+      const rawSource = request.query.source;
+      const source: 'all' | 'manual_receipt' | 'forapp' =
+        rawSource === 'manual_receipt' || rawSource === 'forapp' ? rawSource : 'all';
       const search = request.query.search;
       const rawResult =
         typeof services.walletService.listTopupsPage === 'function'
@@ -162,6 +186,7 @@ export function registerAdminRoutes(
               page,
               pageSize: limit,
               status,
+              source,
               search,
             })
           : await services.walletService.listPendingTopupsPage(page, limit);
@@ -180,6 +205,11 @@ export function registerAdminRoutes(
           voidedAt?: Date | string | null;
           voidedBy?: number | null;
           voidReason?: string | null;
+          source?: 'manual_receipt' | 'forapp_auto' | 'forapp_manual';
+          bankName?: string | null;
+          forappCode?: string | null;
+          matchedOrderId?: string | null;
+          rawBody?: string | null;
         };
         const duplicateOfReceiptId = record.duplicateOfReceiptId ?? null;
         let duplicateWarning: string | null = null;
@@ -223,6 +253,11 @@ export function registerAdminRoutes(
           voidedBy: record.voidedBy ?? null,
           voidReason: record.voidReason ?? null,
           duplicateWarning,
+          source: record.source ?? 'manual_receipt',
+          bankName: record.bankName ?? null,
+          forappCode: record.forappCode ?? null,
+          matchedOrderId: record.matchedOrderId ?? null,
+          rawBody: record.rawBody ?? null,
         };
       });
 
@@ -385,6 +420,7 @@ export function registerAdminRoutes(
         if (action === 'approve') {
           let approvedCount = 0;
           for (const receiptId of cleanedIds) {
+            if (receiptId.toLowerCase().startsWith('fad_')) continue;
             try {
               const result = await services.walletService.approveTopup(receiptId, adminId);
               if (!result) continue;
@@ -479,6 +515,13 @@ export function registerAdminRoutes(
         const { id } = request.params;
         const { action, reason, disablePurchasedConfigs } = request.body;
         const adminId = request.userSession!.telegramId;
+
+        if (id.trim().toLowerCase().startsWith('fad_')) {
+          return reply.code(400).send({
+            error: 'Automated ForApp deposits cannot be modified via manual receipt actions',
+            code: 'FORAPP_DEPOSIT_IMMUTABLE',
+          });
+        }
 
         if (action === 'approve') {
           try {
@@ -734,19 +777,56 @@ export function registerAdminRoutes(
       }
 
       const [ordersRes, receiptsRes, rawConfigs, txRes, auditRes, userPolicy] = await Promise.all([
-        services.userService.listOrdersForUser(telegramId, 1, 10),
-        services.userService.listReceiptsForUser(telegramId, 1, 10),
+        services.userService.listOrdersForUser(telegramId, 1, 20),
+        services.userService.listReceiptsForUser(telegramId, 1, 20),
         services.configService
           ? services.configService.listConfigsForOwner(telegramId).catch(() => [])
           : Promise.resolve([]),
         services.userService
-          .listTransactionsForUser(telegramId, 1, 15)
-          .catch(() => ({ transactions: [] })),
+          .listTransactionsForUser(telegramId, 1, 25)
+          .catch(() => ({ transactions: [], total: 0 })),
         typeof services.userService.listAuditLogsForUser === 'function'
-          ? services.userService.listAuditLogsForUser(telegramId, 1, 15).catch(() => ({ logs: [] }))
-          : Promise.resolve({ logs: [] }),
+          ? services.userService
+              .listAuditLogsForUser(telegramId, 1, 25)
+              .catch(() => ({ logs: [], total: 0 }))
+          : Promise.resolve({ logs: [], total: 0 }),
         safeGetEffectiveUserPolicy(services.userGroupService, telegramId),
       ]);
+
+      const ts = services.translationService;
+      const defaultLocale =
+        typeof ts?.getDefaultLocale === 'function' ? ts.getDefaultLocale() : 'fa';
+      const resolvedPaymentService =
+        services.paymentService ??
+        (ts && typeof ts.getSetting === 'function' ? new PaymentService(ts) : undefined);
+
+      const enrichedUserReceipts = receiptsRes.receipts.map((rec) => {
+        const extended = rec as typeof rec & {
+          source?: 'manual_receipt' | 'forapp_auto' | 'forapp_manual';
+          bankName?: string | null;
+          forappCode?: string | null;
+          matchedOrderId?: string | null;
+          rawBody?: string | null;
+          cardId?: string | null;
+          cardNumber?: string | null;
+        };
+        const cardSummary =
+          extended.cardId || extended.cardNumber
+            ? (resolvedPaymentService?.resolveCardDisplayLabel(
+                { cardId: extended.cardId, cardNumber: extended.cardNumber },
+                defaultLocale === 'en' ? 'en' : 'fa'
+              ) ?? null)
+            : null;
+        return {
+          ...rec,
+          source: extended.source ?? 'manual_receipt',
+          bankName: extended.bankName ?? null,
+          forappCode: extended.forappCode ?? null,
+          matchedOrderId: extended.matchedOrderId ?? null,
+          rawBody: extended.rawBody ?? null,
+          cardSummary,
+        };
+      });
 
       const isAdmin = Boolean(services.adminService?.isAdmin(telegramId));
 
@@ -795,10 +875,22 @@ export function registerAdminRoutes(
         },
         isAdmin,
         orders: ordersRes.orders,
-        receipts: receiptsRes.receipts,
+        receipts: enrichedUserReceipts,
         configs,
         transactions: txRes.transactions,
         auditLogs: auditRes.logs,
+        totals: {
+          orders: ordersRes.total ?? ordersRes.orders.length,
+          receipts: receiptsRes.total ?? enrichedUserReceipts.length,
+          transactions:
+            'total' in txRes && typeof txRes.total === 'number'
+              ? txRes.total
+              : txRes.transactions.length,
+          auditLogs:
+            'total' in auditRes && typeof auditRes.total === 'number'
+              ? auditRes.total
+              : auditRes.logs.length,
+        },
       });
     });
 
@@ -2912,6 +3004,609 @@ export function registerAdminRoutes(
               ? 409
               : 400;
         return reply.code(status).send({ error: message });
+      }
+    });
+
+    // GET /api/admin/users/:id/configs/:configUsername/renewal-options
+    // Returns package/custom paid renewal options priced against the TARGET user's group & wallet.
+    adminScope.get<{
+      Params: { id: string; configUsername: string };
+      Querystring: { panelId?: string; customGb?: string };
+    }>('/api/admin/users/:id/configs/:configUsername/renewal-options', async (request, reply) => {
+      const telegramId = Number(request.params.id);
+      if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+        return reply.code(400).send({ error: 'Invalid user ID' });
+      }
+      if (!services.configService || !services.pricingService) {
+        return reply.code(503).send({ error: 'Renewal services unavailable' });
+      }
+
+      const ownedConfigs = await services.configService.listConfigsForOwner(telegramId);
+      const requestedPanelId = request.query?.panelId?.trim();
+      const hasCustomGbParam = Boolean(request.query?.customGb?.trim());
+      const matching = ownedConfigs.filter(
+        (c) =>
+          c.configUsername === request.params.configUsername &&
+          (!requestedPanelId || c.panelId === requestedPanelId)
+      );
+      if (matching.length === 0) {
+        return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+      }
+      if (matching.length > 1) {
+        return reply.code(409).send({
+          error: 'Multiple configs share this username; specify panelId',
+          code: 'AMBIGUOUS_CONFIG_USERNAME',
+        });
+      }
+      const config = matching[0]!;
+      const ts = services.translationService;
+      const now = new Date();
+      const rolloverDefault = ts ? renewalRolloverEnabled(ts) : true;
+      const cvEnabled = ts ? customVolumeEnabled(ts) : false;
+
+      const [userPolicy, activeDiscounts, availableBalance, liveRemote] = await Promise.all([
+        safeGetEffectiveUserPolicy(services.userGroupService, telegramId),
+        safeListActiveDiscounts(services.catalogDiscountService),
+        typeof services.walletService.getAvailableBalance === 'function'
+          ? services.walletService.getAvailableBalance(telegramId)
+          : services.walletService.getBalance(telegramId),
+        !hasCustomGbParam && typeof services.configService.getRemoteConfigDetail === 'function'
+          ? withTimeout(services.configService.getRemoteConfigDetail(config), 3_000).catch(
+              () => undefined
+            )
+          : Promise.resolve(undefined),
+      ]);
+
+      const effectiveStatus = liveRemote?.status ?? config.panelStatus;
+      const effectiveDataLimit = liveRemote?.data_limit ?? config.panelDataLimit;
+      const effectiveUsedTraffic = liveRemote?.used_traffic ?? config.panelUsedTraffic;
+      const effectiveExpire = liveRemote?.expire ?? config.panelExpire;
+      const effectiveOnHoldExpireDuration =
+        liveRemote?.on_hold_expire_duration ?? config.panelOnHoldExpireDuration ?? null;
+
+      const eligibleDiscounts = userPolicy.allowCatalogDiscounts ? activeDiscounts : [];
+      const rawPackages = services.pricingService
+        .getPackages(config.panelId, config.serviceId, false)
+        .filter((p) => p.enabled !== false);
+      const availabilityMap = services.inventoryService
+        ? await services.inventoryService
+            .getPackagesAvailabilityMap(rawPackages, { telegramId, now })
+            .catch(() => null)
+        : null;
+
+      const packages = rawPackages.map((pkg) => {
+        const resolved = resolvePackagePolicyPricing(pkg, eligibleDiscounts, userPolicy, now);
+        const effectivePrice = resolved.effectivePrice;
+        const avail = availabilityMap?.get(pkg.id);
+        const rolloverEnabled = pkg.rolloverQuota ?? rolloverDefault;
+        const rollover = computeRolloverPreview({
+          enabled: rolloverEnabled,
+          addedGb: pkg.gbAmount,
+          addedDays: pkg.durationDays,
+          dataLimitBytes: effectiveDataLimit,
+          usedTrafficBytes: effectiveUsedTraffic,
+          expireTimestampSec: effectiveExpire,
+          status: effectiveStatus,
+          onHoldExpireDurationSec: effectiveOnHoldExpireDuration,
+        });
+        const shortfall = computePurchaseShortfall(
+          effectivePrice,
+          availableBalance,
+          userPolicy.creditLimit
+        );
+        return {
+          id: pkg.id,
+          name: pkg.name,
+          gbAmount: pkg.gbAmount,
+          durationDays: pkg.durationDays,
+          originalPrice: resolved.originalPrice,
+          effectivePrice,
+          discountAmount: Math.max(0, pkg.price - effectivePrice),
+          groupDiscountPercent: resolved.groupDiscountPercent,
+          activeDiscountTitle: resolved.catalogDiscount.activeDiscountTitle ?? null,
+          rolloverEnabled,
+          projectedTotalGb: rollover.projectedTotalGb ?? null,
+          projectedTotalDays: rollover.projectedTotalDays ?? null,
+          available: avail?.renewalAvailable ?? true,
+          remainingStock: avail ? avail.renewalRemaining : null,
+          unavailableReason: avail?.renewalUnavailableReason ?? null,
+          canAfford: shortfall === 0,
+          shortfall,
+        };
+      });
+
+      const basePricePerGb =
+        typeof ts?.getSettingNum === 'function' ? ts.getSettingNum('price_per_gb', 5_000) : 5_000;
+      const basePricePerDay =
+        typeof ts?.getSettingNum === 'function' ? ts.getSettingNum('price_per_day', 0) : 0;
+      const effectivePricePerGb = resolveEffectiveCustomPerGbRate(basePricePerGb, userPolicy);
+      const minGb =
+        typeof ts?.getSettingNum === 'function'
+          ? Math.max(1, ts.getSettingNum('custom_min_gb', 5))
+          : 5;
+      const maxGb =
+        typeof ts?.getSettingNum === 'function'
+          ? Math.max(minGb, ts.getSettingNum('custom_max_gb', 500))
+          : 500;
+      const defaultDays =
+        typeof ts?.getSettingNum === 'function'
+          ? Math.max(1, ts.getSettingNum('custom_default_days', 30))
+          : 30;
+      const parsedRequestedGb = hasCustomGbParam ? Number(request.query.customGb?.trim()) : NaN;
+      const quoteGb =
+        Number.isSafeInteger(parsedRequestedGb) &&
+        parsedRequestedGb >= minGb &&
+        parsedRequestedGb <= maxGb
+          ? parsedRequestedGb
+          : Math.max(minGb, Math.min(30, maxGb));
+
+      let customPricePerGb = effectivePricePerGb;
+      let customPricePerDay =
+        userPolicy.customPricePerDay !== null && userPolicy.customPricePerDay !== undefined
+          ? Math.max(0, userPolicy.customPricePerDay)
+          : Math.max(0, basePricePerDay);
+      let customQuotePayload: {
+        gbAmount: number;
+        durationDays: number;
+        originalPrice: number;
+        effectivePrice: number;
+        discountAmount: number;
+        groupDiscountPercent: number;
+        activeDiscountTitle: string | null;
+        pricePerGb: number;
+        pricePerDay: number;
+        rolloverEnabled: boolean;
+        projectedTotalGb: number | null;
+        projectedTotalDays: number | null;
+        canAfford: boolean;
+        shortfall: number;
+      } | null = null;
+
+      if (cvEnabled) {
+        try {
+          let originalPrice: number;
+          let effectivePrice: number;
+          let groupDiscountPercent = 0;
+          let activeDiscountTitle: string | null = null;
+          let resolvedPerGb = effectivePricePerGb;
+          let resolvedPerDay = customPricePerDay;
+
+          if (typeof services.pricingService.resolveCustomPriceWithDiscount === 'function') {
+            const priced = services.pricingService.resolveCustomPriceWithDiscount(
+              quoteGb,
+              defaultDays,
+              activeDiscounts,
+              now,
+              userPolicy
+            );
+            originalPrice = priced.originalPrice;
+            effectivePrice = priced.effectivePrice;
+            groupDiscountPercent = priced.groupDiscountPercent ?? 0;
+            activeDiscountTitle = priced.activeDiscountTitle ?? null;
+            resolvedPerGb = priced.pricePerGb;
+            resolvedPerDay = priced.pricePerDay;
+          } else {
+            const quote = services.pricingService.getCustomPriceQuote(
+              quoteGb,
+              defaultDays,
+              userPolicy
+            );
+            const discount = userPolicy.allowCatalogDiscounts
+              ? resolveBestCatalogDiscount(
+                  eligibleDiscounts,
+                  {
+                    packageId: `custom_${quoteGb}gb_${defaultDays}d`,
+                    categoryId: null,
+                    originalPrice: quote.totalPrice,
+                  },
+                  now
+                )
+              : {
+                  originalPrice: quote.totalPrice,
+                  effectivePrice: quote.totalPrice,
+                  discountAmount: 0,
+                  activeDiscountTitle: null,
+                };
+            originalPrice = quote.originalPrice ?? discount.originalPrice;
+            effectivePrice = discount.effectivePrice;
+            groupDiscountPercent = quote.groupDiscountPercent ?? 0;
+            activeDiscountTitle = discount.activeDiscountTitle ?? null;
+            resolvedPerGb = quote.pricePerGb;
+            resolvedPerDay = quote.pricePerDay;
+          }
+
+          customPricePerGb = resolvedPerGb;
+          customPricePerDay = resolvedPerDay;
+          const customRollover = computeRolloverPreview({
+            enabled: rolloverDefault,
+            addedGb: quoteGb,
+            addedDays: defaultDays,
+            dataLimitBytes: effectiveDataLimit,
+            usedTrafficBytes: effectiveUsedTraffic,
+            expireTimestampSec: effectiveExpire,
+            status: effectiveStatus,
+            onHoldExpireDurationSec: effectiveOnHoldExpireDuration,
+          });
+          const customShortfall = computePurchaseShortfall(
+            effectivePrice,
+            availableBalance,
+            userPolicy.creditLimit
+          );
+          customQuotePayload = {
+            gbAmount: quoteGb,
+            durationDays: defaultDays,
+            originalPrice,
+            effectivePrice,
+            discountAmount: Math.max(0, originalPrice - effectivePrice),
+            groupDiscountPercent,
+            activeDiscountTitle,
+            pricePerGb: resolvedPerGb,
+            pricePerDay: resolvedPerDay,
+            rolloverEnabled: rolloverDefault,
+            projectedTotalGb: customRollover.projectedTotalGb ?? null,
+            projectedTotalDays: customRollover.projectedTotalDays ?? null,
+            canAfford: customShortfall === 0,
+            shortfall: customShortfall,
+          };
+        } catch {
+          customQuotePayload = null;
+        }
+      }
+
+      const panel = services.panelRegistry.getPanel(config.panelId);
+
+      return reply.code(200).send({
+        config: {
+          id: config.id,
+          panelId: config.panelId,
+          panelName: panel?.name || config.panelId,
+          serviceId: config.serviceId,
+          configUsername: config.configUsername,
+          userLabel: config.userLabel ?? null,
+          panelStatus: effectiveStatus,
+          panelDataLimit: effectiveDataLimit,
+          panelUsedTraffic: effectiveUsedTraffic,
+          panelExpire: effectiveExpire,
+          panelOnHoldExpireDuration: effectiveOnHoldExpireDuration,
+        },
+        wallet: {
+          availableBalance,
+          creditLimit: userPolicy.creditLimit,
+          purchasingPower: Math.max(0, availableBalance + userPolicy.creditLimit),
+        },
+        userGroup: {
+          label: formatUserGroupDisplayLabel(userPolicy),
+          discountPercent: userPolicy.discountPercent,
+          applyDiscountToCustomVolume: userPolicy.applyDiscountToCustomVolume,
+        },
+        rolloverDefault,
+        packages,
+        customVolume: {
+          enabled: cvEnabled,
+          pricePerGb: customPricePerGb,
+          pricePerDay: customPricePerDay,
+          minGb,
+          maxGb,
+          defaultDays,
+          quote: customQuotePayload,
+        },
+      });
+    });
+
+    // POST /api/admin/users/:id/configs/:configUsername/renew
+    // Paid renewal billed atomically from the TARGET user's wallet (parity with Telegram admin renew).
+    adminScope.post<{
+      Params: { id: string; configUsername: string };
+      Body: {
+        panelId?: string;
+        mode?: 'package' | 'custom';
+        packageId?: string;
+        gbAmount?: number;
+        notifyUser?: boolean;
+      };
+    }>('/api/admin/users/:id/configs/:configUsername/renew', async (request, reply) => {
+      const telegramId = Number(request.params.id);
+      if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+        return reply.code(400).send({ error: 'Invalid user ID' });
+      }
+      if (!services.configService || !services.pricingService) {
+        return reply.code(503).send({ error: 'Renewal services unavailable' });
+      }
+      const adminId = request.userSession!.telegramId;
+      const body = request.body || {};
+      const mode: 'package' | 'custom' = body.mode === 'custom' ? 'custom' : 'package';
+
+      const ownedConfigs = await services.configService.listConfigsForOwner(telegramId);
+      const requestedPanelId = typeof body.panelId === 'string' ? body.panelId.trim() : '';
+      const matching = ownedConfigs.filter(
+        (c) =>
+          c.configUsername === request.params.configUsername &&
+          (!requestedPanelId || c.panelId === requestedPanelId)
+      );
+      if (matching.length === 0) {
+        return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+      }
+      if (matching.length > 1) {
+        return reply.code(409).send({
+          error: 'Multiple configs share this username; specify panelId',
+          code: 'AMBIGUOUS_CONFIG_USERNAME',
+        });
+      }
+      const config = matching[0]!;
+      const ts = services.translationService;
+      const now = new Date();
+      const [userPolicy, activeDiscounts, availableBalance] = await Promise.all([
+        safeGetEffectiveUserPolicy(services.userGroupService, telegramId),
+        safeListActiveDiscounts(services.catalogDiscountService),
+        typeof services.walletService.getAvailableBalance === 'function'
+          ? services.walletService.getAvailableBalance(telegramId)
+          : services.walletService.getBalance(telegramId),
+      ]);
+      const eligibleDiscounts = userPolicy.allowCatalogDiscounts ? activeDiscounts : [];
+
+      let packageId: string;
+      let packageName: string;
+      let gbAmount: number;
+      let durationDays: number;
+      let finalAmount: number;
+      let targetServiceId = config.serviceId;
+      let rolloverQuota: boolean | undefined;
+
+      if (mode === 'package') {
+        const reqPkgId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
+        if (!reqPkgId) {
+          return reply.code(400).send({ error: 'packageId is required', code: 'INVALID_PACKAGE' });
+        }
+        const compatible = services.pricingService
+          .getPackages(config.panelId, config.serviceId, false)
+          .filter((p) => p.enabled !== false);
+        const pkg = compatible.find((p) => p.id === reqPkgId);
+        if (!pkg) {
+          return reply
+            .code(404)
+            .send({ error: 'Compatible renewal package not found', code: 'PACKAGE_NOT_FOUND' });
+        }
+        const resolved = resolvePackagePolicyPricing(pkg, eligibleDiscounts, userPolicy, now);
+        packageId = pkg.id;
+        packageName = pkg.name;
+        gbAmount = pkg.gbAmount;
+        durationDays = pkg.durationDays;
+        finalAmount = resolved.effectivePrice;
+        targetServiceId = pkg.serviceId ?? config.serviceId;
+        rolloverQuota = pkg.rolloverQuota;
+      } else {
+        if (ts && !customVolumeEnabled(ts)) {
+          return reply
+            .code(400)
+            .send({ error: 'Custom volume renewal is disabled', code: 'CUSTOM_VOLUME_DISABLED' });
+        }
+        const minGb =
+          typeof ts?.getSettingNum === 'function'
+            ? Math.max(1, ts.getSettingNum('custom_min_gb', 5))
+            : 5;
+        const maxGb =
+          typeof ts?.getSettingNum === 'function'
+            ? Math.max(minGb, ts.getSettingNum('custom_max_gb', 500))
+            : 500;
+        const defaultDays =
+          typeof ts?.getSettingNum === 'function'
+            ? Math.max(1, ts.getSettingNum('custom_default_days', 30))
+            : 30;
+        const requestedGb = Number(body.gbAmount);
+        if (!Number.isSafeInteger(requestedGb) || requestedGb < minGb || requestedGb > maxGb) {
+          return reply.code(400).send({
+            error: `gbAmount must be an integer between ${minGb} and ${maxGb}`,
+            code: 'INVALID_GB_AMOUNT',
+          });
+        }
+        const customPkgId = `custom_${requestedGb}gb_${defaultDays}d`;
+        let resolvedCustomPrice: number;
+        if (typeof services.pricingService.resolveCustomPriceWithDiscount === 'function') {
+          resolvedCustomPrice = services.pricingService.resolveCustomPriceWithDiscount(
+            requestedGb,
+            defaultDays,
+            activeDiscounts,
+            now,
+            userPolicy
+          ).effectivePrice;
+        } else {
+          const customQuote = services.pricingService.getCustomPriceQuote(
+            requestedGb,
+            defaultDays,
+            userPolicy
+          );
+          const catalogDiscount = userPolicy.allowCatalogDiscounts
+            ? resolveBestCatalogDiscount(
+                eligibleDiscounts,
+                {
+                  packageId: customPkgId,
+                  categoryId: null,
+                  originalPrice: customQuote.totalPrice,
+                },
+                now
+              )
+            : { effectivePrice: customQuote.totalPrice };
+          resolvedCustomPrice = catalogDiscount.effectivePrice;
+        }
+        packageId = customPkgId;
+        packageName = `${requestedGb} GB · ${defaultDays}d`;
+        gbAmount = requestedGb;
+        durationDays = defaultDays;
+        finalAmount = resolvedCustomPrice;
+      }
+
+      const shortfall = computePurchaseShortfall(
+        finalAmount,
+        availableBalance,
+        userPolicy.creditLimit
+      );
+      if (shortfall > 0) {
+        return reply.code(400).send({
+          error: 'User has insufficient wallet balance for renewal',
+          code: 'INSUFFICIENT_BALANCE',
+          shortfall,
+          requiredAmount: finalAmount,
+          availableBalance,
+          creditLimit: userPolicy.creditLimit,
+        });
+      }
+
+      let checkoutId: string | undefined;
+      if (services.purchaseCheckoutService) {
+        let createdCheckoutId: string | undefined;
+        try {
+          const created = await services.purchaseCheckoutService.create({
+            telegramId,
+            kind: 'renew_config',
+            configId: config.id,
+            pkg: {
+              id: packageId,
+              name: packageName,
+              gbAmount,
+              durationDays,
+              price: finalAmount,
+            },
+            panelId: config.panelId,
+            serviceId: targetServiceId,
+            quotedAmount: finalAmount,
+          });
+          createdCheckoutId = created.id;
+          await services.purchaseCheckoutService.claim(created.id, adminId, {
+            allowAdminOverride: true,
+            expectedKind: 'renew_config',
+          });
+          checkoutId = created.id;
+        } catch (err: unknown) {
+          if (createdCheckoutId) {
+            await services.purchaseCheckoutService.fail(createdCheckoutId).catch(() => undefined);
+          }
+          if (err instanceof InventoryUnavailableError) {
+            return reply.code(409).send({ error: err.message, code: 'INVENTORY_UNAVAILABLE' });
+          }
+          throw err;
+        }
+      }
+
+      try {
+        const result = await services.walletService.executePurchaseSaga({
+          telegramId,
+          amount: finalAmount,
+          maxAmount: finalAmount,
+          type: 'renew_config',
+          configUsername: config.configUsername,
+          gbAmount,
+          durationDays,
+          panelId: config.panelId,
+          serviceId: targetServiceId,
+          packageId,
+          packageName,
+          ...(checkoutId ? { checkoutId } : {}),
+          ...(rolloverQuota !== undefined ? { rolloverQuota } : {}),
+          allowAdminOverride: true,
+        });
+
+        if (checkoutId && services.purchaseCheckoutService) {
+          await services.purchaseCheckoutService.complete(checkoutId).catch(() => undefined);
+        }
+
+        const balanceAfter =
+          typeof services.walletService.getAvailableBalance === 'function'
+            ? await services.walletService
+                .getAvailableBalance(telegramId)
+                .catch(() => availableBalance - finalAmount)
+            : availableBalance - finalAmount;
+
+        if (typeof services.userService.recordAdminAction === 'function') {
+          await services.userService
+            .recordAdminAction({
+              actorTelegramId: adminId,
+              action: 'admin_config_renewed',
+              entityType: 'user_config',
+              entityId: config.id,
+              targetTelegramId: telegramId,
+              metadata: {
+                configUsername: config.configUsername,
+                panelId: config.panelId,
+                packageId,
+                packageName,
+                gbAmount,
+                durationDays,
+                amount: finalAmount,
+                source: 'webapp',
+                billedFromUserWallet: true,
+              },
+            })
+            .catch((auditErr) => {
+              logger.warn(
+                { err: auditErr, configId: config.id, adminId },
+                'Failed to record WebApp admin renewal audit log'
+              );
+            });
+        }
+
+        if (body.notifyUser !== false && services.botApi && services.translationService) {
+          await sendAdminConfigRenewNotification(
+            services.botApi,
+            {
+              userService: services.userService,
+              translationService: services.translationService,
+            },
+            {
+              telegramId,
+              configId: config.id,
+              configUsername: config.configUsername,
+              userLabel: config.userLabel ?? null,
+              packageName,
+              gbAmount,
+              durationDays,
+              isCustom: mode === 'custom',
+              amount: finalAmount,
+              balanceAfter,
+            }
+          );
+        }
+
+        return reply.code(200).send({
+          success: true,
+          configUsername: result.configUsername,
+          amount: finalAmount,
+          packageName,
+          gbAmount,
+          durationDays,
+          balanceAfter,
+        });
+      } catch (err: unknown) {
+        const code =
+          typeof (err as { code?: unknown })?.code === 'string'
+            ? String((err as { code?: unknown }).code)
+            : undefined;
+        const isOutcomePending =
+          err instanceof Error &&
+          (err.name === 'PurchaseOutcomePendingError' || code === 'PURCHASE_OUTCOME_PENDING');
+        if (isOutcomePending) {
+          return reply.code(202).send({
+            error: 'being verified, funds stay reserved',
+            message: 'being verified, funds stay reserved',
+            code: 'PURCHASE_OUTCOME_PENDING',
+          });
+        }
+        if (checkoutId && services.purchaseCheckoutService) {
+          await services.purchaseCheckoutService.fail(checkoutId).catch(() => undefined);
+        }
+        if (err instanceof PurchaseInProgressError) {
+          return reply.code(409).send({ error: err.message, code: 'PURCHASE_IN_PROGRESS' });
+        }
+        if (err instanceof RebeccaOriginDownError) {
+          return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        if (err instanceof InventoryUnavailableError) {
+          return reply.code(409).send({ error: err.message, code: 'INVENTORY_UNAVAILABLE' });
+        }
+        const message = err instanceof Error ? err.message : 'Renewal failed';
+        if (message === 'USER_BANNED') {
+          return reply.code(403).send({ error: 'User is banned', code: 'USER_BANNED' });
+        }
+        return reply.code(400).send({ error: message, ...(code ? { code } : {}) });
       }
     });
 

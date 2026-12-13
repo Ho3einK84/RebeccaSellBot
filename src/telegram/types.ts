@@ -208,6 +208,8 @@ export interface SessionData {
   adminPanelView?: { page: number };
   /** Preserved Receipt approved history search query. */
   adminReceiptHistorySearch?: string;
+  /** Preserved Receipt approved history source filter (All / Manual / ForApp). */
+  adminReceiptHistorySource?: 'all' | 'manual_receipt' | 'forapp';
   /** Preserved stateless Bot Texts browser state. */
   adminTextsView?: AdminTextsNavState;
   /** Transient draft for multi-step admin creations without blocking conversations. */

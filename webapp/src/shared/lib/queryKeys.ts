@@ -1,7 +1,15 @@
 export const queryKeys = {
   stats: ['admin', 'stats'] as const,
   receipts: (
-    params?: { page?: number; limit?: number; status?: string; search?: string } | number
+    params?:
+      | {
+          page?: number;
+          limit?: number;
+          status?: string;
+          source?: string;
+          search?: string;
+        }
+      | number
   ) => ['admin', 'receipts', params] as const,
   receiptSettings: ['admin', 'receipts', 'settings'] as const,
   bankCards: ['admin', 'bankCards'] as const,
@@ -14,6 +22,20 @@ export const queryKeys = {
   users: (page?: number, search?: string, filter?: string, sort?: string) =>
     ['admin', 'users', { page, search, filter, sort }] as const,
   userDossier: (telegramId: number) => ['admin', 'userDossier', telegramId] as const,
+  adminConfigRenewalOptions: (
+    telegramId: number,
+    configUsername: string,
+    panelId?: string,
+    customGb?: number
+  ) =>
+    [
+      'admin',
+      'configRenewalOptions',
+      telegramId,
+      configUsername,
+      panelId ?? '',
+      customGb ?? null,
+    ] as const,
   panels: ['admin', 'panels'] as const,
   panelLimits: (panelId: string) => ['admin', 'panelLimits', panelId] as const,
   panelRemoteServices: (panelId: string) => ['admin', 'panelRemoteServices', panelId] as const,

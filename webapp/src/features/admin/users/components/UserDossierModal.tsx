@@ -11,6 +11,7 @@ import {
   Check,
   ArrowUpRight,
   ArrowDownLeft,
+  ArrowLeftRight,
   Image as ImageIcon,
   Loader2,
   Send,
@@ -18,6 +19,13 @@ import {
   Tags,
   Pencil,
   Plus,
+  Server,
+  ShoppingBag,
+  Receipt,
+  Zap,
+  Info,
+  Calendar,
+  Sparkles,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -33,15 +41,23 @@ import { UserConfirmModal } from './UserConfirmModal.js';
 import { UserDirectMessageModal } from './UserDirectMessageModal.js';
 import { UserGroupAssignModal } from './UserGroupAssignModal.js';
 import { ConfigCreateEditModal } from './ConfigCreateEditModal.js';
+import { AdminRenewConfigModal } from './AdminRenewConfigModal.js';
 import { ReceiptPhotoModal } from '@/features/admin/receipts/components/ReceiptPhotoModal.js';
+import { ReceiptDetailModal } from '@/features/admin/receipts/components/ReceiptDetailModal.js';
 import {
   getTransactionTypeLabel,
   formatTransactionDescription,
 } from '@/shared/lib/transactionFormatters.js';
+import { formatAuditEntry } from '@/shared/lib/auditFormatters.js';
 import type { UserDossierResponse } from '@/shared/types/api.js';
-import type { AssignUserGroupPayload, UserProfile, UserConfigItem } from '@/shared/types/admin.js';
+import type {
+  AssignUserGroupPayload,
+  TopupReceipt,
+  UserProfile,
+  UserConfigItem,
+} from '@/shared/types/admin.js';
 
-type DossierTabId = 'finances' | 'configs' | 'orders' | 'receipts' | 'transactions' | 'audit';
+type DossierTabId = 'finances' | 'configs' | 'transactions' | 'orders' | 'receipts' | 'audit';
 
 interface UserDossierModalProps {
   dossier: UserDossierResponse | null;
@@ -98,6 +114,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     formatReceiptShortId,
     sanitizeDisplayName,
   } = useFormatters();
+  const isFa = locale === 'fa';
 
   const [activeTab, setActiveTab] = useState<DossierTabId>('finances');
 
@@ -113,6 +130,8 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     mode: 'create' | 'edit';
     config?: UserConfigItem | null;
   } | null>(null);
+  const [renewTargetConfig, setRenewTargetConfig] = useState<UserConfigItem | null>(null);
+  const [receiptDetailTarget, setReceiptDetailTarget] = useState<TopupReceipt | null>(null);
 
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [photoTarget, setPhotoTarget] = useState<{ id: string; mediaType?: string } | null>(null);
@@ -134,30 +153,61 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     setQrModalConfig(null);
     setConfirmModal(null);
     setConfigEditor(null);
+    setRenewTargetConfig(null);
+    setReceiptDetailTarget(null);
     setIsDmModalOpen(false);
     setIsGroupModalOpen(false);
     setActionLoading(null);
     setPhotoTarget(null);
   }, [dossier?.summary?.user?.telegramId]);
 
-  const ordersCount = dossier?.orders?.length ?? 0;
-  const receiptsCount = dossier?.receipts?.length ?? 0;
+  const ordersCount =
+    dossier?.totals?.orders ??
+    Math.max(dossier?.summary?.totalOrdersCount ?? 0, dossier?.orders?.length ?? 0);
+  const receiptsCount =
+    dossier?.totals?.receipts ??
+    Math.max(dossier?.summary?.totalReceiptsCount ?? 0, dossier?.receipts?.length ?? 0);
   const configsCount = dossier?.configs?.length ?? 0;
-  const transactionsCount = dossier?.transactions?.length ?? 0;
-  const auditLogsCount = dossier?.auditLogs?.length ?? dossier?.summary?.auditEventsCount ?? 0;
+  const transactionsCount =
+    dossier?.totals?.transactions ??
+    Math.max(dossier?.summary?.totalTransactions ?? 0, dossier?.transactions?.length ?? 0);
+  const auditLogsCount =
+    dossier?.totals?.auditLogs ??
+    Math.max(dossier?.summary?.auditEventsCount ?? 0, dossier?.auditLogs?.length ?? 0);
 
   const tabOptions: SegmentedOption<DossierTabId>[] = useMemo(
     () => [
-      { id: 'finances', label: t('admin.users.tabFinances') },
-      { id: 'configs', label: t('admin.users.tabConfigs'), count: formatNumber(configsCount) },
+      { id: 'finances', label: t('admin.users.tabFinances'), icon: Wallet },
+      {
+        id: 'configs',
+        label: t('admin.users.tabConfigs'),
+        icon: Server,
+        count: formatNumber(configsCount),
+      },
       {
         id: 'transactions',
         label: t('admin.users.tabTransactions'),
+        icon: ArrowLeftRight,
         count: formatNumber(transactionsCount),
       },
-      { id: 'orders', label: t('admin.users.tabOrders'), count: formatNumber(ordersCount) },
-      { id: 'receipts', label: t('admin.users.tabReceipts'), count: formatNumber(receiptsCount) },
-      { id: 'audit', label: t('admin.users.tabAudit'), count: formatNumber(auditLogsCount) },
+      {
+        id: 'orders',
+        label: t('admin.users.tabOrders'),
+        icon: ShoppingBag,
+        count: formatNumber(ordersCount),
+      },
+      {
+        id: 'receipts',
+        label: t('admin.users.tabReceipts'),
+        icon: Receipt,
+        count: formatNumber(receiptsCount),
+      },
+      {
+        id: 'audit',
+        label: t('admin.users.tabAudit'),
+        icon: History,
+        count: formatNumber(auditLogsCount),
+      },
     ],
     [t, formatNumber, configsCount, transactionsCount, ordersCount, receiptsCount, auditLogsCount]
   );
@@ -179,6 +229,8 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     user.lastName,
     user.username ? `@${user.username}` : t('user.guestUser')
   );
+  const creditLimit = user.creditLimit ?? user.group?.creditLimit ?? 0;
+  const purchasingPower = Math.max(0, user.balance - (user.reservedBalance ?? 0) + creditLimit);
 
   const handleSendDirectMessage = async (message: string) => {
     if (!onSendMessage) return;
@@ -210,7 +262,6 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     }
   };
 
-  // Action handlers
   const handleConfirmAction = async (reason?: string) => {
     if (!confirmModal) return;
     const { type, config } = confirmModal;
@@ -286,7 +337,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         className="shrink-0 ring-1 ring-line"
       />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <h3 className="text-sm sm:text-base font-semibold m-0 truncate text-ink">
             {displayName}
           </h3>
@@ -311,7 +362,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-xs mt-1 flex-wrap">
+        <div className="flex items-center gap-1.5 text-xs mt-1 flex-wrap">
           <span className="text-brand-fg tnum">
             {user.username ? (
               <bdi dir="ltr" className="font-medium">
@@ -321,7 +372,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
               <span className="text-ink-muted">{t('admin.users.noUsername')}</span>
             )}
           </span>
-          <span className="text-ink-muted">·</span>
+          <span className="text-ink-muted opacity-50">·</span>
           <button
             type="button"
             className="inline-flex items-center gap-1 tnum text-[11px] px-2 h-6 rounded-md border press rs-focus cursor-pointer bg-surface-2 border-line hover:border-line-strong text-ink-soft hover:text-ink"
@@ -342,73 +393,68 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     </div>
   );
 
+  // Symmetric compact action bar (header already carries the close X button)
   const dossierFooter = (
-    <div className="flex items-center justify-between gap-2 flex-wrap">
-      <div className="flex items-center gap-2 flex-1 min-w-0 flex-wrap">
+    <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
+      <Button
+        type="button"
+        variant="primary"
+        size="sm"
+        onClick={() => onOpenBalanceModal(user)}
+        className="sm:flex-1"
+      >
+        <Wallet className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">{t('admin.users.btnChangeBalance')}</span>
+      </Button>
+
+      {onAssignGroup && (
         <Button
           type="button"
-          variant="primary"
+          variant="secondary"
           size="sm"
-          onClick={() => onOpenBalanceModal(user)}
-          className="flex-1 sm:flex-initial"
+          onClick={() => setIsGroupModalOpen(true)}
+          className="sm:flex-1"
         >
-          <Wallet className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">{t('admin.users.btnChangeBalance')}</span>
+          <Tags className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t('admin.users.btnChangeGroup')}</span>
         </Button>
+      )}
 
-        {onAssignGroup && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => setIsGroupModalOpen(true)}
-            className="flex-1 sm:flex-initial"
-          >
-            <Tags className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t('admin.users.btnChangeGroup')}</span>
-          </Button>
-        )}
+      {onSendMessage && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => setIsDmModalOpen(true)}
+          className="sm:flex-1"
+        >
+          <Send className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t('admin.users.btnSendMessage')}</span>
+        </Button>
+      )}
 
-        {onSendMessage && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => setIsDmModalOpen(true)}
-            className="flex-1 sm:flex-initial"
-          >
-            <Send className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{t('admin.users.btnSendMessage')}</span>
-          </Button>
-        )}
-
-        {onBanUser && (!isTargetAdmin || user.isBanned) && (
-          <Button
-            type="button"
-            variant={user.isBanned ? 'success' : 'danger'}
-            size="sm"
-            onClick={() =>
-              setConfirmModal({
-                type: user.isBanned ? 'unban' : 'ban',
-              })
-            }
-            className="flex-1 sm:flex-initial"
-          >
-            {user.isBanned ? (
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span className="truncate">
-              {user.isBanned ? t('admin.users.btnUnban') : t('admin.users.btnBan')}
-            </span>
-          </Button>
-        )}
-      </div>
-
-      <Button type="button" variant="secondary" size="sm" onClick={onClose} className="shrink-0">
-        {t('admin.users.btnCloseReport')}
-      </Button>
+      {onBanUser && (!isTargetAdmin || user.isBanned) && (
+        <Button
+          type="button"
+          variant={user.isBanned ? 'success' : 'danger'}
+          size="sm"
+          onClick={() =>
+            setConfirmModal({
+              type: user.isBanned ? 'unban' : 'ban',
+            })
+          }
+          className="sm:flex-1"
+        >
+          {user.isBanned ? (
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="truncate">
+            {user.isBanned ? t('admin.users.btnUnban') : t('admin.users.btnBan')}
+          </span>
+        </Button>
+      )}
     </div>
   );
 
@@ -421,204 +467,184 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         customHeader={dossierHeader}
         footer={dossierFooter}
       >
-        <div className="space-y-4">
-          {/* Unified Segmented Dossier Tabs */}
+        <div className="space-y-4 min-h-[52vh] sm:min-h-[380px]">
+          {/* Unified Scrollable Dossier Tabs */}
           <SegmentedControl
             options={tabOptions}
             value={activeTab}
             onChange={setActiveTab}
+            ariaLabel={displayName}
             fullWidth={false}
           />
 
-          {/* Sub-tab 1: Finances Grid */}
+          {/* Sub-tab 1: Finances & Overview */}
           {activeTab === 'finances' && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userCurBalance')}
-                </span>
-                <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
-                  <bdi
-                    dir="ltr"
-                    className={`text-base sm:text-lg font-bold tnum ${
-                      user.balance < 0 ? 'text-danger-fg' : 'text-ok-fg'
-                    }`}
-                  >
-                    {formatMoney(user.balance)}
-                  </bdi>
-                  <span className="text-[11px] font-normal text-ink-muted">
-                    {t('common.currency')}
+            <div className="space-y-3">
+              {/* Prominent Wallet & Group Hero */}
+              <div className="p-4 rounded-tile border border-brand/20 bg-gradient-to-br from-surface-2 via-surface-2 to-brand-soft/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="text-[11px] font-medium text-ink-muted block">
+                    {t('admin.users.userCurBalance')}
                   </span>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-tile border border-brand/25 bg-brand-soft/40">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userGroupLabel')}
-                </span>
-                <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                  <span className="text-sm font-bold text-ink truncate">
-                    {user.group
-                      ? user.group.badge?.trim() && user.group.name?.trim()
-                        ? user.group.badge.includes(user.group.name)
-                          ? user.group.badge
-                          : `${user.group.badge} ${user.group.name}`
-                        : user.group.badge || user.group.name
-                      : t('admin.users.userGroupNone')}
-                  </span>
-                  {user.group?.discountPercent ? (
-                    <Badge variant="success" size="xs" className="tnum">
-                      -{formatNumber(user.group.discountPercent)}%
-                    </Badge>
-                  ) : null}
-                </div>
-                {user.group?.isAssigned && (
-                  <div className="text-[10.5px] text-ink-muted mt-1 tnum">
-                    {user.group.expiresAt
-                      ? t('admin.users.userGroupExpires', {
-                          date: formatIsoDate(user.group.expiresAt),
-                        })
-                      : t('admin.users.userGroupPermanent')}
-                  </div>
-                )}
-              </div>
-
-              {((user.creditLimit ?? user.group?.creditLimit ?? 0) > 0 || user.balance < 0) && (
-                <div className="p-3.5 rounded-tile border border-warn/25 bg-warn-soft/50">
-                  <span className="text-[11px] font-medium block text-warn-fg">
-                    {user.balance < 0
-                      ? t('admin.users.userDebtAmount')
-                      : t('admin.users.userCreditLimit')}
-                  </span>
-                  <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
-                    <bdi dir="ltr" className="text-base sm:text-lg font-bold tnum text-warn-fg">
-                      {formatMoney(
-                        user.balance < 0
-                          ? Math.abs(user.balance)
-                          : (user.creditLimit ?? user.group?.creditLimit ?? 0)
-                      )}
+                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                    <bdi
+                      dir="ltr"
+                      className={`text-2xl font-bold tnum tracking-tight ${
+                        user.balance < 0 ? 'text-danger-fg' : 'text-ok-fg'
+                      }`}
+                    >
+                      {formatMoney(user.balance)}
                     </bdi>
-                    <span className="text-[11px] font-normal text-warn-fg/80">
+                    <span className="text-xs font-normal text-ink-muted">
                       {t('common.currency')}
                     </span>
                   </div>
-                  {(user.creditLimit ?? user.group?.creditLimit ?? 0) > 0 && (
-                    <div className="text-[10.5px] text-ink-soft mt-1 tnum">
-                      {t('admin.users.userPurchasingPower')}:{' '}
-                      <bdi dir="ltr">
-                        {formatMoney(
-                          Math.max(
-                            0,
-                            user.balance -
-                              (user.reservedBalance ?? 0) +
-                              (user.creditLimit ?? user.group?.creditLimit ?? 0)
-                          )
-                        )}
-                      </bdi>{' '}
+                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-ink-soft tnum pt-0.5">
+                    {(user.reservedBalance ?? 0) > 0 && (
+                      <span className="text-warn-fg font-medium">
+                        {t('admin.users.userReservedBalance')}:{' '}
+                        <bdi dir="ltr">{formatMoney(user.reservedBalance ?? 0)}</bdi>
+                      </span>
+                    )}
+                    {creditLimit > 0 && (
+                      <span>
+                        {t('admin.users.userPurchasingPower')}:{' '}
+                        <bdi dir="ltr" className="font-semibold text-ink">
+                          {formatMoney(purchasingPower)}
+                        </bdi>{' '}
+                        {t('common.currency')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-start sm:items-end gap-1.5 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-line">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-semibold text-ink">
+                      {user.group
+                        ? user.group.badge?.trim() && user.group.name?.trim()
+                          ? user.group.badge.includes(user.group.name)
+                            ? user.group.badge
+                            : `${user.group.badge} ${user.group.name}`
+                          : user.group.badge || user.group.name
+                        : t('admin.users.userGroupNone')}
+                    </span>
+                    {user.group?.discountPercent ? (
+                      <Badge variant="success" size="xs" className="tnum">
+                        -{formatNumber(user.group.discountPercent)}%
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {user.group?.isAssigned && (
+                    <span className="text-[10.5px] text-ink-muted tnum">
+                      {user.group.expiresAt
+                        ? t('admin.users.userGroupExpires', {
+                            date: formatIsoDate(user.group.expiresAt),
+                          })
+                        : t('admin.users.userGroupPermanent')}
+                    </span>
+                  )}
+                  {user.createdAt && (
+                    <span className="inline-flex items-center gap-1 text-[10.5px] text-ink-muted tnum">
+                      <Calendar className="w-3 h-3 opacity-70" />
+                      <span>{t('admin.users.userJoinedAt')}:</span>
+                      <bdi dir="ltr">{formatIsoDate(user.createdAt)}</bdi>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Structured KPI Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <div className="p-3.5 rounded-tile border border-line bg-surface-2">
+                  <span className="text-[11px] font-medium block text-ink-muted">
+                    {t('admin.users.userTotalDeposit')}
+                  </span>
+                  <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
+                    <bdi dir="ltr" className="text-base font-bold tnum text-ink">
+                      {formatMoney(summary.totalDeposit)}
+                    </bdi>
+                    <span className="text-[11px] font-normal text-ink-muted">
                       {t('common.currency')}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-tile border border-line bg-surface-2">
+                  <span className="text-[11px] font-medium block text-ink-muted">
+                    {t('admin.users.userTotalSpend')}
+                  </span>
+                  <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
+                    <bdi dir="ltr" className="text-base font-bold tnum text-ink">
+                      {formatMoney(summary.totalSpend)}
+                    </bdi>
+                    <span className="text-[11px] font-normal text-ink-muted">
+                      {t('common.currency')}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-tile border border-line bg-surface-2">
+                  <span className="text-[11px] font-medium block text-ink-muted">
+                    {t('admin.users.userActiveConfigs')}
+                  </span>
+                  <div className="mt-1.5 flex items-baseline gap-1.5 tnum">
+                    <span className="text-base font-bold text-brand-fg">
+                      {formatNumber(summary.activeConfigsCount)}
+                    </span>
+                    <span className="text-[11px] text-ink-muted">
+                      / {formatNumber(summary.totalConfigsCount)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-tile border border-line bg-surface-2">
+                  <span className="text-[11px] font-medium block text-ink-muted">
+                    {t('admin.users.userApprovedReceipts')}
+                  </span>
+                  <div className="text-base font-bold tnum mt-1.5 text-ok-fg">
+                    {formatNumber(summary.receiptsApprovedCount)}
+                  </div>
+                  {(summary.forappApprovedCount ?? 0) > 0 && (
+                    <div className="text-[10.5px] text-brand-fg mt-0.5 flex items-center gap-1 tnum">
+                      <Zap className="w-3 h-3 shrink-0" />
+                      <span>
+                        {t('admin.users.userApprovedReceiptsForAppSub', {
+                          count: formatNumber(summary.forappApprovedCount ?? 0),
+                        })}
+                      </span>
                     </div>
                   )}
                 </div>
-              )}
 
-              <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userTotalDeposit')}
-                </span>
-                <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
-                  <bdi dir="ltr" className="text-base sm:text-lg font-bold tnum text-ink">
-                    {formatMoney(summary.totalDeposit)}
-                  </bdi>
-                  <span className="text-[11px] font-normal text-ink-muted">
-                    {t('common.currency')}
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userTotalSpend')}
-                </span>
-                <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
-                  <bdi dir="ltr" className="text-base sm:text-lg font-bold tnum text-ink">
-                    {formatMoney(summary.totalSpend)}
-                  </bdi>
-                  <span className="text-[11px] font-normal text-ink-muted">
-                    {t('common.currency')}
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userActiveConfigs')}
-                </span>
-                <div className="text-base sm:text-lg font-bold text-brand-fg tnum mt-1.5">
-                  {formatNumber(summary.activeConfigsCount)}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userApprovedReceipts')}
-                </span>
-                <div className="text-base sm:text-lg font-bold tnum mt-1.5 text-ok-fg">
-                  {formatNumber(summary.receiptsApprovedCount)}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                <span className="text-[11px] font-medium block text-ink-muted">
-                  {t('admin.users.userAuditEvents')}
-                </span>
-                <div className="text-base sm:text-lg font-bold tnum mt-1.5 text-ink-soft">
-                  {formatNumber(summary.auditEventsCount)}
-                </div>
-              </div>
-
-              {(user.reservedBalance ?? 0) > 0 && (
-                <div className="p-3.5 rounded-tile border border-warn/25 bg-warn-soft">
-                  <span className="text-[11px] font-medium block text-warn-fg">
-                    {t('admin.users.userReservedBalance')}
-                  </span>
-                  <div className="mt-1.5 flex items-baseline gap-1 flex-wrap">
-                    <bdi dir="ltr" className="text-base sm:text-lg font-bold tnum text-warn-fg">
-                      {formatMoney(user.reservedBalance ?? 0)}
-                    </bdi>
-                    <span className="text-[11px] font-normal text-warn-fg/80">
-                      {t('common.currency')}
+                {user.hasUsedTrial !== undefined && (
+                  <div className="p-3.5 rounded-tile border border-line bg-surface-2">
+                    <span className="text-[11px] font-medium block text-ink-muted">
+                      {t('admin.users.userTrialStatus')}
                     </span>
+                    <div className="text-sm font-semibold mt-1.5 text-ink">
+                      {user.hasUsedTrial
+                        ? t('admin.users.userTrialUsed')
+                        : t('admin.users.userTrialUnused')}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {user.hasUsedTrial !== undefined && (
-                <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                  <span className="text-[11px] font-medium block text-ink-muted">
-                    {t('admin.users.userTrialStatus')}
-                  </span>
-                  <div className="text-sm font-semibold mt-1.5 text-ink">
-                    {user.hasUsedTrial
-                      ? t('admin.users.userTrialUsed')
-                      : t('admin.users.userTrialUnused')}
+                {(user.referredUserCount !== undefined || summary.totalReferralBonus > 0) && (
+                  <div className="p-3.5 rounded-tile border border-line bg-surface-2">
+                    <span className="text-[11px] font-medium block text-ink-muted">
+                      {t('admin.users.userReferralSummary')}
+                    </span>
+                    <div className="text-xs font-semibold mt-1.5 text-ink tnum">
+                      {t('admin.users.userReferralCount', {
+                        count: formatNumber(user.referredUserCount ?? 0),
+                        bonus: formatMoney(summary.totalReferralBonus),
+                        currency: t('common.currency'),
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
-
-              {(user.referredUserCount !== undefined || summary.totalReferralBonus > 0) && (
-                <div className="p-3.5 rounded-tile border border-line bg-surface-2">
-                  <span className="text-[11px] font-medium block text-ink-muted">
-                    {t('admin.users.userReferralSummary')}
-                  </span>
-                  <div className="text-xs font-semibold mt-1.5 text-ink tnum">
-                    {t('admin.users.userReferralCount', {
-                      count: formatNumber(user.referredUserCount ?? 0),
-                      bonus: formatMoney(summary.totalReferralBonus),
-                      currency: t('common.currency'),
-                    })}
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
@@ -639,7 +665,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   onClick={() => setConfigEditor({ mode: 'create', config: null })}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{locale === 'fa' ? 'ساخت سرویس جدید' : 'Create Service'}</span>
+                  <span>{isFa ? 'ساخت سرویس جدید' : 'Create Service'}</span>
                 </Button>
               </div>
               {configs.length === 0 ? (
@@ -665,22 +691,33 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   const isSyncing = actionLoading === `sync-${cfg.id}`;
 
                   return (
-                    <div
+                    <article
                       key={cfg.id}
                       className="p-3.5 sm:p-4 rounded-tile border border-line bg-surface-2 space-y-3 transition-colors"
                     >
                       {/* Config Title and Badges */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                           <bdi
                             dir="ltr"
                             className="font-mono font-semibold text-xs sm:text-sm truncate text-ink"
                           >
                             {cfg.configUsername}
                           </bdi>
+                          {cfg.userLabel && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-ctl border font-medium bg-brand-soft/60 border-brand/20 text-brand-fg truncate max-w-[140px]">
+                              {cfg.userLabel}
+                            </span>
+                          )}
                           <span className="text-[11px] px-2 py-0.5 rounded-ctl border font-medium bg-surface border-line text-ink-soft">
                             {cfg.panelName || cfg.panelId}
                           </span>
+                          {cfg.autoRenewEnabled && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-ctl bg-ok-soft text-ok-fg font-medium">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              <span>{isFa ? 'تمدید خودکار' : 'Auto-Renew'}</span>
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -708,20 +745,20 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-0.5">
                         <div className="space-y-1.5">
                           <div className="flex justify-between items-center text-[11px] gap-2">
                             <span className="text-ink-muted">{t('admin.users.configTraffic')}</span>
                             <span className="tnum font-semibold text-ink">
                               {formatBytes(usedTraffic)}
                               <span className="text-ink-muted font-normal mx-1">
-                                {locale === 'fa' ? 'از' : '/'}
+                                {isFa ? 'از' : '/'}
                               </span>
                               {dataLimit > 0
                                 ? formatBytes(dataLimit)
                                 : t('admin.users.configTrafficUnlimited')}
                               {progressPct !== null &&
-                                ` (${formatNumber(progressPct)}${locale === 'fa' ? '٪' : '%'})`}
+                                ` (${formatNumber(progressPct)}${isFa ? '٪' : '%'})`}
                             </span>
                           </div>
                           {progressPct !== null && (
@@ -733,7 +770,6 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           )}
                         </div>
 
-                        {/* Expiry Date */}
                         <div className="flex items-center justify-between sm:justify-end gap-2 text-[11px]">
                           <span className="text-ink-muted">{t('admin.users.configExpire')}</span>
                           <span className="tnum font-medium text-ink">
@@ -758,6 +794,24 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
 
                       {/* Config Action Toolbar */}
                       <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line">
+                        <button
+                          type="button"
+                          onClick={() => setRenewTargetConfig(cfg)}
+                          className="h-8 px-2.5 rounded-ctl border text-xs font-semibold flex items-center gap-1 press rs-focus cursor-pointer bg-ok-soft border-ok/30 text-ok-fg hover:bg-ok/15"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{t('admin.users.btnRenewPaid')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setConfigEditor({ mode: 'edit', config: cfg })}
+                          className="h-8 px-2.5 rounded-ctl border text-xs font-medium flex items-center gap-1 press rs-focus cursor-pointer bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink"
+                        >
+                          <Pencil className="w-3 h-3 opacity-70" />
+                          <span>{t('admin.users.btnEditDirect')}</span>
+                        </button>
+
                         {cfg.subUrl && (
                           <>
                             <button
@@ -814,15 +868,6 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => setConfigEditor({ mode: 'edit', config: cfg })}
-                          className="h-8 px-2.5 rounded-ctl border text-xs font-medium flex items-center gap-1 press rs-focus cursor-pointer bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink"
-                        >
-                          <Pencil className="w-3 h-3 opacity-70" />
-                          <span>{locale === 'fa' ? 'ویرایش' : 'Edit'}</span>
-                        </button>
-
                         {onResetConfigUsage && (
                           <button
                             type="button"
@@ -859,14 +904,14 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           </button>
                         )}
                       </div>
-                    </div>
+                    </article>
                   );
                 })
               )}
             </div>
           )}
 
-          {/* Sub-tab 3: Transactions List */}
+          {/* Sub-tab 3: Transactions List (Clean stacked rows — zero title truncation!) */}
           {activeTab === 'transactions' && (
             <div className="space-y-2">
               {transactions.length === 0 ? (
@@ -879,32 +924,26 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   const typeLabel = getTransactionTypeLabel(tx.type, tx.description, t);
                   const friendlyDesc = formatTransactionDescription(tx.description, locale);
                   return (
-                    <div
+                    <article
                       key={tx.id}
-                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 flex items-center justify-between gap-2.5 text-xs transition-colors"
+                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 space-y-2 text-xs"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <IconTile tone={isCredit ? 'ok' : 'danger'} size="sm">
-                          {isCredit ? <ArrowDownLeft /> : <ArrowUpRight />}
-                        </IconTile>
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-semibold text-xs truncate text-ink">
-                              {typeLabel}
-                            </span>
-                            <bdi className="text-[11px] tnum text-ink-muted shrink-0" dir="ltr">
-                              {formatIsoDate(tx.createdAt)}
-                            </bdi>
-                          </div>
-                          <div className="text-[11px] truncate text-ink-soft" title={friendlyDesc}>
-                            {friendlyDesc}
-                          </div>
+                      {/* Row 1: Icon + Full Type Title + Signed Amount */}
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <IconTile
+                            tone={isCredit ? 'ok' : 'danger'}
+                            size="sm"
+                            className="shrink-0"
+                          >
+                            {isCredit ? <ArrowDownLeft /> : <ArrowUpRight />}
+                          </IconTile>
+                          <span className="font-semibold text-xs sm:text-sm text-ink leading-snug">
+                            {typeLabel}
+                          </span>
                         </div>
-                      </div>
-
-                      <div className="text-end space-y-0.5 shrink-0">
                         <div
-                          className={`tnum font-semibold text-xs sm:text-sm ${
+                          className={`tnum font-bold text-xs sm:text-sm shrink-0 ${
                             isCredit ? 'text-ok-fg' : 'text-danger-fg'
                           }`}
                         >
@@ -916,19 +955,41 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                             {t('common.currency')}
                           </span>
                         </div>
-                        <div className="text-[11px] tnum text-ink-muted">
-                          {t('admin.users.txBalanceAfter')}:{' '}
-                          <bdi dir="ltr">{formatMoney(tx.balanceAfter)}</bdi>
-                        </div>
                       </div>
-                    </div>
+
+                      {/* Row 2: Full Description (wrapped cleanly, no broken RTL clipping) */}
+                      {friendlyDesc && (
+                        <p className="m-0 text-[11.5px] leading-relaxed text-ink-soft break-words">
+                          {friendlyDesc}
+                        </p>
+                      )}
+
+                      {/* Row 3: Date + Balance After */}
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-line/70 text-[11px] tnum text-ink-muted">
+                        <bdi dir="ltr">{formatIsoDate(tx.createdAt)}</bdi>
+                        <span>
+                          {t('admin.users.txBalanceAfter')}:{' '}
+                          <bdi dir="ltr" className="font-medium text-ink-soft">
+                            {formatMoney(tx.balanceAfter)}
+                          </bdi>
+                        </span>
+                      </div>
+                    </article>
                   );
                 })
+              )}
+              {transactionsCount > transactions.length && transactions.length > 0 && (
+                <p className="text-[11px] text-center text-ink-muted tnum pt-1 m-0">
+                  {t('admin.users.showingLatestOf', {
+                    shown: formatNumber(transactions.length),
+                    total: formatNumber(transactionsCount),
+                  })}
+                </p>
               )}
             </div>
           )}
 
-          {/* Sub-tab 4: Orders List */}
+          {/* Sub-tab 4: Orders List (Consistent type badge + clean ASCII short ID) */}
           {activeTab === 'orders' && (
             <div className="space-y-2">
               {orders.length === 0 ? (
@@ -962,80 +1023,109 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   const specParts: string[] = [];
                   if (order.gbAmount && order.gbAmount > 0) {
                     specParts.push(
-                      locale === 'fa'
+                      isFa
                         ? `${formatNumber(order.gbAmount)} گیگ`
                         : `${formatNumber(order.gbAmount)} GB`
                     );
                   }
                   if (order.durationDays && order.durationDays > 0) {
                     specParts.push(
-                      locale === 'fa'
+                      isFa
                         ? `${formatNumber(order.durationDays)} روز`
                         : `${formatNumber(order.durationDays)}d`
                     );
                   }
-                  const typePrefix =
-                    order.type === 'renew_config'
-                      ? t('admin.users.orderTypeRenew')
-                      : t('admin.users.orderTypeNew');
-                  const displayTitle =
-                    order.packageName?.trim() ||
-                    (specParts.length > 0
-                      ? `${typePrefix} · ${specParts.join(' · ')}`
-                      : typePrefix);
+                  const isRenew = order.type === 'renew_config';
+                  const typeLabel = isRenew
+                    ? t('admin.users.orderTypeRenew')
+                    : t('admin.users.orderTypeNew');
+                  const pkgLabel = order.packageName?.trim() || specParts.join(' · ');
+                  const shortOrderId = formatReceiptShortId(order.id);
+                  const orderCopyKey = `order-${order.id}`;
 
                   return (
-                    <div
+                    <article
                       key={order.id}
-                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 flex items-center justify-between gap-2 text-xs"
+                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 space-y-2 text-xs"
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-semibold text-xs sm:text-sm text-ink truncate">
-                            {displayTitle}
-                          </span>
-                          <Badge variant={orderStatusBadge.variant} size="xs">
+                      {/* Top Row: Type + Package + Amount */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge variant={isRenew ? 'info' : 'primary'} size="xs">
+                              {typeLabel}
+                            </Badge>
+                            {pkgLabel && (
+                              <span className="font-semibold text-xs sm:text-sm text-ink">
+                                {pkgLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-end shrink-0">
+                          <div
+                            className={`tnum font-bold text-xs sm:text-sm ${
+                              order.status === 'completed'
+                                ? 'text-ok-fg'
+                                : order.status === 'failed' ||
+                                    order.status === 'needs_manual_review'
+                                  ? 'text-danger-fg'
+                                  : 'text-warn-fg'
+                            }`}
+                          >
+                            <bdi dir="ltr">{formatMoney(order.amount)}</bdi>{' '}
+                            <span className="font-normal text-[11px] text-ink-muted">
+                              {t('common.currency')}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom Row: Config Username + Short ASCII ID + Status + Date */}
+                      <div className="flex items-center justify-between gap-2 flex-wrap pt-1.5 border-t border-line/70 text-[11px] text-ink-muted">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          <Badge variant={orderStatusBadge.variant} dot size="xs">
                             {orderStatusBadge.label}
                           </Badge>
-                        </div>
-                        <div className="text-[11px] tnum text-ink-muted flex items-center gap-1.5 flex-wrap">
                           {order.configUsername && (
-                            <bdi dir="ltr" className="font-mono text-ink-soft">
+                            <bdi dir="ltr" className="font-mono text-ink-soft font-medium">
                               {order.configUsername}
                             </bdi>
                           )}
-                          <span>
-                            {t('common.idLabel')} <bdi dir="ltr">#{formatId(order.id)}</bdi>
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onCopyId(order.id, orderCopyKey)}
+                            className="inline-flex items-center gap-1 font-mono text-[10.5px] px-1.5 h-5 rounded border border-line bg-surface hover:border-line-strong text-ink-soft cursor-pointer"
+                            title={order.id}
+                          >
+                            <bdi dir="ltr">#{shortOrderId}</bdi>
+                            {isCopied(orderCopyKey) ? (
+                              <Check className="w-2.5 h-2.5 text-ok-fg" />
+                            ) : (
+                              <Copy className="w-2.5 h-2.5 opacity-60" />
+                            )}
+                          </button>
                         </div>
-                      </div>
-                      <div className="text-end space-y-0.5 shrink-0">
-                        <div
-                          className={`tnum font-semibold text-xs sm:text-sm ${
-                            order.status === 'completed'
-                              ? 'text-ok-fg'
-                              : order.status === 'failed' || order.status === 'needs_manual_review'
-                                ? 'text-danger-fg'
-                                : 'text-warn-fg'
-                          }`}
-                        >
-                          <bdi dir="ltr">{formatMoney(order.amount)}</bdi>{' '}
-                          <span className="font-normal text-[11px] text-ink-muted">
-                            {t('common.currency')}
-                          </span>
-                        </div>
-                        <bdi dir="ltr" className="block text-[11px] tnum text-ink-muted">
+                        <bdi dir="ltr" className="tnum shrink-0">
                           {formatIsoDate(order.createdAt)}
                         </bdi>
                       </div>
-                    </div>
+                    </article>
                   );
                 })
+              )}
+              {ordersCount > orders.length && orders.length > 0 && (
+                <p className="text-[11px] text-center text-ink-muted tnum pt-1 m-0">
+                  {t('admin.users.showingLatestOf', {
+                    shown: formatNumber(orders.length),
+                    total: formatNumber(ordersCount),
+                  })}
+                </p>
               )}
             </div>
           )}
 
-          {/* Sub-tab 5: Receipts List */}
+          {/* Sub-tab 5: Receipts & Confirmed ForApp Card-to-Card Deposits */}
           {activeTab === 'receipts' && (
             <div className="space-y-2">
               {receipts.length === 0 ? (
@@ -1043,68 +1133,169 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   {t('admin.users.noReceipts')}
                 </p>
               ) : (
-                receipts.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 flex items-center justify-between gap-2 flex-wrap text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="font-semibold tnum text-xs sm:text-sm text-ink">
-                        <bdi dir="ltr">{formatMoney(rec.amount)}</bdi>{' '}
-                        <span className="font-normal text-[11px] text-ink-muted">
-                          {t('common.currency')}
-                        </span>
+                receipts.map((rec) => {
+                  const isForAppAuto = rec.source === 'forapp_auto';
+                  const isForAppManual = rec.source === 'forapp_manual';
+                  const isForApp = isForAppAuto || isForAppManual;
+                  const shortId = formatReceiptShortId(rec.id);
+
+                  return (
+                    <article
+                      key={rec.id}
+                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 space-y-2 text-xs"
+                    >
+                      {/* Row 1: Amount + Source & Status Badges */}
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="font-bold tnum text-sm text-ink">
+                          <bdi dir="ltr">{formatMoney(rec.amount)}</bdi>{' '}
+                          <span className="font-normal text-[11px] text-ink-muted">
+                            {t('common.currency')}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isForApp ? (
+                            <Badge variant="info" size="xs">
+                              <Zap className="w-3 h-3" />
+                              <span>
+                                {isForAppManual
+                                  ? t('admin.receipts.badgeForAppManual')
+                                  : t('admin.receipts.badgeForAppAuto')}
+                              </span>
+                            </Badge>
+                          ) : (
+                            <Badge variant="neutral" size="xs">
+                              {t('admin.receipts.badgeManualReceipt')}
+                            </Badge>
+                          )}
+
+                          <Badge
+                            variant={
+                              rec.status === 'approved'
+                                ? 'success'
+                                : rec.status === 'rejected'
+                                  ? 'error'
+                                  : rec.status === 'voided'
+                                    ? 'neutral'
+                                    : 'warning'
+                            }
+                            dot
+                            size="xs"
+                          >
+                            {rec.status === 'approved'
+                              ? t('common.statusApproved')
+                              : rec.status === 'rejected'
+                                ? t('common.statusRejected')
+                                : rec.status === 'voided'
+                                  ? t('common.statusVoided')
+                                  : t('common.statusPending')}
+                          </Badge>
+                        </div>
                       </div>
-                      <div className="text-[11px] tnum text-ink-muted">
-                        {t('common.idLabel')} <bdi dir="ltr">#{formatReceiptShortId(rec.id)}</bdi>
+
+                      {/* Row 2: Short ID + Bank/Card + Actions + Date */}
+                      <div className="flex items-center justify-between gap-2 flex-wrap pt-1.5 border-t border-line/70 text-[11px] text-ink-muted">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <bdi dir="ltr" className="font-mono text-ink-soft">
+                            #{shortId}
+                          </bdi>
+                          {rec.bankName && (
+                            <>
+                              <span className="opacity-40">·</span>
+                              <span className="text-ink-soft">{rec.bankName}</span>
+                            </>
+                          )}
+                          {rec.forappCode && rec.forappCode !== '000' && (
+                            <>
+                              <span className="opacity-40">·</span>
+                              <span className="tnum">
+                                {t('admin.receipts.forappCode')}:{' '}
+                                <bdi dir="ltr" className="font-mono text-ink-soft">
+                                  {rec.forappCode}
+                                </bdi>
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {rec.photoFileId && (
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 text-[11px] px-2 h-6 rounded-ctl border press rs-focus cursor-pointer bg-brand-soft border-brand/25 hover:bg-brand/15 text-brand-fg"
+                              onClick={() =>
+                                setPhotoTarget({
+                                  id: rec.id,
+                                  mediaType: rec.mediaType ?? undefined,
+                                })
+                              }
+                              title={t('admin.receipts.viewPhoto')}
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              <span className="hidden sm:inline">
+                                {t('admin.receipts.viewPhoto')}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-[11px] px-2 h-6 rounded-ctl border press rs-focus cursor-pointer bg-surface border-line hover:border-line-strong text-ink-soft"
+                            onClick={() =>
+                              setReceiptDetailTarget({
+                                id: rec.id,
+                                telegramId: user.telegramId,
+                                amount: rec.amount,
+                                status: rec.status,
+                                createdAt: rec.createdAt,
+                                updatedAt: rec.updatedAt,
+                                photoFileId: rec.photoFileId ?? undefined,
+                                mediaType: rec.mediaType ?? undefined,
+                                reviewedBy: rec.reviewedBy ?? null,
+                                cardNumber: rec.cardNumber ?? null,
+                                duplicateOfReceiptId: rec.duplicateOfReceiptId ?? null,
+                                voidedAt: rec.voidedAt ?? null,
+                                voidedBy: rec.voidedBy ?? null,
+                                voidReason: rec.voidReason ?? null,
+                                source: rec.source ?? 'manual_receipt',
+                                bankName: rec.bankName ?? null,
+                                forappCode: rec.forappCode ?? null,
+                                matchedOrderId: rec.matchedOrderId ?? null,
+                                rawBody: rec.rawBody ?? null,
+                                cardSummary: rec.cardSummary ?? null,
+                                user: {
+                                  username: user.username,
+                                  firstName: user.firstName,
+                                  lastName: user.lastName,
+                                  balance: user.balance,
+                                },
+                              })
+                            }
+                            title={t('admin.receipts.details')}
+                          >
+                            <Info className="w-3 h-3" />
+                            <span>{t('admin.receipts.details')}</span>
+                          </button>
+                          <bdi dir="ltr" className="text-[10.5px] tnum">
+                            {formatIsoDate(rec.createdAt)}
+                          </bdi>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {rec.photoFileId && (
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-ctl border press rs-focus cursor-pointer bg-brand-soft border-brand/25 hover:bg-brand/15 text-brand-fg"
-                          onClick={() =>
-                            setPhotoTarget({ id: rec.id, mediaType: rec.mediaType ?? undefined })
-                          }
-                          title={t('admin.receipts.viewPhoto')}
-                        >
-                          <ImageIcon className="w-3 h-3" />
-                          <span className="hidden sm:inline">{t('admin.receipts.viewPhoto')}</span>
-                        </button>
-                      )}
-                      <Badge
-                        variant={
-                          rec.status === 'approved'
-                            ? 'success'
-                            : rec.status === 'rejected'
-                              ? 'error'
-                              : rec.status === 'voided'
-                                ? 'neutral'
-                                : 'warning'
-                        }
-                        dot
-                        size="xs"
-                      >
-                        {rec.status === 'approved'
-                          ? t('common.statusApproved')
-                          : rec.status === 'rejected'
-                            ? t('common.statusRejected')
-                            : rec.status === 'voided'
-                              ? t('common.statusVoided')
-                              : t('common.statusPending')}
-                      </Badge>
-                      <span dir="ltr" className="text-[10px] tnum text-ink-muted">
-                        {formatIsoDate(rec.createdAt)}
-                      </span>
-                    </div>
-                  </div>
-                ))
+                    </article>
+                  );
+                })
+              )}
+              {receiptsCount > receipts.length && receipts.length > 0 && (
+                <p className="text-[11px] text-center text-ink-muted tnum pt-1 m-0">
+                  {t('admin.users.showingLatestOf', {
+                    shown: formatNumber(receipts.length),
+                    total: formatNumber(receiptsCount),
+                  })}
+                </p>
               )}
             </div>
           )}
 
-          {/* Sub-tab 6: Audit Logs */}
+          {/* Sub-tab 6: Audit Logs (Fully Localized Human-Readable Cards) */}
           {activeTab === 'audit' && (
             <div className="space-y-2">
               {auditLogs.length === 0 ? (
@@ -1112,37 +1303,64 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   {t('admin.users.noAuditLogs')}
                 </p>
               ) : (
-                auditLogs.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 flex items-start justify-between gap-2.5 text-xs"
-                  >
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <IconTile tone="neutral" size="sm">
-                        <History />
-                      </IconTile>
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="font-mono text-[11px] font-semibold text-ink break-all">
-                          {entry.action}
-                        </div>
-                        <div className="text-[11px] text-ink-muted flex items-center gap-1.5 flex-wrap tnum">
-                          <span>
-                            {t('admin.users.auditActor', {
-                              id: formatId(entry.actorTelegramId),
-                            })}
-                          </span>
-                          <span className="opacity-40">·</span>
-                          <bdi dir="ltr" className="font-mono">
-                            {entry.entityType}:{entry.entityId}
-                          </bdi>
+                auditLogs.map((entry) => {
+                  const formatted = formatAuditEntry(entry, locale);
+                  return (
+                    <article
+                      key={entry.id}
+                      className="p-3 sm:p-3.5 rounded-tile border border-line bg-surface-2 space-y-2 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <IconTile tone={formatted.tone} size="sm" className="shrink-0 mt-0.5">
+                            <History />
+                          </IconTile>
+                          <div className="space-y-1 min-w-0">
+                            <div className="font-semibold text-xs sm:text-sm text-ink leading-snug">
+                              {formatted.title}
+                            </div>
+                            {(formatted.details.length > 0 || formatted.entityBadge) && (
+                              <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                                {formatted.entityBadge && (
+                                  <span className="px-1.5 py-0.5 rounded bg-surface border border-line text-ink-soft font-medium">
+                                    {formatted.entityBadge}
+                                  </span>
+                                )}
+                                {formatted.details.map((detail, idx) => (
+                                  <span
+                                    key={`${entry.id}-d-${idx}`}
+                                    className="px-1.5 py-0.5 rounded bg-surface-3/80 text-ink-soft tnum"
+                                  >
+                                    {detail}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <bdi dir="ltr" className="text-[10px] tnum text-ink-muted shrink-0">
-                      {formatIsoDate(entry.createdAt)}
-                    </bdi>
-                  </div>
-                ))
+
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-line/70 text-[11px] tnum text-ink-muted">
+                        <span>
+                          {formatted.isSystem
+                            ? t('admin.users.auditActorSystem')
+                            : t('admin.users.auditActor', {
+                                id: formatId(entry.actorTelegramId),
+                              })}
+                        </span>
+                        <bdi dir="ltr">{formatIsoDate(entry.createdAt)}</bdi>
+                      </div>
+                    </article>
+                  );
+                })
+              )}
+              {auditLogsCount > auditLogs.length && auditLogs.length > 0 && (
+                <p className="text-[11px] text-center text-ink-muted tnum pt-1 m-0">
+                  {t('admin.users.showingLatestOf', {
+                    shown: formatNumber(auditLogs.length),
+                    total: formatNumber(auditLogsCount),
+                  })}
+                </p>
               )}
             </div>
           )}
@@ -1165,7 +1383,6 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         loading={actionLoading === 'group'}
       />
 
-      {/* QR Code Modal for user subscription links */}
       <UserConfigQrModal
         config={qrModalConfig}
         onClose={() => setQrModalConfig(null)}
@@ -1173,7 +1390,6 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         isCopied={qrModalConfig ? isCopied(`qr-${qrModalConfig.id}`) : false}
       />
 
-      {/* Confirmation Modal for Ban, Reset Traffic, Revoke URL */}
       {confirmModal && (
         <UserConfirmModal
           isOpen={Boolean(confirmModal)}
@@ -1227,6 +1443,25 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         onClose={() => setConfigEditor(null)}
         onSaved={() => onRefreshDossier?.()}
         onNotify={notifyAction}
+      />
+
+      <AdminRenewConfigModal
+        isOpen={Boolean(renewTargetConfig)}
+        user={user}
+        config={renewTargetConfig}
+        onClose={() => setRenewTargetConfig(null)}
+        onOpenBalanceModal={onOpenBalanceModal}
+        onRenewed={() => onRefreshDossier?.()}
+        onNotify={notifyAction}
+      />
+
+      <ReceiptDetailModal
+        receipt={receiptDetailTarget}
+        onClose={() => setReceiptDetailTarget(null)}
+        onViewPhoto={(r) => {
+          setReceiptDetailTarget(null);
+          setPhotoTarget({ id: r.id, mediaType: r.mediaType });
+        }}
       />
 
       <ReceiptPhotoModal

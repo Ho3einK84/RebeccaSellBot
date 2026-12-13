@@ -93,6 +93,12 @@ export interface UserDossierResponse {
   configs: UserConfigItem[];
   transactions: UserTransactionItem[];
   auditLogs?: UserAuditLogItem[];
+  totals?: {
+    orders?: number;
+    receipts?: number;
+    transactions?: number;
+    auditLogs?: number;
+  };
 }
 
 export interface SendUserMessagePayload {

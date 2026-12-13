@@ -1,5 +1,5 @@
 import React from 'react';
-import { Copy, Check, Wallet, Eye, Loader2 } from 'lucide-react';
+import { Copy, Check, Wallet, Eye, Loader2, ShoppingBag } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -36,12 +36,20 @@ export const UserMobileCard: React.FC<UserMobileCardProps> = ({
       padding="md"
       className="space-y-3 hover:border-line-strong transition-colors text-start"
     >
+      {/* Top Identity Row */}
       <div className="flex justify-between items-start gap-2">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <Avatar name={user.firstName} username={user.username} size="md" />
+        <button
+          type="button"
+          onClick={() => onInspect(user.telegramId)}
+          disabled={inspecting}
+          className="flex items-center gap-2.5 min-w-0 flex-1 text-start cursor-pointer group rs-focus rounded-ctl"
+        >
+          <Avatar name={user.firstName} username={user.username} size="md" className="shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-              <span className="font-semibold text-sm truncate text-ink">{displayName}</span>
+              <span className="font-semibold text-sm truncate text-ink group-hover:text-brand-fg transition-colors">
+                {displayName}
+              </span>
               {user.group && (user.group.isAssigned || user.group.badge) && (
                 <Badge variant="primary" size="xs" className="shrink-0">
                   {user.group.badge || user.group.name}
@@ -53,7 +61,7 @@ export const UserMobileCard: React.FC<UserMobileCardProps> = ({
                 </Badge>
               )}
             </div>
-            <div className="text-xs tnum mt-0.5">
+            <div className="text-xs tnum mt-0.5 truncate">
               {user.username ? (
                 <bdi dir="ltr" className="font-medium text-brand-fg">
                   @{user.username}
@@ -63,7 +71,7 @@ export const UserMobileCard: React.FC<UserMobileCardProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </button>
 
         <button
           type="button"
@@ -82,37 +90,53 @@ export const UserMobileCard: React.FC<UserMobileCardProps> = ({
         </button>
       </div>
 
-      <Card subCard padding="sm" className="flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-1.5">
-          <Wallet
-            className={`w-4 h-4 shrink-0 ${user.balance < 0 ? 'text-danger-fg' : 'text-ok-fg'}`}
-          />
-          <bdi
-            dir="ltr"
-            className={`font-semibold text-sm tnum ${
-              user.balance < 0 ? 'text-danger-fg' : 'text-ok-fg'
-            }`}
-          >
-            {formatMoney(user.balance)}
-          </bdi>
-          <span className="text-xs text-ink-muted">{t('common.currency')}</span>
+      {/* Metrics Strip */}
+      <Card subCard padding="sm" className="space-y-2 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Wallet
+              className={`w-4 h-4 shrink-0 ${user.balance < 0 ? 'text-danger-fg' : 'text-ok-fg'}`}
+            />
+            <bdi
+              dir="ltr"
+              className={`font-bold text-sm tnum ${
+                user.balance < 0 ? 'text-danger-fg' : 'text-ok-fg'
+              }`}
+            >
+              {formatMoney(user.balance)}
+            </bdi>
+            <span className="text-[11px] text-ink-muted">{t('common.currency')}</span>
+          </div>
+
+          <div className="shrink-0">
+            {user.activeSubscriptionCount > 0 ? (
+              <Badge variant="success" dot size="xs">
+                {t('admin.users.activeSubsCount', {
+                  count: formatNumber(user.activeSubscriptionCount),
+                })}
+              </Badge>
+            ) : (
+              <Badge variant="neutral" size="xs">
+                {t('common.zeroActive')}
+              </Badge>
+            )}
+          </div>
         </div>
 
-        <div>
-          {user.activeSubscriptionCount > 0 ? (
-            <Badge variant="success" dot size="xs">
-              {t('admin.users.activeSubsCount', {
-                count: formatNumber(user.activeSubscriptionCount),
-              })}
-            </Badge>
-          ) : (
-            <Badge variant="neutral" size="xs">
-              {t('common.zeroActive')}
-            </Badge>
-          )}
-        </div>
+        {user.totalSpend > 0 && (
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-line/70 text-[11px] text-ink-muted tnum">
+            <span className="inline-flex items-center gap-1">
+              <ShoppingBag className="w-3 h-3 opacity-70" />
+              <span>{t('admin.users.colTotalSpend')}</span>
+            </span>
+            <span className="font-semibold text-ink-soft">
+              <bdi dir="ltr">{formatMoney(user.totalSpend)}</bdi> {t('common.currency')}
+            </span>
+          </div>
+        )}
       </Card>
 
+      {/* Primary Actions */}
       <div className="grid grid-cols-2 gap-2 pt-0.5">
         <Button
           type="button"

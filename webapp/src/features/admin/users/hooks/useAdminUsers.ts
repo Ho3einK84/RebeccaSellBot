@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
@@ -13,6 +13,10 @@ export function useAdminUsers() {
   const [page, setPage] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSearch, setActiveSearch] = useState('');
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const activeSearchRef = useRef(activeSearch);
+  activeSearchRef.current = activeSearch;
   const [filter, setFilter] = useState<UserFilterType>('all');
   const [sort, setSort] = useState<UserSortType>('newest');
   const [inspectingId, setInspectingId] = useState<number | null>(null);
@@ -35,6 +39,7 @@ export function useAdminUsers() {
       triggerHaptic('success');
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'receipts'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'configRenewalOptions'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.userDossier(variables.telegramId),
@@ -177,6 +182,7 @@ export function useAdminUsers() {
     onSuccess: (_data, variables) => {
       triggerHaptic('success');
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'configRenewalOptions'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.userGroups });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.userDossier(variables.telegramId),
@@ -187,16 +193,17 @@ export function useAdminUsers() {
     },
   });
 
-  const handleSearch = useCallback(
-    (query?: string) => {
-      const q = query !== undefined ? query : searchQuery;
-      setActiveSearch(q.trim());
-      setPage(1);
-    },
-    [searchQuery]
-  );
+  const handleSearch = useCallback((query?: string) => {
+    const next = (query !== undefined ? query : searchQueryRef.current).trim();
+    if (next === activeSearchRef.current) return;
+    activeSearchRef.current = next;
+    setActiveSearch(next);
+    setPage(1);
+  }, []);
 
   const handleClearSearch = useCallback(() => {
+    searchQueryRef.current = '';
+    activeSearchRef.current = '';
     setSearchQuery('');
     setActiveSearch('');
     setPage(1);
@@ -231,6 +238,7 @@ export function useAdminUsers() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.userDossier(targetId) });
       }
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'configRenewalOptions'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.userGroups });
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({ queryKey: queryKeys.panels });

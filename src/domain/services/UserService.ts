@@ -1,9 +1,11 @@
-import { and, count, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
   botAdmins,
+  forappDeposits,
+  paymentOrders,
   purchaseIntents,
   topupReceipts,
   userConfigs,
@@ -35,8 +37,35 @@ export type UserReportSummary = {
   receiptsApprovedCount: number;
   receiptsRejectedCount: number;
   receiptsPendingCount: number;
+  forappApprovedCount?: number;
   totalReceiptsCount: number;
   auditEventsCount: number;
+};
+
+export type UserReceiptRecord = {
+  id: string;
+  telegramId: number;
+  amount: number;
+  photoFileId: string;
+  mediaType: string;
+  fileUniqueId: string | null;
+  fileSha256: string | null;
+  duplicateOfReceiptId: string | null;
+  cardId: string | null;
+  cardNumber: string | null;
+  paymentOrderId: string | null;
+  status: string;
+  reviewedBy: number | null;
+  voidedAt: Date | null;
+  voidedBy: number | null;
+  voidReason: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  source: 'manual_receipt' | 'forapp_auto' | 'forapp_manual';
+  bankName?: string | null;
+  forappCode?: string | null;
+  matchedOrderId?: string | null;
+  rawBody?: string | null;
 };
 
 export type UserLocale = SupportedLocale;
@@ -118,7 +147,7 @@ export class UserService {
       }
     }
 
-    // 3. Search on topup_receipts table by receipt ID
+    // 3. Search on topup_receipts table by receipt ID (and confirmed ForApp deposit ID)
     if (!user && (query.startsWith('rec_') || query.length >= 6)) {
       const [receipt] = await db
         .select({ telegramId: topupReceipts.telegramId })
@@ -132,6 +161,26 @@ export class UserService {
           .select()
           .from(users)
           .where(eq(users.telegramId, receipt.telegramId))
+          .limit(1);
+      }
+    }
+
+    if (!user && query.toLowerCase().startsWith('fad_')) {
+      const [deposit] = await db
+        .select({ matchedTelegramId: forappDeposits.matchedTelegramId })
+        .from(forappDeposits)
+        .where(
+          and(
+            sql`LOWER(${forappDeposits.id}) = LOWER(${query})`,
+            isNotNull(forappDeposits.matchedTelegramId)
+          )
+        )
+        .limit(1);
+      if (deposit?.matchedTelegramId) {
+        [user] = await db
+          .select()
+          .from(users)
+          .where(eq(users.telegramId, deposit.matchedTelegramId))
           .limit(1);
       }
     }
@@ -315,7 +364,7 @@ export class UserService {
       .limit(limit);
     for (const o of configOwners) addCandidate(o.telegramId);
 
-    // 5. Receipts match
+    // 5. Receipts match (and confirmed ForApp deposit ID)
     if (query.startsWith('rec_') || query.length >= 6) {
       const receipts = await db
         .select({ telegramId: topupReceipts.telegramId })
@@ -325,6 +374,20 @@ export class UserService {
         )
         .limit(limit);
       for (const r of receipts) addCandidate(r.telegramId);
+    }
+
+    if (query.toLowerCase().startsWith('fad_')) {
+      const deposits = await db
+        .select({ matchedTelegramId: forappDeposits.matchedTelegramId })
+        .from(forappDeposits)
+        .where(
+          and(
+            sql`LOWER(${forappDeposits.id}) = LOWER(${query})`,
+            isNotNull(forappDeposits.matchedTelegramId)
+          )
+        )
+        .limit(limit);
+      for (const d of deposits) addCandidate(d.matchedTelegramId);
     }
 
     // 6. Wallet transactions match
@@ -549,6 +612,7 @@ export class UserService {
       [rejectedReceiptsRow],
       [pendingReceiptsRow],
       [auditCountRow],
+      [forappApprovedRow],
     ] = await Promise.all([
       db
         .select({ value: sql<number>`COALESCE(SUM(${walletTransactions.amount}), 0)` })
@@ -626,9 +690,20 @@ export class UserService {
         .select({ count: count() })
         .from(auditLogs)
         .where(eq(auditLogs.targetTelegramId, telegramId)),
+      db
+        .select({ count: count() })
+        .from(forappDeposits)
+        .where(
+          and(
+            eq(forappDeposits.matchedTelegramId, telegramId),
+            inArray(forappDeposits.status, ['matched', 'manual_matched'])
+          )
+        ),
     ]);
 
-    const approvedCount = Number(approvedReceiptsRow?.count ?? 0);
+    const manualApprovedCount = Number(approvedReceiptsRow?.count ?? 0);
+    const forappApprovedCount = Number(forappApprovedRow?.count ?? 0);
+    const approvedCount = manualApprovedCount + forappApprovedCount;
     const rejectedCount = Number(rejectedReceiptsRow?.count ?? 0);
     const pendingCount = Number(pendingReceiptsRow?.count ?? 0);
 
@@ -650,6 +725,7 @@ export class UserService {
       receiptsApprovedCount: approvedCount,
       receiptsRejectedCount: rejectedCount,
       receiptsPendingCount: pendingCount,
+      forappApprovedCount,
       totalReceiptsCount: approvedCount + rejectedCount + pendingCount,
       auditEventsCount: Number(auditCountRow?.count ?? 0),
     };
@@ -688,27 +764,142 @@ export class UserService {
     page = 1,
     pageSize = 5
   ): Promise<{
-    receipts: Array<typeof topupReceipts.$inferSelect>;
+    receipts: UserReceiptRecord[];
     total: number;
     totalPages: number;
     page: number;
   }> {
     const db = getDb();
     const safePageSize = clampPageSize(pageSize, 5);
-    const [countRes] = await db
-      .select({ count: count() })
-      .from(topupReceipts)
-      .where(eq(topupReceipts.telegramId, telegramId));
-    const total = Number(countRes?.count ?? 0);
+    const [[manualCountRes], [forappCountRes]] = await Promise.all([
+      db
+        .select({ count: count() })
+        .from(topupReceipts)
+        .where(eq(topupReceipts.telegramId, telegramId)),
+      db
+        .select({ count: count() })
+        .from(forappDeposits)
+        .where(
+          and(
+            eq(forappDeposits.matchedTelegramId, telegramId),
+            inArray(forappDeposits.status, ['matched', 'manual_matched'])
+          )
+        ),
+    ]);
+    const manualTotal = Number(manualCountRes?.count ?? 0);
+    const forappTotal = Number(forappCountRes?.count ?? 0);
+    const total = manualTotal + forappTotal;
     const { safePage, totalPages } = resolvePageBounds(page, safePageSize, total);
-    const rows = await db
-      .select()
-      .from(topupReceipts)
-      .where(eq(topupReceipts.telegramId, telegramId))
-      .orderBy(desc(topupReceipts.createdAt))
-      .limit(safePageSize)
-      .offset((safePage - 1) * safePageSize);
-    return { receipts: rows, total, totalPages, page: safePage };
+    const offset = (safePage - 1) * safePageSize;
+
+    const mapManual = (r: typeof topupReceipts.$inferSelect): UserReceiptRecord => ({
+      ...r,
+      source: 'manual_receipt',
+      bankName: null,
+      forappCode: null,
+      matchedOrderId: r.paymentOrderId ?? null,
+      rawBody: null,
+    });
+
+    if (forappTotal === 0) {
+      const rows = await db
+        .select()
+        .from(topupReceipts)
+        .where(eq(topupReceipts.telegramId, telegramId))
+        .orderBy(desc(topupReceipts.createdAt), desc(topupReceipts.id))
+        .limit(safePageSize)
+        .offset(offset);
+      return { receipts: rows.map(mapManual), total, totalPages, page: safePage };
+    }
+
+    const selectUserForApp = (limitCount: number, offsetCount: number) =>
+      db
+        .select({
+          id: forappDeposits.id,
+          matchedTelegramId: forappDeposits.matchedTelegramId,
+          amountRial: forappDeposits.amountRial,
+          amountToman: forappDeposits.amountToman,
+          depositStatus: forappDeposits.status,
+          bank: forappDeposits.bank,
+          code: forappDeposits.code,
+          rawBody: forappDeposits.rawBody,
+          matchedOrderId: forappDeposits.matchedOrderId,
+          matchedByAdminId: forappDeposits.matchedByAdminId,
+          createdAt: forappDeposits.createdAt,
+          updatedAt: forappDeposits.updatedAt,
+          orderCreditedAmount: paymentOrders.creditedAmount,
+          orderCardId: paymentOrders.cardId,
+          orderCardNumber: paymentOrders.cardNumber,
+          orderBankName: paymentOrders.bankName,
+        })
+        .from(forappDeposits)
+        .leftJoin(paymentOrders, eq(forappDeposits.matchedOrderId, paymentOrders.id))
+        .where(
+          and(
+            eq(forappDeposits.matchedTelegramId, telegramId),
+            inArray(forappDeposits.status, ['matched', 'manual_matched'])
+          )
+        )
+        .orderBy(desc(forappDeposits.createdAt), desc(forappDeposits.id))
+        .limit(limitCount)
+        .offset(offsetCount);
+
+    const mapForApp = (
+      r: Awaited<ReturnType<typeof selectUserForApp>>[number]
+    ): UserReceiptRecord => ({
+      id: r.id,
+      telegramId: r.matchedTelegramId ?? telegramId,
+      amount: r.orderCreditedAmount ?? r.amountToman ?? Math.floor((r.amountRial ?? 0) / 10),
+      photoFileId: '',
+      mediaType: 'forapp',
+      fileUniqueId: null,
+      fileSha256: null,
+      duplicateOfReceiptId: null,
+      cardId: r.orderCardId ?? null,
+      cardNumber: r.orderCardNumber ?? null,
+      paymentOrderId: r.matchedOrderId ?? null,
+      status: 'approved',
+      reviewedBy: r.matchedByAdminId ?? null,
+      voidedAt: null,
+      voidedBy: null,
+      voidReason: null,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      source: r.depositStatus === 'manual_matched' ? 'forapp_manual' : 'forapp_auto',
+      bankName: r.orderBankName ?? r.bank ?? null,
+      forappCode: r.code ?? null,
+      matchedOrderId: r.matchedOrderId ?? null,
+      rawBody: r.rawBody ?? null,
+    });
+
+    if (manualTotal === 0) {
+      const forAppRows = await selectUserForApp(safePageSize, offset);
+      return { receipts: forAppRows.map(mapForApp), total, totalPages, page: safePage };
+    }
+
+    const windowLimit = safePage * safePageSize;
+    const [manualRows, forAppRows] = await Promise.all([
+      db
+        .select()
+        .from(topupReceipts)
+        .where(eq(topupReceipts.telegramId, telegramId))
+        .orderBy(desc(topupReceipts.createdAt), desc(topupReceipts.id))
+        .limit(Math.min(windowLimit, manualTotal)),
+      selectUserForApp(Math.min(windowLimit, forappTotal), 0),
+    ]);
+
+    const merged = [...manualRows.map(mapManual), ...forAppRows.map(mapForApp)].sort((a, b) => {
+      const timeDiff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      if (timeDiff !== 0) return timeDiff;
+      return b.id.localeCompare(a.id);
+    });
+
+    return {
+      receipts: merged.slice(offset, offset + safePageSize),
+      total,
+      totalPages,
+      page: safePage,
+    };
   }
 
   async listOrdersForUser(
