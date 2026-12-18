@@ -26,6 +26,7 @@ export function registerUserRoutes(app: FastifyInstance, options: UserRoutesOpti
     adminService: options.adminService,
     adminIds: options.adminIds,
     supportUrl: options.supportUrl,
+    basePath: options.basePath,
   });
 
   app.register(async (userScope) => {

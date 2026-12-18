@@ -1,6 +1,6 @@
 {
   "name": "rsbot",
-  "version": "0.7.5",
+  "version": "0.8.0",
   "private": true,
   "description": "RebeccaSellBot - Telegram VPN sales bot for Rebecca Panel (REST API only)",
   "type": "module",
@@ -54,6 +54,7 @@
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
+    "@fastify/compress": "9.4.2",
     "@fastify/cookie": "11.1.5",
     "@fastify/cors": "11.4.3",
     "@fastify/jwt": "10.2.9",

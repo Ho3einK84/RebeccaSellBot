@@ -51,6 +51,8 @@ interface ModulesTabProps {
   onOpenBroadcast?: () => void;
   onOpenChannels?: () => void;
   onOpenCleanup?: () => void;
+  onOpenPromos?: () => void;
+  onOpenDiscounts?: () => void;
 }
 
 interface StatusPill {
@@ -116,6 +118,8 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenBroadcast,
   onOpenChannels,
   onOpenCleanup,
+  onOpenPromos,
+  onOpenDiscounts,
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
@@ -123,59 +127,11 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
 
   const cleanBotUsername = botUsername?.trim().replace(/^@+/u, '') || '';
 
-  // Non-blocking live status queries — share cache with their respective modals so opening is instant.
-  const { data: bankCardsData } = useQuery({
-    queryKey: queryKeys.bankCards,
-    queryFn: () => api.getAdminBankCards(),
-    staleTime: 60_000,
-  });
-
-  const { data: gatewaysData } = useQuery({
-    queryKey: queryKeys.paymentGateways,
-    queryFn: () => api.getAdminPaymentGateways(),
-    staleTime: 60_000,
-  });
-
-  const { data: receiptSettingsData } = useQuery({
-    queryKey: queryKeys.receiptSettings,
-    queryFn: () => api.getReceiptSettings(),
-    staleTime: 60_000,
-  });
-
-  const { data: forcedJoinData } = useQuery({
-    queryKey: queryKeys.forcedJoin,
-    queryFn: () => api.getAdminForcedJoin(),
-    staleTime: 60_000,
-  });
-
-  const { data: bulkGiftData } = useQuery({
-    queryKey: queryKeys.bulkGiftJobs(1),
-    queryFn: () => api.getAdminBulkGiftJobs(1, 5),
-    staleTime: 30_000,
-  });
-
-  const { data: userGroupsData } = useQuery({
-    queryKey: queryKeys.userGroups,
-    queryFn: () => api.getAdminUserGroups(),
-    staleTime: 60_000,
-  });
-
-  const { data: broadcastsData } = useQuery({
-    queryKey: queryKeys.broadcasts,
-    queryFn: () => api.getAdminBroadcastJobs(),
-    staleTime: 60_000,
-  });
-
-  const { data: channelsData } = useQuery({
-    queryKey: queryKeys.channels,
-    queryFn: () => api.getAdminChannels(),
-    staleTime: 60_000,
-  });
-
-  const { data: manualReviewData } = useQuery({
-    queryKey: queryKeys.cleanupManualReview,
-    queryFn: () => api.getCleanupManualReview(),
-    staleTime: 60_000,
+  // Single aggregated summary query replaces 9 concurrent requests on ModulesTab mount.
+  const { data: summary } = useQuery({
+    queryKey: queryKeys.modulesSummary,
+    queryFn: () => api.getAdminModulesSummary(),
+    staleTime: 45_000,
   });
 
   const openBotDeepLink = (payload: string) => {
@@ -185,13 +141,13 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   };
 
   const bankCardPills: StatusPill[] = [];
-  if (bankCardsData) {
-    if (bankCardsData.cards.length > 0) {
+  if (summary?.bankCards) {
+    if (summary.bankCards.totalCount > 0) {
       bankCardPills.push({
         label: t('admin.modules.statusActiveCards', {
-          count: formatNumber(bankCardsData.activeCount),
+          count: formatNumber(summary.bankCards.activeCount),
         }),
-        variant: bankCardsData.activeCount > 0 ? 'success' : 'warning',
+        variant: summary.bankCards.activeCount > 0 ? 'success' : 'warning',
         dot: true,
       });
     } else {
@@ -201,7 +157,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
         dot: true,
       });
     }
-    if (bankCardsData.uniqueTopupAmountEnabled) {
+    if (summary.bankCards.uniqueTopupAmountEnabled) {
       bankCardPills.push({
         label: t('admin.modules.statusUniqueAmount'),
         variant: 'info',
@@ -210,21 +166,21 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   }
 
   const gatewayPills: StatusPill[] = [];
-  if (gatewaysData) {
+  if (summary?.gateways) {
     gatewayPills.push({
       label: 'ForApp',
-      variant: gatewaysData.forapp.enabled ? 'success' : 'neutral',
+      variant: summary.gateways.forappEnabled ? 'success' : 'neutral',
       dot: true,
     });
     gatewayPills.push({
       label: 'NOWPayments',
-      variant: gatewaysData.nowpayments.enabled ? 'success' : 'neutral',
+      variant: summary.gateways.nowpaymentsEnabled ? 'success' : 'neutral',
       dot: true,
     });
-    if (gatewaysData.forapp.unmatchedCount > 0) {
+    if (summary.gateways.forappUnmatchedCount > 0) {
       gatewayPills.push({
         label: t('admin.modules.statusUnmatchedCount', {
-          count: formatNumber(gatewaysData.forapp.unmatchedCount),
+          count: formatNumber(summary.gateways.forappUnmatchedCount),
         }),
         variant: 'warning',
       });
@@ -232,42 +188,42 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   }
 
   const receiptPills: StatusPill[] = [];
-  if (receiptSettingsData) {
+  if (summary?.receiptSettings) {
     receiptPills.push({
-      label: receiptSettingsData.enabled
+      label: summary.receiptSettings.enabled
         ? t('admin.modules.statusAlertsOn')
         : t('admin.modules.statusAlertsOff'),
-      variant: receiptSettingsData.enabled ? 'success' : 'neutral',
+      variant: summary.receiptSettings.enabled ? 'success' : 'neutral',
       dot: true,
     });
     receiptPills.push({
       label:
-        receiptSettingsData.duplicatePolicy === 'block'
+        summary.receiptSettings.duplicatePolicy === 'block'
           ? t('admin.modules.statusDupBlock')
           : t('admin.modules.statusDupWarn'),
-      variant: receiptSettingsData.duplicatePolicy === 'block' ? 'warning' : 'info',
+      variant: summary.receiptSettings.duplicatePolicy === 'block' ? 'warning' : 'info',
     });
   }
 
   const forcedJoinPills: StatusPill[] = [];
-  if (forcedJoinData) {
+  if (summary?.forcedJoin) {
     const scopeLabel =
-      forcedJoinData.scope === 'all'
+      summary.forcedJoin.scope === 'all'
         ? t('admin.modules.statusScopeAll')
-        : forcedJoinData.scope === 'trial_only'
+        : summary.forcedJoin.scope === 'trial_only'
           ? t('admin.modules.statusScopeTrial')
-          : forcedJoinData.scope === 'purchase_and_trial'
+          : summary.forcedJoin.scope === 'purchase_and_trial'
             ? t('admin.modules.statusScopePurchaseTrial')
             : t('admin.modules.statusScopeOff');
     forcedJoinPills.push({
       label: scopeLabel,
-      variant: forcedJoinData.scope === 'off' ? 'neutral' : 'success',
+      variant: summary.forcedJoin.scope === 'off' ? 'neutral' : 'success',
       dot: true,
     });
-    if (forcedJoinData.activeCount > 0) {
+    if (summary.forcedJoin.activeCount > 0) {
       forcedJoinPills.push({
         label: t('admin.modules.statusActiveChannels', {
-          count: formatNumber(forcedJoinData.activeCount),
+          count: formatNumber(summary.forcedJoin.activeCount),
         }),
         variant: 'info',
       });
@@ -275,11 +231,11 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   }
 
   const bulkGiftPills: StatusPill[] = [];
-  if (bulkGiftData) {
-    if (bulkGiftData.activeCount > 0) {
+  if (summary?.bulkGift) {
+    if (summary.bulkGift.activeCount > 0) {
       bulkGiftPills.push({
         label: t('admin.modules.statusActiveCampaigns', {
-          count: formatNumber(bulkGiftData.activeCount),
+          count: formatNumber(summary.bulkGift.activeCount),
         }),
         variant: 'warning',
         dot: true,
@@ -294,25 +250,28 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   }
 
   const userGroupsPills: StatusPill[] = [];
-  if (userGroupsData) {
-    const groups = userGroupsData.groups;
-    if (groups.length > 0) {
+  if (summary?.userGroups) {
+    if (summary.userGroups.totalCount > 0) {
       userGroupsPills.push({
-        label: t('admin.modules.statusGroupsCount', { count: formatNumber(groups.length) }),
+        label: t('admin.modules.statusGroupsCount', {
+          count: formatNumber(summary.userGroups.totalCount),
+        }),
         variant: 'success',
         dot: true,
       });
-      const defaultGrp = groups.find((g) => g.isDefault);
-      if (defaultGrp) {
+      if (summary.userGroups.defaultGroupName) {
         userGroupsPills.push({
-          label: t('admin.modules.statusDefaultGroup', { name: defaultGrp.name }),
+          label: t('admin.modules.statusDefaultGroup', {
+            name: summary.userGroups.defaultGroupName,
+          }),
           variant: 'info',
         });
       }
-      const creditCount = groups.filter((g) => g.creditLimit > 0).length;
-      if (creditCount > 0) {
+      if (summary.userGroups.creditVipCount > 0) {
         userGroupsPills.push({
-          label: t('admin.modules.statusCreditVipGroups', { count: formatNumber(creditCount) }),
+          label: t('admin.modules.statusCreditVipGroups', {
+            count: formatNumber(summary.userGroups.creditVipCount),
+          }),
           variant: 'warning',
         });
       }
@@ -326,16 +285,12 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   }
 
   const broadcastPills: StatusPill[] = [];
-  if (broadcastsData) {
-    const runningCount = broadcastsData.jobs.filter((j) =>
-      ['running', 'queued'].includes(j.status)
-    ).length;
-    const scheduledCount = broadcastsData.jobs.filter(
-      (j) => j.status === 'queued' && Boolean(j.scheduledAt)
-    ).length;
-    if (runningCount > 0) {
+  if (summary?.broadcasts) {
+    if (summary.broadcasts.runningCount > 0) {
       broadcastPills.push({
-        label: t('admin.modules.statusBroadcastRunning', { count: formatNumber(runningCount) }),
+        label: t('admin.modules.statusBroadcastRunning', {
+          count: formatNumber(summary.broadcasts.runningCount),
+        }),
         variant: 'info',
         dot: true,
       });
@@ -346,18 +301,20 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
         dot: true,
       });
     }
-    if (scheduledCount > 0) {
+    if (summary.broadcasts.scheduledCount > 0) {
       broadcastPills.push({
-        label: t('admin.modules.statusBroadcastScheduled', { count: formatNumber(scheduledCount) }),
+        label: t('admin.modules.statusBroadcastScheduled', {
+          count: formatNumber(summary.broadcasts.scheduledCount),
+        }),
         variant: 'warning',
       });
     }
   }
 
   const managedChannelPills: StatusPill[] = [];
-  if (channelsData) {
-    const total = channelsData.channels.length;
-    const ready = channelsData.channels.filter((c) => c.canPost).length;
+  if (summary?.channels) {
+    const total = summary.channels.totalCount;
+    const ready = summary.channels.readyCount;
     if (total > 0) {
       managedChannelPills.push({
         label: t('admin.modules.statusManagedChannels', { count: formatNumber(total) }),
@@ -380,8 +337,8 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   }
 
   const cleanupPills: StatusPill[] = [];
-  if (manualReviewData) {
-    const pendingReview = manualReviewData.intents.length;
+  if (summary?.cleanup) {
+    const pendingReview = summary.cleanup.manualReviewPendingCount;
     if (pendingReview > 0) {
       cleanupPills.push({
         label: t('admin.modules.statusManualReviewPending', {
@@ -399,8 +356,89 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     }
   }
 
+  const promoPills: StatusPill[] = [];
+  if (summary?.promos) {
+    if (summary.promos.activeCount > 0) {
+      promoPills.push({
+        label: t('admin.modules.statusActivePromos', {
+          count: formatNumber(summary.promos.activeCount),
+        }),
+        variant: 'success',
+        dot: true,
+      });
+    } else {
+      promoPills.push({
+        label: t('admin.modules.statusNoPromos'),
+        variant: 'neutral',
+        dot: true,
+      });
+    }
+    if (summary.promos.totalRedemptions > 0) {
+      promoPills.push({
+        label: t('admin.modules.statusPromoRedemptions', {
+          count: formatNumber(summary.promos.totalRedemptions),
+        }),
+        variant: 'info',
+      });
+    }
+  }
+
+  const discountPills: StatusPill[] = [];
+  if (summary?.discounts) {
+    if (summary.discounts.activeCount > 0) {
+      discountPills.push({
+        label: t('admin.modules.statusActiveDiscounts', {
+          count: formatNumber(summary.discounts.activeCount),
+        }),
+        variant: 'success',
+        dot: true,
+      });
+    } else if (summary.discounts.scheduledCount === 0) {
+      discountPills.push({
+        label: t('admin.modules.statusNoDiscounts'),
+        variant: 'neutral',
+        dot: true,
+      });
+    }
+    if (summary.discounts.scheduledCount > 0) {
+      discountPills.push({
+        label: t('admin.modules.statusScheduledDiscounts', {
+          count: formatNumber(summary.discounts.scheduledCount),
+        }),
+        variant: 'info',
+        dot: summary.discounts.activeCount === 0,
+      });
+    }
+  }
+
   // Zone 1: Categorized Live WebApp Settings (Apple Settings Inset Grouped Style)
   const activeToolGroups: ActiveToolGroup[] = [
+    {
+      id: 'sales-campaigns',
+      label: t('admin.modules.groupSalesCampaigns'),
+      icon: Flame,
+      tone: 'warn',
+      items: [
+        {
+          id: 'promo',
+          icon: Ticket,
+          tone: 'accent',
+          title: t('admin.modules.promo'),
+          desc: t('admin.modules.promoSub'),
+          pills: promoPills,
+          onOpen: onOpenPromos,
+        },
+        {
+          id: 'discounts',
+          icon: Flame,
+          tone: 'warn',
+          title: t('admin.modules.discounts'),
+          desc: t('admin.modules.discountsSub'),
+          pills: discountPills,
+          onOpen: onOpenDiscounts,
+        },
+      ],
+    },
     {
       id: 'payments-billing',
       label: t('admin.modules.groupPayments'),
@@ -516,7 +554,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     },
   ];
 
-  // Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists)
+  // Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists — 6 deferred modules)
   const comingSoonGroups: ComingSoonGroup[] = [
     {
       id: 'sales-growth',
@@ -524,22 +562,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       icon: Flame,
       tone: 'warn',
       items: [
-        {
-          id: 'promo',
-          icon: Ticket,
-          tone: 'accent',
-          title: t('admin.modules.promo'),
-          desc: t('admin.modules.promoSub'),
-          deepLink: 'adm_promos',
-        },
-        {
-          id: 'discounts',
-          icon: Flame,
-          tone: 'warn',
-          title: t('admin.modules.discounts'),
-          desc: t('admin.modules.discountsSub'),
-          deepLink: 'adm_discounts',
-        },
         {
           id: 'trial',
           icon: Timer,

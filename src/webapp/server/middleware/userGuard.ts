@@ -6,6 +6,7 @@ import { resolveRegistrationBlockedCopy } from '../../../domain/services/Registr
 import type { TranslationService } from '../../../domain/services/TranslationService.js';
 import type { UserService } from '../../../domain/services/UserService.js';
 import { resolveConfiguredSupportPayload } from '../../../domain/services/SupportDestination.js';
+import { normalizeBasePath, stripBasePath } from '../../../infra/appBasePath.js';
 
 export interface UserGuardDeps {
   userService: Pick<UserService, 'isBanned'> &
@@ -15,9 +16,11 @@ export interface UserGuardDeps {
   adminService?: AdminService;
   adminIds?: number[];
   supportUrl?: string;
+  basePath?: string;
 }
 
 export function createUserAccessGuard(deps: UserGuardDeps) {
+  const normalizedBasePath = deps.basePath ? normalizeBasePath(deps.basePath) : '';
   const resolveSupportPayload = () => {
     const { supportEnabled, supportUrl, supportUsername, supportLabel } =
       resolveConfiguredSupportPayload({
@@ -117,8 +120,13 @@ export function createUserAccessGuard(deps: UserGuardDeps) {
     }
 
     // 4. Forced channel membership check for global (`all`) scope.
-    // Admins bypass, and the re-check endpoint stays reachable while locked.
-    const routePath = request.routeOptions?.url ?? request.url.split('?')[0] ?? '';
+    // Admins bypass, and the re-check endpoint stays reachable while locked
+    // (including when mounted under a subpath like `/bot<12hex>` in External App mode).
+    const rawRoutePath =
+      (request.routeOptions?.url ?? request.url.split('?')[0] ?? '').replace(/\/+$/u, '') || '/';
+    const routePath = normalizedBasePath
+      ? stripBasePath(normalizedBasePath, rawRoutePath)
+      : rawRoutePath;
     if (
       !isAdmin &&
       deps.forcedJoinService &&

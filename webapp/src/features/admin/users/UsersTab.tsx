@@ -209,16 +209,17 @@ export const UsersTab: React.FC<UsersTabProps> = ({
 
       {!isLoading && users.length > 0 && (
         <div className="grid grid-cols-1 gap-3 md:hidden">
-          {users.map((u) => (
-            <UserMobileCard
-              key={u.telegramId}
-              user={u}
-              onInspect={inspectUser}
-              onOpenBalanceModal={setBalanceModalUser}
-              onCopyId={(text, key) => void handleCopyWithToast(text, key)}
-              isCopied={isCopied(`user-${u.telegramId}`)}
-              inspecting={inspectingId === u.telegramId && isInspecting}
-            />
+          {users.map((u, idx) => (
+            <div key={u.telegramId} className={idx >= 4 ? 'rs-list-item-auto' : undefined}>
+              <UserMobileCard
+                user={u}
+                onInspect={inspectUser}
+                onOpenBalanceModal={setBalanceModalUser}
+                onCopyId={(text, key) => void handleCopyWithToast(text, key)}
+                isCopied={isCopied(`user-${u.telegramId}`)}
+                inspecting={inspectingId === u.telegramId && isInspecting}
+              />
+            </div>
           ))}
         </div>
       )}

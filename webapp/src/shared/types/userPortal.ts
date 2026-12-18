@@ -640,3 +640,9 @@ export interface ForcedJoinCheckResponse {
   scope: ForcedJoinScopeDto;
   channels: ForcedJoinChannelDto[];
 }
+
+export interface UserBootstrapResponse {
+  profile: UserProfileResponse;
+  configs: UserConfigsResponse;
+  transactions: UserTransactionsResponse;
+}

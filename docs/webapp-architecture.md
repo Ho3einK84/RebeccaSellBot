@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture
 
-> **Last synced with version:** `v0.7.5`
+> **Last synced with version:** `v0.8.0`
 
 Unified User & Admin **Telegram Mini App** built with **Fastify 5** + **React 19** / **Tailwind CSS v4** / **@ui-sdk/react** Liquid Glass / **TanStack Query**, providing feature parity with the Telegram bot.
 
@@ -23,24 +23,24 @@ Mini App Launch (initData + optional start_param / query)
          └─ 403 CHANNEL_JOIN_REQUIRED (when forced_join_scope = all; admins bypass)
 ```
 
-- **Subpath-Agnostic Build (`vite.config.ts`, `basePath.ts`, `server.ts`):** Builds with `base: './'` so one `dist/webapp` works at `/` or `/bot<12hex>`. Fastify caches `index.html` with `<meta name="rsbot-base-path" content="..." />`, redirects bare `${basePath}` (`301`) to `${basePath}/` preserving query strings, isolates session cookies per subpath, and routes `fetchWithAuth()`, receipt photos, and `/open` links via `withBasePath()` / `getAppBaseUrl()`.
-- **Lean Code-Split WebView Bundle:** Lazy-loaded tabs/modals, on-demand `en` locale & `qrcode` imports, and lazy `vendor-glass` isolation ship `0 B` of WebGL2 to non-WebGL2 or `prefers-reduced-motion` clients, paired with `ChunkLoadError` recovery and `--tg-viewport-stable-height` sizing.
-- **Defensive Client (`api.ts`):** Enforces 20s timeouts, single-flight `401` session recovery (`onSessionExpired`), and explicit `ApiClientError(202)` handling for pending settlement states (`PURCHASE_OUTCOME_PENDING`, `REFUND_OUTCOME_PENDING`).
+- **Subpath-Agnostic Build, Compression & Security Headers (`vite.config.ts`, `basePath.ts`, `server.ts`):** Builds with `base: './'` so one `dist/webapp` works at `/` or `/bot<12hex>`. Fastify serves Brotli/Gzip responses via `@fastify/compress`, enforces CSP (`frame-ancestors`), `Referrer-Policy`, `Permissions-Policy`, conditional HSTS, and `Cache-Control: no-store` on `/api/*`, caches `index.html` with `<meta name="rsbot-base-path" content="..." />`, redirects bare `${basePath}` (`301`) to `${basePath}/` preserving query strings, isolates session cookies per subpath, and normalizes subpath paths inside `userGuard`.
+- **Lean Code-Split WebView Bundle & Instant Transitions:** Lazy-loaded tabs/modals, `requestIdleCallback`-deferred `vendor-glass` chunk loading (shipping `0 B` of WebGL2 to non-WebGL2 or `prefers-reduced-motion` clients), visited-tab state caching (`content-visibility: hidden` + `inert`), below-the-fold list virtualization (`content-visibility: auto`), pure-CSS `overscroll-behavior: contain` stacked modals, and RTL-aware horizontal scroll fade hints.
+- **Defensive & Aggregated Client (`api.ts`, `UserPortal.tsx`, `ModulesTab.tsx`):** Single-round-trip `GET /api/user/bootstrap` (hydrating profile/configs/transactions) and `GET /api/admin/modules/summary` (replacing 9 parallel queries), 20s timeouts, single-flight `401` recovery (`onSessionExpired`), and explicit `ApiClientError(202)` handling for pending settlement states.
 
 ---
 
 ## 2. Backend Route Map (`src/webapp/server/routes/`)
 
-| Module                               | Endpoints                                                                                                                                                                             | Scope                                                                                                                  |
-| :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------- |
-| `user/profileRoutes.ts`              | `GET /api/user/profile`, `POST /api/user/locale`, `/forced-join/check`, `/trial/*`, `/wheel/*`                                                                                        | Profile (group, credit/debt, support), locale sync, forced join, free trial, Lucky Wheel.                              |
-| `user/configRoutes.ts`               | `GET /api/user/configs`, `POST .../sync-all`, `/claim`, `PATCH .../:id/label`, `.../:id/{usage,renewal-options,refund-quote,auto-renew,toggle-status,revoke,refresh,delete,transfer}` | Subscription lifecycle, personal labels, external claim, per-node usage, renewals, P2P, refunds.                       |
-| `user/shopRoutes.ts`                 | `GET /api/user/{packages,quote}`, `POST /api/user/promo/{quote,redeem}`, `POST /api/user/checkout[/:id/confirm]`                                                                      | Group & flash-sale pricing, stock caps (`409` on exhaustion), promo codes, 3-phase saga.                               |
-| `user/walletRoutes.ts`               | `GET /api/user/{transactions,receipts}`, `POST /api/user/topup/{prepare,receipt,forapp-order,nowpayments-order}`, `/orders/*`, `/wallet/transfer/*`                                   | Ledger, zero-disk receipt uploads, ForApp/NOWPayments orders, positive-only P2P transfers.                             |
-| `authRoutes.ts` & `server.ts`        | `GET /api/health`, `/api/caddy-check`, `/metrics` (loopback), `POST /api/rebecca-webhook`, `/api/auth/*`                                                                              | Health probes, Caddy TLS check, Rebecca webhook, sanitized `appVersion`, `initData` auth.                              |
-| `connectRedirectRoutes.ts`           | `GET /open?app=<id>&t=<sealed>`                                                                                                                                                       | HKDF + `AES-256-GCM` sealed SmartConnect redirect with nonce CSP and `no-referrer`.                                    |
-| `paymentWebhookRoutes.ts`            | `POST /api/webhooks/forapp`, `POST /api/webhooks/nowpayments`                                                                                                                         | Public gateway webhooks (`X-API-Key` / `HMAC-SHA512`).                                                                 |
-| `admin*Routes.ts` & `adminPackages/` | `/api/admin/{overview,users,receipts,panels,packages,categories,pricing/custom,groups,payment-gateways,forced-join,bulk-gift,channels,analytics,broadcast,cleanup}`                   | Full Admin Portal REST APIs (CRM, admin renewal, unified receipts, panel sync/telemetry, groups, gateways, campaigns). |
+| Module                        | Endpoints                                                                                                                                                                                            | Scope                                                                                                                                           |
+| :---------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user/profileRoutes.ts`       | `GET /api/user/{bootstrap,profile}`, `POST /api/user/locale`, `/forced-join/check`, `/trial/*`, `/wheel/*`                                                                                           | Aggregated bootstrap, profile (group, credit/debt, support), locale sync, forced join, free trial, Lucky Wheel.                                 |
+| `user/configRoutes.ts`        | `GET /api/user/configs`, `POST .../sync-all`, `/claim`, `PATCH .../:id/label`, `.../:id/{usage,renewal-options,refund-quote,auto-renew,toggle-status,revoke,refresh,delete,transfer}`                | Subscription lifecycle, personal labels, external claim, per-node usage, renewals, P2P, refunds.                                                |
+| `user/shopRoutes.ts`          | `GET /api/user/{packages,quote}`, `POST /api/user/promo/{quote,redeem}`, `POST /api/user/checkout[/:id/confirm]`                                                                                     | Group & flash-sale pricing, stock caps (`409` on exhaustion), promo codes, 3-phase saga.                                                        |
+| `user/walletRoutes.ts`        | `GET /api/user/{transactions,receipts}`, `POST /api/user/topup/{prepare,receipt,forapp-order,nowpayments-order}`, `/orders/*`, `/wallet/transfer/*`                                                  | Ledger, zero-disk receipt uploads, ForApp/NOWPayments orders, positive-only P2P transfers.                                                      |
+| `authRoutes.ts` & `server.ts` | `GET /api/health`, `/api/caddy-check`, `/metrics` (loopback), `POST /api/rebecca-webhook`, `/api/auth/*`                                                                                             | Health probes, Caddy TLS check, Rebecca webhook, sanitized `appVersion`, `initData` auth.                                                       |
+| `connectRedirectRoutes.ts`    | `GET /open?app=<id>&t=<sealed>`                                                                                                                                                                      | HKDF + `AES-256-GCM` sealed SmartConnect redirect with nonce CSP and `no-referrer`.                                                             |
+| `paymentWebhookRoutes.ts`     | `POST /api/webhooks/forapp`, `POST /api/webhooks/nowpayments`                                                                                                                                        | Public gateway webhooks (`X-API-Key` / `HMAC-SHA512`).                                                                                          |
+| `admin/` & `admin*Routes.ts`  | `/api/admin/{overview,modules/summary,users,receipts,panels,packages,categories,pricing/custom,promos,discounts,groups,payment-gateways,forced-join,bulk-gift,channels,analytics,broadcast,cleanup}` | Modular Admin Portal REST APIs (CRM, admin renewal, unified receipts, native promos & seasonal discounts, panels, groups, gateways, campaigns). |
 
 ---
 
@@ -67,8 +67,8 @@ webapp/src/
 └── features/
     ├── auth/                                    (initData bootstrap & AuthErrorScreen)
     ├── admin/                                   (Overview, Users/Dossier + AdminRenew, Receipts + ForApp,
-    │                                             Packages/Stock, Panels/Services/Telemetry, Groups,
-    │                                             BankCards, PaymentGateways, ForcedJoin, BulkGift,
+    │                                             Packages/Stock, Panels/Services/Telemetry, Promos, Discounts,
+    │                                             Groups, BankCards, PaymentGateways, ForcedJoin, BulkGift,
     │                                             Broadcast, Channels, Analytics, Cleanup)
     └── user-portal/
         ├── tabs/{Dashboard,Services,Shop,Wallet,Referral}Tab.tsx

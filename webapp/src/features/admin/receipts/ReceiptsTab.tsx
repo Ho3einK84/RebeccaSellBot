@@ -377,7 +377,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
 
         {/* Source Filter Pills (Manual Receipts vs Confirmed ForApp Auto Card-to-Card) */}
         {showSourceFilter && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar overscroll-x-contain touch-pan-x">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar overscroll-x-contain touch-pan-x rs-scroll-fade-x">
             {(
               [
                 { id: 'all', label: t('admin.receipts.sourceAll') },
@@ -502,19 +502,20 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
       {/* Receipts Grid */}
       {!isLoading && receipts.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {receipts.map((receipt) => (
-            <ReceiptCard
-              key={receipt.id}
-              receipt={receipt}
-              isSelected={selectedIds.has(receipt.id)}
-              onToggleSelect={status === 'pending' ? handleToggleSelect : undefined}
-              onApprove={setApproveTarget}
-              onReject={setRejectTarget}
-              onViewPhoto={setPhotoTarget}
-              onViewDetails={setDetailTarget}
-              onInspectUser={onInspectUser}
-              disabled={isProcessingAction}
-            />
+          {receipts.map((receipt, idx) => (
+            <div key={receipt.id} className={idx >= 4 ? 'rs-list-item-auto' : undefined}>
+              <ReceiptCard
+                receipt={receipt}
+                isSelected={selectedIds.has(receipt.id)}
+                onToggleSelect={status === 'pending' ? handleToggleSelect : undefined}
+                onApprove={setApproveTarget}
+                onReject={setRejectTarget}
+                onViewPhoto={setPhotoTarget}
+                onViewDetails={setDetailTarget}
+                onInspectUser={onInspectUser}
+                disabled={isProcessingAction}
+              />
+            </div>
           ))}
         </div>
       )}

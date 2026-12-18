@@ -22,7 +22,7 @@ import {
   withUiMessageRole,
 } from './ui.js';
 
-const activeTaskKeys = new Set<string>();
+const activeTasks = new Map<string, Promise<void>>();
 
 export interface DetachedTaskSnapshot {
   readonly chatId: number | undefined;
@@ -75,26 +75,52 @@ export function createDetachedTaskSnapshot(ctx: MenuContext): DetachedTaskSnapsh
  * Returns `false` if a task with the same key is already in flight.
  */
 export function launchDetachedTelegramTask(taskKey: string, task: () => Promise<void>): boolean {
-  if (activeTaskKeys.has(taskKey)) {
+  if (activeTasks.has(taskKey)) {
     return false;
   }
-  activeTaskKeys.add(taskKey);
-  runOutsideTelegramContexts(() => {
-    void Promise.resolve()
-      .then(task)
-      .catch((err) => {
-        logger.error({ err, taskKey }, 'Detached Telegram background task failed');
-      })
-      .finally(() => {
-        activeTaskKeys.delete(taskKey);
-      });
-  });
+  let taskPromise: Promise<void> | undefined;
+  try {
+    runOutsideTelegramContexts(() => {
+      taskPromise = Promise.resolve()
+        .then(task)
+        .catch((err) => {
+          logger.error({ err, taskKey }, 'Detached Telegram background task failed');
+        })
+        .finally(() => {
+          activeTasks.delete(taskKey);
+        });
+    });
+  } catch (err) {
+    logger.error({ err, taskKey }, 'Failed to schedule detached Telegram background task');
+    activeTasks.delete(taskKey);
+    return false;
+  }
+  if (taskPromise) {
+    activeTasks.set(taskKey, taskPromise);
+  }
   return true;
 }
 
 /** Check whether a named detached task is currently running. */
 export function isDetachedTelegramTaskRunning(taskKey: string): boolean {
-  return activeTaskKeys.has(taskKey);
+  return activeTasks.has(taskKey);
+}
+
+/** Wait for in-flight detached Telegram tasks to settle during graceful shutdown. */
+export async function waitForDetachedTelegramTasks(timeoutMs = 10_000): Promise<boolean> {
+  if (activeTasks.size === 0) return true;
+  const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : 10_000;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      Promise.allSettled([...activeTasks.values()]).then(() => activeTasks.size === 0),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), safeTimeout);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**

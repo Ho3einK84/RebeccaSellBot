@@ -1,6 +1,6 @@
 # Rebecca External Apps Integration Contract (`RebeccaSellBot`)
 
-> **Last synced with version:** `v0.7.5`
+> **Last synced with version:** `v0.8.0`
 
 Runtime contract for hosting **RebeccaSellBot** (`v0.7.5+`) under **Rebecca Panel's External Apps** engine (`EXTERNAL_APP_MODE=rebecca`).
 
@@ -26,7 +26,7 @@ HTTPS :443  https://<panel-domain>/bot<12hex>/...
 - **Single-Port Multiplexing (`UNIFIED_HTTP_SERVER=true`):** Binds only `HOST:PORT` (e.g., `127.0.0.1:29123`); separate health/webhook ports are not opened.
 - **Webhook-Only:** `BOT_DELIVERY_MODE` defaults to `webhook` and rejects `polling` on boot.
 - **Auto-Derived Paths:** `APP_BASE_PATH` is derived from `WEBAPP_URL` (`""` at root or `/bot<12hex>`), and `WEBHOOK_URL` defaults to `${WEBAPP_URL}${WEBHOOK_PATH}`. Set `WEBHOOK_AUTO_REGISTER=false` if Rebecca calls `setWebhook` itself.
-- **Subpath-Agnostic Bundle & Cookie Isolation:** One pre-built `dist/webapp` (`base: './'`) works at `/` or any subpath without rebuilding; Fastify injects `<meta name="rsbot-base-path">` once at boot and scopes session cookies to `Path=${basePath}/`.
+- **Subpath-Agnostic Bundle, Guards & Cookie Isolation:** One pre-built `dist/webapp` (`base: './'`) works at `/` or any subpath without rebuilding; Fastify serves Brotli/Gzip-compressed assets (`@fastify/compress`), injects `<meta name="rsbot-base-path">` once at boot, normalizes subpath routes inside `userGuard` (including `/api/user/forced-join/check`), and scopes session cookies to `Path=${basePath}/`.
 - **Sandbox-Safe (`ProtectSystem=strict`):** Disables Caddy mesh registration/proxying, never writes `/app/data/registry`, and streams receipt uploads directly to Telegram (zero local disk writes).
 - **Fast Cold Boot (< 20s readiness):** `initDatabase` + `autoMigrate` → `setupBot` + `initializeBot` → bind `127.0.0.1:PORT` → `registerWebhook` (if enabled) → `markHealthReady()`.
 

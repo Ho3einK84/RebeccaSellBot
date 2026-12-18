@@ -1,5 +1,6 @@
 export const queryKeys = {
   stats: ['admin', 'stats'] as const,
+  modulesSummary: ['admin', 'modules', 'summary'] as const,
   receipts: (
     params?:
       | {
@@ -53,7 +54,16 @@ export const queryKeys = {
     ['admin', 'cleanup', 'expired', params] as const,
   cleanupOrphans: (status: string) => ['admin', 'cleanup', 'orphans', status] as const,
   cleanupManualReview: ['admin', 'cleanup', 'manualReview'] as const,
+  promos: (params?: { page?: number; status?: string; type?: string; search?: string }) =>
+    ['admin', 'promos', params ?? {}] as const,
+  promoRedemptions: (promoId: string, page?: number) =>
+    ['admin', 'promos', promoId, 'redemptions', page ?? 1] as const,
+  discounts: ['admin', 'discounts'] as const,
   user: {
+    // Dedicated top-level key so `invalidateQueries({ queryKey: ['user'] })`
+    // never double-fetches `/api/user/bootstrap` concurrently alongside
+    // active `profile`, `configs`, and `transactions` queries.
+    bootstrap: ['user-bootstrap'] as const,
     profile: ['user', 'profile'] as const,
     configs: ['user', 'configs'] as const,
     configUsage: (configId: string) => ['user', 'configs', 'usage', configId] as const,

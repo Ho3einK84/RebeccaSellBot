@@ -1,37 +1,63 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type { TransactionFilterType } from '@/shared/types/userPortal.js';
 
-export function useUserProfile() {
+export function useUserBootstrap() {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: queryKeys.user.bootstrap,
+    queryFn: async () => {
+      const data = await api.getUserBootstrap();
+      queryClient.setQueryData(queryKeys.user.profile, data.profile);
+      queryClient.setQueryData(queryKeys.user.configs, data.configs);
+      queryClient.setQueryData(queryKeys.user.transactions(1, 'all'), data.transactions);
+      return data;
+    },
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+export function useUserProfile(enabled = true) {
   return useQuery({
     queryKey: queryKeys.user.profile,
     queryFn: () => api.getUserProfile(),
     staleTime: 30_000,
+    enabled,
   });
 }
 
-export function useUserConfigs() {
+export function useUserConfigs(enabled = true) {
   return useQuery({
     queryKey: queryKeys.user.configs,
     queryFn: () => api.getUserConfigs(),
     staleTime: 30_000,
+    enabled,
   });
 }
 
-export function useUserPackages() {
+export function useUserPackages(enabled = true) {
   return useQuery({
     queryKey: queryKeys.user.packages,
     queryFn: () => api.getUserPackages(),
     staleTime: 60_000,
+    enabled,
   });
 }
 
-export function useUserTransactions(page = 1, limit = 10, filter: TransactionFilterType = 'all') {
+export function useUserTransactions(
+  page = 1,
+  limit = 10,
+  filter: TransactionFilterType = 'all',
+  enabled = true
+) {
   return useQuery({
     queryKey: queryKeys.user.transactions(page, filter),
     queryFn: () => api.getUserTransactions(page, limit, filter),
     staleTime: 30_000,
+    enabled,
   });
 }
 

@@ -1,6 +1,6 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v0.7.5`
+> **Last synced with version:** `v0.8.0`
 
 Multi-panel Telegram commerce and subscription platform for **Rebecca Panel**. Combines a clean-chat Telegram bot (`grammY`), unified User/Admin Mini App (`Fastify 5` + `React 19`), 3-phase financial & inventory saga engine, and 13 background workers on **PostgreSQL 19** (`Drizzle ORM`).
 
@@ -84,21 +84,21 @@ Crash/timeout during Phase 2 marks `'reconciliation_required'`; `reconciler` set
 
 All 13 workers run under `workerRuntime.ts` (`jobRunner`) with overlap protection, `AdminAlertService` error propagation, Prometheus metrics, and 30s graceful shutdown draining:
 
-| Worker                     | Schedule       | Responsibility                                                                               |
-| :------------------------- | :------------- | :------------------------------------------------------------------------------------------- |
-| `reconciler`               | Every `1m`     | Settles pending purchase/refund/trial intents & leases; syncs panel statuses & orphan scans. |
-| `notifier`                 | `0 * * * *`    | Hourly low-traffic & near-expiry alerts via bulk panel snapshots with durable deduplication. |
-| `autoRenewal`              | `20 * * * *`   | Evaluates auto-renew configs (preset & custom) using group pricing, VIP credit, & price cap. |
-| `firstUseNudge`            | `40 * * * *`   | Sends a 1-time connection guide 24–72h after purchase if live traffic is still `0`.          |
-| `expiredConfigCleanup`     | `15 */6 * * *` | Staged warnings and cleanup of long-expired configs verified live via `getUser`.             |
-| `trialCleanup`             | `45 3 * * *`   | Daily removal of expired free-trial configs past grace window.                               |
-| `dataPruning`              | `30 3 * * *`   | Daily retention pruning across operational tables (`PRUNE_*_DAYS`); preserves ledgers.       |
-| `backup`                   | `*/10 * * * *` | Dispatches scheduled compressed (optionally `RSBOTENC1`-encrypted) snapshots to Telegram.    |
-| `broadcast`                | `5s–60s` loop  | Adaptive backoff loop; claims 15 recipients/batch (concurrency 3, group filter, cancel).     |
-| `channelPosts`             | `30s` loop     | Publishes scheduled channel announcements via `ChannelPostService`.                          |
-| `bulkGift`                 | `5s–60s` loop  | Adaptive backoff loop; runs durable bulk GB/day gifts (batch 10, concurrency 2, alerts).     |
-| `forappFallbackNudge`      | `* * * * *`    | Sends a 5-minute manual-receipt fallback prompt for still-pending ForApp orders.             |
-| `scheduledMessageDeletion` | `* * * * *`    | Auto-deletes expired Telegram card/payment prompts (`payment_message_auto_delete_hours`).    |
+| Worker                     | Schedule       | Responsibility                                                                                    |
+| :------------------------- | :------------- | :------------------------------------------------------------------------------------------------ |
+| `reconciler`               | Every `1m`     | Settles pending purchase/refund/trial intents & leases; diff-guarded status syncs & orphan scans. |
+| `notifier`                 | `0 * * * *`    | Hourly low-traffic & near-expiry alerts via bulk panel snapshots with durable deduplication.      |
+| `autoRenewal`              | `20 * * * *`   | Evaluates auto-renew configs (preset & custom) using group pricing, VIP credit, & price cap.      |
+| `firstUseNudge`            | `40 * * * *`   | Sends a 1-time connection guide 24–72h after purchase if live traffic is still `0`.               |
+| `expiredConfigCleanup`     | `15 */6 * * *` | Staged warnings and cleanup of long-expired configs verified live via `getUser`.                  |
+| `trialCleanup`             | `45 3 * * *`   | Daily removal of expired free-trial configs past grace window.                                    |
+| `dataPruning`              | `30 3 * * *`   | Daily batched `ctid` pruning across 15 operational tables (`PRUNE_*_DAYS`); preserves ledgers.    |
+| `backup`                   | `*/10 * * * *` | Dispatches scheduled compressed (optionally `RSBOTENC1`-encrypted) snapshots to Telegram.         |
+| `broadcast`                | `5s–60s` loop  | Adaptive backoff loop; claims 15 recipients/batch (concurrency 3, group filter, cancel).          |
+| `channelPosts`             | `30s` loop     | Publishes scheduled channel announcements via `ChannelPostService`.                               |
+| `bulkGift`                 | `5s–60s` loop  | Adaptive backoff loop; runs durable bulk GB/day gifts (batch 10, concurrency 2, alerts).          |
+| `forappFallbackNudge`      | `* * * * *`    | Sends a 5-minute manual-receipt fallback prompt for still-pending ForApp orders.                  |
+| `scheduledMessageDeletion` | `* * * * *`    | Auto-deletes expired Telegram card/payment prompts (`payment_message_auto_delete_hours`).         |
 
 ---
 

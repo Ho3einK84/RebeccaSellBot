@@ -196,6 +196,17 @@ export async function renderTextsCategoriesScreen(ctx: MenuContext): Promise<voi
   await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
 }
 
+function readRawTemplate(
+  ts: NonNullable<MenuContext['services']>['translationService'],
+  key: string,
+  locale: SupportedLocale
+): string {
+  if (typeof ts.getRawTemplate === 'function') {
+    return ts.getRawTemplate(key, locale);
+  }
+  return ts.get(`${locale}.${key}`, locale);
+}
+
 export async function renderTextsListScreen(
   ctx: MenuContext,
   nextState: AdminTextsNavState,
@@ -230,7 +241,7 @@ export async function renderTextsListScreen(
     const ess = getEssentialTextItem(key);
     return {
       key,
-      activeText: ts.get(`${state.locale}.${key}`, state.locale),
+      activeText: readRawTemplate(ts, key, state.locale),
       isCustomized: customizedSet.has(key),
       essentialLabel: ess ? t(ctx, ess.labelKey) : undefined,
     };
@@ -302,7 +313,7 @@ export async function renderTextDetailScreen(
   const ts = ctx.services.translationService;
   const qualifiedKey = `${state.locale}.${key}`;
   const defaultValue = DEFAULT_SETTINGS[qualifiedKey] ?? '';
-  const currentValue = ts.get(qualifiedKey, state.locale);
+  const currentValue = readRawTemplate(ts, key, state.locale);
   const isCustomized = new Set(ts.getCustomizedKeys(state.locale)).has(key);
   const placeholders = templatePlaceholders(defaultValue);
   const uiLocale: SupportedLocale = resolveContextLocale(ctx);
@@ -562,7 +573,7 @@ export function registerAdminTextsRoutes(): void {
     }
     const qualifiedKey = `${state.locale}.${key}`;
     const defaultValue = DEFAULT_SETTINGS[qualifiedKey] ?? '';
-    const currentValue = ctx.services.translationService.get(qualifiedKey, state.locale);
+    const currentValue = readRawTemplate(ctx.services.translationService, key, state.locale);
     const placeholders = templatePlaceholders(defaultValue);
     const uiLocale = resolveContextLocale(ctx);
 

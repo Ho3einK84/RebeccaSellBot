@@ -215,14 +215,39 @@ export function useGlassRuntime(): {
     }
 
     let cancelled = false;
-    void loadGlassRuntime().then((mod) => {
-      if (!cancelled && mod) {
-        setRuntime(mod);
-      }
-    });
+    const triggerLoad = () => {
+      if (cancelled) return;
+      void loadGlassRuntime().then((mod) => {
+        if (!cancelled && mod) {
+          setRuntime(mod);
+        }
+      });
+    };
 
+    // Defer loading the 339 KiB `vendor-glass` chunk until browser idle after first paint
+    // so initial Mini App startup stays crisp while CSS Liquid Glass covers first render seamlessly.
+    const win =
+      typeof window !== 'undefined'
+        ? (window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+
+    if (win && typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(triggerLoad, { timeout: 1500 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+
+    const timer = typeof window !== 'undefined' ? window.setTimeout(triggerLoad, 250) : undefined;
     return () => {
       cancelled = true;
+      if (timer !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
     };
   }, [capability.enabled]);
 

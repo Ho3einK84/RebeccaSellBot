@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, ilike, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, ilike, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { ExtractTablesWithRelations } from 'drizzle-orm';
 import type { NodePgTransaction } from 'drizzle-orm/node-postgres';
 import crypto from 'crypto';
@@ -116,7 +116,8 @@ export class PromoService {
     page = 1,
     pageSize = 8,
     query?: string,
-    filter: 'all' | 'active' | 'inactive' | 'expired' = 'all'
+    filter: 'all' | 'active' | 'inactive' | 'expired' | 'exhausted' = 'all',
+    options?: { typeFilter?: 'all' | 'discount' | 'gift' | PromoType }
   ): Promise<{
     items: PromoCodeRecord[];
     total: number;
@@ -124,7 +125,7 @@ export class PromoService {
     totalPages: number;
   }> {
     const safePage = clampInteger(page, 1, MAX_DATABASE_INTEGER);
-    const safePageSize = clampInteger(pageSize, 1, 20);
+    const safePageSize = clampInteger(pageSize, 1, 50);
     const normalizedQuery = query?.trim().slice(0, 128);
     const now = new Date();
     const conditions = [];
@@ -134,12 +135,27 @@ export class PromoService {
     if (filter === 'active') {
       conditions.push(
         eq(promoCodes.active, true),
+        lt(promoCodes.currentUses, promoCodes.maxUses),
         or(isNull(promoCodes.expiresAt), gt(promoCodes.expiresAt, now))
       );
     } else if (filter === 'inactive') {
       conditions.push(eq(promoCodes.active, false));
     } else if (filter === 'expired') {
-      conditions.push(lt(promoCodes.expiresAt, now));
+      conditions.push(eq(promoCodes.active, true), lte(promoCodes.expiresAt, now));
+    } else if (filter === 'exhausted') {
+      conditions.push(
+        eq(promoCodes.active, true),
+        or(isNull(promoCodes.expiresAt), gt(promoCodes.expiresAt, now)),
+        sql`${promoCodes.currentUses} >= ${promoCodes.maxUses}`
+      );
+    }
+    const typeFilter = options?.typeFilter;
+    if (typeFilter === 'discount') {
+      conditions.push(inArray(promoCodes.type, ['discount_percent', 'discount_fixed']));
+    } else if (typeFilter === 'gift') {
+      conditions.push(inArray(promoCodes.type, ['gift_credit', 'gift_gb']));
+    } else if (typeFilter && typeFilter !== 'all') {
+      conditions.push(eq(promoCodes.type, typeFilter));
     }
     const condition = conditions.length > 0 ? and(...conditions) : undefined;
     const db = getDb();
@@ -156,8 +172,36 @@ export class PromoService {
     const total = Number(totalRow?.value ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
     const resolvedPage = Math.min(safePage, totalPages);
-    if (resolvedPage !== safePage) return this.listCodes(resolvedPage, safePageSize, query, filter);
+    if (resolvedPage !== safePage) {
+      return this.listCodes(resolvedPage, safePageSize, query, filter, options);
+    }
     return { items, total, page: resolvedPage, totalPages };
+  }
+
+  async getPromoSummaryStats(now: Date = new Date()): Promise<{
+    totalCount: number;
+    activeCount: number;
+    giftCount: number;
+    discountCount: number;
+    totalRedemptions: number;
+  }> {
+    const db = getDb();
+    const [row] = await db
+      .select({
+        totalCount: sql<number>`COUNT(*)::integer`,
+        activeCount: sql<number>`COUNT(*) FILTER (WHERE ${promoCodes.active} = true AND (${promoCodes.expiresAt} IS NULL OR ${promoCodes.expiresAt} > ${now}) AND ${promoCodes.currentUses} < ${promoCodes.maxUses})::integer`,
+        giftCount: sql<number>`COUNT(*) FILTER (WHERE ${promoCodes.type} IN ('gift_credit', 'gift_gb'))::integer`,
+        discountCount: sql<number>`COUNT(*) FILTER (WHERE ${promoCodes.type} IN ('discount_percent', 'discount_fixed'))::integer`,
+        totalRedemptions: sql<number>`COALESCE(SUM(${promoCodes.currentUses}), 0)::integer`,
+      })
+      .from(promoCodes);
+    return {
+      totalCount: Number(row?.totalCount ?? 0),
+      activeCount: Number(row?.activeCount ?? 0),
+      giftCount: Number(row?.giftCount ?? 0),
+      discountCount: Number(row?.discountCount ?? 0),
+      totalRedemptions: Number(row?.totalRedemptions ?? 0),
+    };
   }
 
   async listRecentCodes(limit = 10) {
@@ -459,6 +503,106 @@ export class PromoService {
       .returning({ code: promoCodes.code });
     if (updated) logger.info({ code: updated.code, active }, 'Promo code activation state updated');
     return updated !== undefined;
+  }
+
+  /**
+   * Update mutable lifecycle fields on an existing promo code by UUID while
+   * protecting redemption integrity (`maxUses >= currentUses`).
+   */
+  async updatePromoCodeById(
+    id: string,
+    patch: {
+      active?: boolean;
+      maxUses?: number;
+      maxUsesPerUser?: number;
+      minPurchaseAmount?: number;
+      maxDiscountAmount?: number | null;
+      firstPurchaseOnly?: boolean;
+      expiresAt?: Date | null;
+    }
+  ): Promise<PromoCodeRecord | null> {
+    const validId = assertUuid(id);
+    if (patch.expiresAt !== undefined && patch.expiresAt !== null) {
+      if (!(patch.expiresAt instanceof Date) || Number.isNaN(patch.expiresAt.getTime())) {
+        throw new Error('PROMO_EXPIRY_INVALID');
+      }
+    }
+
+    const db = getDb();
+    const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(promoCodes)
+        .where(eq(promoCodes.id, validId))
+        .for('update')
+        .limit(1);
+      if (!existing) return null;
+
+      let nextMaxUses = existing.maxUses;
+      if (patch.maxUses !== undefined) {
+        if (
+          typeof patch.maxUses !== 'number' ||
+          !Number.isSafeInteger(patch.maxUses) ||
+          patch.maxUses < 1 ||
+          patch.maxUses > MAX_DATABASE_INTEGER
+        ) {
+          throw new Error('PROMO_LIMIT_INVALID');
+        }
+        nextMaxUses = patch.maxUses;
+      }
+      if (nextMaxUses < existing.currentUses) {
+        throw new Error('PROMO_MAX_USES_BELOW_CURRENT_USAGE');
+      }
+
+      let nextMaxUsesPerUser = existing.maxUsesPerUser;
+      if (patch.maxUsesPerUser !== undefined) {
+        if (
+          typeof patch.maxUsesPerUser !== 'number' ||
+          !Number.isSafeInteger(patch.maxUsesPerUser) ||
+          patch.maxUsesPerUser < 1 ||
+          patch.maxUsesPerUser > MAX_DATABASE_INTEGER
+        ) {
+          throw new Error('PROMO_LIMIT_INVALID');
+        }
+        nextMaxUsesPerUser = patch.maxUsesPerUser;
+      }
+      const nextMinPurchaseAmount =
+        patch.minPurchaseAmount !== undefined
+          ? validateMinimumPurchaseAmount(patch.minPurchaseAmount)
+          : existing.minPurchaseAmount;
+      const nextMaxDiscountAmount =
+        patch.maxDiscountAmount !== undefined
+          ? patch.maxDiscountAmount === null
+            ? null
+            : validateMaxDiscountAmount(patch.maxDiscountAmount)
+          : existing.maxDiscountAmount;
+      const nextFirstPurchaseOnly =
+        patch.firstPurchaseOnly !== undefined
+          ? Boolean(patch.firstPurchaseOnly)
+          : existing.firstPurchaseOnly;
+      const nextExpiresAt = patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt;
+      const nextActive = patch.active !== undefined ? Boolean(patch.active) : existing.active;
+
+      const [row] = await tx
+        .update(promoCodes)
+        .set({
+          active: nextActive,
+          maxUses: nextMaxUses,
+          maxUsesPerUser: nextMaxUsesPerUser,
+          minPurchaseAmount: nextMinPurchaseAmount,
+          maxDiscountAmount: nextMaxDiscountAmount,
+          firstPurchaseOnly: nextFirstPurchaseOnly,
+          expiresAt: nextExpiresAt,
+        })
+        .where(eq(promoCodes.id, validId))
+        .returning();
+      return row ?? null;
+    });
+
+    if (updated) {
+      logger.info({ code: updated.code, active: updated.active }, 'Promo code updated');
+    }
+    return updated;
   }
 
   /** Delete only unused codes; redemption history is financial evidence. */

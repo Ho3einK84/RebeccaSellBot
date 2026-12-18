@@ -220,6 +220,7 @@ export class WalletService {
     number,
     { user: typeof users.$inferSelect; expiresAt: number }
   >();
+  private readonly accessCacheInvalidationHooks: Array<(telegramId?: number) => void> = [];
   private readonly USER_CACHE_TTL_MS = 60_000; // 60 seconds
 
   constructor(
@@ -257,12 +258,27 @@ export class WalletService {
     this.pendingUsernameGrantService = service;
   }
 
+  public registerAccessCacheInvalidationHook(hook: (telegramId?: number) => void): void {
+    this.accessCacheInvalidationHooks.push(hook);
+  }
+
+  private notifyAccessCacheInvalidation(telegramId?: number): void {
+    for (const hook of this.accessCacheInvalidationHooks) {
+      try {
+        hook(telegramId);
+      } catch {
+        // Non-fatal cache invalidation hook error
+      }
+    }
+  }
+
   public invalidateUserCache(telegramId?: number): void {
     if (telegramId !== undefined) {
       this.userCache.delete(telegramId);
     } else {
       this.userCache.clear();
     }
+    this.notifyAccessCacheInvalidation(telegramId);
   }
 
   private setUserCache(telegramId: number, user: typeof users.$inferSelect): void {
@@ -408,6 +424,9 @@ export class WalletService {
         }
       }
       this.setUserCache(telegramId, finalUser);
+      if (changes.locale !== undefined) {
+        this.notifyAccessCacheInvalidation(telegramId);
+      }
       return finalUser;
     }
 
@@ -482,6 +501,7 @@ export class WalletService {
           }
         }
         this.setUserCache(telegramId, finalUser);
+        this.notifyAccessCacheInvalidation(telegramId);
         return finalUser;
       }
 
@@ -492,6 +512,7 @@ export class WalletService {
         .limit(1);
       if (winner) {
         this.setUserCache(telegramId, winner);
+        this.notifyAccessCacheInvalidation(telegramId);
         return winner;
       }
     }

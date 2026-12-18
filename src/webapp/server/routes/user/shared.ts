@@ -56,6 +56,7 @@ export interface UserRoutesOptions {
   botUsername?: string;
   supportUrl?: string;
   webAppUrl?: string;
+  basePath?: string;
   sessionSecret?: string;
 }
 

@@ -22,6 +22,11 @@ export interface DataPruningRetentionConfig {
   scheduledDeletionsDays: number;
   terminalPaymentOrdersDays: number;
   notificationDeliveriesDays: number;
+  inventoryReservationsDays: number;
+  pendingUsernameGrantsDays: number;
+  channelPostsDays: number;
+  reconciliationIssuesDays: number;
+  analyticsDays: number;
   batchSize: number;
   maxBatchesPerTable: number;
 }
@@ -66,6 +71,18 @@ export function resolveDataPruningConfig(
     notificationDeliveriesDays:
       overrides.notificationDeliveriesDays ??
       readRetentionDays('PRUNE_NOTIFICATION_DELIVERIES_DAYS', 90, 7),
+    inventoryReservationsDays:
+      overrides.inventoryReservationsDays ??
+      readRetentionDays('PRUNE_INVENTORY_RESERVATIONS_DAYS', 30, 7),
+    pendingUsernameGrantsDays:
+      overrides.pendingUsernameGrantsDays ??
+      readRetentionDays('PRUNE_PENDING_USERNAME_GRANTS_DAYS', 60, 7),
+    channelPostsDays:
+      overrides.channelPostsDays ?? readRetentionDays('PRUNE_CHANNEL_POSTS_DAYS', 90, 7),
+    reconciliationIssuesDays:
+      overrides.reconciliationIssuesDays ??
+      readRetentionDays('PRUNE_RECONCILIATION_ISSUES_DAYS', 30, 7),
+    analyticsDays: overrides.analyticsDays ?? readRetentionDays('PRUNE_ANALYTICS_DAYS', 730, 30),
     batchSize: Math.max(100, Math.min(overrides.batchSize ?? 1_000, 10_000)),
     maxBatchesPerTable: Math.max(1, Math.min(overrides.maxBatchesPerTable ?? 25, 200)),
   };
@@ -277,6 +294,112 @@ export async function runDataPruningSweep(
             WHERE ctid IN (
               SELECT ctid FROM "audit_logs"
               WHERE "created_at" < ${cutoff}
+              LIMIT ${limit}
+            )
+          `)
+        );
+      },
+    },
+    {
+      // Prune terminal inventory reservations older than retention while strictly
+      // preserving active ('reserved') leases and 'committed' rows for packages
+      // enforcing lifetime `max_purchases_per_user` caps.
+      table: 'inventory_reservations',
+      deleteBatch: async (limit) => {
+        const cutoff = daysAgo(now, cfg.inventoryReservationsDays);
+        return extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "inventory_reservations"
+            WHERE ctid IN (
+              SELECT ctid FROM "inventory_reservations"
+              WHERE "updated_at" < ${cutoff}
+                AND (
+                  "status" IN ('released', 'refunded')
+                  OR (
+                    "status" = 'committed'
+                    AND (
+                      "package_id" IS NULL
+                      OR NOT EXISTS (
+                        SELECT 1 FROM "package_inventory" pi
+                        WHERE pi."package_id" = "inventory_reservations"."package_id"
+                          AND pi."max_purchases_per_user" IS NOT NULL
+                      )
+                    )
+                  )
+                )
+              LIMIT ${limit}
+            )
+          `)
+        );
+      },
+    },
+    {
+      // Prune old claimed grants and long-expired unclaimed grants; active
+      // unclaimed grants remain untouched.
+      table: 'pending_username_grants',
+      deleteBatch: async (limit) => {
+        const cutoff = daysAgo(now, cfg.pendingUsernameGrantsDays);
+        return extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "pending_username_grants"
+            WHERE ctid IN (
+              SELECT ctid FROM "pending_username_grants"
+              WHERE ("claimed_at" IS NOT NULL AND "claimed_at" < ${cutoff})
+                 OR ("claimed_at" IS NULL AND "expires_at" IS NOT NULL AND "expires_at" < ${cutoff})
+              LIMIT ${limit}
+            )
+          `)
+        );
+      },
+    },
+    {
+      // Prune old terminal channel posts; drafts, scheduled, and in-flight
+      // publishing posts are never touched.
+      table: 'channel_posts',
+      deleteBatch: async (limit) => {
+        const cutoff = daysAgo(now, cfg.channelPostsDays);
+        return extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "channel_posts"
+            WHERE ctid IN (
+              SELECT ctid FROM "channel_posts"
+              WHERE "status" IN ('published', 'failed', 'deleted')
+                AND COALESCE("published_at", "updated_at") < ${cutoff}
+              LIMIT ${limit}
+            )
+          `)
+        );
+      },
+    },
+    {
+      // Global sweep across ALL panels (including disabled/removed panels whose
+      // resolved reconciliation issues are skipped by per-panel scans).
+      table: 'config_reconciliation_issues',
+      deleteBatch: async (limit) => {
+        const cutoff = daysAgo(now, cfg.reconciliationIssuesDays);
+        return extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "config_reconciliation_issues"
+            WHERE ctid IN (
+              SELECT ctid FROM "config_reconciliation_issues"
+              WHERE "status" = 'resolved'
+                AND COALESCE("resolved_at", "last_seen_at") < ${cutoff}
+              LIMIT ${limit}
+            )
+          `)
+        );
+      },
+    },
+    {
+      table: 'analytics_daily_events',
+      deleteBatch: async (limit) => {
+        const cutoffDate = daysAgo(now, cfg.analyticsDays).toISOString().slice(0, 10);
+        return extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "analytics_daily_events"
+            WHERE ctid IN (
+              SELECT ctid FROM "analytics_daily_events"
+              WHERE "event_date" < ${cutoffDate}
               LIMIT ${limit}
             )
           `)

@@ -98,6 +98,7 @@ import {
 } from './jobs/scheduledMessageDeletion.js';
 import { startDataPruningWorker, stopDataPruningWorker } from './jobs/dataPruning.js';
 import { jobRunner } from './jobs/workerRuntime.js';
+import { waitForDetachedTelegramTasks } from './telegram/detachedTasks.js';
 
 const WORKER_SHUTDOWN_TIMEOUT_MS = 30_000;
 const REBECCA_WEBHOOK_MAX_BYTES = 1024 * 1024;
@@ -305,12 +306,18 @@ function stopScheduledWorkers(): void {
 }
 
 async function drainWorkers(): Promise<void> {
-  const drained = await jobRunner.waitForIdle(WORKER_SHUTDOWN_TIMEOUT_MS);
-  if (!drained) {
+  const [jobsDrained, detachedDrained] = await Promise.all([
+    jobRunner.waitForIdle(WORKER_SHUTDOWN_TIMEOUT_MS),
+    waitForDetachedTelegramTasks(Math.min(WORKER_SHUTDOWN_TIMEOUT_MS, 10_000)),
+  ]);
+  if (!jobsDrained) {
     logger.warn(
       { activeJobs: jobRunner.activeJobNames(), timeoutMs: WORKER_SHUTDOWN_TIMEOUT_MS },
       'Timed out waiting for background workers during shutdown'
     );
+  }
+  if (!detachedDrained) {
+    logger.warn('Timed out waiting for detached Telegram background tasks during shutdown');
   }
 }
 
@@ -454,6 +461,9 @@ async function main() {
   const userService = new UserService();
   userService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
+  );
+  walletService.registerAccessCacheInvalidationHook((telegramId) =>
+    userService.invalidateAccessCache(telegramId)
   );
   const adminService = new AdminService();
   await adminService.initialize(config.ADMIN_IDS);

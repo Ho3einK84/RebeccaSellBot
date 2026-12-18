@@ -36,6 +36,9 @@ import { PanelCard } from '../../webapp/src/features/admin/panels/components/Pan
 import { ManageServicesModal } from '../../webapp/src/features/admin/panels/components/ManageServicesModal.js';
 import { CleanupModal } from '../../webapp/src/features/admin/cleanup/CleanupModal.js';
 import { OrphansSection } from '../../webapp/src/features/admin/cleanup/OrphansSection.js';
+import { PromosModal } from '../../webapp/src/features/admin/promos/PromosModal.js';
+import { DiscountsModal } from '../../webapp/src/features/admin/discounts/DiscountsModal.js';
+import { preloadLocale } from '../../webapp/src/shared/i18n/LanguageContext.js';
 import {
   LiquidActionButton,
   LiquidButtonGroup,
@@ -920,6 +923,93 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
       );
       expect(orphansHtml).toContain(loc === 'fa' ? 'پنل بدون مالک' : 'Remote Unbound');
       expect(orphansHtml).toContain(loc === 'fa' ? 'لوکال بی‌سرور' : 'Missing Remote');
+    }
+  });
+
+  it('renders v0.8.0 native PromosModal, DiscountsModal, promoted ModulesTab, and Modern Web Guidance CSS/Modal invariants', async () => {
+    await preloadLocale('en');
+    // 1. PromosModal & DiscountsModal SSR smoke in FA and EN
+    for (const loc of ['fa', 'en'] as const) {
+      const promosHtml = renderWithProviders(
+        React.createElement(PromosModal, {
+          isOpen: true,
+          onClose: () => undefined,
+          onNotify: () => undefined,
+        }),
+        loc
+      );
+      expect(promosHtml).toContain(loc === 'fa' ? 'کدهای تخفیف و هدیه' : 'Promo &amp; Gift Codes');
+      expect(promosHtml).toContain(loc === 'fa' ? 'تولید دسته‌ای' : 'Bulk Generate');
+      expect(promosHtml).toContain('rs-scroll-fade-x');
+
+      const discountsHtml = renderWithProviders(
+        React.createElement(DiscountsModal, {
+          isOpen: true,
+          onClose: () => undefined,
+          onNotify: () => undefined,
+        }),
+        loc
+      );
+      expect(discountsHtml).toContain(
+        loc === 'fa' ? 'تخفیف‌های فصلی و کاتالوگ' : 'Seasonal &amp; Catalog Discounts'
+      );
+      expect(discountsHtml).toContain(loc === 'fa' ? 'کمپین جدید' : 'New Campaign');
+    }
+
+    // 2. ModulesTab promotes Promos & Discounts to Zone 1 and leaves 6 modules in Zone 2
+    const modulesFaHtml = renderWithProviders(
+      React.createElement(ModulesTab, {
+        botUsername: 'rebecca_test_bot',
+        onOpenPromos: () => undefined,
+        onOpenDiscounts: () => undefined,
+      }),
+      'fa'
+    );
+    expect(modulesFaHtml).toContain('فروش و کمپین‌ها');
+    expect(modulesFaHtml).toContain('۱۱ ابزار فعال');
+    expect(modulesFaHtml).toContain('۶ بخش در ربات');
+
+    // 3. Modern Web Guidance & v0.8.0 invariants on Modal, CSS, deferred glass, and CleanupModal
+    const modalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/shared/components/ui/Modal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).not.toContain('document.body.style.overflow');
+    expect(modalSrc).toContain('overscroll-contain');
+    expect(modalSrc).toContain('nextStackedZIndex');
+    expect(modalSrc).toContain('useLayoutEffect');
+
+    const appCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/styles/app.css'),
+      'utf8'
+    );
+    expect(appCss).toContain('@property --fade-start');
+    expect(appCss).toContain('@property --fade-end');
+    expect(appCss).toContain('.rs-scroll-fade-x');
+    expect(appCss).toContain('animation-duration: auto, auto');
+    expect(appCss).toContain('.rs-tab-panel--inactive');
+    expect(appCss).toContain('content-visibility: hidden');
+    expect(appCss).toContain('.rs-list-item-auto');
+    expect(appCss).toContain('contain-intrinsic-size: auto none auto 96px');
+
+    const glassCapSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/shared/components/ui/glassCapability.ts'),
+      'utf8'
+    );
+    expect(glassCapSrc).toContain('requestIdleCallback');
+
+    const cleanupSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'webapp/src/features/admin/cleanup/CleanupModal.tsx'),
+      'utf8'
+    );
+    for (const table of [
+      'inventory_reservations',
+      'pending_username_grants',
+      'channel_posts',
+      'config_reconciliation_issues',
+      'analytics_daily_events',
+    ]) {
+      expect(cleanupSrc).toContain(`${table}:`);
     }
   });
 });

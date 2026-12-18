@@ -1979,6 +1979,16 @@ function getAuditActionEmoji(action: string): string {
     case 'bulk_gift_applied':
     case 'pending_username_grant_claimed':
       return '🎁';
+    case 'admin_create_promo':
+    case 'admin_create_bulk_promos':
+    case 'admin_update_promo':
+      return '🎟️';
+    case 'admin_create_catalog_discount':
+    case 'admin_update_catalog_discount':
+      return '🔥';
+    case 'admin_delete_promo':
+    case 'admin_delete_catalog_discount':
+      return '🗑️';
     default:
       return '🛡️';
   }
@@ -2096,6 +2106,20 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
     case 'expired_config_cleanup':
     case 'admin_cleanup_expired_configs':
       return t(ctx, 'admin_user_audit_action_expired_cleanup');
+    case 'admin_create_promo':
+      return t(ctx, 'admin_user_audit_action_create_promo');
+    case 'admin_create_bulk_promos':
+      return t(ctx, 'admin_user_audit_action_create_bulk_promos');
+    case 'admin_update_promo':
+      return t(ctx, 'admin_user_audit_action_update_promo');
+    case 'admin_delete_promo':
+      return t(ctx, 'admin_user_audit_action_delete_promo');
+    case 'admin_create_catalog_discount':
+      return t(ctx, 'admin_user_audit_action_create_catalog_discount');
+    case 'admin_update_catalog_discount':
+      return t(ctx, 'admin_user_audit_action_update_catalog_discount');
+    case 'admin_delete_catalog_discount':
+      return t(ctx, 'admin_user_audit_action_delete_catalog_discount');
     default:
       return escapeTelegramMarkdown(action.replace(/_/g, ' '));
   }

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.7.5`
+> **Last synced with version:** `v0.8.0`
 
 Telegram is strictly an ephemeral delivery and UI layer. Modules under [`src/telegram/`](../src/telegram/) never query PostgreSQL or instantiate panel HTTP clients directly; all business logic flows through `ctx.services`.
 
@@ -13,7 +13,7 @@ Incoming Telegram Update
   ├─► 1. Transport & Outbound Transformers
   │      ├─ @grammyjs/runner + sequentialize (polling) OR webhookCallback(bot, 'http' | 'fastify')
   │      ├─ @grammyjs/auto-retry + apiThrottler() + safeFormattingTransformer()
-  │      └─ uiMessageTrackingTransformer() (AsyncLocalStorage) + detachedTasks.ts
+  │      └─ uiMessageTrackingTransformer() (AsyncLocalStorage) + detachedTasks.ts (drained on shutdown)
   ├─► 2. Context & Security Guards
   │      ├─ Service Injection → Private Chat Gate → Registration Policy → User Upsert & Locale
   │      ├─ Admin Callback Firewall → PostgresSessionAdapter → cleanChatUiMiddleware()

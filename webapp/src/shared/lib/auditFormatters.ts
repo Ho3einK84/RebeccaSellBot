@@ -223,6 +223,29 @@ const AUDIT_LABELS: Record<string, { fa: string; en: string; tone: AuditTone }> 
   },
   broadcast_created: { fa: 'ایجاد پیام همگانی', en: 'Broadcast Created', tone: 'brand' },
   broadcast_cancelled: { fa: 'لغو پیام همگانی', en: 'Broadcast Cancelled', tone: 'warn' },
+  admin_create_promo: { fa: 'ساخت کد تخفیف/هدیه', en: 'Promo Code Created', tone: 'ok' },
+  admin_create_bulk_promos: {
+    fa: 'تولید دسته‌ای کدهای تخفیف/هدیه',
+    en: 'Bulk Promo Codes Generated',
+    tone: 'ok',
+  },
+  admin_update_promo: { fa: 'ویرایش کد تخفیف/هدیه', en: 'Promo Code Updated', tone: 'brand' },
+  admin_delete_promo: { fa: 'حذف کد تخفیف/هدیه', en: 'Promo Code Deleted', tone: 'danger' },
+  admin_create_catalog_discount: {
+    fa: 'ساخت تخفیف فصلی',
+    en: 'Seasonal Discount Created',
+    tone: 'ok',
+  },
+  admin_update_catalog_discount: {
+    fa: 'ویرایش تخفیف فصلی',
+    en: 'Seasonal Discount Updated',
+    tone: 'brand',
+  },
+  admin_delete_catalog_discount: {
+    fa: 'حذف تخفیف فصلی',
+    en: 'Seasonal Discount Deleted',
+    tone: 'danger',
+  },
 };
 
 const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {
@@ -241,6 +264,8 @@ const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {
   bulk_gift_item: { fa: 'هدیه همگانی', en: 'Bulk Gift' },
   config_reconciliation_issue: { fa: 'تطبیق سرویس', en: 'Config Reconciliation' },
   pending_username_grant: { fa: 'اعتبار پیش‌ثبت‌شده', en: 'Pending Grant' },
+  promo_code: { fa: 'کد تخفیف/هدیه', en: 'Promo Code' },
+  catalog_discount: { fa: 'تخفیف فصلی', en: 'Seasonal Discount' },
 };
 
 const SHORTENABLE_ID_PREFIX_RE = /^(?:rec|fad|po|pi|uc|tx|aud|audit|co|bg|pug)_/iu;

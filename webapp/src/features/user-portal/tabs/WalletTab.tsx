@@ -2094,7 +2094,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
           {historyMode === 'transactions' ? (
             <>
               {/* Category Filter Chips */}
-              <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar pb-0.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar rs-scroll-fade-x pb-0.5">
                 {(
                   [
                     { id: 'all', label: t('user.wallet.txFilterAll') },
@@ -2132,8 +2132,10 @@ export const WalletTab: React.FC<WalletTabProps> = ({
               ) : (
                 <div className="flex flex-col gap-3">
                   <div className="rs-grouped-list divide-y divide-line anim-stagger">
-                    {currentTransactions.map((tx) => (
-                      <TransactionItem key={tx.id} tx={tx} currency={currency} grouped />
+                    {currentTransactions.map((tx, idx) => (
+                      <div key={tx.id} className={idx >= 4 ? 'rs-list-item-auto' : undefined}>
+                        <TransactionItem tx={tx} currency={currency} grouped />
+                      </div>
                     ))}
                   </div>
 

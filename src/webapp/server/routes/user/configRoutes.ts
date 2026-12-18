@@ -32,6 +32,78 @@ import {
   type UserRoutesOptions,
 } from './shared.js';
 
+function resolveAutoRenewPackageNameForOptions(
+  options: UserRoutesOptions,
+  packageId: string | null | undefined,
+  locale: 'fa' | 'en'
+): string | null {
+  if (!packageId) return null;
+  const pkg =
+    typeof options.pricingService?.getPackageById === 'function'
+      ? options.pricingService.getPackageById(packageId)
+      : undefined;
+  return localizePackageName(packageId, pkg?.name ?? packageId, locale, options.translationService);
+}
+
+export async function buildUserConfigsPayload(
+  telegramId: number,
+  options: UserRoutesOptions
+): Promise<{ configs: Array<Record<string, unknown>> }> {
+  if (!options.configService) {
+    return { configs: [] };
+  }
+
+  const [rows, locale] = await Promise.all([
+    options.configService.listConfigsForOwner(telegramId),
+    resolveUserLocale(telegramId, options),
+  ]);
+
+  const panelNames = new Map<string, string>();
+  if (typeof options.panelRegistry?.listPanels === 'function') {
+    try {
+      for (const panel of options.panelRegistry.listPanels()) {
+        panelNames.set(panel.id, panel.name);
+      }
+    } catch {
+      // Optional metadata
+    }
+  }
+
+  const configs = rows.map((c) => ({
+    id: c.id,
+    configUsername: c.configUsername,
+    userLabel: c.userLabel ?? null,
+    panelId: c.panelId ?? null,
+    panelName: c.panelId ? (panelNames.get(c.panelId) ?? null) : null,
+    serviceId: c.serviceId ?? null,
+    subUrl: c.subUrl,
+    handoffToken:
+      c.subUrl && options.sessionSecret
+        ? sealSmartConnectToken(
+            { subUrl: c.subUrl, label: c.userLabel || c.configUsername },
+            options.sessionSecret
+          )
+        : null,
+    panelStatus: c.panelStatus,
+    panelDataLimit: normalizeDataLimit(c.panelDataLimit) ?? null,
+    panelUsedTraffic: c.panelUsedTraffic,
+    panelExpire: c.panelExpire,
+    panelOnHoldExpireDuration: c.panelOnHoldExpireDuration ?? null,
+    autoRenewEnabled: c.autoRenewEnabled,
+    autoRenewPackageId: c.autoRenewPackageId ?? null,
+    autoRenewPackageName: resolveAutoRenewPackageNameForOptions(
+      options,
+      c.autoRenewPackageId,
+      locale
+    ),
+    autoRenewPrice: c.autoRenewPrice ?? null,
+    lastSyncedAt: c.lastSyncedAt,
+    createdAt: c.createdAt,
+  }));
+
+  return { configs };
+}
+
 export function registerUserConfigRoutes(
   userScope: FastifyInstance,
   options: UserRoutesOptions,
@@ -40,20 +112,7 @@ export function registerUserConfigRoutes(
   const resolveAutoRenewPackageName = (
     packageId: string | null | undefined,
     locale: 'fa' | 'en'
-  ): string | null => {
-    if (!packageId) return null;
-    const pkg =
-      typeof options.pricingService?.getPackageById === 'function'
-        ? options.pricingService.getPackageById(packageId)
-        : undefined;
-    return localizePackageName(
-      packageId,
-      pkg?.name ?? packageId,
-      locale,
-      options.translationService
-    );
-  };
-
+  ): string | null => resolveAutoRenewPackageNameForOptions(options, packageId, locale);
   // GET /api/user/configs
   userScope.get(
     '/api/user/configs',
@@ -68,55 +127,8 @@ export function registerUserConfigRoutes(
         return reply.code(401).send({ error: 'Unauthorized' });
       }
 
-      if (!options.configService) {
-        return reply.code(200).send({ configs: [] });
-      }
-
-      const [rows, locale] = await Promise.all([
-        options.configService.listConfigsForOwner(telegramId),
-        resolveUserLocale(telegramId, options),
-      ]);
-
-      const panelNames = new Map<string, string>();
-      if (typeof options.panelRegistry?.listPanels === 'function') {
-        try {
-          for (const panel of options.panelRegistry.listPanels()) {
-            panelNames.set(panel.id, panel.name);
-          }
-        } catch {
-          // Optional metadata
-        }
-      }
-
-      const configs = rows.map((c) => ({
-        id: c.id,
-        configUsername: c.configUsername,
-        userLabel: c.userLabel ?? null,
-        panelId: c.panelId ?? null,
-        panelName: c.panelId ? (panelNames.get(c.panelId) ?? null) : null,
-        serviceId: c.serviceId ?? null,
-        subUrl: c.subUrl,
-        handoffToken:
-          c.subUrl && options.sessionSecret
-            ? sealSmartConnectToken(
-                { subUrl: c.subUrl, label: c.userLabel || c.configUsername },
-                options.sessionSecret
-              )
-            : null,
-        panelStatus: c.panelStatus,
-        panelDataLimit: normalizeDataLimit(c.panelDataLimit) ?? null,
-        panelUsedTraffic: c.panelUsedTraffic,
-        panelExpire: c.panelExpire,
-        panelOnHoldExpireDuration: c.panelOnHoldExpireDuration ?? null,
-        autoRenewEnabled: c.autoRenewEnabled,
-        autoRenewPackageId: c.autoRenewPackageId ?? null,
-        autoRenewPackageName: resolveAutoRenewPackageName(c.autoRenewPackageId, locale),
-        autoRenewPrice: c.autoRenewPrice ?? null,
-        lastSyncedAt: c.lastSyncedAt,
-        createdAt: c.createdAt,
-      }));
-
-      return reply.code(200).send({ configs });
+      const payload = await buildUserConfigsPayload(telegramId, options);
+      return reply.code(200).send(payload);
     }
   );
 

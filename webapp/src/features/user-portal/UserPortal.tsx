@@ -33,6 +33,7 @@ import { resolveClientAppVersion } from '@/shared/lib/appVersion.js';
 import { parseWebAppDeepLink } from '@/shared/lib/deepLinks.js';
 import { minimizeOrCloseWebApp } from '@/shared/lib/telegramNavigation.js';
 import {
+  useUserBootstrap,
   useUserProfile,
   useUserConfigs,
   useUserPackages,
@@ -162,6 +163,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   }, [startParam]);
 
   const [activeTab, setActiveTab] = useState<UserTabType>(initialDeepLink.tab ?? 'dashboard');
+  const [visitedTabs, setVisitedTabs] = useState<Set<UserTabType>>(
+    () => new Set<UserTabType>([initialDeepLink.tab ?? 'dashboard'])
+  );
   const [tabHistory, setTabHistory] = useState<UserTabType[]>(
     initialDeepLink.tab && initialDeepLink.tab !== 'dashboard'
       ? ['dashboard', initialDeepLink.tab]
@@ -195,37 +199,51 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     });
   }, []);
 
-  // Data fetching
-  const {
-    data: profileData,
-    refetch: refetchProfile,
-    isRefetching: isRefetchingProfile,
-    isLoading: isProfileLoading,
-    isError: isProfileError,
-    error: profileError,
-  } = useUserProfile();
+  // Single aggregated bootstrap request populates profile, configs, and recent transactions
+  // in 1 round-trip; packages fetch is strictly deferred until entering Shop or opening checkout
+  // so Dashboard-only visits avoid extra requests and never emit false `shop_enter` analytics.
+  const bootstrapQuery = useUserBootstrap();
+  const bootstrapReady = bootstrapQuery.isSuccess;
 
   const {
-    data: configsData,
+    data: profileDataFromCache,
+    refetch: refetchProfile,
+    isRefetching: isRefetchingProfile,
+    isLoading: isProfileCacheLoading,
+    isError: isProfileCacheError,
+    error: profileCacheError,
+  } = useUserProfile(bootstrapReady);
+
+  const profileData = profileDataFromCache ?? bootstrapQuery.data?.profile;
+  const isProfileLoading = bootstrapQuery.isLoading || (bootstrapReady && isProfileCacheLoading);
+  const isProfileError = bootstrapQuery.isError || isProfileCacheError;
+  const profileError = bootstrapQuery.error ?? profileCacheError;
+
+  const {
+    data: configsDataFromCache,
     refetch: refetchConfigs,
     isRefetching: isRefetchingConfigs,
     isError: isConfigsError,
     error: configsError,
-  } = useUserConfigs();
+  } = useUserConfigs(bootstrapReady);
+  const configsData = configsDataFromCache ?? bootstrapQuery.data?.configs;
 
+  const shouldLoadPackages = bootstrapReady && (visitedTabs.has('shop') || checkoutModal.isOpen);
   const {
     data: packagesData,
     refetch: refetchPackages,
+    isLoading: isPackagesLoading,
     isRefetching: isRefetchingPackages,
     isError: isPackagesError,
     error: packagesError,
-  } = useUserPackages();
+  } = useUserPackages(shouldLoadPackages);
 
   const {
-    data: transactionsData,
+    data: transactionsDataFromCache,
     isRefetching: isRefetchingTransactions,
     error: transactionsError,
-  } = useUserTransactions();
+  } = useUserTransactions(1, 10, 'all', bootstrapReady);
+  const transactionsData = transactionsDataFromCache ?? bootstrapQuery.data?.transactions;
 
   const allErrors = useMemo(
     () => [profileError, configsError, packagesError, transactionsError].filter(Boolean),
@@ -286,13 +304,39 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     t,
   ]);
 
+  const handleRetryProfile = () => {
+    if (!bootstrapReady) {
+      void bootstrapQuery.refetch();
+      return;
+    }
+    void refetchProfile();
+  };
+
   const handleRefresh = () => {
     triggerHaptic('light');
-    void queryClient.invalidateQueries({ queryKey: ['user'] });
+    // Refresh profile, configs, and page-1 transactions in a single `/api/user/bootstrap`
+    // call without double-fetching individual endpoints; only refresh secondary active queries
+    // (packages, receipts, wheel, usage, non-default tx pages) that aren't covered by bootstrap.
+    void bootstrapQuery.refetch();
+    void queryClient.invalidateQueries({
+      queryKey: ['user'],
+      predicate: (query) => {
+        const key = query.queryKey;
+        if (key[0] !== 'user') return false;
+        if (key[1] === 'profile') return false;
+        if (key[1] === 'configs' && key.length === 2) return false;
+        if (key[1] === 'transactions' && key.length === 3 && key[2] === 1) return false;
+        return true;
+      },
+    });
   };
 
   const isRefreshing =
-    isRefetchingProfile || isRefetchingConfigs || isRefetchingPackages || isRefetchingTransactions;
+    bootstrapQuery.isRefetching ||
+    isRefetchingProfile ||
+    isRefetchingConfigs ||
+    isRefetchingPackages ||
+    isRefetchingTransactions;
 
   const switchTab = (tab: UserTabType) => {
     if (tab === activeTab) return;
@@ -308,6 +352,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         return [...prev, tab];
       });
     }
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
     setActiveTab(tab);
   };
 
@@ -326,10 +376,22 @@ export const UserPortal: React.FC<UserPortalProps> = ({
       const nextHistory = tabHistory.slice(0, -1);
       const prevTab = nextHistory[nextHistory.length - 1] ?? 'dashboard';
       setTabHistory(nextHistory);
+      setVisitedTabs((prev) => {
+        if (prev.has(prevTab)) return prev;
+        const next = new Set(prev);
+        next.add(prevTab);
+        return next;
+      });
       setActiveTab(prevTab);
     } else if (activeTab !== 'dashboard') {
       triggerHaptic('selection');
       setTabHistory(['dashboard']);
+      setVisitedTabs((prev) => {
+        if (prev.has('dashboard')) return prev;
+        const next = new Set(prev);
+        next.add('dashboard');
+        return next;
+      });
       setActiveTab('dashboard');
     } else if (isAdminView && onSwitchToAdmin) {
       triggerHaptic('medium');
@@ -599,6 +661,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
       <ForcedJoinFullScreen
         channels={forcedJoinPayload.channels}
         onVerified={() => {
+          void bootstrapQuery.refetch();
           void queryClient.invalidateQueries({ queryKey: ['user'] });
         }}
         onNotify={(msg, type) => notify(msg, type ?? 'success')}
@@ -629,7 +692,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   return (
     <AppShell
       width="narrow"
-      transitionKey={activeTab}
       header={
         <UserPortalHeader
           user={user}
@@ -670,96 +732,157 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           </div>
         )}
 
-        {activeTab === 'dashboard' &&
-          (isProfileError && !profileData ? (
-            <SectionErrorCard onRetry={refetchProfile} isRetrying={isRefetchingProfile} />
-          ) : (
-            <DashboardTab
-              profile={profile}
-              settings={settings}
-              trial={trial}
-              luckyWheel={luckyWheel}
-              configs={configs}
-              transactions={transactions}
-              onSwitchTab={(tab) => switchTab(tab)}
-              onOpenService={handleOpenServiceFromDashboard}
-              onRenewConfig={handleOpenRenewalModal}
-              onTrialClaimed={(res) => setTrialResult(res)}
-              onNotify={(msg, type) => notify(msg, type ?? 'success')}
-            />
-          ))}
-
-        <Suspense fallback={<SkeletonList count={3} />}>
-          {activeTab === 'services' &&
-            (isConfigsError && (!configsData || configs.length === 0) ? (
-              <SectionErrorCard onRetry={refetchConfigs} isRetrying={isRefetchingConfigs} />
-            ) : (
-              <ServicesTab
-                configs={configs}
-                botUsername={settings?.botUsername}
-                currency={settings?.currency}
-                customVolumeSettings={settings?.customVolume}
-                trial={trial}
-                initialConfigId={focusedConfigId}
-                onClearInitialConfig={() => setFocusedConfigId(null)}
-                onOpenQr={(subUrl, configUsername) =>
-                  setQrModal({ isOpen: true, subUrl, configUsername })
-                }
-                onGoToShop={() => switchTab('shop')}
-                onRenewConfig={handleOpenRenewalModal}
-                onTrialClaimed={(res) => setTrialResult(res)}
-                onNotify={(msg, type) => notify(msg, type ?? 'success')}
-              />
-            ))}
-
-          {activeTab === 'shop' &&
-            (isPackagesError && (!packagesData || packages.length === 0) ? (
-              <SectionErrorCard onRetry={refetchPackages} isRetrying={isRefetchingPackages} />
-            ) : (
-              <ShopTab
-                packages={packages}
-                categories={categories}
-                group={profile?.group}
-                currency={settings?.currency}
-                customVolumeSettings={
-                  settings?.customVolume
-                    ? { ...settings.customVolume, tiers: volumePricingTiers }
-                    : undefined
-                }
-                trial={trial}
-                botUsername={settings?.botUsername}
-                onSelectPackage={(pkg) =>
-                  setCheckoutModal({ isOpen: true, mode: 'purchase', pkg, targetConfig: null })
-                }
-                onTrialClaimed={(res) => setTrialResult(res)}
-                onNotify={(msg, type) => notify(msg, type ?? 'success')}
-              />
-            ))}
-
-          {activeTab === 'wallet' &&
-            (isProfileError && !profileData ? (
-              <SectionErrorCard onRetry={refetchProfile} isRetrying={isRefetchingProfile} />
-            ) : (
-              <WalletTab
-                profile={profile}
-                settings={settings}
-                transactions={transactions}
-                pendingReceipt={pendingReceipt}
-                activePaymentOrder={activePaymentOrder}
-                deficitContext={walletDeficit}
-                onClearDeficit={() => setWalletDeficit(null)}
-                onNotify={(msg, type) => notify(msg, type ?? 'success')}
-              />
-            ))}
-
-          {activeTab === 'referral' && (
-            <ReferralTab
-              profile={profile}
-              settings={settings}
-              onNotify={(msg, type) => notify(msg, type ?? 'success')}
-            />
+        <div className="rs-tab-panels-host flex-1">
+          {visitedTabs.has('dashboard') && (
+            <div
+              className={activeTab === 'dashboard' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+              aria-hidden={activeTab !== 'dashboard'}
+              inert={activeTab !== 'dashboard' ? true : undefined}
+            >
+              {isProfileError && !profileData ? (
+                <SectionErrorCard
+                  onRetry={handleRetryProfile}
+                  isRetrying={bootstrapQuery.isRefetching || isRefetchingProfile}
+                />
+              ) : (
+                <DashboardTab
+                  profile={profile}
+                  settings={settings}
+                  trial={trial}
+                  luckyWheel={luckyWheel}
+                  configs={configs}
+                  transactions={transactions}
+                  onSwitchTab={(tab) => switchTab(tab)}
+                  onOpenService={handleOpenServiceFromDashboard}
+                  onRenewConfig={handleOpenRenewalModal}
+                  onTrialClaimed={(res) => setTrialResult(res)}
+                  onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                />
+              )}
+            </div>
           )}
-        </Suspense>
+
+          <Suspense fallback={<SkeletonList count={3} />}>
+            {visitedTabs.has('services') && (
+              <div
+                className={activeTab === 'services' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+                aria-hidden={activeTab !== 'services'}
+                inert={activeTab !== 'services' ? true : undefined}
+              >
+                {bootstrapQuery.isError && !bootstrapReady ? (
+                  <SectionErrorCard
+                    onRetry={handleRetryProfile}
+                    isRetrying={bootstrapQuery.isRefetching || isRefetchingProfile}
+                  />
+                ) : isConfigsError && (!configsData || configs.length === 0) ? (
+                  <SectionErrorCard onRetry={refetchConfigs} isRetrying={isRefetchingConfigs} />
+                ) : (
+                  <ServicesTab
+                    configs={configs}
+                    botUsername={settings?.botUsername}
+                    currency={settings?.currency}
+                    customVolumeSettings={settings?.customVolume}
+                    trial={trial}
+                    initialConfigId={focusedConfigId}
+                    onClearInitialConfig={() => setFocusedConfigId(null)}
+                    onOpenQr={(subUrl, configUsername) =>
+                      setQrModal({ isOpen: true, subUrl, configUsername })
+                    }
+                    onGoToShop={() => switchTab('shop')}
+                    onRenewConfig={handleOpenRenewalModal}
+                    onTrialClaimed={(res) => setTrialResult(res)}
+                    onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                  />
+                )}
+              </div>
+            )}
+
+            {visitedTabs.has('shop') && (
+              <div
+                className={activeTab === 'shop' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+                aria-hidden={activeTab !== 'shop'}
+                inert={activeTab !== 'shop' ? true : undefined}
+              >
+                {bootstrapQuery.isError && !bootstrapReady ? (
+                  <SectionErrorCard
+                    onRetry={handleRetryProfile}
+                    isRetrying={bootstrapQuery.isRefetching || isRefetchingProfile}
+                  />
+                ) : isPackagesError && (!packagesData || packages.length === 0) ? (
+                  <SectionErrorCard onRetry={refetchPackages} isRetrying={isRefetchingPackages} />
+                ) : isPackagesLoading && !packagesData ? (
+                  <SkeletonList count={3} />
+                ) : (
+                  <ShopTab
+                    packages={packages}
+                    categories={categories}
+                    group={profile?.group}
+                    currency={settings?.currency}
+                    customVolumeSettings={
+                      settings?.customVolume
+                        ? { ...settings.customVolume, tiers: volumePricingTiers }
+                        : undefined
+                    }
+                    trial={trial}
+                    botUsername={settings?.botUsername}
+                    onSelectPackage={(pkg) =>
+                      setCheckoutModal({ isOpen: true, mode: 'purchase', pkg, targetConfig: null })
+                    }
+                    onTrialClaimed={(res) => setTrialResult(res)}
+                    onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                  />
+                )}
+              </div>
+            )}
+
+            {visitedTabs.has('wallet') && (
+              <div
+                className={activeTab === 'wallet' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+                aria-hidden={activeTab !== 'wallet'}
+                inert={activeTab !== 'wallet' ? true : undefined}
+              >
+                {isProfileError && !profileData ? (
+                  <SectionErrorCard
+                    onRetry={handleRetryProfile}
+                    isRetrying={bootstrapQuery.isRefetching || isRefetchingProfile}
+                  />
+                ) : (
+                  <WalletTab
+                    profile={profile}
+                    settings={settings}
+                    transactions={transactions}
+                    pendingReceipt={pendingReceipt}
+                    activePaymentOrder={activePaymentOrder}
+                    deficitContext={walletDeficit}
+                    onClearDeficit={() => setWalletDeficit(null)}
+                    onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                  />
+                )}
+              </div>
+            )}
+
+            {visitedTabs.has('referral') && (
+              <div
+                className={activeTab === 'referral' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+                aria-hidden={activeTab !== 'referral'}
+                inert={activeTab !== 'referral' ? true : undefined}
+              >
+                {bootstrapQuery.isError && !bootstrapReady ? (
+                  <SectionErrorCard
+                    onRetry={handleRetryProfile}
+                    isRetrying={bootstrapQuery.isRefetching || isRefetchingProfile}
+                  />
+                ) : (
+                  <ReferralTab
+                    profile={profile}
+                    settings={settings}
+                    onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                  />
+                )}
+              </div>
+            )}
+          </Suspense>
+        </div>
       </div>
 
       <Suspense fallback={null}>

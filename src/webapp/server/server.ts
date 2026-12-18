@@ -5,6 +5,7 @@ import https from 'node:https';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import fastifyCompress from '@fastify/compress';
 import fastifyStatic from '@fastify/static';
 import fastifyCookie from '@fastify/cookie';
 import fastifyJwt from '@fastify/jwt';
@@ -53,6 +54,8 @@ import { registerAdminBroadcastRoutes } from './routes/adminBroadcastRoutes.js';
 import { registerAdminChannelRoutes } from './routes/adminChannelRoutes.js';
 import { registerAdminAnalyticsRoutes } from './routes/adminAnalyticsRoutes.js';
 import { registerAdminCleanupRoutes } from './routes/adminCleanupRoutes.js';
+import { registerAdminPromoAndDiscountRoutes } from './routes/adminPromoAndDiscountRoutes.js';
+import { registerAdminModulesSummaryRoute } from './routes/admin/modulesSummaryRoute.js';
 import { registerPaymentWebhookRoutes } from './routes/paymentWebhookRoutes.js';
 import { registerUserRoutes } from './routes/userRoutes.js';
 import { registerConnectRedirectRoutes } from './routes/connectRedirectRoutes.js';
@@ -300,6 +303,32 @@ export function resolveRateLimitKey(req: FastifyRequest): string {
 
 export const WEBAPP_CSRF_HEADER = 'x-requested-with';
 export const WEBAPP_CSRF_HEADER_VALUE = 'RebeccaWebApp';
+
+export const SPA_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://telegram.org",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self' https://web.telegram.org https://webk.telegram.org https://webz.telegram.org",
+].join('; ');
+
+const DEFAULT_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=()';
+const HSTS_HEADER_VALUE = 'max-age=31536000; includeSubDomains';
+
+function isHttpsRequest(req: FastifyRequest): boolean {
+  if (req.protocol === 'https') return true;
+  const rawProto = req.headers['x-forwarded-proto'];
+  const firstProto = (Array.isArray(rawProto) ? rawProto[0] : rawProto)
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  return firstProto === 'https';
+}
 
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const STATIC_ASSET_EXT_REGEX =
@@ -559,11 +588,34 @@ export async function createWebAppServer(
     return reply.code(500).send({ error: 'Internal Server Error' });
   });
 
-  app.addHook('onSend', async (_req, reply, payload) => {
+  app.addHook('onSend', async (req, reply, payload) => {
     if (!reply.getHeader('x-content-type-options')) {
       reply.header('X-Content-Type-Options', 'nosniff');
     }
+    if (!reply.getHeader('referrer-policy')) {
+      reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
+    if (!reply.getHeader('permissions-policy')) {
+      reply.header('Permissions-Policy', DEFAULT_PERMISSIONS_POLICY);
+    }
+    if (isHttpsRequest(req) && !reply.getHeader('strict-transport-security')) {
+      reply.header('Strict-Transport-Security', HSTS_HEADER_VALUE);
+    }
+    const rawPathname = (req.raw.url ?? req.url).split('?')[0] ?? '/';
+    const scopedPathname = basePath ? stripBasePath(basePath, rawPathname) : rawPathname;
+    if (
+      (scopedPathname.startsWith('/api/') || scopedPathname === '/api') &&
+      !reply.getHeader('cache-control')
+    ) {
+      reply.header('Cache-Control', 'no-store');
+    }
     return payload;
+  });
+
+  await app.register(fastifyCompress, {
+    global: true,
+    threshold: 1024,
+    encodings: ['br', 'gzip', 'deflate'],
   });
 
   await app.register(fastifyCookie, {
@@ -1511,6 +1563,30 @@ export async function createWebAppServer(
         adminService: services.adminService,
       });
 
+      registerAdminPromoAndDiscountRoutes(scoped, {
+        promoService: services.promoService,
+        catalogDiscountService: resolvedCatalogDiscountService,
+        pricingService: resolvedPricingService,
+        packageCategoryService: resolvedCategoryService,
+        userService: services.userService,
+        adminService: services.adminService,
+      });
+
+      registerAdminModulesSummaryRoute(scoped, {
+        adminService: services.adminService,
+        translationService: services.translationService,
+        paymentService: resolvedPaymentService,
+        automatedPaymentService: resolvedAutomatedPaymentService,
+        forcedJoinService: resolvedForcedJoinService,
+        bulkGiftService: resolvedBulkGiftService,
+        userGroupService: services.userGroupService,
+        broadcastService: services.broadcastService,
+        channelPostService: resolvedChannelPostService,
+        cleanupService: resolvedCleanupService,
+        promoService: services.promoService,
+        catalogDiscountService: resolvedCatalogDiscountService,
+      });
+
       registerUserRoutes(scoped, {
         userService: services.userService,
         walletService: services.walletService,
@@ -1539,6 +1615,7 @@ export async function createWebAppServer(
         catalogDiscountService: resolvedCatalogDiscountService,
         contactVerificationService: resolvedContactVerificationService,
         forcedJoinService: resolvedForcedJoinService,
+        basePath,
         sessionSecret,
       });
 
@@ -1576,6 +1653,7 @@ export async function createWebAppServer(
         return reply
           .code(200)
           .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+          .header('Content-Security-Policy', SPA_CONTENT_SECURITY_POLICY)
           .type('text/html; charset=utf-8')
           .send(renderedIndexHtml);
       };
@@ -1606,6 +1684,7 @@ export async function createWebAppServer(
       return reply
         .code(200)
         .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        .header('Content-Security-Policy', SPA_CONTENT_SECURITY_POLICY)
         .type('text/html; charset=utf-8')
         .send(renderedIndexHtml);
     }

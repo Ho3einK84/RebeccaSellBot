@@ -49,7 +49,7 @@ describe('dataPruning worker — retention config, batched sweep, error isolatio
     expect(cfg.maxBatchesPerTable).toBe(200);
   });
 
-  it('sweeps all 10 operational tables in bounded batches and continues on single-table failure', async () => {
+  it('sweeps all 15 operational tables in bounded batches and continues on single-table failure', async () => {
     let callCount = 0;
     const execute = vi.fn(async () => {
       callCount += 1;
@@ -69,7 +69,12 @@ describe('dataPruning worker — retention config, batched sweep, error isolatio
     expect(summary.deletedByTable.config_mutation_leases).toBe(125);
     expect(summary.deletedByTable.grammy_sessions).toBe(0); // failed table recorded as 0 without aborting sweep
     expect(summary.deletedByTable.audit_logs).toBe(5);
-    expect(summary.totalDeleted).toBe(125 + 8 * 5);
+    expect(summary.deletedByTable.inventory_reservations).toBe(5);
+    expect(summary.deletedByTable.pending_username_grants).toBe(5);
+    expect(summary.deletedByTable.channel_posts).toBe(5);
+    expect(summary.deletedByTable.config_reconciliation_issues).toBe(5);
+    expect(summary.deletedByTable.analytics_daily_events).toBe(5);
+    expect(summary.totalDeleted).toBe(125 + 13 * 5);
   });
 
   it('stops cleanly mid-sweep when AbortSignal fires and starts/stops cron worker cleanly', async () => {

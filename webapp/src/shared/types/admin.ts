@@ -1460,3 +1460,204 @@ export interface AdminRenewConfigResponse {
   durationDays: number;
   balanceAfter: number;
 }
+
+export interface AdminModulesSummaryResponse {
+  bankCards: {
+    totalCount: number;
+    activeCount: number;
+    uniqueTopupAmountEnabled: boolean;
+  };
+  gateways: {
+    forappEnabled: boolean;
+    forappUnmatchedCount: number;
+    nowpaymentsEnabled: boolean;
+  };
+  receiptSettings: {
+    enabled: boolean;
+    duplicatePolicy: 'warn' | 'block';
+  };
+  forcedJoin: {
+    scope: AdminForcedJoinScope;
+    activeCount: number;
+  };
+  bulkGift: {
+    activeCount: number;
+  };
+  userGroups: {
+    totalCount: number;
+    defaultGroupName: string | null;
+    creditVipCount: number;
+  };
+  broadcasts: {
+    runningCount: number;
+    scheduledCount: number;
+  };
+  channels: {
+    totalCount: number;
+    readyCount: number;
+  };
+  cleanup: {
+    manualReviewPendingCount: number;
+  };
+  promos: {
+    totalCount: number;
+    activeCount: number;
+    totalRedemptions: number;
+  };
+  discounts: {
+    totalCount: number;
+    activeCount: number;
+    scheduledCount: number;
+  };
+}
+
+// ── v0.8.0 Native Promo & Gift Codes + Seasonal / Catalog Discounts ──
+
+export type AdminPromoType = 'discount_percent' | 'discount_fixed' | 'gift_credit' | 'gift_gb';
+export type AdminPromoStatus = 'active' | 'inactive' | 'expired' | 'exhausted';
+export type AdminPromoStatusFilter = 'all' | AdminPromoStatus;
+export type AdminPromoTypeFilter = 'all' | 'discount' | 'gift' | AdminPromoType;
+
+export interface AdminPromoDto {
+  id: string;
+  code: string;
+  type: AdminPromoType;
+  value: number;
+  maxUses: number;
+  maxUsesPerUser: number;
+  currentUses: number;
+  minPurchaseAmount: number;
+  maxDiscountAmount: number | null;
+  firstPurchaseOnly: boolean;
+  expiresAt: string | null;
+  active: boolean;
+  status: AdminPromoStatus;
+  createdAt: string;
+}
+
+export interface AdminPromosSummaryDto {
+  totalCount: number;
+  activeCount: number;
+  giftCount: number;
+  discountCount: number;
+  totalRedemptions: number;
+}
+
+export interface AdminPromosResponse {
+  items: AdminPromoDto[];
+  total: number;
+  page: number;
+  totalPages: number;
+  summary: AdminPromosSummaryDto;
+}
+
+export interface CreateAdminPromoPayload {
+  mode?: 'single' | 'bulk';
+  code?: string;
+  prefix?: string;
+  count?: number;
+  type: AdminPromoType;
+  value: number;
+  maxUses?: number;
+  maxUsesPerUser?: number;
+  minPurchaseAmount?: number;
+  maxDiscountAmount?: number | null;
+  firstPurchaseOnly?: boolean;
+  expiresAt?: string | null;
+}
+
+export interface CreateAdminPromoResponse {
+  success: boolean;
+  mode: 'single' | 'bulk';
+  promo?: AdminPromoDto | null;
+  codes?: string[];
+}
+
+export interface UpdateAdminPromoPayload {
+  active?: boolean;
+  maxUses?: number;
+  maxUsesPerUser?: number;
+  minPurchaseAmount?: number;
+  maxDiscountAmount?: number | null;
+  firstPurchaseOnly?: boolean;
+  expiresAt?: string | null;
+}
+
+export interface AdminPromoRedemptionDto {
+  id: string;
+  code: string;
+  telegramId: number;
+  username: string | null;
+  firstName: string | null;
+  status: string;
+  redeemedAt: string;
+  purchaseIntentId: string | null;
+  purchaseAmount: number | null;
+  purchaseType: string | null;
+}
+
+export interface AdminPromoRedemptionsResponse {
+  code: string;
+  total: number;
+  page: number;
+  totalPages: number;
+  items: AdminPromoRedemptionDto[];
+}
+
+export type AdminCatalogDiscountScope = 'all' | 'category' | 'package';
+export type AdminCatalogDiscountType = 'percent' | 'fixed';
+export type AdminCatalogDiscountStatus = 'active' | 'scheduled' | 'expired' | 'inactive';
+
+export interface AdminCatalogDiscountDto {
+  id: string;
+  title: string;
+  scope: AdminCatalogDiscountScope;
+  targetId: string | null;
+  targetName?: string | null;
+  discountType: AdminCatalogDiscountType;
+  value: number;
+  maxDiscountAmount: number | null;
+  startsAt: string;
+  expiresAt: string | null;
+  active: boolean;
+  status: AdminCatalogDiscountStatus;
+  createdAt: string;
+}
+
+export interface AdminCatalogDiscountTargetsDto {
+  categories: Array<{ id: string; name: string; enabled: boolean }>;
+  packages: Array<{
+    id: string;
+    name: string;
+    gbAmount: number;
+    durationDays: number;
+    price: number;
+    enabled: boolean;
+  }>;
+}
+
+export interface AdminCatalogDiscountsResponse {
+  discounts: AdminCatalogDiscountDto[];
+  summary: {
+    totalCount: number;
+    activeCount: number;
+    scheduledCount: number;
+    expiredCount: number;
+    inactiveCount: number;
+  };
+  targets: AdminCatalogDiscountTargetsDto;
+}
+
+export interface CreateAdminCatalogDiscountPayload {
+  title: string;
+  scope: AdminCatalogDiscountScope;
+  targetId?: string | null;
+  discountType: AdminCatalogDiscountType;
+  value: number;
+  maxDiscountAmount?: number | null;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  active?: boolean;
+}
+
+export type UpdateAdminCatalogDiscountPayload = Partial<CreateAdminCatalogDiscountPayload>;

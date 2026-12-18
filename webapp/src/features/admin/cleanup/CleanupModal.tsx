@@ -95,6 +95,17 @@ function localizePruneTable(key: string, isFa: boolean): string {
     payment_orders: { fa: 'سفارش‌های پرداخت ناتمام', en: 'Abandoned payment orders' },
     notification_deliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
     audit_logs: { fa: 'لاگ‌های ممیزی قدیمی', en: 'Old audit logs' },
+    inventory_reservations: {
+      fa: 'رزروهای منقضی موجودی بسته‌ها',
+      en: 'Old inventory reservations',
+    },
+    pending_username_grants: { fa: 'اعطاهای کاربری مصرف/منقضی‌شده', en: 'Old username grants' },
+    channel_posts: { fa: 'پست‌های قدیمی کانال‌ها', en: 'Old channel posts' },
+    config_reconciliation_issues: {
+      fa: 'موارد حل‌شده تطبیق سرویس‌ها',
+      en: 'Resolved reconciliation issues',
+    },
+    analytics_daily_events: { fa: 'آمار روزانه قدیمی', en: 'Old daily analytics' },
     notificationDeliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
     botSessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
     sessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },

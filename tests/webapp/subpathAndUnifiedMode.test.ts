@@ -483,4 +483,77 @@ describe('Subpath Mounting (/bot1a2b3c4d5e6f) & Single-Port Unified Mode', () =>
       await rootHookApp.close();
     }
   });
+
+  it('allows POST /<basePath>/api/user/forced-join/check to bypass userGuard when forced_join_scope=all', async () => {
+    const harness = createMockUserServices();
+    let isMember = false;
+    const checkMembership = vi.fn(
+      async (_telegramId: number, _action: string, opts?: { bypassCache?: boolean }) => {
+        if (opts?.bypassCache && isMember) {
+          return { allowed: true, scope: 'all' as const, missingChannels: [] };
+        }
+        return {
+          allowed: isMember && Boolean(opts?.bypassCache),
+          scope: 'all' as const,
+          missingChannels:
+            isMember && opts?.bypassCache
+              ? []
+              : [
+                  {
+                    id: 'ch1',
+                    channelId: '@test_chan',
+                    title: 'Test Channel',
+                    inviteLink: 'https://t.me/test_chan',
+                  },
+                ],
+        };
+      }
+    );
+    harness.mockServices.forcedJoinService = {
+      getScope: vi.fn(() => 'all' as const),
+      checkMembership,
+    } as never;
+
+    const fjApp = await createWebAppServer(
+      createTestConfig({
+        EXTERNAL_APP_MODE: 'rebecca',
+        UNIFIED_HTTP_SERVER: true,
+        APP_BASE_PATH: SUBPATH,
+        WEBAPP_URL: `https://panel.example.com${SUBPATH}`,
+      }),
+      harness.mockServices,
+      { serveStatic: false }
+    );
+
+    try {
+      const userToken = fjApp.jwt.sign({
+        telegramId: 55555,
+        role: 'user',
+        firstName: 'SubpathUser',
+      });
+
+      // Normal user endpoint is blocked while not a member
+      const blockedProfile = await fjApp.inject({
+        method: 'GET',
+        url: `${SUBPATH}/api/user/profile`,
+        headers: { authorization: `Bearer ${userToken}` },
+      });
+      expect(blockedProfile.statusCode).toBe(403);
+      expect(blockedProfile.json()).toMatchObject({ code: 'CHANNEL_JOIN_REQUIRED' });
+
+      // User joins the channel and triggers explicit re-check under APP_BASE_PATH
+      isMember = true;
+      const recheck = await fjApp.inject({
+        method: 'POST',
+        url: `${SUBPATH}/api/user/forced-join/check`,
+        headers: { authorization: `Bearer ${userToken}` },
+        payload: { action: 'any' },
+      });
+      expect(recheck.statusCode).toBe(200);
+      expect(recheck.json()).toMatchObject({ joined: true, scope: 'all', channels: [] });
+      expect(checkMembership).toHaveBeenLastCalledWith(55555, 'any', { bypassCache: true });
+    } finally {
+      await fjApp.close();
+    }
+  });
 });

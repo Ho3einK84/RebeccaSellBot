@@ -72,15 +72,39 @@ export type UserLocale = SupportedLocale;
 
 export type UserInvalidationHook = (telegramId: number) => void;
 
+type UserAccessCacheEntry = {
+  exists: boolean;
+  isBanned: boolean;
+  locale: UserLocale | undefined;
+  expiresAt: number;
+};
+
+export const USER_ACCESS_CACHE_TTL_MS = 30_000;
+export const USER_ACCESS_CACHE_MAX_ENTRIES = 5_000;
+
 /** Domain access to Telegram-account state, including administrative lookups. */
 export class UserService {
   private invalidationHooks: UserInvalidationHook[] = [];
+  private readonly accessCache = new Map<number, UserAccessCacheEntry>();
 
   registerInvalidationHook(hook: UserInvalidationHook): void {
     this.invalidationHooks.push(hook);
   }
 
+  /**
+   * Immediately evict one user (or all users when omitted) from the L1 access
+   * cache (`isBanned`, `exists`, `getLocale`). Does not trigger external hooks.
+   */
+  invalidateAccessCache(telegramId?: number): void {
+    if (telegramId !== undefined) {
+      this.accessCache.delete(telegramId);
+    } else {
+      this.accessCache.clear();
+    }
+  }
+
   private notifyInvalidation(telegramId: number): void {
+    this.accessCache.delete(telegramId);
     for (const hook of this.invalidationHooks) {
       try {
         hook(telegramId);
@@ -90,14 +114,41 @@ export class UserService {
     }
   }
 
-  async isBanned(telegramId: number): Promise<boolean> {
+  private async readAccessState(telegramId: number): Promise<UserAccessCacheEntry> {
+    const now = Date.now();
+    const cached = this.accessCache.get(telegramId);
+    if (cached && now < cached.expiresAt) {
+      return cached;
+    }
+    if (cached) {
+      this.accessCache.delete(telegramId);
+    }
+
     const db = getDb();
     const [user] = await db
-      .select({ isBanned: users.isBanned })
+      .select({ isBanned: users.isBanned, locale: users.locale })
       .from(users)
       .where(eq(users.telegramId, telegramId))
       .limit(1);
-    return user?.isBanned ?? false;
+
+    const entry: UserAccessCacheEntry = {
+      exists: user !== undefined,
+      isBanned: user?.isBanned ?? false,
+      locale: user?.locale === 'en' ? 'en' : user?.locale === 'fa' ? 'fa' : undefined,
+      expiresAt: now + USER_ACCESS_CACHE_TTL_MS,
+    };
+    this.accessCache.set(telegramId, entry);
+    if (this.accessCache.size > USER_ACCESS_CACHE_MAX_ENTRIES) {
+      const oldest = this.accessCache.keys().next().value as number | undefined;
+      if (oldest !== undefined) {
+        this.accessCache.delete(oldest);
+      }
+    }
+    return entry;
+  }
+
+  async isBanned(telegramId: number): Promise<boolean> {
+    return (await this.readAccessState(telegramId)).isBanned;
   }
 
   /**
@@ -967,23 +1018,11 @@ export class UserService {
 
   /** Returns a stored locale when the Telegram account has been seen by the bot. */
   async getLocale(telegramId: number): Promise<UserLocale | undefined> {
-    const db = getDb();
-    const [user] = await db
-      .select({ locale: users.locale })
-      .from(users)
-      .where(eq(users.telegramId, telegramId))
-      .limit(1);
-    return user?.locale === 'en' ? 'en' : user?.locale === 'fa' ? 'fa' : undefined;
+    return (await this.readAccessState(telegramId)).locale;
   }
 
   async exists(telegramId: number): Promise<boolean> {
-    const db = getDb();
-    const [user] = await db
-      .select({ telegramId: users.telegramId })
-      .from(users)
-      .where(eq(users.telegramId, telegramId))
-      .limit(1);
-    return user !== undefined;
+    return (await this.readAccessState(telegramId)).exists;
   }
 
   /**

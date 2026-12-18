@@ -1,22 +1,25 @@
-import React, { useEffect, useId, useRef, type ReactNode } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useThemeTokens } from '@/shared/theme/useThemeTokens.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useTelegramBackButton } from '@/shared/hooks/useTelegramBackButton.js';
 
-let activeModalScrollLocks = 0;
-let savedBodyOverflow = '';
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-interface EscapeStackEntry {
+const BASE_MODAL_Z_INDEX = 1000;
+const MODAL_Z_INDEX_STEP = 10;
+
+interface ModalStackEntry {
   onEscape: () => void;
+  zIndex: number;
 }
-const modalEscapeStack: EscapeStackEntry[] = [];
+const modalStack: ModalStackEntry[] = [];
 let escapeListenerAttached = false;
 
 function handleGlobalModalEscape(e: KeyboardEvent) {
   if (e.key !== 'Escape') return;
-  const top = modalEscapeStack[modalEscapeStack.length - 1];
+  const top = modalStack[modalStack.length - 1];
   if (top) {
     e.stopPropagation();
     top.onEscape();
@@ -29,21 +32,9 @@ function ensureEscapeListener() {
   escapeListenerAttached = true;
 }
 
-function lockBodyScroll() {
-  if (typeof document === 'undefined') return;
-  if (activeModalScrollLocks === 0) {
-    savedBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-  }
-  activeModalScrollLocks += 1;
-}
-
-function unlockBodyScroll() {
-  if (typeof document === 'undefined') return;
-  activeModalScrollLocks = Math.max(0, activeModalScrollLocks - 1);
-  if (activeModalScrollLocks === 0) {
-    document.body.style.overflow = savedBodyOverflow;
-  }
+function nextStackedZIndex(): number {
+  const top = modalStack[modalStack.length - 1];
+  return top ? top.zIndex + MODAL_Z_INDEX_STEP : BASE_MODAL_Z_INDEX;
 }
 
 export interface ModalProps {
@@ -95,26 +86,28 @@ export const Modal: React.FC<ModalProps> = ({
 
   const escapeStateRef = useRef({ closeOnBackdrop, onClose });
   escapeStateRef.current = { closeOnBackdrop, onClose };
+  const [zIndex, setZIndex] = useState<number>(BASE_MODAL_Z_INDEX);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
 
     ensureEscapeListener();
-    const entry: EscapeStackEntry = {
+    const allocatedZIndex = nextStackedZIndex();
+    const entry: ModalStackEntry = {
+      zIndex: allocatedZIndex,
       onEscape: () => {
         if (escapeStateRef.current.closeOnBackdrop) {
           escapeStateRef.current.onClose();
         }
       },
     };
-    modalEscapeStack.push(entry);
-    lockBodyScroll();
+    modalStack.push(entry);
+    setZIndex(allocatedZIndex);
 
     return () => {
-      unlockBodyScroll();
-      const idx = modalEscapeStack.indexOf(entry);
+      const idx = modalStack.indexOf(entry);
       if (idx !== -1) {
-        modalEscapeStack.splice(idx, 1);
+        modalStack.splice(idx, 1);
       }
     };
   }, [isOpen]);
@@ -128,11 +121,12 @@ export const Modal: React.FC<ModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby={title && !customHeader ? titleId : undefined}
-      className="rs-modal-overlay fixed inset-0 z-[1000] flex items-end sm:items-center justify-center sm:p-4"
+      style={{ zIndex }}
+      className="rs-modal-overlay fixed inset-0 flex items-end sm:items-center justify-center sm:p-4 overscroll-contain"
     >
-      {/* Soft frosted backdrop */}
+      {/* Soft frosted backdrop (non-scrollable scroll container traps wheel/touch scroll without body overflow mutation) */}
       <div
-        className="fixed inset-0 bg-slate-950/38 dark:bg-black/68 rs-modal-backdrop anim-fade touch-none"
+        className="fixed inset-0 bg-slate-950/38 dark:bg-black/68 rs-modal-backdrop overflow-hidden overscroll-contain anim-fade touch-none"
         onClick={() => {
           if (closeOnBackdrop) onClose();
         }}

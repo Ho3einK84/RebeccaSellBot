@@ -419,10 +419,15 @@ body {
   backdrop-filter: blur(24px) saturate(190%);
 }
 
-/* Soft Frosted Backdrop Scrim behind Modals */
+/* Soft Frosted Backdrop Scrim behind Modals (scroll container honors overscroll-behavior without mutating body overflow) */
+.rs-modal-overlay {
+  overscroll-behavior: contain;
+}
+
 .rs-modal-backdrop {
   -webkit-backdrop-filter: blur(14px) saturate(135%);
   backdrop-filter: blur(14px) saturate(135%);
+  overflow: hidden;
   overscroll-behavior: contain;
 }
 
@@ -701,7 +706,7 @@ body {
 /* Safe-area harmony for WebGL2 GlassToaster region (subtract env() already applied inline by GlassToaster) */
 .rs-glass-toaster-region {
   font-family: var(--font-sans);
-  z-index: 1100;
+  z-index: 1200;
   margin-top: max(0px, calc(var(--rs-safe-top, 0px) - env(safe-area-inset-top, 0px)));
 }
 
@@ -1144,4 +1149,96 @@ html[data-kb-open='true'] .rs-modal-overlay {
   .rs-card-interactive:active:not(:disabled) {
     transform: none;
   }
+}
+
+/* ==========================================================================
+   v0.8.0 Modern Web Performance & Scrollability Polish
+   ========================================================================== */
+
+/* Horizontal scrollability fade hints (RTL-aware, progressive enhancement) */
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes rs-reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes rs-hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+.rs-scroll-fade-x {
+  scroll-padding-inline: 1.75rem;
+}
+
+@supports (animation-timeline: scroll()) {
+  .rs-scroll-fade-x {
+    --fade-size: 1.75rem;
+    --fade-dir: right;
+    --fade-start-pos: 0;
+    --fade-end-pos: 100%;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 /
+        var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 /
+        var(--fade-end) 100% no-repeat no-clip;
+    /* Use explicit longhand animation-duration: auto so LightningCSS does not
+       expand shorthand `animation: ... linear both` into `animation-duration: 0s`,
+       which snaps scroll-driven fades to 100% even at scrollLeft = 0. */
+    animation-name: rs-reveal-fade-start, rs-hide-fade-end;
+    animation-duration: auto, auto;
+    animation-timing-function: linear, linear;
+    animation-fill-mode: both, both;
+    animation-timeline: scroll(self inline);
+    animation-range:
+      0 var(--fade-size),
+      calc(100% - var(--fade-size)) 100%;
+  }
+
+  [dir='rtl'] .rs-scroll-fade-x,
+  .rs-scroll-fade-x:dir(rtl) {
+    --fade-dir: left;
+    --fade-start-pos: 100%;
+    --fade-end-pos: 0;
+  }
+}
+
+/* Cached SPA Tab Panels — instant tab restoration via content-visibility: hidden */
+.rs-tab-panels-host {
+  position: relative;
+}
+
+.rs-tab-panel--inactive {
+  display: none;
+}
+
+@supports (content-visibility: hidden) {
+  .rs-tab-panel--inactive {
+    display: block;
+    content-visibility: hidden;
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    pointer-events: none;
+  }
+}
+
+/* Deferred off-screen rendering for below-the-fold list items (mobile INP boost) */
+.rs-list-item-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 96px;
 }

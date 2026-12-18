@@ -1,5 +1,18 @@
 import crypto from 'node:crypto';
-import { and, asc, count, eq, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
@@ -29,6 +42,8 @@ import {
 import {
   activeConfigCountSql,
   deletedConfigLifecycle,
+  hasConfigLifecycleChanged,
+  isConfigSyncHeartbeatDue,
   observedConfigLifecycle,
 } from './ConfigLifecycle.js';
 import { withConfigLock } from './ConfigLock.js';
@@ -66,7 +81,20 @@ export type RemoteOrphanSnapshot = {
 };
 
 const RESOLVED_ISSUE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+export const RECONCILIATION_ISSUE_HEARTBEAT_MS = 6 * 60 * 60 * 1000; // 6 hours
 const UPSERT_BATCH_SIZE = 100;
+const MAX_DIFF_GUARD_SEEN_KEYS = 10_000;
+
+type ExistingIssueSnapshot = {
+  kind: string;
+  configUsername: string;
+  status: string;
+  remoteUserId: number | null;
+  localConfigId: string | null;
+  localOwnerTelegramId: number | null;
+  remoteCreatedAt: string | null;
+  lastSeenAt: Date | string | null;
+};
 
 export interface ReconciliationScanOptions {
   /**
@@ -134,23 +162,55 @@ export class ConfigReconciliationService {
           .select()
           .from(userConfigs)
           .where(eq(userConfigs.panelId, panelId));
-        localMissingRemote += await this.reconcileLocalBindings(
+        const existingIssueRows = await getDb()
+          .select({
+            kind: configReconciliationIssues.kind,
+            configUsername: configReconciliationIssues.configUsername,
+            status: configReconciliationIssues.status,
+            remoteUserId: configReconciliationIssues.remoteUserId,
+            localConfigId: configReconciliationIssues.localConfigId,
+            localOwnerTelegramId: configReconciliationIssues.localOwnerTelegramId,
+            remoteCreatedAt: configReconciliationIssues.remoteCreatedAt,
+            lastSeenAt: configReconciliationIssues.lastSeenAt,
+          })
+          .from(configReconciliationIssues)
+          .where(
+            and(
+              eq(configReconciliationIssues.panelId, panelId),
+              inArray(configReconciliationIssues.status, ['open', 'ignored'])
+            )
+          );
+        const existingIssueMap = new Map<string, ExistingIssueSnapshot>();
+        for (const row of existingIssueRows) {
+          existingIssueMap.set(`${row.kind}\0${row.configUsername}`, row);
+        }
+        const localResult = await this.reconcileLocalBindings(
           panelId,
           localConfigs,
           remoteUsers,
           scanStartedAt,
-          allowedServiceIds !== null
+          allowedServiceIds !== null,
+          existingIssueMap
         );
+        localMissingRemote += localResult.missing;
         const remoteResult = await this.reconcileRemoteBindings(
           panelId,
           localConfigs,
           remoteUsers,
           scanStartedAt,
-          allowedServiceIds
+          allowedServiceIds,
+          existingIssueMap
         );
         remoteUnbound += remoteResult.open;
         remoteIgnored += remoteResult.ignored;
-        await this.resolveStaleObservations(panelId, scanStartedAt);
+        await this.resolveStaleObservations(panelId, scanStartedAt, {
+          seenByKind: {
+            ...(localResult.seenUsernames
+              ? { local_missing_remote: localResult.seenUsernames }
+              : {}),
+            ...(remoteResult.seenUsernames ? { remote_unbound: remoteResult.seenUsernames } : {}),
+          },
+        });
       } catch (err) {
         failedPanels.push(panelId);
         logger.warn({ err, panelId }, 'Orphan reconciliation deferred for Rebecca panel');
@@ -963,8 +1023,9 @@ export class ConfigReconciliationService {
     localConfigs: Array<typeof userConfigs.$inferSelect>,
     remoteUsers: RebeccaUsersResponse['users'],
     scanStartedAt: Date,
-    serviceFilteredScan = false
-  ): Promise<number> {
+    serviceFilteredScan = false,
+    existingIssueMap?: Map<string, ExistingIssueSnapshot>
+  ): Promise<{ missing: number; seenUsernames: Set<string> | null }> {
     const db = getDb();
     const service = this.panels.getService(panelId);
     const remoteById = new Map<number, RebeccaUsersResponse['users'][number]>();
@@ -1052,16 +1113,18 @@ export class ConfigReconciliationService {
           continue;
         }
         missing += 1;
-        affectedTelegramIds.add(config.telegramId);
-        await db
-          .update(userConfigs)
-          .set(deletedConfigLifecycle(scanStartedAt))
-          .where(
-            and(
-              eq(userConfigs.id, config.id),
-              or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
-            )
-          );
+        if (config.panelStatus !== 'deleted') {
+          affectedTelegramIds.add(config.telegramId);
+          await db
+            .update(userConfigs)
+            .set(deletedConfigLifecycle(scanStartedAt))
+            .where(
+              and(
+                eq(userConfigs.id, config.id),
+                or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
+              )
+            );
+        }
         missingIssuesToUpsert.push({
           panelId,
           kind: 'local_missing_remote',
@@ -1092,25 +1155,38 @@ export class ConfigReconciliationService {
         config.configUsername = remote.username;
       }
 
-      affectedTelegramIds.add(config.telegramId);
       healedLocalUsernames.push(config.configUsername);
       if (renamedFrom) healedLocalUsernames.push(renamedFrom);
-      await db
-        .update(userConfigs)
-        .set({
-          ...(renamedTo ? { configUsername: renamedTo } : {}),
-          ...(hasValidRemoteUserId(remote.id) && !hasValidRemoteUserId(config.remoteUserId)
-            ? { remoteUserId: remote.id }
-            : {}),
-          ...observedConfigLifecycle(remote, scanStartedAt, config),
-          subUrl: remote.subscription_url || config.subUrl,
-        })
-        .where(
-          and(
-            eq(userConfigs.id, config.id),
-            or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
-          )
-        );
+      const nextRemoteUserId =
+        hasValidRemoteUserId(remote.id) && !hasValidRemoteUserId(config.remoteUserId)
+          ? remote.id
+          : undefined;
+      const lifecyclePayload = {
+        ...(renamedTo ? { configUsername: renamedTo } : {}),
+        ...(nextRemoteUserId !== undefined ? { remoteUserId: nextRemoteUserId } : {}),
+        ...observedConfigLifecycle(remote, scanStartedAt, config),
+        subUrl: remote.subscription_url || config.subUrl,
+      };
+      const lifecycleChanged = hasConfigLifecycleChanged(config, lifecyclePayload);
+      const heartbeatDue = isConfigSyncHeartbeatDue(config.lastSyncedAt, scanStartedAt);
+      if (lifecycleChanged || heartbeatDue) {
+        if (
+          (config.panelStatus ?? null) !== (lifecyclePayload.panelStatus ?? null) ||
+          Boolean(renamedTo) ||
+          nextRemoteUserId !== undefined
+        ) {
+          affectedTelegramIds.add(config.telegramId);
+        }
+        await db
+          .update(userConfigs)
+          .set(lifecyclePayload)
+          .where(
+            and(
+              eq(userConfigs.id, config.id),
+              or(isNull(userConfigs.lastSyncedAt), lt(userConfigs.lastSyncedAt, scanStartedAt))
+            )
+          );
+      }
       if (renamedFrom && renamedTo) {
         await migrateNotificationDeliveriesOnRename(db, {
           telegramId: config.telegramId,
@@ -1126,12 +1202,21 @@ export class ConfigReconciliationService {
       }
     }
 
+    const canDiffGuardLocal = missingIssuesToUpsert.length <= MAX_DIFF_GUARD_SEEN_KEYS;
     if (missingIssuesToUpsert.length > 0) {
-      await this.batchUpsertIssues(missingIssuesToUpsert);
+      await this.batchUpsertIssues(
+        missingIssuesToUpsert,
+        canDiffGuardLocal ? existingIssueMap : undefined
+      );
     }
 
-    for (let i = 0; i < healedLocalUsernames.length; i += UPSERT_BATCH_SIZE) {
-      const chunk = healedLocalUsernames.slice(i, i + UPSERT_BATCH_SIZE);
+    const healedCandidates = existingIssueMap
+      ? healedLocalUsernames.filter((username) =>
+          existingIssueMap.has(`local_missing_remote\0${username}`)
+        )
+      : healedLocalUsernames;
+    for (let i = 0; i < healedCandidates.length; i += UPSERT_BATCH_SIZE) {
+      const chunk = healedCandidates.slice(i, i + UPSERT_BATCH_SIZE);
       await db
         .update(configReconciliationIssues)
         .set({ status: 'resolved', resolvedAt: scanStartedAt, lastSeenAt: scanStartedAt })
@@ -1156,7 +1241,12 @@ export class ConfigReconciliationService {
         .where(eq(users.telegramId, telegramId));
       this.notifyInvalidation(telegramId);
     }
-    return missing;
+    return {
+      missing,
+      seenUsernames: canDiffGuardLocal
+        ? new Set(missingIssuesToUpsert.map((item) => item.configUsername))
+        : null,
+    };
   }
 
   private async reconcileRemoteBindings(
@@ -1164,8 +1254,9 @@ export class ConfigReconciliationService {
     localConfigs: Array<typeof userConfigs.$inferSelect>,
     remoteUsers: RebeccaUsersResponse['users'],
     scanStartedAt: Date,
-    allowedServiceIds: Set<number> | null
-  ): Promise<{ open: number; ignored: number }> {
+    allowedServiceIds: Set<number> | null,
+    existingIssueMap?: Map<string, ExistingIssueSnapshot>
+  ): Promise<{ open: number; ignored: number; seenUsernames: Set<string> | null }> {
     const db = getDb();
     const boundById = new Map<number, typeof userConfigs.$inferSelect>();
     const boundByUsername = new Map<string, typeof userConfigs.$inferSelect>();
@@ -1217,8 +1308,13 @@ export class ConfigReconciliationService {
       });
     }
 
-    for (let i = 0; i < resolvedRemoteUsernames.length; i += UPSERT_BATCH_SIZE) {
-      const chunk = resolvedRemoteUsernames.slice(i, i + UPSERT_BATCH_SIZE);
+    const resolvedCandidates = existingIssueMap
+      ? resolvedRemoteUsernames.filter((username) =>
+          existingIssueMap.has(`remote_unbound\0${username}`)
+        )
+      : resolvedRemoteUsernames;
+    for (let i = 0; i < resolvedCandidates.length; i += UPSERT_BATCH_SIZE) {
+      const chunk = resolvedCandidates.slice(i, i + UPSERT_BATCH_SIZE);
       await db
         .update(configReconciliationIssues)
         .set({ status: 'resolved', resolvedAt: scanStartedAt, lastSeenAt: scanStartedAt })
@@ -1234,14 +1330,24 @@ export class ConfigReconciliationService {
 
     let open = 0;
     let ignored = 0;
+    const canDiffGuardRemote = unboundIssuesToUpsert.length <= MAX_DIFF_GUARD_SEEN_KEYS;
     if (unboundIssuesToUpsert.length > 0) {
-      const statuses = await this.batchUpsertIssues(unboundIssuesToUpsert);
+      const statuses = await this.batchUpsertIssues(
+        unboundIssuesToUpsert,
+        canDiffGuardRemote ? existingIssueMap : undefined
+      );
       for (const status of statuses) {
         if (status === 'ignored') ignored += 1;
         else open += 1;
       }
     }
-    return { open, ignored };
+    return {
+      open,
+      ignored,
+      seenUsernames: canDiffGuardRemote
+        ? new Set(unboundIssuesToUpsert.map((item) => item.configUsername))
+        : null,
+    };
   }
 
   private async verifyReconciliationIncarnation(
@@ -1269,7 +1375,13 @@ export class ConfigReconciliationService {
   private async resolveStaleObservations(
     panelId: string,
     scanStartedAt: Date,
-    options: { includeLocalMissing?: boolean } = {}
+    options: {
+      includeLocalMissing?: boolean;
+      seenByKind?: {
+        local_missing_remote?: Set<string>;
+        remote_unbound?: Set<string>;
+      };
+    } = {}
   ): Promise<void> {
     const includeLocalMissing = options.includeLocalMissing ?? true;
     const db = getDb();
@@ -1279,17 +1391,48 @@ export class ConfigReconciliationService {
     const kinds = includeLocalMissing
       ? (['remote_unbound', 'local_missing_remote'] as const)
       : (['remote_unbound'] as const);
-    await db
-      .update(configReconciliationIssues)
-      .set({ status: 'resolved', resolvedAt: scanStartedAt })
-      .where(
-        and(
-          inArray(configReconciliationIssues.kind, [...kinds]),
-          eq(configReconciliationIssues.panelId, panelId),
-          sql`${configReconciliationIssues.status} IN ('open', 'ignored')`,
-          lt(configReconciliationIssues.lastSeenAt, scanStartedAt)
-        )
-      );
+
+    if (options.seenByKind) {
+      const kindPredicates: SQL[] = [];
+      for (const kind of kinds) {
+        const seen = options.seenByKind[kind];
+        if (seen && seen.size > 0) {
+          kindPredicates.push(
+            and(
+              eq(configReconciliationIssues.kind, kind),
+              notInArray(configReconciliationIssues.configUsername, [...seen])
+            )!
+          );
+        } else {
+          kindPredicates.push(eq(configReconciliationIssues.kind, kind));
+        }
+      }
+      const kindCondition =
+        kindPredicates.length === 1 ? kindPredicates[0]! : or(...kindPredicates)!;
+      await db
+        .update(configReconciliationIssues)
+        .set({ status: 'resolved', resolvedAt: scanStartedAt })
+        .where(
+          and(
+            kindCondition,
+            eq(configReconciliationIssues.panelId, panelId),
+            sql`${configReconciliationIssues.status} IN ('open', 'ignored')`,
+            lt(configReconciliationIssues.lastSeenAt, scanStartedAt)
+          )
+        );
+    } else {
+      await db
+        .update(configReconciliationIssues)
+        .set({ status: 'resolved', resolvedAt: scanStartedAt })
+        .where(
+          and(
+            inArray(configReconciliationIssues.kind, [...kinds]),
+            eq(configReconciliationIssues.panelId, panelId),
+            sql`${configReconciliationIssues.status} IN ('open', 'ignored')`,
+            lt(configReconciliationIssues.lastSeenAt, scanStartedAt)
+          )
+        );
+    }
 
     // Prune historical resolved rows once past retention so the table stays
     // bounded to live observations instead of growing with panel churn.
@@ -1306,7 +1449,8 @@ export class ConfigReconciliationService {
   }
 
   private async batchUpsertIssues(
-    items: UpsertIssueInput[]
+    items: UpsertIssueInput[],
+    existingIssueMap?: Map<string, ExistingIssueSnapshot>
   ): Promise<Array<'open' | 'ignored' | 'resolved'>> {
     if (items.length === 0) return [];
     // Deduplicate by the unique conflict key `(panelId, kind, configUsername)`
@@ -1317,13 +1461,29 @@ export class ConfigReconciliationService {
       dedupedMap.set(`${item.panelId}\0${item.kind}\0${item.configUsername}`, item);
     }
     const dedupedItems = Array.from(dedupedMap.values());
-    const results: Array<'open' | 'ignored' | 'resolved'> = [];
-    for (let i = 0; i < dedupedItems.length; i += UPSERT_BATCH_SIZE) {
-      const chunk = dedupedItems.slice(i, i + UPSERT_BATCH_SIZE);
+    const results: Array<'open' | 'ignored' | 'resolved'> = new Array(dedupedItems.length);
+    const itemsToWrite: Array<{ index: number; item: UpsertIssueInput }> = [];
+
+    for (let idx = 0; idx < dedupedItems.length; idx += 1) {
+      const item = dedupedItems[idx]!;
+      const existing = existingIssueMap?.get(`${item.kind}\0${item.configUsername}`);
+      if (
+        existing &&
+        (existing.status === 'open' || existing.status === 'ignored') &&
+        !hasReconciliationIssueChanged(existing, item)
+      ) {
+        results[idx] = existing.status;
+        continue;
+      }
+      itemsToWrite.push({ index: idx, item });
+    }
+
+    for (let i = 0; i < itemsToWrite.length; i += UPSERT_BATCH_SIZE) {
+      const chunk = itemsToWrite.slice(i, i + UPSERT_BATCH_SIZE);
       const rows = await getDb()
         .insert(configReconciliationIssues)
         .values(
-          chunk.map((params) => ({
+          chunk.map(({ item: params }) => ({
             panelId: params.panelId,
             kind: params.kind,
             configUsername: params.configUsername,
@@ -1371,7 +1531,7 @@ export class ConfigReconciliationService {
         .returning({ status: configReconciliationIssues.status });
       for (let idx = 0; idx < chunk.length; idx += 1) {
         const status = rows[idx]?.status ?? 'open';
-        results.push(status as 'open' | 'ignored' | 'resolved');
+        results[chunk[idx]!.index] = status as 'open' | 'ignored' | 'resolved';
       }
     }
     return results;
@@ -1393,6 +1553,26 @@ type UpsertIssueInput = {
   remoteCreatedAt?: string | null;
   seenAt: Date;
 };
+
+function hasReconciliationIssueChanged(
+  existing: ExistingIssueSnapshot,
+  incoming: UpsertIssueInput
+): boolean {
+  if ((existing.remoteUserId ?? null) !== (incoming.remoteUserId ?? null)) return true;
+  if ((existing.localConfigId ?? null) !== (incoming.localConfigId ?? null)) return true;
+  if ((existing.localOwnerTelegramId ?? null) !== (incoming.localOwnerTelegramId ?? null)) {
+    return true;
+  }
+  if ((existing.remoteCreatedAt ?? null) !== (incoming.remoteCreatedAt ?? null)) return true;
+  const lastSeenMs =
+    existing.lastSeenAt instanceof Date
+      ? existing.lastSeenAt.getTime()
+      : existing.lastSeenAt
+        ? new Date(existing.lastSeenAt).getTime()
+        : Number.NaN;
+  if (!Number.isFinite(lastSeenMs)) return true;
+  return incoming.seenAt.getTime() - lastSeenMs >= RECONCILIATION_ISSUE_HEARTBEAT_MS;
+}
 
 function isRemoteIncarnationUnavailableError(err: unknown): boolean {
   return err instanceof Error && err.message === 'REMOTE_INCARNATION_UNAVAILABLE';

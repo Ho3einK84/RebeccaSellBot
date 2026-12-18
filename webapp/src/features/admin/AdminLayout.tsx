@@ -79,6 +79,12 @@ const ChannelsModal = lazy(() =>
 const CleanupModal = lazy(() =>
   import('./cleanup/CleanupModal.js').then((m) => ({ default: m.CleanupModal }))
 );
+const PromosModal = lazy(() =>
+  import('./promos/PromosModal.js').then((m) => ({ default: m.PromosModal }))
+);
+const DiscountsModal = lazy(() =>
+  import('./discounts/DiscountsModal.js').then((m) => ({ default: m.DiscountsModal }))
+);
 
 interface AdminLayoutProps {
   user: TelegramWebAppUser;
@@ -98,6 +104,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const { notify } = useToast();
 
   const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [visitedTabs, setVisitedTabs] = useState<Set<TabType>>(
+    () => new Set<TabType>(['overview'])
+  );
   const [tabHistory, setTabHistory] = useState<TabType[]>(['overview']);
   const [inspectingUserId, setInspectingUserId] = useState<number | null>(null);
   const [isBankCardsModalOpen, setIsBankCardsModalOpen] = useState(false);
@@ -112,6 +121,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
   const [isChannelsModalOpen, setIsChannelsModalOpen] = useState(false);
   const [isCleanupModalOpen, setIsCleanupModalOpen] = useState(false);
+  const [isPromosModalOpen, setIsPromosModalOpen] = useState(false);
+  const [isDiscountsModalOpen, setIsDiscountsModalOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   useEffect(() => {
@@ -151,6 +162,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         return [...prev, tab];
       });
     }
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
     setActiveTab(tab);
   };
 
@@ -165,10 +182,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       const nextHistory = tabHistory.slice(0, -1);
       const prevTab = nextHistory[nextHistory.length - 1] ?? 'overview';
       setTabHistory(nextHistory);
+      setVisitedTabs((prev) => {
+        if (prev.has(prevTab)) return prev;
+        const next = new Set(prev);
+        next.add(prevTab);
+        return next;
+      });
       setActiveTab(prevTab);
     } else if (activeTab !== 'overview') {
       triggerHaptic('selection');
       setTabHistory(['overview']);
+      setVisitedTabs((prev) => {
+        if (prev.has('overview')) return prev;
+        const next = new Set(prev);
+        next.add('overview');
+        return next;
+      });
       setActiveTab('overview');
     }
   };
@@ -183,6 +212,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const handleOpenPaymentGateways = (initialTab?: PaymentGatewayModalTab) => {
     setPaymentGatewaysInitialTab(initialTab);
     setIsPaymentGatewaysModalOpen(true);
+  };
+
+  // Keep ModulesTab live summary pills fresh whenever any legacy module modal closes.
+  const closeModuleModal = (closeSetter: () => void) => {
+    closeSetter();
+    void queryClient.invalidateQueries({ queryKey: queryKeys.modulesSummary });
   };
 
   const handleRefresh = () => {
@@ -313,89 +348,145 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       desktopNav={
         <AdminDesktopNav tabs={desktopTabs} activeTab={activeTab} onSelectTab={switchTab} />
       }
-      transitionKey={activeTab}
       footer={<AppVersionFooter version={resolvedAppVersion} detailed />}
       bottomNav={
         <AdminBottomNav tabs={primaryTabs} activeTab={activeTab} onSelectTab={switchTab} />
       }
     >
-      {activeTab === 'overview' && <OverviewTab onSwitchTab={switchTab} />}
-      <Suspense fallback={<SkeletonList count={3} />}>
-        {activeTab === 'receipts' && (
-          <ReceiptsTab
-            onInspectUser={handleInspectUserFromReceipts}
-            onNotify={(msg, type) => notify(msg, type ?? 'success')}
-            onOpenBankCards={() => setIsBankCardsModalOpen(true)}
-            onOpenPaymentGateways={handleOpenPaymentGateways}
-            onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
-          />
-        )}
-        {activeTab === 'users' && (
-          <UsersTab
-            onNotify={(msg, type) => notify(msg, type ?? 'success')}
-            inspectedUserId={inspectingUserId}
-            onClearInspectedUser={() => setInspectingUserId(null)}
-            onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
-          />
-        )}
-        {activeTab === 'panels' && (
-          <PanelsTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
-        )}
-        {activeTab === 'packages' && (
-          <PackagesTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
-        )}
-        {activeTab === 'coming-soon' && (
-          <ModulesTab
-            botUsername={botUsername}
-            appVersion={resolvedAppVersion}
-            onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
-            onOpenBankCards={() => setIsBankCardsModalOpen(true)}
-            onOpenPaymentGateways={() => handleOpenPaymentGateways()}
-            onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
-            onOpenForcedJoin={() => setIsForcedJoinModalOpen(true)}
-            onOpenBulkGift={() => setIsBulkGiftModalOpen(true)}
-            onOpenBroadcast={() => setIsBroadcastModalOpen(true)}
-            onOpenChannels={() => setIsChannelsModalOpen(true)}
-            onOpenCleanup={() => setIsCleanupModalOpen(true)}
-          />
-        )}
-      </Suspense>
+      <div className="rs-tab-panels-host">
+        <div
+          className={activeTab === 'overview' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+          aria-hidden={activeTab !== 'overview'}
+          inert={activeTab !== 'overview' ? true : undefined}
+        >
+          <OverviewTab onSwitchTab={switchTab} />
+        </div>
+
+        <Suspense fallback={<SkeletonList count={3} />}>
+          {visitedTabs.has('receipts') && (
+            <div
+              className={activeTab === 'receipts' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+              aria-hidden={activeTab !== 'receipts'}
+              inert={activeTab !== 'receipts' ? true : undefined}
+            >
+              <ReceiptsTab
+                onInspectUser={handleInspectUserFromReceipts}
+                onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                onOpenBankCards={() => setIsBankCardsModalOpen(true)}
+                onOpenPaymentGateways={handleOpenPaymentGateways}
+                onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
+              />
+            </div>
+          )}
+          {visitedTabs.has('users') && (
+            <div
+              className={activeTab === 'users' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+              aria-hidden={activeTab !== 'users'}
+              inert={activeTab !== 'users' ? true : undefined}
+            >
+              <UsersTab
+                onNotify={(msg, type) => notify(msg, type ?? 'success')}
+                inspectedUserId={inspectingUserId}
+                onClearInspectedUser={() => setInspectingUserId(null)}
+                onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
+              />
+            </div>
+          )}
+          {visitedTabs.has('panels') && (
+            <div
+              className={activeTab === 'panels' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+              aria-hidden={activeTab !== 'panels'}
+              inert={activeTab !== 'panels' ? true : undefined}
+            >
+              <PanelsTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
+            </div>
+          )}
+          {visitedTabs.has('packages') && (
+            <div
+              className={activeTab === 'packages' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+              aria-hidden={activeTab !== 'packages'}
+              inert={activeTab !== 'packages' ? true : undefined}
+            >
+              <PackagesTab onNotify={(msg, type) => notify(msg, type ?? 'success')} />
+            </div>
+          )}
+          {visitedTabs.has('coming-soon') && (
+            <div
+              className={activeTab === 'coming-soon' ? 'anim-rise' : 'rs-tab-panel--inactive'}
+              aria-hidden={activeTab !== 'coming-soon'}
+              inert={activeTab !== 'coming-soon' ? true : undefined}
+            >
+              <ModulesTab
+                botUsername={botUsername}
+                appVersion={resolvedAppVersion}
+                onOpenUserGroups={() => setIsUserGroupsModalOpen(true)}
+                onOpenBankCards={() => setIsBankCardsModalOpen(true)}
+                onOpenPaymentGateways={() => handleOpenPaymentGateways()}
+                onOpenReceiptSettings={() => setIsReceiptSettingsModalOpen(true)}
+                onOpenForcedJoin={() => setIsForcedJoinModalOpen(true)}
+                onOpenBulkGift={() => setIsBulkGiftModalOpen(true)}
+                onOpenBroadcast={() => setIsBroadcastModalOpen(true)}
+                onOpenChannels={() => setIsChannelsModalOpen(true)}
+                onOpenCleanup={() => setIsCleanupModalOpen(true)}
+                onOpenPromos={() => setIsPromosModalOpen(true)}
+                onOpenDiscounts={() => setIsDiscountsModalOpen(true)}
+              />
+            </div>
+          )}
+        </Suspense>
+      </div>
       <Suspense fallback={null}>
+        {isPromosModalOpen && (
+          <PromosModal
+            isOpen={isPromosModalOpen}
+            onClose={() => setIsPromosModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isDiscountsModalOpen && (
+          <DiscountsModal
+            isOpen={isDiscountsModalOpen}
+            onClose={() => setIsDiscountsModalOpen(false)}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
         {isUserGroupsModalOpen && (
           <UserGroupsModal
             isOpen={isUserGroupsModalOpen}
-            onClose={() => setIsUserGroupsModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsUserGroupsModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isForcedJoinModalOpen && (
           <ForcedJoinModal
             isOpen={isForcedJoinModalOpen}
-            onClose={() => setIsForcedJoinModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsForcedJoinModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isBulkGiftModalOpen && (
           <BulkGiftModal
             isOpen={isBulkGiftModalOpen}
-            onClose={() => setIsBulkGiftModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsBulkGiftModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isBankCardsModalOpen && (
           <BankCardsModal
             isOpen={isBankCardsModalOpen}
-            onClose={() => setIsBankCardsModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsBankCardsModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isPaymentGatewaysModalOpen && (
           <PaymentGatewaysModal
             isOpen={isPaymentGatewaysModalOpen}
-            onClose={() => {
-              setIsPaymentGatewaysModalOpen(false);
-              setPaymentGatewaysInitialTab(undefined);
-            }}
+            onClose={() =>
+              closeModuleModal(() => {
+                setIsPaymentGatewaysModalOpen(false);
+                setPaymentGatewaysInitialTab(undefined);
+              })
+            }
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
             initialTab={paymentGatewaysInitialTab}
             onInspectUser={handleInspectUserFromReceipts}
@@ -404,28 +495,28 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {isReceiptSettingsModalOpen && (
           <ReceiptSettingsModal
             isOpen={isReceiptSettingsModalOpen}
-            onClose={() => setIsReceiptSettingsModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsReceiptSettingsModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isBroadcastModalOpen && (
           <BroadcastModal
             isOpen={isBroadcastModalOpen}
-            onClose={() => setIsBroadcastModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsBroadcastModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isChannelsModalOpen && (
           <ChannelsModal
             isOpen={isChannelsModalOpen}
-            onClose={() => setIsChannelsModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsChannelsModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isCleanupModalOpen && (
           <CleanupModal
             isOpen={isCleanupModalOpen}
-            onClose={() => setIsCleanupModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsCleanupModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}

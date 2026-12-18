@@ -48,9 +48,14 @@ import {
 import {
   activeConfigCountSql,
   deletedConfigLifecycle,
+  hasConfigLifecycleChanged,
+  isConfigSyncHeartbeatDue,
   observedConfigLifecycle,
   normalizeDataLimit,
+  SUBSCRIPTION_SYNC_HEARTBEAT_MS,
 } from '../domain/services/ConfigLifecycle.js';
+
+export { hasConfigLifecycleChanged, SUBSCRIPTION_SYNC_HEARTBEAT_MS };
 import { logger } from '../infra/logger.js';
 import { forEachConcurrent, jobRunner, scheduleColdStartRun } from './workerRuntime.js';
 import crypto from 'node:crypto';
@@ -576,7 +581,7 @@ export async function syncSubscriptionStatuses(
     config: typeof userConfigs.$inferSelect,
     remote: RebeccaUserDetail,
     observedAt: Date
-  ): Promise<boolean> => {
+  ): Promise<{ applied: boolean; statusChanged: boolean }> => {
     // Refuse to stamp lifecycle or remote_user_id from a mismatched incarnation
     // (e.g. a deleted username recreated by another user on Rebecca).
     if (
@@ -584,7 +589,7 @@ export async function syncSubscriptionStatuses(
       hasValidRemoteUserId(remote.id) &&
       config.remoteUserId !== remote.id
     ) {
-      return false;
+      return { applied: false, statusChanged: false };
     }
     const incarnationMatches = remoteMatchesLocalIncarnationWithoutDb(config, remote);
     if (config.remoteCreatedAt?.startsWith('created:') && !incarnationMatches) {
@@ -597,7 +602,7 @@ export async function syncSubscriptionStatuses(
         },
         'Skipped status sync update: remote incarnation does not match local config'
       );
-      return false;
+      return { applied: false, statusChanged: false };
     }
 
     const lifecycle = observedConfigLifecycle(remote, observedAt, config);
@@ -631,11 +636,25 @@ export async function syncSubscriptionStatuses(
       }
     }
 
+    const nextSubUrl = remote.subscription_url || config.subUrl;
+    const subUrlChanged = Boolean(nextSubUrl && nextSubUrl !== config.subUrl);
     const updatePayload = {
       ...lifecycle,
+      ...(subUrlChanged ? { subUrl: nextSubUrl } : {}),
       ...(shouldBackfillId ? { remoteUserId: remote.id } : {}),
       ...(safeRenamedTo ? { configUsername: safeRenamedTo } : {}),
     };
+
+    const lifecycleChanged = hasConfigLifecycleChanged(config, updatePayload);
+    const heartbeatDue = isConfigSyncHeartbeatDue(config.lastSyncedAt, observedAt);
+    if (!lifecycleChanged && !heartbeatDue) {
+      return { applied: false, statusChanged: false };
+    }
+
+    const statusChanged =
+      (config.panelStatus ?? null) !== (lifecycle.panelStatus ?? null) ||
+      Boolean(safeRenamedTo) ||
+      shouldBackfillId;
 
     try {
       await db.update(userConfigs).set(updatePayload).where(eq(userConfigs.id, config.id));
@@ -667,7 +686,7 @@ export async function syncSubscriptionStatuses(
         'Synchronized remote username rename during subscription status sync'
       );
     }
-    return true;
+    return { applied: true, statusChanged };
   };
 
   for (;;) {
@@ -708,9 +727,11 @@ export async function syncSubscriptionStatuses(
           const remote = selectBulkRemoteCandidate(config, bulkSnapshot);
           const observedAt = new Date();
           if (remote) {
-            const applied = await applyObservedRemoteUpdate(config, remote, observedAt);
-            if (applied) {
-              affectedOwners.add(config.telegramId);
+            const outcome = await applyObservedRemoteUpdate(config, remote, observedAt);
+            if (outcome.applied) {
+              if (outcome.statusChanged) {
+                affectedOwners.add(config.telegramId);
+              }
               synced += 1;
             }
           } else if (!(
@@ -724,9 +745,11 @@ export async function syncSubscriptionStatuses(
                 remoteUserId: config.remoteUserId,
               });
               if (directRemote.status !== 'deleted') {
-                const applied = await applyObservedRemoteUpdate(config, directRemote, observedAt);
-                if (applied) {
-                  affectedOwners.add(config.telegramId);
+                const outcome = await applyObservedRemoteUpdate(config, directRemote, observedAt);
+                if (outcome.applied) {
+                  if (outcome.statusChanged) {
+                    affectedOwners.add(config.telegramId);
+                  }
                   synced += 1;
                 }
                 return;
@@ -769,9 +792,11 @@ export async function syncSubscriptionStatuses(
             remoteUserId: config.remoteUserId,
           });
           const observedAt = new Date();
-          const applied = await applyObservedRemoteUpdate(config, remote, observedAt);
-          if (applied) {
-            affectedOwners.add(config.telegramId);
+          const outcome = await applyObservedRemoteUpdate(config, remote, observedAt);
+          if (outcome.applied) {
+            if (outcome.statusChanged) {
+              affectedOwners.add(config.telegramId);
+            }
             synced += 1;
           }
         } catch (err) {

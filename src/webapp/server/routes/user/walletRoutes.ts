@@ -64,6 +64,39 @@ function parseApiTopupAmount(raw: unknown): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
 }
 
+export async function buildUserTransactionsPayload(
+  telegramId: number,
+  options: UserRoutesOptions,
+  params: { page?: number; limit?: number; type?: string } = {}
+) {
+  const page = clampPositiveInt(params.page, 1, 10_000);
+  const limit = clampPositiveInt(params.limit, 10, 50);
+  const rawType = typeof params.type === 'string' ? params.type.trim() : 'all';
+  const filter = ALLOWED_TX_FILTERS.has(rawType)
+    ? (rawType as 'all' | 'topup' | 'purchase' | 'rewards' | 'transfer')
+    : 'all';
+
+  const result =
+    filter === 'all'
+      ? await options.walletService.listTransactionsForUser(telegramId, page, limit)
+      : await options.walletService.listTransactionsForUser(telegramId, page, limit, filter);
+
+  return {
+    transactions: result.transactions.map((tx) => ({
+      id: tx.id,
+      amount: tx.amount,
+      balanceAfter: tx.balanceAfter,
+      type: tx.type,
+      description: tx.description,
+      createdAt: tx.createdAt,
+    })),
+    total: result.total,
+    totalPages: result.totalPages,
+    page: result.page,
+    filter,
+  };
+}
+
 export function registerUserWalletRoutes(
   userScope: FastifyInstance,
   options: UserRoutesOptions,
@@ -89,32 +122,13 @@ export function registerUserWalletRoutes(
         return reply.code(401).send({ error: 'Unauthorized' });
       }
 
-      const page = clampPositiveInt(request.query.page, 1, 10_000);
-      const limit = clampPositiveInt(request.query.limit, 10, 50);
-      const rawType = typeof request.query.type === 'string' ? request.query.type.trim() : 'all';
-      const filter = ALLOWED_TX_FILTERS.has(rawType)
-        ? (rawType as 'all' | 'topup' | 'purchase' | 'rewards' | 'transfer')
-        : 'all';
-
-      const result =
-        filter === 'all'
-          ? await options.walletService.listTransactionsForUser(telegramId, page, limit)
-          : await options.walletService.listTransactionsForUser(telegramId, page, limit, filter);
-
-      return reply.code(200).send({
-        transactions: result.transactions.map((tx) => ({
-          id: tx.id,
-          amount: tx.amount,
-          balanceAfter: tx.balanceAfter,
-          type: tx.type,
-          description: tx.description,
-          createdAt: tx.createdAt,
-        })),
-        total: result.total,
-        totalPages: result.totalPages,
-        page: result.page,
-        filter,
+      const payload = await buildUserTransactionsPayload(telegramId, options, {
+        page: clampPositiveInt(request.query.page, 1, 10_000),
+        limit: clampPositiveInt(request.query.limit, 10, 50),
+        type: request.query.type,
       });
+
+      return reply.code(200).send(payload);
     }
   );
 

@@ -106,8 +106,20 @@ import type {
   OrphanUserSummaryDto,
   RemoteOrphanSnapshotDto,
   RichInlineButtonDto,
+  AdminModulesSummaryResponse,
+  AdminPromosResponse,
+  AdminPromoDto,
+  CreateAdminPromoPayload,
+  CreateAdminPromoResponse,
+  UpdateAdminPromoPayload,
+  AdminPromoRedemptionsResponse,
+  AdminCatalogDiscountsResponse,
+  AdminCatalogDiscountDto,
+  CreateAdminCatalogDiscountPayload,
+  UpdateAdminCatalogDiscountPayload,
 } from '@/shared/types/admin.js';
 import type {
+  UserBootstrapResponse,
   UserProfileResponse,
   ForcedJoinCheckResponse,
   UserConfigsResponse,
@@ -385,6 +397,9 @@ export const api = {
 
   getAdminStats: (options?: { refresh?: boolean }): Promise<StatsResponse> =>
     request<StatsResponse>(options?.refresh ? '/api/admin/stats?refresh=1' : '/api/admin/stats'),
+
+  getAdminModulesSummary: (): Promise<AdminModulesSummaryResponse> =>
+    request<AdminModulesSummaryResponse>('/api/admin/modules/summary'),
 
   getAdminReceipts: (
     params: {
@@ -1043,6 +1058,87 @@ export const api = {
   getAdminAnalytics: (range: '7d' | '30d' | '90d' = '30d'): Promise<AdminAnalyticsResponse> =>
     request<AdminAnalyticsResponse>(`/api/admin/analytics?range=${range}`),
 
+  // ── Native Promos & Gift Codes ──
+  getAdminPromos: (params?: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    type?: string;
+    search?: string;
+  }): Promise<AdminPromosResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    if (params?.type && params.type !== 'all') qs.set('type', params.type);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    const query = qs.toString();
+    return request<AdminPromosResponse>(`/api/admin/promos${query ? `?${query}` : ''}`);
+  },
+
+  createAdminPromo: (payload: CreateAdminPromoPayload): Promise<CreateAdminPromoResponse> =>
+    request<CreateAdminPromoResponse>('/api/admin/promos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAdminPromo: (
+    id: string,
+    payload: UpdateAdminPromoPayload
+  ): Promise<{ success: boolean; promo: AdminPromoDto }> =>
+    request<{ success: boolean; promo: AdminPromoDto }>(
+      `/api/admin/promos/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteAdminPromo: (id: string): Promise<{ success: boolean; deletedId: string; code: string }> =>
+    request<{ success: boolean; deletedId: string; code: string }>(
+      `/api/admin/promos/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  getAdminPromoRedemptions: (
+    id: string,
+    page = 1,
+    limit = 15
+  ): Promise<AdminPromoRedemptionsResponse> =>
+    request<AdminPromoRedemptionsResponse>(
+      `/api/admin/promos/${encodeURIComponent(id)}/redemptions?page=${page}&limit=${limit}`
+    ),
+
+  // ── Native Seasonal / Catalog Discounts ──
+  getAdminDiscounts: (): Promise<AdminCatalogDiscountsResponse> =>
+    request<AdminCatalogDiscountsResponse>('/api/admin/discounts'),
+
+  createAdminDiscount: (
+    payload: CreateAdminCatalogDiscountPayload
+  ): Promise<{ success: boolean; discount: AdminCatalogDiscountDto }> =>
+    request<{ success: boolean; discount: AdminCatalogDiscountDto }>('/api/admin/discounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAdminDiscount: (
+    id: string,
+    payload: UpdateAdminCatalogDiscountPayload
+  ): Promise<{ success: boolean; discount: AdminCatalogDiscountDto }> =>
+    request<{ success: boolean; discount: AdminCatalogDiscountDto }>(
+      `/api/admin/discounts/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteAdminDiscount: (id: string): Promise<{ success: boolean; deletedId: string }> =>
+    request<{ success: boolean; deletedId: string }>(
+      `/api/admin/discounts/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
   // ── Cleanup Center ──
   getCleanupPreview: (params: {
     statuses?: string;
@@ -1450,6 +1546,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
+
+  getUserBootstrap: (): Promise<UserBootstrapResponse> =>
+    request<UserBootstrapResponse>('/api/user/bootstrap'),
 
   getUserConfigs: (): Promise<UserConfigsResponse> =>
     request<UserConfigsResponse>('/api/user/configs'),

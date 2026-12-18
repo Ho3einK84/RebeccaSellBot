@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
+Comprehensive **production stabilization, database bloat & write-amplification reduction, Mini App speed & security hardening, and native Admin Promo/Gift Codes & Seasonal Discounts** release — preserving full backward compatibility with the `v0.7.5` 37-table PostgreSQL 19 schema (zero destructive migrations).
+
+### Added
+
+- **Native Admin Promo & Gift Codes + Seasonal Discounts (`src/webapp/server/routes/adminPromoAndDiscountRoutes.ts`, `PromoService.ts`, `CatalogDiscountService.ts`, `PromosModal.tsx`, `DiscountsModal.tsx`, `ModulesTab.tsx`, `AdminLayout.tsx`):**
+  - Added full Admin REST APIs for Promo & Gift codes (`GET/POST /api/admin/promos` with single create & 1–50 bulk generation, `PATCH/DELETE /api/admin/promos/:id`, `GET /api/admin/promos/:id/redemptions`) and Seasonal / Catalog Discounts (`GET/POST /api/admin/discounts`, `PATCH/DELETE /api/admin/discounts/:id` with resolved category/package selector targets), recording all changes to `audit_logs` and syncing human-readable labels across WebApp (`auditFormatters.ts`) and Telegram (`TranslationCatalog.{fa,en}.ts`, `userRoutes.ts`).
+  - Added lazy-loaded RTL-safe `PromosModal.tsx` (top KPIs, filter chips, search, single create & bulk generator with 1-click "Copy all codes", usage progress bars, instant active switch, limit/expiry editor, redemptions viewer, and safe delete guard) and `DiscountsModal.tsx` (live/scheduled/expired status badges, visual store/category/package picker with zero manual ID typing, quick duration presets, instant toggle, edit, and delete).
+  - Promoted **Promo & Gift Codes** and **Seasonal Discounts** into Zone 1 ("Sales & Campaigns") of `ModulesTab` with live pills powered by `/api/admin/modules/summary`, while keeping the remaining 6 bot modules untouched in Zone 2.
+- **Aggregated Fast-Start Endpoints & L1 User Access Cache (`profileRoutes.ts`, `modulesSummaryRoute.ts`, `UserService.ts`, `WalletService.ts`, `UserPortal.tsx`, `ModulesTab.tsx`):**
+  - Added `GET /api/user/bootstrap` consolidating `profile`, `configs`, and recent `transactions` into 1 round-trip with direct TanStack Query cache hydration, while deferring `useUserPackages` until entering Shop or opening checkout so Dashboard-only visits avoid extra requests and never emit false `shop_enter` analytics.
+  - Added `GET /api/admin/modules/summary` collapsing 9 concurrent `ModulesTab` mount queries into a single lightweight request (including live promo & seasonal discount counts).
+  - Added a bounded L1 access cache (`5,000` users, `30s` TTL) in `UserService` serving `isBanned()`, `exists()`, and `getLocale()` from a unified lookup with immediate write-through invalidation on ban/unban, locale updates, and user creation.
+- **HTTP Compression & Hardened Security Headers (`package.json`, `src/webapp/server/server.ts`):**
+  - Enabled `@fastify/compress` (Brotli `br` + Gzip, `threshold: 1024`) cutting Mini App JS/CSS/JSON transfer sizes by ~72%.
+  - Added strict default HTTP security headers without clobbering route-specific headers: `Content-Security-Policy` (`SPA_CONTENT_SECURITY_POLICY` with Telegram `frame-ancestors`), `Referrer-Policy: strict-origin-when-cross-origin` (preserving `no-referrer` on `/open`), `Permissions-Policy`, conditional HTTPS `Strict-Transport-Security`, and `Cache-Control: no-store` on all `/api/*` responses.
+- **Expanded 15-Table Operational Data Pruning (`src/jobs/dataPruning.ts`, `CleanupModal.tsx`):**
+  - Added 5 batched `ctid` + `LIMIT` pruning rules (preserving financial ledgers and capped per-user purchase counts): `inventory_reservations` (`PRUNE_INVENTORY_RESERVATIONS_DAYS=30`), `pending_username_grants` (`PRUNE_PENDING_USERNAME_GRANTS_DAYS=60`), `channel_posts` (`PRUNE_CHANNEL_POSTS_DAYS=90`), global `resolved` `config_reconciliation_issues` across deleted/disabled panels (`PRUNE_RECONCILIATION_ISSUES_DAYS=30`), and `analytics_daily_events` (`PRUNE_ANALYTICS_DAYS=730`).
+- **Graceful Shutdown Draining for Detached Telegram Tasks (`src/telegram/detachedTasks.ts`, `src/index.ts`):**
+  - Tracked in-flight detached Telegram tasks and drained them via `waitForDetachedTelegramTasks()` during worker shutdown.
+
+### Fixed
+
+- **Telegram Admin Text Editor Missing-Placeholder Warnings (`src/telegram/admin/adminTextsRoutes.ts`):**
+  - Replaced `ts.get()` calls without params with `ts.getRawTemplate()` when displaying and editing templates, eliminating production `level:40` missing-placeholder warnings and preserving raw `{placeholder}` tokens intact.
+- **External App / Subpath Forced-Join Lockout (`src/webapp/server/middleware/userGuard.ts`, `server.ts`):**
+  - Normalized `request.routeOptions.url` via `stripBasePath(basePath, ...)` before checking `/api/user/forced-join/check`, fixing users getting stuck behind `forced_join_scope = 'all'` under subpath mounts (`/bot<12hex>`).
+- **PostgreSQL Write Amplification & Dead-Tuple Bloat (`src/domain/services/ConfigLifecycle.ts`, `src/jobs/reconciler.ts`, `src/domain/services/ConfigReconciliationService.ts`):**
+  - Added `hasConfigLifecycleChanged` + 1-hour heartbeat diff-guard before updating `user_configs` during subscription status syncs (>90% write reduction).
+  - Added per-panel diff-guard + 6-hour heartbeat to `ConfigReconciliationService.scan()` (skipping redundant `UPDATE`s on unchanged `open`/`ignored` rows while accurately resolving stale keys in a single combined `UPDATE` per panel).
+
+### Changed
+
+- **Modularized Admin Backend Routes (`src/webapp/server/routes/adminRoutes.ts`, `src/webapp/server/routes/admin/`):**
+  - Split the 3,862-line `adminRoutes.ts` into clean, maintainable domain modules (`shared.ts`, `overviewRoutes.ts`, `receiptManagementRoutes.ts`, `userManagementRoutes.ts`, `panelManagementRoutes.ts`) registered via `adminRoutes.ts`.
+- **Modern Web Performance & Polish (`Modal.tsx`, `app.css`, `glassCapability.ts`, `AdminLayout.tsx`, `UserPortal.tsx`, `UserSearchBar.tsx`, `UsersTab.tsx`, `ReceiptsTab.tsx`, `WalletTab.tsx`, `ShopTab.tsx`):**
+  - Removed `document.body.style.overflow` lock in `Modal.tsx` in favor of pure CSS `overscroll-behavior: contain` + non-scrollable backdrop containment and dynamic stacked `z-index` for nested modals.
+  - Added RTL-aware scroll-driven horizontal fade hints (`.rs-scroll-fade-x`), visited-tab rendering state caching (`content-visibility: hidden` + `inert` with `display: none` fallback), below-the-fold list virtualization (`.rs-list-item-auto`), and `requestIdleCallback`-deferred loading of the 339 KiB `vendor-glass` chunk.
+
 ## [0.7.5] - 2026-12-18
 
 Native **Rebecca External Apps** hosting support (single-port Fastify unification, subpath-agnostic Mini App build, per-bot cookie isolation, pre-built runtime ZIP + `manifest.json` + optional Ed25519 signing, Node 22+ LTS compatibility) and a clean **Day-One Drizzle Migration Squash** with automatic zero-downtime upgrades for existing `v0.1`–`v0.7.3` databases.

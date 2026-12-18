@@ -160,7 +160,7 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
 
       {/* Filter Pills & Sort */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-0.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 no-scrollbar overscroll-x-contain touch-pan-x">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 no-scrollbar overscroll-x-contain touch-pan-x rs-scroll-fade-x">
           <Filter className="w-3.5 h-3.5 shrink-0 me-0.5 text-ink-muted" />
           {filterOptions.map((opt) => {
             const isSelected = filter === opt.id;

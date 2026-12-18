@@ -370,6 +370,8 @@ export class CatalogDiscountService {
     id: string,
     patch: {
       title?: string;
+      scope?: CatalogDiscountScope;
+      targetId?: string | null;
       discountType?: CatalogDiscountType;
       value?: number;
       maxDiscountAmount?: number | null;
@@ -386,6 +388,21 @@ export class CatalogDiscountService {
     const nextTitle = patch.title !== undefined ? patch.title.trim() : existing.title;
     if (!nextTitle || nextTitle.length > MAX_DISCOUNT_TITLE_LENGTH) {
       throw new Error('INVALID_DISCOUNT_TITLE');
+    }
+
+    const nextScope = patch.scope ?? (existing.scope as CatalogDiscountScope);
+    if (!CATALOG_DISCOUNT_SCOPES.includes(nextScope)) {
+      throw new Error('INVALID_DISCOUNT_SCOPE');
+    }
+
+    let nextTargetId: string | null = null;
+    if (nextScope !== 'all') {
+      const candidateTarget =
+        patch.targetId !== undefined ? (patch.targetId?.trim() ?? '') : (existing.targetId ?? '');
+      if (!candidateTarget || candidateTarget.length > 64) {
+        throw new Error('INVALID_DISCOUNT_TARGET');
+      }
+      nextTargetId = candidateTarget;
     }
 
     const nextType = patch.discountType ?? (existing.discountType as CatalogDiscountType);
@@ -441,6 +458,8 @@ export class CatalogDiscountService {
       .update(catalogDiscounts)
       .set({
         title: nextTitle,
+        scope: nextScope,
+        targetId: nextTargetId,
         discountType: nextType,
         value: nextValue,
         maxDiscountAmount: nextMaxCap,

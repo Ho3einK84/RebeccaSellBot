@@ -18,6 +18,113 @@ export type PreviousConfigLifecycle = {
   limitedSince?: Date | null;
 };
 
+export const SUBSCRIPTION_SYNC_HEARTBEAT_MS = 60 * 60 * 1000; // 1 hour
+
+export type ConfigLifecycleSnapshotComparable = {
+  panelStatus?: string | null;
+  panelDataLimit?: number | bigint | null;
+  panelUsedTraffic?: number | bigint | null;
+  panelExpire?: number | bigint | null;
+  panelOnHoldExpireDuration?: number | bigint | null;
+  limitedSince?: Date | string | null;
+  subUrl?: string | null;
+  remoteUserId?: number | bigint | null;
+  configUsername?: string | null;
+  remoteCreatedAt?: string | null;
+};
+
+function toNullableNumber(value: number | bigint | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  return Number(value);
+}
+
+function toNullableTimestampMs(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Returns true if any persisted operational field differs between the current
+ * `user_configs` row and a candidate lifecycle update payload. Used to suppress
+ * redundant UPDATEs (dead tuple write amplification) during periodic syncs.
+ */
+export function hasConfigLifecycleChanged(
+  current: ConfigLifecycleSnapshotComparable,
+  next: ConfigLifecycleSnapshotComparable
+): boolean {
+  if (
+    next.panelStatus !== undefined &&
+    (current.panelStatus ?? null) !== (next.panelStatus ?? null)
+  ) {
+    return true;
+  }
+  if (
+    next.panelDataLimit !== undefined &&
+    toNullableNumber(current.panelDataLimit) !== toNullableNumber(next.panelDataLimit)
+  ) {
+    return true;
+  }
+  if (
+    next.panelUsedTraffic !== undefined &&
+    toNullableNumber(current.panelUsedTraffic) !== toNullableNumber(next.panelUsedTraffic)
+  ) {
+    return true;
+  }
+  if (
+    next.panelExpire !== undefined &&
+    toNullableNumber(current.panelExpire) !== toNullableNumber(next.panelExpire)
+  ) {
+    return true;
+  }
+  if (
+    next.panelOnHoldExpireDuration !== undefined &&
+    toNullableNumber(current.panelOnHoldExpireDuration) !==
+      toNullableNumber(next.panelOnHoldExpireDuration)
+  ) {
+    return true;
+  }
+  if (
+    next.limitedSince !== undefined &&
+    toNullableTimestampMs(current.limitedSince) !== toNullableTimestampMs(next.limitedSince)
+  ) {
+    return true;
+  }
+  if (next.subUrl !== undefined && (current.subUrl ?? null) !== (next.subUrl ?? null)) {
+    return true;
+  }
+  if (
+    next.remoteUserId !== undefined &&
+    toNullableNumber(current.remoteUserId) !== toNullableNumber(next.remoteUserId)
+  ) {
+    return true;
+  }
+  if (next.configUsername !== undefined && current.configUsername !== next.configUsername) {
+    return true;
+  }
+  if (
+    next.remoteCreatedAt !== undefined &&
+    (current.remoteCreatedAt ?? null) !== (next.remoteCreatedAt ?? null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when `lastSyncedAt` is missing or older than the periodic
+ * heartbeat window (`SUBSCRIPTION_SYNC_HEARTBEAT_MS`, default 1 hour).
+ */
+export function isConfigSyncHeartbeatDue(
+  lastSyncedAt: Date | string | null | undefined,
+  observedAt: Date,
+  heartbeatMs = SUBSCRIPTION_SYNC_HEARTBEAT_MS
+): boolean {
+  const lastMs = toNullableTimestampMs(lastSyncedAt);
+  if (lastMs === null) return true;
+  return observedAt.getTime() - lastMs >= heartbeatMs;
+}
+
 /** Values observed from Rebecca that are safe to cache alongside a local binding. */
 export function observedConfigLifecycle(
   remote: ConfigLifecycleObservation,
