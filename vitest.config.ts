@@ -26,6 +26,7 @@ export default defineConfig({
           name: 'shared',
           pool: 'threads',
           isolate: false,
+          setupFiles: ['tests/setupSharedReset.ts'],
           include: ['tests/telegram/**/*.test.ts', 'tests/webapp/**/*.test.ts'],
         },
       },

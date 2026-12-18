@@ -262,6 +262,13 @@ export function isRegisteredDurablePushMessage(
   return durablePushMessageKeys.has(`${chatId}:${messageId}`);
 }
 
+/** Test-only/reset helper; not used by application code. */
+export function resetUiRegistriesForTests(): void {
+  ephemeralUiMessageKeys.clear();
+  chatScreenRevisions.clear();
+  durablePushMessageKeys.clear();
+}
+
 /**
  * Run an async block whose Telegram send calls are tracked under an explicit
  * role (such as `'artifact'` or `'notification'`) instead of `'screen'`.
