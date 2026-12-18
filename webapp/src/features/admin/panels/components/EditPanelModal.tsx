@@ -91,9 +91,11 @@ export const EditPanelModal: React.FC<EditPanelModalProps> = ({
     }
 
     try {
+      const normalizedExistingUrl = (panel.baseUrl || '').trim().replace(/\/+$/u, '');
+      const normalizedNextUrl = trimmedUrl.replace(/\/+$/u, '');
       await onSubmit({
         name: trimmedName,
-        baseUrl: trimmedUrl,
+        ...(normalizedNextUrl !== normalizedExistingUrl ? { baseUrl: trimmedUrl } : {}),
         apiKey: clearApiKey ? null : apiKey.trim() || undefined,
         maxConfigs: parsedMax.value,
         stockRemaining: parsedStock.value,

@@ -5,6 +5,7 @@ import {
   type BroadcastService,
   type RichBroadcastButton,
 } from '../domain/services/BroadcastService.js';
+import { formatWebAppLaunchUrl } from '../infra/appBasePath.js';
 import { logger } from '../infra/logger.js';
 import { isEntityParseError } from '../telegram/rendering.js';
 import { convertLegacyMarkdownToHtml, stripTelegramHtmlTags } from '../telegram/richHtml.js';
@@ -53,7 +54,7 @@ export function buildBroadcastInlineKeyboard(
         kb.text(btn.text, 'nav:wallet');
         rowCount += 1;
       } else if (btn.kind === 'webapp' && webAppUrl) {
-        kb.webApp(btn.text, webAppUrl);
+        kb.webApp(btn.text, formatWebAppLaunchUrl(webAppUrl));
         rowCount += 1;
       }
     }

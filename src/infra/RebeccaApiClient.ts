@@ -424,6 +424,8 @@ export interface RebeccaConnectionOptions {
   adminUsername?: string;
   adminPassword?: string;
   apiKey?: string;
+  /** Strictly opt-in loopback allowance for env-bootstrapped same-host Rebecca API. */
+  allowLocalLoopback?: boolean;
 }
 
 /** Body for POST /api/user (Rebecca v0.3.0 rejects legacy inbounds/proxies fields with 400). */
@@ -798,6 +800,7 @@ export class RebeccaApiClient {
   private adminUsername: string;
   private adminPassword: string;
   private apiKey: string | undefined;
+  private allowLocalLoopback: boolean;
 
   private accessToken: string | null = null;
   /** Unix seconds — expire claim from JWT, or heuristic 24 h */
@@ -816,7 +819,10 @@ export class RebeccaApiClient {
   private authFailureHook: ((details: { endpoint: string; status: number }) => void) | null = null;
 
   constructor(options: RebeccaConnectionOptions) {
-    this.baseUrl = validateRebeccaBaseUrl(options.baseUrl);
+    this.allowLocalLoopback = options.allowLocalLoopback === true;
+    this.baseUrl = validateRebeccaBaseUrl(options.baseUrl, {
+      allowLocalLoopback: this.allowLocalLoopback,
+    });
     this.adminUsername = options.adminUsername ?? 'admin';
     this.adminPassword = options.adminPassword ?? '';
     this.apiKey = options.apiKey;
@@ -907,7 +913,14 @@ export class RebeccaApiClient {
    * enforced by Node's native fetch implementation; insecure HTTP is rejected.
    */
   configure(options: Partial<RebeccaConnectionOptions>): void {
-    if (options.baseUrl !== undefined) this.baseUrl = validateRebeccaBaseUrl(options.baseUrl);
+    if (options.allowLocalLoopback !== undefined) {
+      this.allowLocalLoopback = options.allowLocalLoopback === true;
+    }
+    if (options.baseUrl !== undefined) {
+      this.baseUrl = validateRebeccaBaseUrl(options.baseUrl, {
+        allowLocalLoopback: this.allowLocalLoopback,
+      });
+    }
     if (options.adminUsername !== undefined) this.adminUsername = options.adminUsername;
     if (options.adminPassword !== undefined) this.adminPassword = options.adminPassword;
     if (options.apiKey !== undefined) this.apiKey = options.apiKey || undefined;
@@ -951,7 +964,9 @@ export class RebeccaApiClient {
     try {
       let res: Response;
       try {
-        await assertPublicDnsResolutionIfLive(targetHost);
+        await assertPublicDnsResolutionIfLive(targetHost, {
+          allowLocalLoopback: this.allowLocalLoopback,
+        });
         res = await fetch(url, {
           method: 'POST',
           redirect: 'error',
@@ -1070,7 +1085,9 @@ export class RebeccaApiClient {
       try {
         let res: Response | null = null;
         try {
-          await assertPublicDnsResolutionIfLive(new URL(this.baseUrl).hostname);
+          await assertPublicDnsResolutionIfLive(new URL(this.baseUrl).hostname, {
+            allowLocalLoopback: this.allowLocalLoopback,
+          });
           res = await fetch(url, {
             ...options,
             headers,
@@ -1810,7 +1827,9 @@ export class RebeccaApiClient {
     const fallbackEndpoint = '/api/users?offset=0&limit=1';
     const targetHost = new URL(this.baseUrl).hostname;
     const probe = async (endpoint: string, token: string): Promise<Response> => {
-      await assertPublicDnsResolutionIfLive(targetHost);
+      await assertPublicDnsResolutionIfLive(targetHost, {
+        allowLocalLoopback: this.allowLocalLoopback,
+      });
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
       return fetch(`${this.baseUrl}${endpoint}`, {

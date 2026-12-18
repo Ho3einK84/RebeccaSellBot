@@ -46,6 +46,7 @@ import {
   verifyDomainSslAndReachability,
 } from './domain/services/domainVerification.js';
 import {
+  createFastifyTelegramWebhookHandler,
   initializeBot,
   setupBot,
   startBot,
@@ -61,6 +62,7 @@ import { startWebAppServer, type WebAppServerHandle } from './webapp/server/serv
 import type http from 'node:http';
 import { RebeccaWebhookService } from './domain/services/RebeccaWebhookService.js';
 import {
+  getHealthSnapshot,
   markHealthFailed,
   markHealthReady,
   markHealthStopping,
@@ -383,11 +385,13 @@ async function main() {
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
 
   const config = loadConfig();
-  const healthCheckHost =
-    config.BOT_DELIVERY_MODE === 'webhook' && config.WEBHOOK_PORT === config.HEALTH_CHECK_PORT
-      ? config.WEBHOOK_HOST
-      : '127.0.0.1';
-  await startHealthCheckServer(config.HEALTH_CHECK_PORT, healthCheckHost);
+  if (!config.UNIFIED_HTTP_SERVER) {
+    const healthCheckHost =
+      config.BOT_DELIVERY_MODE === 'webhook' && config.WEBHOOK_PORT === config.HEALTH_CHECK_PORT
+        ? config.WEBHOOK_HOST
+        : '127.0.0.1';
+    await startHealthCheckServer(config.HEALTH_CHECK_PORT, healthCheckHost);
+  }
 
   setHealthPhase('database_migrations');
   const { db } = initDatabase(config.DATABASE_URL, config.DATABASE_POOL_SIZE);
@@ -408,6 +412,7 @@ async function main() {
       ...(config.REBECCA_ADMIN_USERNAME ? { adminUsername: config.REBECCA_ADMIN_USERNAME } : {}),
       ...(config.REBECCA_ADMIN_PASSWORD ? { adminPassword: config.REBECCA_ADMIN_PASSWORD } : {}),
       serviceId: config.REBECCA_SERVICE_ID,
+      allowLocalLoopback: config.ALLOW_LOCAL_REBECCA_API,
     },
     config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN
   );
@@ -491,11 +496,24 @@ async function main() {
     walletService,
     userGroupService,
     credentialSecret: config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN,
-    resolvePublicBaseUrl: () =>
-      currentWebAppUrl ||
-      translationService.getSetting('webapp_url', '').trim() ||
-      config.WEBAPP_URL ||
-      config.WEBHOOK_URL,
+    resolvePublicBaseUrl: () => {
+      if (config.EXTERNAL_APP_MODE === 'rebecca' && config.WEBAPP_URL) {
+        return config.WEBAPP_URL;
+      }
+      const webAppCandidate =
+        currentWebAppUrl ||
+        translationService.getSetting('webapp_url', '').trim() ||
+        config.WEBAPP_URL;
+      if (webAppCandidate) return webAppCandidate;
+      if (config.WEBHOOK_URL) {
+        try {
+          return `${new URL(config.WEBHOOK_URL).origin}${config.APP_BASE_PATH}`;
+        } catch {
+          return config.WEBHOOK_URL;
+        }
+      }
+      return undefined;
+    },
   });
   const backupService = new BackupService(translationService, {
     databaseUrl: config.DATABASE_URL,
@@ -538,7 +556,11 @@ async function main() {
         : undefined,
   });
 
-  const domainRegistryService = new DomainRegistryService(config.REGISTRY_DIR);
+  const isExternalAppManaged = config.EXTERNAL_APP_MODE === 'rebecca';
+  const meshRegistryEnabled = !isExternalAppManaged;
+  const domainRegistryService = new DomainRegistryService(config.REGISTRY_DIR, undefined, {
+    enabled: meshRegistryEnabled,
+  });
 
   const storedWebAppEnabled = translationService.getSettingBool('webapp_enabled', false);
   const storedWebAppUrl = translationService.getSetting('webapp_url').trim();
@@ -549,9 +571,13 @@ async function main() {
   );
 
   currentWebAppUrl = startupWebApp.webAppUrl;
+  const rebeccaWebhookServiceRef: { current: RebeccaWebhookService | undefined } = {
+    current: undefined,
+  };
 
   // On startup, register any active WebApp domain (whether from .env or DB) in the shared mesh registry
-  if (startupWebApp.shouldRegisterMesh && currentWebAppUrl) {
+  // Skip Caddy multi-instance mesh registration when hosted as a Rebecca External App.
+  if (meshRegistryEnabled && startupWebApp.shouldRegisterMesh && currentWebAppUrl) {
     try {
       const parsed = new URL(currentWebAppUrl);
       domainRegistryService.register({
@@ -570,14 +596,27 @@ async function main() {
   const enableWebApp = async (
     inputUrl: string
   ): Promise<{ success: boolean; error?: string; sslActive?: boolean; normalizedUrl?: string }> => {
-    const normalized = normalizeDomainInput(inputUrl);
+    if (isExternalAppManaged) {
+      return {
+        success: false,
+        error: 'Mini App domain is managed by Rebecca External App configuration (WEBAPP_URL)',
+      };
+    }
+
+    const normalized = normalizeDomainInput(inputUrl, { preserveBasePath: true });
     if (!normalized.valid) {
       return { success: false, error: normalized.error || 'Invalid domain or URL format' };
     }
 
     try {
       return await activateDynamicWebApp(normalized.url, {
-        startServer: () => startWebAppServer(config, services),
+        startServer: () =>
+          startWebAppServer(config, services, {
+            ...(rebeccaWebhookServiceRef.current
+              ? { rebeccaWebhookService: rebeccaWebhookServiceRef.current }
+              : {}),
+            ...(config.UNIFIED_HTTP_SERVER ? { healthSnapshotProvider: getHealthSnapshot } : {}),
+          }),
         persistEnabledState: (url) =>
           translationService.updateSettings({
             webapp_url: url,
@@ -615,11 +654,16 @@ async function main() {
   };
 
   const disableWebApp = async (): Promise<void> => {
+    if (isExternalAppManaged) {
+      return;
+    }
     domainRegistryService.unregister(config.INSTANCE_NAME);
     await translationService.updateSetting('webapp_enabled', 'false');
     currentWebAppUrl = undefined;
     services.webAppUrl = undefined;
-    if (activeWebAppHandle) {
+    // In unified single-port mode the Fastify instance also hosts Telegram/Rebecca
+    // webhooks and `/healthz` + `/readyz`; never tear down the shared HTTP server.
+    if (activeWebAppHandle && !config.UNIFIED_HTTP_SERVER) {
       const handle = activeWebAppHandle;
       activeWebAppHandle = null;
       await handle.close().catch((err) => {
@@ -666,6 +710,7 @@ async function main() {
     cleanupService,
     supportUrl: config.SUPPORT_URL,
     webAppUrl: currentWebAppUrl,
+    webAppManagedExternally: isExternalAppManaged,
     webAppPort: config.WEBAPP_HOST_PORT ?? config.WEBAPP_PORT,
     webAppHostPort: config.WEBAPP_HOST_PORT,
     domainRegistryService,
@@ -762,8 +807,16 @@ async function main() {
     userGroupService,
     catalogDiscountService,
   });
-  const resolveRuntimeWebAppUrl = () =>
-    translationService.getSetting('webapp_url', '').trim() || currentWebAppUrl || config.WEBAPP_URL;
+  const resolveRuntimeWebAppUrl = () => {
+    if (isExternalAppManaged && config.WEBAPP_URL) {
+      return config.WEBAPP_URL;
+    }
+    return (
+      translationService.getSetting('webapp_url', '').trim() ||
+      currentWebAppUrl ||
+      config.WEBAPP_URL
+    );
+  };
   startBroadcastWorker(broadcastService, bot.api, { resolveWebAppUrl: resolveRuntimeWebAppUrl });
   startChannelPostsWorker(channelPostService, bot.api, {
     resolveWebAppUrl: resolveRuntimeWebAppUrl,
@@ -821,31 +874,87 @@ async function main() {
     configReconciliationService,
     secret: config.REBECCA_WEBHOOK_SECRET,
   });
+  rebeccaWebhookServiceRef.current = rebeccaWebhookService;
 
   const handleRebeccaWebhookRequest = createRebeccaWebhookRequestHandler(
     rebeccaWebhookService,
     config.REBECCA_WEBHOOK_PATH
   );
 
-  registerHealthCheckFallbackHandler(handleRebeccaWebhookRequest);
-
   let pollingTask: Promise<void> | null = null;
 
-  if (currentWebAppUrl) {
-    activeWebAppHandle = await startWebAppServer(config, services);
-  }
+  if (config.UNIFIED_HTTP_SERVER) {
+    const telegramWebhookHandler =
+      config.BOT_DELIVERY_MODE === 'webhook'
+        ? createFastifyTelegramWebhookHandler(bot, config)
+        : undefined;
 
-  if (config.BOT_DELIVERY_MODE === 'webhook') {
-    activeWebhookHandle = await startWebhookServer(bot, config, handleRebeccaWebhookRequest);
-    await registerWebhook(bot, config);
-    logger.info(
-      { url: config.WEBHOOK_URL, port: config.WEBHOOK_PORT },
-      'RebeccaSellBot running in webhook mode'
-    );
+    activeWebAppHandle = await startWebAppServer(config, services, {
+      telegramWebhookHandler,
+      healthSnapshotProvider: getHealthSnapshot,
+      rebeccaWebhookService,
+    });
+
+    if (config.BOT_DELIVERY_MODE === 'webhook') {
+      if (config.WEBHOOK_AUTO_REGISTER) {
+        await registerWebhook(bot, config);
+      } else {
+        logger.info(
+          { url: config.WEBHOOK_URL, path: config.WEBHOOK_PATH },
+          'Skipping automatic Telegram webhook registration (WEBHOOK_AUTO_REGISTER=false)'
+        );
+      }
+      logger.info(
+        {
+          url: config.WEBHOOK_URL,
+          webAppUrl: currentWebAppUrl,
+          basePath: config.APP_BASE_PATH || '/',
+          host: config.WEBAPP_HOST,
+          port: config.WEBAPP_PORT,
+          externalAppMode: config.EXTERNAL_APP_MODE,
+        },
+        'RebeccaSellBot running in unified single-port webhook mode'
+      );
+    } else {
+      activeRunnerHandle = await startBot(bot);
+      pollingTask = activeRunnerHandle.task() ?? null;
+      logger.info(
+        {
+          host: config.WEBAPP_HOST,
+          port: config.WEBAPP_PORT,
+          basePath: config.APP_BASE_PATH || '/',
+        },
+        'RebeccaSellBot running in unified single-port polling mode'
+      );
+    }
   } else {
-    activeRunnerHandle = await startBot(bot);
-    pollingTask = activeRunnerHandle.task() ?? null;
-    logger.info('RebeccaSellBot running in concurrent long-polling mode');
+    registerHealthCheckFallbackHandler(handleRebeccaWebhookRequest);
+
+    if (currentWebAppUrl) {
+      activeWebAppHandle = await startWebAppServer(config, services, {
+        rebeccaWebhookService,
+      });
+    }
+
+    if (config.BOT_DELIVERY_MODE === 'webhook') {
+      activeWebhookHandle = await startWebhookServer(bot, config, handleRebeccaWebhookRequest);
+      if (config.WEBHOOK_AUTO_REGISTER) {
+        await registerWebhook(bot, config);
+      } else {
+        logger.info(
+          { url: config.WEBHOOK_URL, path: config.WEBHOOK_PATH },
+          'Skipping automatic Telegram webhook registration (WEBHOOK_AUTO_REGISTER=false)'
+        );
+      }
+      logger.info(
+        { url: config.WEBHOOK_URL, port: config.WEBHOOK_PORT },
+        'RebeccaSellBot running in webhook mode'
+      );
+    } else {
+      activeRunnerHandle = await startBot(bot);
+      pollingTask = activeRunnerHandle.task() ?? null;
+      logger.info('RebeccaSellBot running in concurrent long-polling mode');
+    }
   }
 
   markHealthReady();

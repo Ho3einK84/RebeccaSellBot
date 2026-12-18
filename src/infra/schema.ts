@@ -63,7 +63,7 @@ export const rebeccaPanelServices = pgTable(
   {
     panelId: text('panel_id')
       .notNull()
-      .references(() => rebeccaPanels.id),
+      .references(() => rebeccaPanels.id, { onDelete: 'cascade' }),
     serviceId: integer('service_id').notNull(),
     name: text('name').notNull(),
     enabled: boolean('enabled').notNull().default(true),

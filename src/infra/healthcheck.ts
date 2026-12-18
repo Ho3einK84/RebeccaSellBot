@@ -37,14 +37,18 @@ function isInternalUnproxiedRequest(req: http.IncomingMessage): boolean {
   return !isProxied && isInternalHealthPeer(req.socket?.remoteAddress);
 }
 
-type HealthState = 'starting' | 'ready' | 'stopping' | 'failed';
+export type HealthState = 'starting' | 'ready' | 'stopping' | 'failed';
 
-interface HealthSnapshot {
+export interface HealthSnapshot {
   state: HealthState;
   phase: string;
   startedAt: string;
   updatedAt: string;
   errorName?: string;
+}
+
+export function getHealthSnapshot(): HealthSnapshot {
+  return { ...snapshot };
 }
 
 let server: http.Server | null = null;

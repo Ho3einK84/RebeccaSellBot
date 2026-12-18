@@ -759,6 +759,10 @@ export class BackupService {
       lines.push(`BACKUP_ENCRYPTION_PASSPHRASE=${process.env.BACKUP_ENCRYPTION_PASSPHRASE}`);
     }
     const optionalRuntimeKeys = [
+      'EXTERNAL_APP_MODE',
+      'APP_BASE_PATH',
+      'WEBHOOK_AUTO_REGISTER',
+      'ALLOW_LOCAL_REBECCA_API',
       'TRUST_PROXY',
       'CORS_ALLOW_ALL',
       'ADMIN_ALERT_COOLDOWN_MINUTES',

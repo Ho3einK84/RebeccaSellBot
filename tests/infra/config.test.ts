@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
 import { loadConfig, resetConfigForTesting } from '../../src/infra/config.js';
-import { validateRebeccaBaseUrl } from '../../src/infra/rebeccaBaseUrl.js';
+import {
+  assertPublicDnsResolution,
+  validateRebeccaBaseUrl,
+} from '../../src/infra/rebeccaBaseUrl.js';
 
 const ALL_CONFIG_KEYS = [
   'NODE_ENV',
+  'EXTERNAL_APP_MODE',
+  'APP_BASE_PATH',
+  'WEBHOOK_AUTO_REGISTER',
+  'ALLOW_LOCAL_REBECCA_API',
+  'HOST',
   'LOG_LEVEL',
   'PORT',
   'BOT_TOKEN',
@@ -345,5 +354,198 @@ describe('validateRebeccaBaseUrl', () => {
     expect(() => validateRebeccaBaseUrl('https://user:pass@panel.example.com')).toThrow();
     expect(() => validateRebeccaBaseUrl('https://panel.example.com?x=1')).toThrow();
     expect(() => validateRebeccaBaseUrl('http://panel.example.com')).toThrow();
+  });
+
+  it('permits loopback HTTP/HTTPS only when allowLocalLoopback=true while blocking RFC1918 and metadata hosts', async () => {
+    expect(() => validateRebeccaBaseUrl('http://127.0.0.1:2087')).toThrow();
+    expect(() => validateRebeccaBaseUrl('https://127.0.0.1:2087')).toThrow();
+    expect(() => validateRebeccaBaseUrl('http://localhost:2087')).toThrow();
+    expect(() => validateRebeccaBaseUrl('http://[::1]:2087')).toThrow();
+
+    expect(validateRebeccaBaseUrl('http://127.0.0.1:2087/', { allowLocalLoopback: true })).toBe(
+      'http://127.0.0.1:2087'
+    );
+    expect(validateRebeccaBaseUrl('https://localhost:2087', { allowLocalLoopback: true })).toBe(
+      'https://localhost:2087'
+    );
+    expect(validateRebeccaBaseUrl('http://[::1]:2087', { allowLocalLoopback: true })).toBe(
+      'http://[::1]:2087'
+    );
+    await expect(
+      assertPublicDnsResolution('127.0.0.1', { allowLocalLoopback: true })
+    ).resolves.toBeUndefined();
+
+    // Non-loopback private/metadata targets and non-HTTPS public hosts remain strictly blocked
+    expect(() =>
+      validateRebeccaBaseUrl('https://10.0.0.1:2087', { allowLocalLoopback: true })
+    ).toThrow();
+    expect(() =>
+      validateRebeccaBaseUrl('http://169.254.169.254', { allowLocalLoopback: true })
+    ).toThrow();
+    expect(() =>
+      validateRebeccaBaseUrl('https://192.168.1.10:2087', { allowLocalLoopback: true })
+    ).toThrow();
+    expect(() =>
+      validateRebeccaBaseUrl('http://panel.example.com:2087', { allowLocalLoopback: true })
+    ).toThrow();
+    await expect(
+      assertPublicDnsResolution('169.254.169.254', { allowLocalLoopback: true })
+    ).rejects.toThrow(/Blocked SSRF/);
+  });
+});
+
+describe('loadConfig — EXTERNAL_APP_MODE=rebecca, subpath derivation & ALLOW_LOCAL_REBECCA_API', () => {
+  beforeEach(() => {
+    resetConfigForTesting();
+  });
+
+  afterEach(() => {
+    resetConfigForTesting();
+  });
+
+  it('derives single-port unified config, subpath, webhook URL, HOST bind, and local REGISTRY_DIR in rebecca mode', () => {
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      HOST: '127.0.0.1',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f/',
+      WEBHOOK_SECRET_TOKEN: 'rebecca_ext_secret_12345',
+    });
+
+    const config = loadConfig();
+    expect(config.EXTERNAL_APP_MODE).toBe('rebecca');
+    expect(config.UNIFIED_HTTP_SERVER).toBe(true);
+    expect(config.BOT_DELIVERY_MODE).toBe('webhook');
+    expect(config.APP_BASE_PATH).toBe('/bot1a2b3c4d5e6f');
+    expect(config.WEBHOOK_PATH).toBe('/webhook');
+    expect(config.WEBHOOK_URL).toBe('https://panel.example.com/bot1a2b3c4d5e6f/webhook');
+    expect(config.WEBHOOK_AUTO_REGISTER).toBe(true);
+    expect(config.WEBAPP_PORT).toBe(29123);
+    expect(config.HEALTH_CHECK_PORT).toBe(29123);
+    expect(config.WEBHOOK_PORT).toBe(29123);
+    expect(config.WEBAPP_HOST).toBe('127.0.0.1');
+    expect(config.WEBHOOK_HOST).toBe('127.0.0.1');
+    expect(config.REGISTRY_DIR).toBe(path.resolve(process.cwd(), 'data/registry'));
+  });
+
+  it('supports root-domain WEBAPP_URL, WEBHOOK_AUTO_REGISTER=false, and avoids double-prefixing WEBHOOK_URL', () => {
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      HOST: '127.0.0.1',
+      PORT: '29124',
+      WEBAPP_URL: 'https://bot.example.com/',
+      WEBHOOK_SECRET_TOKEN: 'secret_root_123',
+      WEBHOOK_AUTO_REGISTER: 'false',
+    });
+    const rootCfg = loadConfig();
+    expect(rootCfg.APP_BASE_PATH).toBe('');
+    expect(rootCfg.WEBHOOK_URL).toBe('https://bot.example.com/webhook');
+    expect(rootCfg.WEBHOOK_AUTO_REGISTER).toBe(false);
+
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29125',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+      WEBHOOK_PATH: '/bot1a2b3c4d5e6f/webhook/',
+      WEBHOOK_SECRET_TOKEN: 'secret_noprefix_dup',
+    });
+    const noDup = loadConfig();
+    expect(noDup.WEBHOOK_PATH).toBe('/bot1a2b3c4d5e6f/webhook');
+    expect(noDup.WEBHOOK_URL).toBe('https://panel.example.com/bot1a2b3c4d5e6f/webhook');
+    // Defaults to loopback-only bind when HOST is omitted in rebecca mode
+    expect(noDup.WEBAPP_HOST).toBe('127.0.0.1');
+    expect(noDup.WEBHOOK_HOST).toBe('127.0.0.1');
+  });
+
+  it('rejects root WEBHOOK_PATH and REBECCA_WEBHOOK_PATH collisions in unified mode', () => {
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+      WEBHOOK_PATH: '/',
+      WEBHOOK_SECRET_TOKEN: 'secret_123',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+      REBECCA_WEBHOOK_PATH: '/',
+      WEBHOOK_SECRET_TOKEN: 'secret_123',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+  });
+
+  it('enforces mandatory webhook mode, WEBAPP_URL, WEBHOOK_SECRET_TOKEN, and clean subpaths in rebecca mode', () => {
+    // Reject polling in rebecca mode
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      BOT_DELIVERY_MODE: 'polling',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+      WEBHOOK_SECRET_TOKEN: 'secret_123',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+
+    // Require WEBAPP_URL
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29123',
+      WEBHOOK_SECRET_TOKEN: 'secret_123',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+
+    // Require WEBHOOK_SECRET_TOKEN
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+
+    // Reject short ADMIN_SESSION_SECRET if provided
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+      WEBHOOK_SECRET_TOKEN: 'secret_123',
+      ADMIN_SESSION_SECRET: 'too-short',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+
+    // Reject path traversal in APP_BASE_PATH or WEBAPP_URL
+    applyEnv({
+      EXTERNAL_APP_MODE: 'rebecca',
+      PORT: '29123',
+      WEBAPP_URL: 'https://panel.example.com/bot1a2b3c4d5e6f',
+      APP_BASE_PATH: '/bot/../etc',
+      WEBHOOK_SECRET_TOKEN: 'secret_123',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+  });
+
+  it('honors ALLOW_LOCAL_REBECCA_API only for strict loopback origins', () => {
+    applyEnv({
+      REBECCA_API_URL: 'http://127.0.0.1:2087',
+      REBECCA_API_KEY: 'rk_local_test_key',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
+
+    applyEnv({
+      ALLOW_LOCAL_REBECCA_API: 'true',
+      REBECCA_API_URL: 'http://127.0.0.1:2087/',
+      REBECCA_API_KEY: 'rk_local_test_key',
+    });
+    const localCfg = loadConfig();
+    expect(localCfg.ALLOW_LOCAL_REBECCA_API).toBe(true);
+    expect(localCfg.REBECCA_API_URL).toBe('http://127.0.0.1:2087');
+
+    applyEnv({
+      ALLOW_LOCAL_REBECCA_API: 'true',
+      REBECCA_API_URL: 'https://169.254.169.254',
+      REBECCA_API_KEY: 'rk_local_test_key',
+    });
+    expect(() => loadConfig()).toThrow('Invalid environment configuration');
   });
 });

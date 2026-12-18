@@ -6,6 +6,7 @@
 import { InlineKeyboard, InputFile, type Api } from 'grammy';
 import type { UserService } from '../domain/services/UserService.js';
 import type { TranslationService } from '../domain/services/TranslationService.js';
+import { formatWebAppLaunchUrl } from '../infra/appBasePath.js';
 import { logger } from '../infra/logger.js';
 import { buildUserScreen, stripLeadingEmoji } from './designSystem.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from './rendering.js';
@@ -42,7 +43,7 @@ function resolveSafeLocale(
 function buildWebAppButtonUrl(webAppUrl: string | undefined, query?: string): string | undefined {
   if (!webAppUrl) return undefined;
   try {
-    const url = new URL(webAppUrl);
+    const url = new URL(formatWebAppLaunchUrl(webAppUrl));
     if (query) {
       const extra = new URLSearchParams(query);
       for (const [k, v] of extra.entries()) {

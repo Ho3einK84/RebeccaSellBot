@@ -34,6 +34,7 @@ import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
+import { withBasePath } from '@/shared/lib/basePath.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type { TopupReceipt } from '@/shared/types/admin.js';
 import type { PaymentGatewayModalTab } from '../paymentGateways/PaymentGatewaysModal.js';
@@ -529,7 +530,9 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
 
       <ReceiptPhotoModal
         photoUrl={
-          photoTarget ? `/api/admin/receipts/${encodeURIComponent(photoTarget.id)}/photo` : null
+          photoTarget
+            ? withBasePath(`/api/admin/receipts/${encodeURIComponent(photoTarget.id)}/photo`)
+            : null
         }
         receiptId={photoTarget?.id ?? null}
         mediaType={photoTarget?.mediaType}

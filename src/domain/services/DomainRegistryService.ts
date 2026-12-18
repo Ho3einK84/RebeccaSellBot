@@ -16,17 +16,33 @@ export interface DomainRegistryRecord {
 
 const DEFAULT_REGISTRY_CACHE_TTL_MS = 3_000;
 
+export interface DomainRegistryOptions {
+  enabled?: boolean;
+}
+
 export class DomainRegistryService {
   private readonly registryDir: string;
   private readonly cacheTtlMs: number;
+  private readonly enabled: boolean;
   private cachedRecords: DomainRegistryRecord[] | null = null;
   private cachedDirMtimeMs: number | null = null;
   private cacheExpiresAt = 0;
 
-  constructor(registryDir = '/app/data/registry', cacheTtlMs = DEFAULT_REGISTRY_CACHE_TTL_MS) {
+  constructor(
+    registryDir = '/app/data/registry',
+    cacheTtlMs = DEFAULT_REGISTRY_CACHE_TTL_MS,
+    options?: DomainRegistryOptions
+  ) {
     this.registryDir = registryDir;
     this.cacheTtlMs = Math.max(0, cacheTtlMs);
-    this.ensureDirectory();
+    this.enabled = options?.enabled !== false;
+    if (this.enabled) {
+      this.ensureDirectory();
+    }
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
   }
 
   public invalidateCache(): void {
@@ -50,6 +66,7 @@ export class DomainRegistryService {
   }
 
   public register(record: Omit<DomainRegistryRecord, 'updatedAt'>): boolean {
+    if (!this.enabled) return false;
     this.ensureDirectory();
     const normalizedDomain = record.domain.toLowerCase().trim();
     const filePath = this.resolveInstanceFilePath(record.instance);
@@ -81,6 +98,7 @@ export class DomainRegistryService {
   }
 
   public unregister(instance: string): void {
+    if (!this.enabled) return;
     const filePath = this.resolveInstanceFilePath(instance);
     try {
       if (fs.existsSync(filePath)) {
@@ -106,6 +124,7 @@ export class DomainRegistryService {
   }
 
   public getAll(): DomainRegistryRecord[] {
+    if (!this.enabled) return [];
     this.ensureDirectory();
     try {
       if (!fs.existsSync(this.registryDir)) {

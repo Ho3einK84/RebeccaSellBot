@@ -77,8 +77,11 @@ export function registerAuthRoutes(
     supportUrl?: string;
     translationService: TranslationService;
     secureCookies?: boolean;
+    /** Cookie `Path` attribute (`/` at root or `/<basePath>/` under a subpath). */
+    cookiePath?: string;
   }
 ): void {
+  const cookiePath = options.cookiePath?.trim() || '/';
   const userAccessGuard = createUserAccessGuard({
     userService: options.userService,
     translationService: options.translationService,
@@ -241,7 +244,7 @@ export function registerAuthRoutes(
 
       const isSecureCookie = options.secureCookies ?? process.env.NODE_ENV === 'production';
       reply.setCookie('session', token, {
-        path: '/',
+        path: cookiePath,
         httpOnly: true,
         secure: isSecureCookie,
         // Telegram Mini App webviews / desktop frames issue cross-site requests when
@@ -277,7 +280,7 @@ export function registerAuthRoutes(
   app.post('/api/auth/logout', async (_request, reply) => {
     const isSecureCookie = options.secureCookies ?? process.env.NODE_ENV === 'production';
     reply.clearCookie('session', {
-      path: '/',
+      path: cookiePath,
       httpOnly: true,
       secure: isSecureCookie,
       sameSite: isSecureCookie ? 'none' : 'lax',

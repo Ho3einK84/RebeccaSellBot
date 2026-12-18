@@ -7,6 +7,7 @@ import {
   buildSmartConnectHandoffUrl,
   type ClientConnectLink,
 } from '@/shared/lib/deepLinks.js';
+import { getAppBaseUrl } from '@/shared/lib/basePath.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 
@@ -63,7 +64,7 @@ export const SmartConnectButtons: React.FC<SmartConnectButtonsProps> = ({
     // `Telegram.WebApp.openLink` so the system browser opens the native client cleanly.
     if (isTelegramWebApp && tg?.openLink && handoffToken) {
       const handoffUrl = buildSmartConnectHandoffUrl({
-        origin: window.location.origin,
+        origin: getAppBaseUrl(),
         appId: item.id,
         handoffToken,
         lang: locale,

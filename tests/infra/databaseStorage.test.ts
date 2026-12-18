@@ -110,6 +110,43 @@ describe('db & migrate — pool lifecycle, cwd-independent migrations, and safe 
     await expect(runMigrationsStandalone()).rejects.toThrow('migration failure');
     expect(hoistedMocks.endPool).toHaveBeenCalledTimes(2);
   });
+
+  it('autoMigrate skips legacy upgrade for fresh DBs and v0.7.0+ DBs, and runs isolated legacy upgrade only for pre-v0.7.0 DBs', async () => {
+    const { autoMigrate, BASELINE_MIGRATION_WHEN } = await import('../../src/infra/migrate.js');
+
+    // 1. Fresh empty DB (to_regclass('users') -> null): only 1 probe query + Drizzle migrate()
+    const freshExec = vi.fn().mockResolvedValueOnce({ rows: [{ users_table: null }] });
+    await autoMigrate({ execute: freshExec } as never);
+    expect(freshExec).toHaveBeenCalledTimes(1);
+    expect(hoistedMocks.migrate).toHaveBeenCalledTimes(1);
+
+    // 2. Existing v0.7.3 DB (created_at === BASELINE_MIGRATION_WHEN): 3 probe queries, zero legacy DDL
+    hoistedMocks.migrate.mockClear();
+    const v073Exec = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ users_table: 'users' }] })
+      .mockResolvedValueOnce({ rows: [{ mig_table: 'drizzle.__drizzle_migrations' }] })
+      .mockResolvedValueOnce({ rows: [{ max_created_at: String(BASELINE_MIGRATION_WHEN) }] });
+    await autoMigrate({ execute: v073Exec } as never);
+    expect(v073Exec).toHaveBeenCalledTimes(3);
+    expect(hoistedMocks.migrate).toHaveBeenCalledTimes(1);
+
+    // 3. Pre-v0.7.0 legacy DB (created_at < BASELINE_MIGRATION_WHEN): runs isolated legacy upgrade tx + baseline marker
+    hoistedMocks.migrate.mockClear();
+    const txExec = vi.fn().mockResolvedValue({ rows: [] });
+    const legacyExec = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [{ users_table: 'users' }] })
+      .mockResolvedValueOnce({ rows: [{ mig_table: 'drizzle.__drizzle_migrations' }] })
+      .mockResolvedValueOnce({ rows: [{ max_created_at: '1796510000000' }] });
+    const legacyTx = vi.fn(async (fn: (tx: { execute: typeof txExec }) => Promise<void>) => {
+      await fn({ execute: txExec });
+    });
+    await autoMigrate({ execute: legacyExec, transaction: legacyTx } as never);
+    expect(legacyTx).toHaveBeenCalledTimes(1);
+    expect(txExec.mock.calls.length).toBeGreaterThan(50);
+    expect(hoistedMocks.migrate).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PostgresSessionAdapter — write elision, L1 LRU promotion/eviction, and invalidation', () => {

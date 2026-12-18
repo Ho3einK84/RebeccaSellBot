@@ -1,4 +1,5 @@
 import { InlineKeyboard } from 'grammy';
+import { formatWebAppLaunchUrl } from '../../infra/appBasePath.js';
 import {
   buildAdminScreen,
   buildBreadcrumb,
@@ -63,7 +64,7 @@ export function buildAdminHomeKeyboard(
     .text(t(ctx, 'admin_menu_settings'), 'adm:cfg');
 
   if (ctx.services?.webAppUrl) {
-    kb.webApp(t(ctx, 'admin_nav_webapp_short'), ctx.services.webAppUrl);
+    kb.webApp(t(ctx, 'admin_nav_webapp_short'), formatWebAppLaunchUrl(ctx.services.webAppUrl));
   }
   kb.row().text(t(ctx, 'menu_back_main'), 'nav:home');
   return kb;

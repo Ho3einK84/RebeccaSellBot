@@ -11,7 +11,7 @@ const appVersionInfo = collectBuildVersionInfo({
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   root: path.resolve(import.meta.dirname),
-  base: '/',
+  base: './',
   define: {
     __APP_VERSION_INFO__: JSON.stringify(appVersionInfo),
   },

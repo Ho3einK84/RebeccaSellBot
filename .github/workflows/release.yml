@@ -44,6 +44,19 @@ jobs:
       - name: Validate architecture and documentation version sync
         run: node scripts/check-architecture.mjs
 
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production runtime
+        env:
+          NODE_ENV: production
+        run: npm run build
+
+      - name: Package runtime ZIP and release manifest
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+        run: npm run package:runtime
+
       - name: Extract release notes from CHANGELOG.md
         env:
           TAG_NAME: ${{ github.ref_name }}
@@ -86,12 +99,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
+          version="${TAG_NAME#v}"
+          assets=(
+            "dist/release/rebeccasellbot-${version}.zip"
+            "dist/release/manifest.json"
+          )
+          if [[ -f "dist/release/manifest.json.sig" ]]; then
+            assets+=("dist/release/manifest.json.sig")
+          fi
+
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            echo "Release $TAG_NAME already exists; skipping creation."
+            echo "Release $TAG_NAME already exists; uploading release assets with --clobber."
+            gh release upload "$TAG_NAME" "${assets[@]}" --clobber
             exit 0
           fi
 
-          args=(release create "$TAG_NAME" --title "RebeccaSellBot $TAG_NAME" --verify-tag)
+          args=(release create "$TAG_NAME" "${assets[@]}" --title "RebeccaSellBot $TAG_NAME" --verify-tag)
           if [[ "$TAG_NAME" == *-* ]]; then
             args+=(--prerelease)
           else

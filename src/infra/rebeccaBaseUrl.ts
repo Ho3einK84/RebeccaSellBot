@@ -189,16 +189,45 @@ export function isBlockedSsrfHost(hostname: string): boolean {
   return false;
 }
 
+export interface RebeccaBaseUrlValidationOptions {
+  /**
+   * Explicitly permit loopback (`127.0.0.1`, `localhost`, `[::1]`) over HTTP or
+   * HTTPS for same-host environment-bootstrapped Rebecca deployments
+   * (`ALLOW_LOCAL_REBECCA_API=true`). Never enable for untrusted admin/user input.
+   */
+  allowLocalLoopback?: boolean;
+}
+
 /**
- * Resolve a hostname via system DNS and reject if any returned IP address falls
- * inside a blocked SSRF range (loopback, private, link-local, metadata, etc.).
+ * Returns true ONLY for strict local loopback hostnames (`127.0.0.1`,
+ * `localhost`, `::1`). RFC1918, link-local, metadata, and other loopback range
+ * variants remain rejected.
  */
-export async function assertPublicDnsResolution(hostname: string): Promise<void> {
+export function isLocalLoopbackHost(hostname: string): boolean {
   const normalized = hostname
     .trim()
     .toLowerCase()
     .replace(/^\[|\]$/gu, '')
     .replace(/\.+$/u, '');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+/**
+ * Resolve a hostname via system DNS and reject if any returned IP address falls
+ * inside a blocked SSRF range (loopback, private, link-local, metadata, etc.).
+ */
+export async function assertPublicDnsResolution(
+  hostname: string,
+  options?: RebeccaBaseUrlValidationOptions
+): Promise<void> {
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, '')
+    .replace(/\.+$/u, '');
+  if (options?.allowLocalLoopback === true && isLocalLoopbackHost(normalized)) {
+    return;
+  }
   if (!normalized || isBlockedSsrfHost(normalized)) {
     throw new SsrfBlockedError(`Blocked SSRF target host: ${hostname}`);
   }
@@ -221,13 +250,19 @@ export async function assertPublicDnsResolution(hostname: string): Promise<void>
  * Run synchronous SSRF host validation always, and async DNS resolution validation
  * whenever live network `fetch` is active (or `dns.lookup` is explicitly mocked in tests).
  */
-export async function assertPublicDnsResolutionIfLive(hostname: string): Promise<void> {
+export async function assertPublicDnsResolutionIfLive(
+  hostname: string,
+  options?: RebeccaBaseUrlValidationOptions
+): Promise<void> {
+  if (options?.allowLocalLoopback === true && isLocalLoopbackHost(hostname)) {
+    return;
+  }
   if (isBlockedSsrfHost(hostname)) {
     throw new SsrfBlockedError(`Blocked SSRF target host: ${hostname}`);
   }
   const dnsLookupMocked = Boolean((dns.lookup as { mock?: unknown }).mock);
   if (globalThis.fetch === NATIVE_FETCH || dnsLookupMocked) {
-    await assertPublicDnsResolution(hostname);
+    await assertPublicDnsResolution(hostname, options);
   }
 }
 
@@ -306,9 +341,19 @@ export async function readResponseTextWithLimit(res: Response, maxBytes: number)
   return buf.toString('utf8');
 }
 
-export function validateRebeccaBaseUrl(value: string): string {
+export function validateRebeccaBaseUrl(
+  value: string,
+  options?: RebeccaBaseUrlValidationOptions
+): string {
   const parsed = new URL(value);
-  if (parsed.protocol !== 'https:') {
+  const allowLocalLoopback =
+    options?.allowLocalLoopback === true && isLocalLoopbackHost(parsed.hostname);
+
+  if (allowLocalLoopback) {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('REBECCA_API_URL must use HTTP or HTTPS for local loopback');
+    }
+  } else if (parsed.protocol !== 'https:') {
     throw new Error('REBECCA_API_URL must use HTTPS');
   }
   if (
@@ -320,7 +365,7 @@ export function validateRebeccaBaseUrl(value: string): string {
   ) {
     throw new Error('REBECCA_API_URL must be a clean HTTPS origin URL');
   }
-  if (isBlockedSsrfHost(parsed.hostname)) {
+  if (!allowLocalLoopback && isBlockedSsrfHost(parsed.hostname)) {
     throw new Error('REBECCA_API_URL must target a public HTTPS host');
   }
   return parsed.origin;

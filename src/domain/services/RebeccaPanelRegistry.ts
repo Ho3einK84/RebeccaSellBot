@@ -56,6 +56,8 @@ export type LegacyRebeccaBootstrap = {
   adminUsername?: string;
   adminPassword?: string;
   serviceId: number;
+  /** Only allow local loopback for the env-bootstrapped legacy panel when explicitly enabled. */
+  allowLocalLoopback?: boolean;
 };
 
 export type RebeccaPanelSummary = {
@@ -227,7 +229,9 @@ export class RebeccaPanelRegistry {
       let normalizedUrl: string | null = legacy.baseUrl ?? null;
       if (baseUrl) {
         try {
-          normalizedUrl = validateRebeccaBaseUrl(baseUrl);
+          normalizedUrl = validateRebeccaBaseUrl(baseUrl, {
+            allowLocalLoopback: this.bootstrap.allowLocalLoopback === true,
+          });
         } catch {
           normalizedUrl = null;
           logger.warn({ panelId: LEGACY_PANEL_ID }, 'Invalid legacy Rebecca URL was disabled');
@@ -362,9 +366,12 @@ export class RebeccaPanelRegistry {
         // when this panel's connection config has not changed.
         if (this.clientFingerprints.get(panel.id) !== fingerprint || !this.clients.has(panel.id)) {
           try {
+            const allowLocalLoopback =
+              panel.id === LEGACY_PANEL_ID && this.bootstrap.allowLocalLoopback === true;
             const service = new RebeccaService(
               new RebeccaApiClient({
-                baseUrl: validateRebeccaBaseUrl(panel.baseUrl),
+                baseUrl: validateRebeccaBaseUrl(panel.baseUrl, { allowLocalLoopback }),
+                allowLocalLoopback,
                 ...(panel.apiKeyEncrypted
                   ? { apiKey: this.cipher.decrypt(panel.apiKeyEncrypted) }
                   : {
@@ -548,7 +555,9 @@ export class RebeccaPanelRegistry {
       changes.dailyCreateLimit,
       'PANEL_LIMIT_INVALID'
     );
-    const baseUrl = changes.baseUrl ? validateRebeccaBaseUrl(changes.baseUrl) : undefined;
+    const baseUrl = changes.baseUrl
+      ? this.validateUpdatedPanelBaseUrl(panel, changes.baseUrl)
+      : undefined;
     const apiKeyEncrypted =
       changes.apiKey === undefined ? undefined : this.cipher.encrypt(changes.apiKey || undefined);
     const passwordEncrypted =
@@ -929,6 +938,27 @@ export class RebeccaPanelRegistry {
     const services = [...this.clients.values()];
     const checks = await Promise.all(services.map((service) => service.checkHealth()));
     return { configured: services.length, healthy: checks.filter(Boolean).length };
+  }
+
+  private validateUpdatedPanelBaseUrl(panel: LoadedPanel, rawBaseUrl: string): string {
+    // Allow preserving an unchanged env-bootstrapped loopback URL on the legacy panel
+    // when ALLOW_LOCAL_REBECCA_API=true so admins can still rename/rotate API keys/edit
+    // limits without permitting arbitrary new loopback or private URLs from the UI.
+    if (
+      panel.id === LEGACY_PANEL_ID &&
+      this.bootstrap.allowLocalLoopback === true &&
+      panel.baseUrl
+    ) {
+      try {
+        const candidate = validateRebeccaBaseUrl(rawBaseUrl, { allowLocalLoopback: true });
+        if (candidate === panel.baseUrl) {
+          return candidate;
+        }
+      } catch {
+        // Fall through to strict public HTTPS validation
+      }
+    }
+    return validateRebeccaBaseUrl(rawBaseUrl);
   }
 
   private async requirePanelRow(panelId: string): Promise<LoadedPanel> {

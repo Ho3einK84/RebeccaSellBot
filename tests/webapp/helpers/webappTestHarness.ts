@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { FastifyRateLimitStore, FastifyRateLimitStoreCtor } from '@fastify/rate-limit';
 import { vi } from 'vitest';
+import { extractBasePathFromUrl } from '../../../src/infra/appBasePath.js';
 import type { Config } from '../../../src/infra/config.js';
 import type { BotServices } from '../../../src/telegram/types.js';
 import { PurchaseCheckoutUnavailableError } from '../../../src/domain/services/PurchaseCheckoutService.js';
@@ -102,8 +103,25 @@ export function createSignedInitData(options: SignedInitDataOptions = {}): strin
 }
 
 export function createTestConfig(overrides: Partial<Config> = {}): Config {
+  const effectiveWebAppUrl =
+    'WEBAPP_URL' in overrides ? overrides.WEBAPP_URL : 'https://app.example.com';
+  let effectiveBasePath = '';
+  if (overrides.APP_BASE_PATH !== undefined) {
+    effectiveBasePath = overrides.APP_BASE_PATH;
+  } else if (effectiveWebAppUrl) {
+    try {
+      effectiveBasePath = extractBasePathFromUrl(effectiveWebAppUrl);
+    } catch {
+      effectiveBasePath = '';
+    }
+  }
   return {
     NODE_ENV: 'test',
+    EXTERNAL_APP_MODE: 'none',
+    APP_BASE_PATH: effectiveBasePath,
+    UNIFIED_HTTP_SERVER: false,
+    WEBHOOK_AUTO_REGISTER: true,
+    ALLOW_LOCAL_REBECCA_API: false,
     BOT_TOKEN: TEST_BOT_TOKEN,
     ADMIN_IDS: [12345],
     DATABASE_URL: 'postgres://localhost/test',
@@ -117,7 +135,7 @@ export function createTestConfig(overrides: Partial<Config> = {}): Config {
     WEBHOOK_PATH: '/webhook',
     REBECCA_SERVICE_ID: 1,
     REBECCA_ADMIN_USERNAME: 'admin',
-    WEBAPP_URL: 'https://app.example.com',
+    WEBAPP_URL: effectiveWebAppUrl,
     WEBAPP_PORT: 3002,
     WEBAPP_HOST: '0.0.0.0',
     ADMIN_SESSION_SECRET: TEST_ADMIN_SESSION_SECRET,

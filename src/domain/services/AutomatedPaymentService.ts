@@ -19,6 +19,7 @@ import {
 import { CredentialCipher } from '../../infra/CredentialCipher.js';
 import { NowPaymentsClient } from '../../infra/NowPaymentsClient.js';
 import { ExchangeRateClient } from '../../infra/ExchangeRateClient.js';
+import { tryNormalizeBasePath } from '../../infra/appBasePath.js';
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
 import type { NowPaymentsRateMode } from './FeatureSettings.js';
@@ -158,7 +159,8 @@ export class AutomatedPaymentService {
     try {
       const parsed = new URL(candidate);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-      return parsed.origin;
+      const basePath = tryNormalizeBasePath(parsed.pathname) ?? '';
+      return `${parsed.origin}${basePath}`;
     } catch {
       return null;
     }

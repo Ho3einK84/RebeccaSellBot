@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-18
+
+Native **Rebecca External Apps** hosting support (single-port Fastify unification, subpath-agnostic Mini App build, per-bot cookie isolation, pre-built runtime ZIP + `manifest.json` + optional Ed25519 signing, Node 22+ LTS compatibility) and a clean **Day-One Drizzle Migration Squash** with automatic zero-downtime upgrades for existing `v0.1`–`v0.7.3` databases.
+
+### Added
+
+- **Rebecca External Apps Mode & Single-Port Unified Fastify Server (`src/infra/appBasePath.ts`, `src/infra/config.ts`, `src/telegram/bot.ts`, `src/webapp/server/server.ts`, `src/index.ts`):**
+  - Added `EXTERNAL_APP_MODE=rebecca`, `APP_BASE_PATH`, `WEBHOOK_AUTO_REGISTER`, `ALLOW_LOCAL_REBECCA_API`, and `UNIFIED_HTTP_SERVER` config contract.
+  - Multiplexed Mini App SPA, `/api/*`, Telegram Bot API webhook (`createFastifyTelegramWebhookHandler` via grammY's native `fastify` adapter), Rebecca Panel webhook, ForApp & NOWPayments webhooks, SmartConnect `/open`, and loopback `/health`, `/healthz`, `/ready`, `/readyz`, `/metrics` onto a single `HOST:PORT` Fastify server.
+  - Added full subpath mounting (`/bot<12hex>` or root `/`): automatic `301` redirect from bare `${basePath}` to `${basePath}/` preserving query strings, boot-time cached `<meta name="rsbot-base-path" content="..." />` injection into `index.html`, subpath-aware CSRF exemption & Prometheus metric scoping, per-subpath session cookie isolation (`Path=/bot<12hex>/`), and disabled Caddy mesh directory writes under `ProtectSystem=strict`.
+  - Added strictly scoped `ALLOW_LOCAL_REBECCA_API=true` loopback allowance (`127.0.0.1` / `localhost` / `[::1]`) solely for env-bootstrapped same-host Rebecca panels while preserving full SSRF protection on all admin-managed panel inputs.
+- **Subpath-Agnostic Frontend Bundle (`webapp/vite.config.ts`, `webapp/src/shared/lib/basePath.ts`, `api.ts`, `deepLinks.ts`, `SmartConnectButtons.tsx`, `ReceiptsTab.tsx`, `UserDossierModal.tsx`):**
+  - Switched Vite `base` to `'./'` so a single pre-built `dist/webapp` bundle runs unchanged at `/` or any reverse-proxy subpath without rebuilding on the target VPS.
+  - Added idempotent `withBasePath()` and `getAppBaseUrl()` helpers wired across `fetchWithAuth()`, SmartConnect `/open` handoff links, and receipt photo previews.
+- **Pre-Built Runtime ZIP Packaging & Release Manifest (`scripts/package-runtime.mjs`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`):**
+  - Added `npm run package:runtime` producing deterministic `dist/release/rebeccasellbot-<version>.zip` (< 32 MiB, sanitized runtime-only `package.json` & pruned `package-lock.json`), `manifest.json` (SHA-256 + minimum Node/PostgreSQL metadata), and optional Ed25519 `manifest.json.sig` when `RELEASE_SIGNING_PRIVATE_KEY` is configured.
+  - Added [`docs/rebecca-external-app.md`](docs/rebecca-external-app.md) documenting the single-port external app runtime contract, minimal `.env` specification, and release artifact format.
+
+### Changed
+
+- **Clean Drizzle Migration Squash & Isolated Legacy Upgrade (`drizzle/0000_initial_schema.sql`, `drizzle/meta/_journal.json`, `drizzle/meta/0000_snapshot.json`, `src/infra/legacySchemaUpgrade.ts`, `src/infra/migrate.ts`):**
+  - Squashed 26 historical SQL migrations (`0000`–`0025`) into a single schema-aligned `0000_initial_schema.sql` baseline pinned to `when: 1797160000000` (zero-touch no-op for `v0.7.0–v0.7.3` databases, instant single-pass bootstrap for fresh installs, passing `drizzle-kit check`).
+  - Moved legacy pre-`v0.7.0` idempotent upgrade DDL out of the hot startup path into `src/infra/legacySchemaUpgrade.ts`, invoked exclusively when an older pre-baseline database is detected.
+- **Node 22+ LTS Compatibility (`package.json`, `scripts/build.mjs`):**
+  - Widened `engines.node` to `>=22 <27` (`npm >=10 <12`) and set `esbuild` target to `node22` so pre-built release bundles run natively across Node 22, 24, and 26 LTS hosts.
+- **Subpath-Safe Webhook & Domain URL Resolution (`AutomatedPaymentService.ts`, `domainVerification.ts`, `validation.ts`, `BackupService.ts`):**
+  - Preserved valid subpaths when computing ForApp & NOWPayments webhook URLs (`resolveBaseUrl`), validating `webapp_url` settings (with SSRF host checks), and exporting backup `.env` files.
+
 ## [0.7.3] - 2026-12-13
 
 Unified **Admin Service Renewal** across Telegram and WebApp (with transparent user-wallet billing, target-user balance shortcut, admin audit logging, and user push notifications), **Unified Deposits & Receipts** merging confirmed ForApp card-to-card deposits into Receipts across WebApp and Telegram, and a full **Admin User Management & Dossier UI/UX overhaul**.

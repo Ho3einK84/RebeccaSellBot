@@ -27,7 +27,7 @@ await esbuild.build({
   entryPoints,
   outdir: 'dist',
   platform: 'node',
-  target: 'node24',
+  target: 'node22',
   format: 'esm',
   sourcemap: enableSourcemap,
   logLevel: 'warning',

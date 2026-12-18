@@ -501,6 +501,7 @@ describe('Documentation Version Sync Guard', () => {
     'docs/architecture.md',
     'docs/configuration.md',
     'docs/deployment.md',
+    'docs/rebecca-external-app.md',
     'docs/telegram-architecture.md',
     'docs/webapp-architecture.md',
   ] as const;

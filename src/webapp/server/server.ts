@@ -4,7 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import crypto from 'node:crypto';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyCookie from '@fastify/cookie';
 import fastifyJwt from '@fastify/jwt';
@@ -34,7 +34,15 @@ import {
   type RebeccaWebhookPayload,
 } from '../../domain/services/RebeccaWebhookService.js';
 import { logger } from '../../infra/logger.js';
-import { getAppVersionInfo } from '../../infra/appVersion.js';
+import { getAppVersionInfo, toPublicAppVersion } from '../../infra/appVersion.js';
+import {
+  extractBasePathFromUrl,
+  getCookiePath,
+  joinBasePath,
+  normalizeBasePath,
+  stripBasePath,
+} from '../../infra/appBasePath.js';
+import { getHealthSnapshot, type HealthSnapshot } from '../../infra/healthcheck.js';
 import { registerAuthRoutes } from './routes/authRoutes.js';
 import { registerAdminRoutes } from './routes/adminRoutes.js';
 import { registerAdminGroupRoutes } from './routes/adminGroupRoutes.js';
@@ -303,15 +311,81 @@ const HEALTH_DB_CACHE_TTL_MS = 5_000;
  * Classifies an HTTP request URL into a Prometheus metric scope so internal
  * liveness/TLS/scrape probes never distort customer-facing API error rates.
  */
-export function resolveHttpMetricsScope(rawUrl: string | undefined): HttpRequestScope {
-  const pathname = (rawUrl?.split('?')[0] ?? '/').replace(/\/+$/, '') || '/';
-  if (pathname === '/api/health' || pathname === '/api/caddy-check' || pathname === '/metrics') {
+export function resolveHttpMetricsScope(
+  rawUrl: string | undefined,
+  basePath = ''
+): HttpRequestScope {
+  const rawPathname = (rawUrl?.split('?')[0] ?? '/').replace(/\/+$/, '') || '/';
+  const pathname = basePath ? stripBasePath(basePath, rawPathname) : rawPathname;
+  if (
+    rawPathname === '/health' ||
+    rawPathname === '/healthz' ||
+    rawPathname === '/ready' ||
+    rawPathname === '/readyz' ||
+    rawPathname === '/metrics' ||
+    rawPathname === '/api/caddy-check' ||
+    pathname === '/api/health' ||
+    pathname === '/api/caddy-check' ||
+    pathname === '/metrics'
+  ) {
     return 'probe';
   }
   if (pathname.startsWith('/api/')) {
     return 'api';
   }
   return 'static';
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/gu, '&amp;')
+    .replace(/"/gu, '&quot;')
+    .replace(/'/gu, '&#39;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;');
+}
+
+function injectBasePathMeta(html: string, basePath: string): string {
+  const escapedBasePath = escapeHtmlAttr(basePath);
+  const metaTag = `<meta name="rsbot-base-path" content="${escapedBasePath}" />`;
+  // Anchor Vite's relative `./assets/...` references to `${basePath}/assets/...`
+  // in the cached response HTML so deep SPA fallback URLs (e.g. `/bot12hex/services/1`)
+  // still load static assets cleanly while `dist/webapp/index.html` on disk stays portable.
+  let transformed = html.replace(
+    /((?:src|href)=["'])\.\/assets\//giu,
+    `$1${escapedBasePath}/assets/`
+  );
+  if (/<meta\s+name=["']rsbot-base-path["'][^>]*>/iu.test(transformed)) {
+    transformed = transformed.replace(/<meta\s+name=["']rsbot-base-path["'][^>]*>/iu, metaTag);
+  } else if (/<\/head>/iu.test(transformed)) {
+    transformed = transformed.replace(/<\/head>/iu, `  ${metaTag}\n  </head>`);
+  } else {
+    transformed = `${metaTag}\n${transformed}`;
+  }
+  return transformed;
+}
+
+function resolveTelegramWebhookMountPath(config: Config, basePath: string): string {
+  const rawPath = (config.WEBHOOK_PATH || '/webhook').trim();
+  const normalizedPath =
+    (rawPath.startsWith('/') ? rawPath : `/${rawPath}`).replace(/\/+$/u, '') || '/';
+
+  // If WEBHOOK_URL was explicitly set with a custom pathname that matches WEBHOOK_PATH
+  // (e.g. `https://panel.example.com/custom-tg-hook` outside `basePath`), mount that exact
+  // pathname rather than blindly prepending `basePath` and causing a 404 mismatch.
+  if (config.WEBHOOK_URL) {
+    try {
+      const explicitPathname = new URL(config.WEBHOOK_URL).pathname.replace(/\/+$/u, '') || '/';
+      if (explicitPathname !== '/' && explicitPathname === normalizedPath) {
+        return explicitPathname;
+      }
+    } catch {
+      // Ignore unparseable WEBHOOK_URL and fall back to basePath joining
+    }
+  }
+
+  const joined = joinBasePath(basePath, normalizedPath);
+  return joined.replace(/\/+$/u, '') || '/';
 }
 
 /**
@@ -344,10 +418,14 @@ export interface CreateWebAppServerOptions {
   staticRoot?: string;
   /** Optional custom @fastify/rate-limit store constructor (e.g. resettable store in tests). */
   rateLimitStore?: FastifyRateLimitStoreCtor;
-  /** Optional DB readiness probe override for `/api/health` (primarily for tests). */
+  /** Optional DB readiness probe override for `/api/health` and `/readyz` (primarily for tests). */
   probeDatabase?: () => Promise<void>;
   /** Optional Rebecca webhook processor override (primarily for tests). */
   rebeccaWebhookService?: Pick<RebeccaWebhookService, 'handleWebhook'>;
+  /** Optional grammY Fastify webhook handler for single-port unified HTTP mode. */
+  telegramWebhookHandler?: (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+  /** Optional health lifecycle snapshot provider for unified `/healthz` & `/readyz` probes. */
+  healthSnapshotProvider?: () => HealthSnapshot;
 }
 
 /**
@@ -422,10 +500,23 @@ export async function createWebAppServer(
     });
   }
 
+  const basePath =
+    config.APP_BASE_PATH !== undefined
+      ? normalizeBasePath(config.APP_BASE_PATH)
+      : extractBasePathFromUrl(config.WEBAPP_URL);
+  const isRebeccaExternalApp = config.EXTERNAL_APP_MODE === 'rebecca';
+  const isUnifiedHttpServer =
+    config.UNIFIED_HTTP_SERVER === true ||
+    Boolean(options?.telegramWebhookHandler) ||
+    Boolean(options?.healthSnapshotProvider);
+
   // Record HTTP response status classes separated by scope (`api` | `probe` | `static`)
   // so internal Caddy/Prometheus probes never distort customer API error rates.
   app.addHook('onResponse', (req, reply, done) => {
-    metrics.incHttpRequest(reply.statusCode, resolveHttpMetricsScope(req.raw.url ?? req.url));
+    metrics.incHttpRequest(
+      reply.statusCode,
+      resolveHttpMetricsScope(req.raw.url ?? req.url, basePath)
+    );
     done();
   });
 
@@ -494,7 +585,10 @@ export async function createWebAppServer(
   });
 
   const domainRegistry =
-    services.domainRegistryService ?? new DomainRegistryService(config.REGISTRY_DIR);
+    services.domainRegistryService ??
+    new DomainRegistryService(config.REGISTRY_DIR, undefined, {
+      enabled: !isRebeccaExternalApp,
+    });
 
   const HOP_BY_HOP_HEADERS = new Set([
     'connection',
@@ -508,233 +602,248 @@ export async function createWebAppServer(
     'upgrade',
   ]);
 
-  const rebeccaWebhookPath =
+  const rawRebeccaWebhookPath =
     (config.REBECCA_WEBHOOK_PATH || '/api/rebecca-webhook').replace(/\/+$/, '') || '/';
-  const csrfExemptPaths = new Set(['/api/auth/telegram-validate', rebeccaWebhookPath]);
+  const scopedRebeccaWebhookPath = stripBasePath(basePath, rawRebeccaWebhookPath);
+  const telegramWebhookFullPath = resolveTelegramWebhookMountPath(config, basePath);
+  const scopedTelegramWebhookPath = stripBasePath(basePath, telegramWebhookFullPath);
+  const csrfExemptPaths = new Set(['/api/auth/telegram-validate', scopedRebeccaWebhookPath]);
+  if (options?.telegramWebhookHandler) {
+    csrfExemptPaths.add(scopedTelegramWebhookPath);
+  }
 
-  // Multi-instance mesh reverse proxy dispatcher
+  // Multi-instance mesh reverse proxy dispatcher (disabled in Rebecca External App mode)
   // When Caddy's catch-all reverse proxies traffic to this primary container,
   // transparently stream and dispatch requests intended for peer instances.
-  app.addHook('onRequest', async (req, reply) => {
-    // Caddy TLS verification and internal Prometheus scrape endpoints are always handled locally
-    const requestPath = (req.raw.url?.split('?')[0] ?? '').replace(/\/+$/, '') || '/';
-    if (requestPath === '/api/caddy-check' || requestPath === '/metrics') {
-      return;
-    }
-
-    const hostHeader = req.headers.host;
-    if (!hostHeader) return;
-    const trimmedHostHeader = hostHeader.trim().toLowerCase();
-    const incomingHost = trimmedHostHeader.startsWith('[')
-      ? trimmedHostHeader.slice(
-          1,
-          trimmedHostHeader.indexOf(']') > 0 ? trimmedHostHeader.indexOf(']') : undefined
-        )
-      : (trimmedHostHeader.split(':')[0] ?? '');
-    if (!incomingHost) return;
-
-    // Check if the request is destined for this local instance
-    const localWebAppUrl =
-      services.translationService?.getSetting('webapp_url') || config.WEBAPP_URL;
-    let localDomain: string | undefined;
-    if (localWebAppUrl) {
-      try {
-        localDomain = new URL(localWebAppUrl).hostname.toLowerCase();
-      } catch {
-        // ignore invalid URL format
-      }
-    }
-
-    let localWebhookDomain: string | undefined;
-    if (config.WEBHOOK_URL) {
-      try {
-        localWebhookDomain = new URL(config.WEBHOOK_URL).hostname.toLowerCase();
-      } catch {
-        // ignore invalid URL format
-      }
-    }
-
-    const isLocal =
-      incomingHost === 'localhost' ||
-      incomingHost === '127.0.0.1' ||
-      incomingHost === '0.0.0.0' ||
-      (localDomain && incomingHost === localDomain) ||
-      (localWebhookDomain && incomingHost === localWebhookDomain);
-
-    if (isLocal) {
-      return;
-    }
-
-    // Check if the domain belongs to a peer instance in the shared registry
-    const peerRecord = domainRegistry.findByDomain(incomingHost);
-    if (!peerRecord) {
-      return;
-    }
-
-    // Never proxy to ourselves
-    if (peerRecord.instance === config.INSTANCE_NAME) {
-      return;
-    }
-
-    // Trust `x-rsbot-proxy-hops` ONLY when the TCP peer is inside the internal
-    // loopback/Docker mesh; ignore spoofed hop headers arriving directly from
-    // outside the mesh (Caddy also strips external X-Rsbot-Proxy-Hops).
-    const isInternalSocket = isInternalMeshOrLoopbackAddress(req.raw.socket?.remoteAddress);
-    const rawHopsHeader = isInternalSocket ? req.headers['x-rsbot-proxy-hops'] : undefined;
-    const rawHopsStr = Array.isArray(rawHopsHeader) ? rawHopsHeader[0] : rawHopsHeader;
-    let currentHops = 0;
-    if (rawHopsStr !== undefined && rawHopsStr !== '') {
-      const parsedHops = Number(rawHopsStr);
-      if (!Number.isInteger(parsedHops) || parsedHops < 0) {
-        return reply.code(400).send({ error: 'Invalid proxy hop header' });
-      }
-      currentHops = parsedHops;
-    }
-    if (currentHops >= 3) {
-      return reply.code(508).send({ error: 'Loop detected across instance reverse proxies' });
-    }
-
-    let targetUrl: URL;
-    try {
-      targetUrl = new URL(peerRecord.target);
-    } catch {
-      logger.warn(
-        { target: peerRecord.target, instance: peerRecord.instance, host: incomingHost },
-        'Invalid peer target URL in domain registry'
-      );
-      return reply.code(502).send({ error: 'Bad Gateway' });
-    }
-
-    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-      logger.warn(
-        { protocol: targetUrl.protocol, instance: peerRecord.instance, host: incomingHost },
-        'Unsupported peer target protocol in domain registry'
-      );
-      return reply.code(502).send({ error: 'Bad Gateway' });
-    }
-
-    reply.hijack();
-
-    const forwardHeaders: http.OutgoingHttpHeaders = {};
-    const connectionTokens = new Set(
-      typeof req.headers.connection === 'string'
-        ? req.headers.connection
-            .split(',')
-            .map((h) => h.trim().toLowerCase())
-            .filter(Boolean)
-        : []
-    );
-    for (const [key, value] of Object.entries(req.raw.headers)) {
-      const lower = key.toLowerCase();
+  if (!isRebeccaExternalApp) {
+    app.addHook('onRequest', async (req, reply) => {
+      // Caddy TLS verification and internal health/Prometheus endpoints are always handled locally
+      const requestPath = (req.raw.url?.split('?')[0] ?? '').replace(/\/+$/, '') || '/';
       if (
-        HOP_BY_HOP_HEADERS.has(lower) ||
-        connectionTokens.has(lower) ||
-        lower === 'x-rsbot-proxy-hops'
+        requestPath === '/api/caddy-check' ||
+        requestPath === '/metrics' ||
+        requestPath === '/health' ||
+        requestPath === '/healthz' ||
+        requestPath === '/ready' ||
+        requestPath === '/readyz'
       ) {
-        continue;
+        return;
       }
-      forwardHeaders[key] = value;
-    }
-    forwardHeaders.host = hostHeader;
-    forwardHeaders['x-forwarded-host'] = hostHeader;
-    forwardHeaders['x-forwarded-for'] = req.ip || req.raw.socket.remoteAddress || '';
-    forwardHeaders['x-forwarded-proto'] = 'https';
-    forwardHeaders['x-rsbot-proxy-hops'] = String(currentHops + 1);
 
-    const transport = targetUrl.protocol === 'https:' ? https : http;
-    let timedOut = false;
+      const hostHeader = req.headers.host;
+      if (!hostHeader) return;
+      const trimmedHostHeader = hostHeader.trim().toLowerCase();
+      const incomingHost = trimmedHostHeader.startsWith('[')
+        ? trimmedHostHeader.slice(
+            1,
+            trimmedHostHeader.indexOf(']') > 0 ? trimmedHostHeader.indexOf(']') : undefined
+          )
+        : (trimmedHostHeader.split(':')[0] ?? '');
+      if (!incomingHost) return;
 
-    const proxyReq = transport.request(
-      {
-        hostname: targetUrl.hostname,
-        port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
-        path: req.raw.url,
-        method: req.raw.method,
-        headers: forwardHeaders,
-        timeout: 15_000,
-      },
-      (proxyRes) => {
-        const responseHeaders: http.OutgoingHttpHeaders = {};
-        const resConnTokens = new Set(
-          typeof proxyRes.headers.connection === 'string'
-            ? proxyRes.headers.connection
-                .split(',')
-                .map((h) => h.trim().toLowerCase())
-                .filter(Boolean)
-            : []
-        );
-        for (const [key, value] of Object.entries(proxyRes.headers)) {
-          const lower = key.toLowerCase();
-          if (HOP_BY_HOP_HEADERS.has(lower) || resConnTokens.has(lower)) {
-            continue;
-          }
-          responseHeaders[key] = value;
+      // Check if the request is destined for this local instance
+      const localWebAppUrl =
+        services.translationService?.getSetting('webapp_url') || config.WEBAPP_URL;
+      let localDomain: string | undefined;
+      if (localWebAppUrl) {
+        try {
+          localDomain = new URL(localWebAppUrl).hostname.toLowerCase();
+        } catch {
+          // ignore invalid URL format
         }
-        reply.raw.writeHead(proxyRes.statusCode || 200, responseHeaders);
-        proxyRes.on('error', (resErr) => {
-          logger.warn(
-            { err: resErr.message, instance: peerRecord.instance, host: incomingHost },
-            'Multi-instance mesh proxy response stream failed'
-          );
-          if (!reply.raw.writableEnded) {
-            reply.raw.destroy(resErr);
-          }
-        });
-        proxyRes.pipe(reply.raw);
       }
-    );
 
-    proxyReq.on('timeout', () => {
-      timedOut = true;
-      proxyReq.destroy(new Error('Upstream mesh proxy timeout'));
-    });
+      let localWebhookDomain: string | undefined;
+      if (config.WEBHOOK_URL) {
+        try {
+          localWebhookDomain = new URL(config.WEBHOOK_URL).hostname.toLowerCase();
+        } catch {
+          // ignore invalid URL format
+        }
+      }
 
-    proxyReq.on('error', (err) => {
-      logger.warn(
-        {
-          err: err.message,
-          target: peerRecord.target,
-          instance: peerRecord.instance,
-          host: incomingHost,
-        },
-        'Multi-instance mesh proxy request failed'
-      );
-      if (!reply.raw.headersSent) {
-        reply.raw.writeHead(timedOut ? 504 : 502, { 'content-type': 'application/json' });
-        reply.raw.end(
-          JSON.stringify({
-            error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
-          })
+      const isLocal =
+        incomingHost === 'localhost' ||
+        incomingHost === '127.0.0.1' ||
+        incomingHost === '0.0.0.0' ||
+        (localDomain && incomingHost === localDomain) ||
+        (localWebhookDomain && incomingHost === localWebhookDomain);
+
+      if (isLocal) {
+        return;
+      }
+
+      // Check if the domain belongs to a peer instance in the shared registry
+      const peerRecord = domainRegistry.findByDomain(incomingHost);
+      if (!peerRecord) {
+        return;
+      }
+
+      // Never proxy to ourselves
+      if (peerRecord.instance === config.INSTANCE_NAME) {
+        return;
+      }
+
+      // Trust `x-rsbot-proxy-hops` ONLY when the TCP peer is inside the internal
+      // loopback/Docker mesh; ignore spoofed hop headers arriving directly from
+      // outside the mesh (Caddy also strips external X-Rsbot-Proxy-Hops).
+      const isInternalSocket = isInternalMeshOrLoopbackAddress(req.raw.socket?.remoteAddress);
+      const rawHopsHeader = isInternalSocket ? req.headers['x-rsbot-proxy-hops'] : undefined;
+      const rawHopsStr = Array.isArray(rawHopsHeader) ? rawHopsHeader[0] : rawHopsHeader;
+      let currentHops = 0;
+      if (rawHopsStr !== undefined && rawHopsStr !== '') {
+        const parsedHops = Number(rawHopsStr);
+        if (!Number.isInteger(parsedHops) || parsedHops < 0) {
+          return reply.code(400).send({ error: 'Invalid proxy hop header' });
+        }
+        currentHops = parsedHops;
+      }
+      if (currentHops >= 3) {
+        return reply.code(508).send({ error: 'Loop detected across instance reverse proxies' });
+      }
+
+      let targetUrl: URL;
+      try {
+        targetUrl = new URL(peerRecord.target);
+      } catch {
+        logger.warn(
+          { target: peerRecord.target, instance: peerRecord.instance, host: incomingHost },
+          'Invalid peer target URL in domain registry'
         );
-      } else if (!reply.raw.writableEnded) {
-        reply.raw.destroy(err);
+        return reply.code(502).send({ error: 'Bad Gateway' });
       }
-    });
 
-    req.raw.on('error', (reqErr) => {
-      logger.warn(
-        { err: reqErr.message, instance: peerRecord.instance, host: incomingHost },
-        'Multi-instance mesh proxy client request stream failed'
+      if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+        logger.warn(
+          { protocol: targetUrl.protocol, instance: peerRecord.instance, host: incomingHost },
+          'Unsupported peer target protocol in domain registry'
+        );
+        return reply.code(502).send({ error: 'Bad Gateway' });
+      }
+
+      reply.hijack();
+
+      const forwardHeaders: http.OutgoingHttpHeaders = {};
+      const connectionTokens = new Set(
+        typeof req.headers.connection === 'string'
+          ? req.headers.connection
+              .split(',')
+              .map((h) => h.trim().toLowerCase())
+              .filter(Boolean)
+          : []
       );
-      if (!proxyReq.destroyed) {
-        proxyReq.destroy(reqErr);
+      for (const [key, value] of Object.entries(req.raw.headers)) {
+        const lower = key.toLowerCase();
+        if (
+          HOP_BY_HOP_HEADERS.has(lower) ||
+          connectionTokens.has(lower) ||
+          lower === 'x-rsbot-proxy-hops'
+        ) {
+          continue;
+        }
+        forwardHeaders[key] = value;
       }
-    });
+      forwardHeaders.host = hostHeader;
+      forwardHeaders['x-forwarded-host'] = hostHeader;
+      forwardHeaders['x-forwarded-for'] = req.ip || req.raw.socket.remoteAddress || '';
+      forwardHeaders['x-forwarded-proto'] = 'https';
+      forwardHeaders['x-rsbot-proxy-hops'] = String(currentHops + 1);
 
-    reply.raw.on('error', () => {
-      if (!proxyReq.destroyed) {
-        proxyReq.destroy();
-      }
-    });
+      const transport = targetUrl.protocol === 'https:' ? https : http;
+      let timedOut = false;
 
-    reply.raw.on('close', () => {
-      if (!reply.raw.writableEnded && !proxyReq.destroyed) {
-        proxyReq.destroy();
-      }
-    });
+      const proxyReq = transport.request(
+        {
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+          path: req.raw.url,
+          method: req.raw.method,
+          headers: forwardHeaders,
+          timeout: 15_000,
+        },
+        (proxyRes) => {
+          const responseHeaders: http.OutgoingHttpHeaders = {};
+          const resConnTokens = new Set(
+            typeof proxyRes.headers.connection === 'string'
+              ? proxyRes.headers.connection
+                  .split(',')
+                  .map((h) => h.trim().toLowerCase())
+                  .filter(Boolean)
+              : []
+          );
+          for (const [key, value] of Object.entries(proxyRes.headers)) {
+            const lower = key.toLowerCase();
+            if (HOP_BY_HOP_HEADERS.has(lower) || resConnTokens.has(lower)) {
+              continue;
+            }
+            responseHeaders[key] = value;
+          }
+          reply.raw.writeHead(proxyRes.statusCode || 200, responseHeaders);
+          proxyRes.on('error', (resErr) => {
+            logger.warn(
+              { err: resErr.message, instance: peerRecord.instance, host: incomingHost },
+              'Multi-instance mesh proxy response stream failed'
+            );
+            if (!reply.raw.writableEnded) {
+              reply.raw.destroy(resErr);
+            }
+          });
+          proxyRes.pipe(reply.raw);
+        }
+      );
 
-    req.raw.pipe(proxyReq);
-  });
+      proxyReq.on('timeout', () => {
+        timedOut = true;
+        proxyReq.destroy(new Error('Upstream mesh proxy timeout'));
+      });
+
+      proxyReq.on('error', (err) => {
+        logger.warn(
+          {
+            err: err.message,
+            target: peerRecord.target,
+            instance: peerRecord.instance,
+            host: incomingHost,
+          },
+          'Multi-instance mesh proxy request failed'
+        );
+        if (!reply.raw.headersSent) {
+          reply.raw.writeHead(timedOut ? 504 : 502, { 'content-type': 'application/json' });
+          reply.raw.end(
+            JSON.stringify({
+              error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
+            })
+          );
+        } else if (!reply.raw.writableEnded) {
+          reply.raw.destroy(err);
+        }
+      });
+
+      req.raw.on('error', (reqErr) => {
+        logger.warn(
+          { err: reqErr.message, instance: peerRecord.instance, host: incomingHost },
+          'Multi-instance mesh proxy client request stream failed'
+        );
+        if (!proxyReq.destroyed) {
+          proxyReq.destroy(reqErr);
+        }
+      });
+
+      reply.raw.on('error', () => {
+        if (!proxyReq.destroyed) {
+          proxyReq.destroy();
+        }
+      });
+
+      reply.raw.on('close', () => {
+        if (!reply.raw.writableEnded && !proxyReq.destroyed) {
+          proxyReq.destroy();
+        }
+      });
+
+      req.raw.pipe(proxyReq);
+    });
+  }
 
   // Cookie CSRF Protection for SameSite=None session cookies.
   // Runs in `onRequest` (after @fastify/cookie parses cookies and after mesh proxy
@@ -750,9 +859,14 @@ export async function createWebAppServer(
       typeof req.cookies?.session === 'string' && req.cookies.session.length > 0;
     if (!hasSessionCookie) return;
 
-    const requestPath =
+    const rawRequestPath =
       (req.raw.url?.split('?')[0] ?? req.url.split('?')[0] ?? '').replace(/\/+$/, '') || '/';
-    if (csrfExemptPaths.has(requestPath) || requestPath.startsWith('/api/webhooks/')) {
+    const scopedRequestPath = stripBasePath(basePath, rawRequestPath);
+    if (
+      csrfExemptPaths.has(scopedRequestPath) ||
+      rawRequestPath === telegramWebhookFullPath ||
+      scopedRequestPath.startsWith('/api/webhooks/')
+    ) {
       return;
     }
 
@@ -866,43 +980,6 @@ export async function createWebAppServer(
     return healthDbProbeInFlight;
   };
 
-  // Health check / readiness endpoint on webapp port
-  app.get('/api/health', { config: { rateLimit: false } }, async (_req, reply) => {
-    const appVersion = getAppVersionInfo();
-    const shouldProbeDb =
-      typeof options?.probeDatabase === 'function' ||
-      isDatabaseInitialized() ||
-      !process.env.VITEST;
-
-    if (shouldProbeDb) {
-      const probe = await runCachedHealthDbProbe();
-      if (probe.ok) {
-        return reply.send({
-          status: 'ok',
-          component: 'webapp',
-          database: 'ok',
-          dbLatencyMs: probe.dbLatencyMs,
-          version: appVersion.displayVersion,
-          channel: appVersion.channel,
-        });
-      }
-      return reply.code(503).send({
-        status: 'degraded',
-        component: 'webapp',
-        database: 'unavailable',
-        version: appVersion.displayVersion,
-        channel: appVersion.channel,
-      });
-    }
-
-    return reply.send({
-      status: 'ok',
-      component: 'webapp',
-      version: appVersion.displayVersion,
-      channel: appVersion.channel,
-    });
-  });
-
   // Internal Prometheus `/metrics` endpoint on Fastify (loopback / private mesh sockets only).
   // Mirrors the internal health server while keeping external/proxied traffic strictly blocked.
   app.get('/metrics', { config: { rateLimit: false } }, async (req, reply) => {
@@ -924,74 +1001,100 @@ export async function createWebAppServer(
       .send(payload);
   });
 
-  // Rebecca Panel Webhook mounted directly on Fastify (:3002) so panel webhooks
-  // work behind Caddy in default polling mode as well as webhook mode.
-  const resolvedRebeccaWebhookService: Pick<RebeccaWebhookService, 'handleWebhook'> | undefined =
-    options?.rebeccaWebhookService ??
-    (services.panelRegistry && services.translationService
-      ? new RebeccaWebhookService({
-          panels: services.panelRegistry,
-          translationService: services.translationService,
-          telegramApi: {
-            sendMessage: (chatId, text, sendOpts) => {
-              if (!services.botApi) return Promise.resolve(undefined);
-              const parseMode =
-                sendOpts?.parse_mode === 'HTML' ||
-                sendOpts?.parse_mode === 'MarkdownV2' ||
-                sendOpts?.parse_mode === 'Markdown'
-                  ? sendOpts.parse_mode
-                  : undefined;
-              return services.botApi.sendMessage(chatId, text, {
-                ...(parseMode ? { parse_mode: parseMode } : {}),
-                ...(sendOpts?.reply_markup ? { reply_markup: sendOpts.reply_markup } : {}),
-              });
-            },
-          },
-          walletService: services.walletService,
-          pricingService: services.pricingService,
-          configReconciliationService: services.configReconciliationService,
-          secret: config.REBECCA_WEBHOOK_SECRET,
-        })
-      : undefined);
-
-  app.post(
-    rebeccaWebhookPath,
-    {
-      bodyLimit: REBECCA_WEBHOOK_MAX_BYTES,
-      config: {
-        rateLimit: {
-          max: 120,
-          timeWindow: '1 minute',
-        },
-      },
-    },
-    async (request, reply) => {
-      if (!resolvedRebeccaWebhookService) {
-        return reply.code(503).send({ error: 'Rebecca webhook service unavailable' });
-      }
-      let payload: unknown = request.body;
-      if (typeof payload === 'string') {
-        try {
-          payload = JSON.parse(payload);
-        } catch {
-          return reply.code(400).send({ error: 'Invalid JSON payload' });
-        }
-      }
-      const result = await resolvedRebeccaWebhookService.handleWebhook(
-        payload as RebeccaWebhookPayload | RebeccaWebhookPayload[],
-        request.headers['x-webhook-secret']
+  // Root-level lifecycle probes (`/health`, `/healthz`, `/ready`, `/readyz`) for unified single-port mode.
+  if (isUnifiedHttpServer) {
+    const readHealthSnapshot = options?.healthSnapshotProvider ?? getHealthSnapshot;
+    const buildUnifiedHealthPayload = (req: FastifyRequest) => {
+      const snapshot = readHealthSnapshot();
+      const rawRemote = req.raw.socket?.remoteAddress;
+      const isProxied = Boolean(
+        req.headers['x-forwarded-for'] ||
+        req.headers['x-forwarded-host'] ||
+        req.headers['x-forwarded-proto']
       );
-      return reply.code(result.statusCode).send(result);
-    }
-  );
+      const internalRequest = isInternalMeshOrLoopbackAddress(rawRemote) && !isProxied;
+      const appVersion = getAppVersionInfo();
+      const publicVersion = toPublicAppVersion(appVersion);
+      return {
+        snapshot,
+        body: internalRequest
+          ? {
+              ...snapshot,
+              uptime: process.uptime(),
+              version: appVersion.displayVersion,
+              fullVersion: appVersion.fullVersion,
+              channel: appVersion.channel,
+              branch: appVersion.branch,
+              commit: appVersion.commit,
+            }
+          : {
+              state: snapshot.state,
+              uptime: process.uptime(),
+              version: publicVersion.displayVersion,
+              channel: publicVersion.channel,
+            },
+      };
+    };
 
-  app.route({
-    method: ['GET', 'PUT', 'PATCH', 'DELETE'],
-    url: rebeccaWebhookPath,
-    handler: async (_request, reply) => {
-      return reply.code(405).send({ error: 'Method Not Allowed' });
-    },
-  });
+    for (const healthPath of ['/health', '/healthz']) {
+      app.get(healthPath, { config: { rateLimit: false } }, async (req, reply) => {
+        const { body } = buildUnifiedHealthPayload(req);
+        return reply.code(200).send(body);
+      });
+    }
+
+    for (const readyPath of ['/ready', '/readyz']) {
+      app.get(readyPath, { config: { rateLimit: false } }, async (req, reply) => {
+        const { snapshot, body } = buildUnifiedHealthPayload(req);
+        if (snapshot.state !== 'ready') {
+          return reply.code(503).send(body);
+        }
+        const shouldProbeDb =
+          typeof options?.probeDatabase === 'function' ||
+          isDatabaseInitialized() ||
+          !process.env.VITEST;
+        if (shouldProbeDb) {
+          const probe = await runCachedHealthDbProbe();
+          if (!probe.ok) {
+            return reply.code(503).send({ ...body, database: 'unavailable' });
+          }
+        }
+        return reply.code(200).send(body);
+      });
+    }
+  }
+
+  // Telegram Bot API Webhook route on the unified Fastify server (rate-limit exempt;
+  // authenticated via grammY's X-Telegram-Bot-Api-Secret-Token verification).
+  if (options?.telegramWebhookHandler) {
+    const telegramWebhookHandler = options.telegramWebhookHandler;
+    app.post(
+      telegramWebhookFullPath,
+      {
+        bodyLimit: REBECCA_WEBHOOK_MAX_BYTES,
+        config: { rateLimit: false },
+      },
+      async (request, reply) => {
+        await telegramWebhookHandler(request, reply);
+        return reply;
+      }
+    );
+
+    const telegramWebhookCollidesWithSpaRoot =
+      telegramWebhookFullPath === '/' ||
+      (Boolean(basePath) &&
+        (telegramWebhookFullPath === basePath || telegramWebhookFullPath === `${basePath}/`));
+    app.route({
+      method: telegramWebhookCollidesWithSpaRoot
+        ? ['PUT', 'PATCH', 'DELETE']
+        : ['GET', 'PUT', 'PATCH', 'DELETE'],
+      url: telegramWebhookFullPath,
+      config: { rateLimit: false },
+      handler: async (_request, reply) => {
+        return reply.code(405).send({ error: 'Method Not Allowed' });
+      },
+    });
+  }
 
   // Caddy On-Demand TLS verification endpoint
   // Caddy calls: GET /api/caddy-check?domain=... directly over loopback/Docker bridge.
@@ -1053,295 +1156,471 @@ export async function createWebAppServer(
     return reply.code(403).send({ allowed: false, domain: domainQuery });
   });
 
-  // REST API Routes
-  const hasTranslationService =
-    Boolean(services.translationService) &&
-    typeof services.translationService?.getSetting === 'function';
-  const resolvedForcedJoinService =
-    services.forcedJoinService ??
-    (hasTranslationService
-      ? new ForcedJoinService({
-          translationService: services.translationService,
-          getAdapter: () =>
-            services.botApi
-              ? {
-                  getChatMember: (chatId, userId) => services.botApi!.getChatMember(chatId, userId),
-                  getMe: () => services.botApi!.getMe(),
-                  getChat: (chatId) => services.botApi!.getChat(chatId),
-                }
-              : undefined,
-          isAdmin: (telegramId) =>
-            Boolean(services.adminService?.isAdmin?.(telegramId)) ||
-            Boolean(services.adminIds?.includes(telegramId)),
-        })
-      : undefined);
-
-  registerAuthRoutes(app, {
-    botToken: config.BOT_TOKEN,
-    botUsername: services.botUsername,
-    adminService: services.adminService,
-    userService: services.userService,
-    walletService: services.walletService,
-    referralService: services.referralService,
-    forcedJoinService: resolvedForcedJoinService,
-    supportUrl: services.supportUrl ?? config.SUPPORT_URL,
-    translationService: services.translationService,
-    // `secure: true` cookies are rejected by browsers over plain HTTP, which
-    // broke session login on local dev. Only require Secure in production.
-    secureCookies: config.NODE_ENV === 'production',
-  });
-
-  registerAdminRoutes(app, {
-    walletService: services.walletService,
-    userService: services.userService,
-    configService: services.configService,
-    pricingService: services.pricingService,
-    paymentService: services.paymentService,
-    panelRegistry: services.panelRegistry,
-    inventoryService: services.inventoryService,
-    catalogDiscountService: services.catalogDiscountService ?? new CatalogDiscountService(),
-    purchaseCheckoutService: services.purchaseCheckoutService,
-    botToken: config.BOT_TOKEN,
-    adminService: services.adminService,
-    adminIds: services.adminIds,
-    botApi: services.botApi,
-    translationService: services.translationService,
-    userGroupService: services.userGroupService,
-    pendingUsernameGrantService:
-      services.pendingUsernameGrantService ??
-      (services.panelRegistry
-        ? new PendingUsernameGrantService(services.panelRegistry)
-        : undefined),
-  });
-
-  registerAdminGroupRoutes(app, {
-    userGroupService: services.userGroupService,
-    adminService: services.adminService,
-  });
-
-  const resolvedPricingService =
-    services.pricingService ??
-    (hasTranslationService ? new PricingService(services.translationService) : undefined);
-  const resolvedCategoryService =
-    typeof services.packageCategoryService?.listCategories === 'function'
-      ? services.packageCategoryService
-      : hasTranslationService
-        ? new PackageCategoryService(services.translationService)
-        : undefined;
-
-  registerAdminPackageRoutes(app, {
-    pricingService: resolvedPricingService,
-    packageCategoryService: resolvedCategoryService,
-    translationService: services.translationService,
-    panelRegistry: services.panelRegistry,
-    inventoryService: services.inventoryService,
-    userService: services.userService,
-    adminService: services.adminService,
-  });
-
-  const resolvedCatalogDiscountService =
-    services.catalogDiscountService ?? new CatalogDiscountService();
-  const resolvedContactVerificationService =
-    services.contactVerificationService ??
-    new ContactVerificationService({
-      translationService: services.translationService,
-      botToken: config.BOT_TOKEN,
+  // Redirect bare subpath (e.g. `/bot1a2b3c4d5e6f?tab=shop`) -> `/bot1a2b3c4d5e6f/?tab=shop`
+  // so Vite's relative `./assets/...` URLs always resolve inside the subpath.
+  if (basePath) {
+    app.get(basePath, { config: { rateLimit: false } }, async (req, reply) => {
+      const rawUrl = req.raw.url ?? req.url;
+      const queryIdx = rawUrl.indexOf('?');
+      const query = queryIdx >= 0 ? rawUrl.slice(queryIdx) : '';
+      return reply.code(301).redirect(`${basePath}/${query}`);
     });
+  }
 
-  const resolvedPaymentService =
-    services.paymentService && typeof services.paymentService.registerProvider === 'function'
-      ? services.paymentService
-      : hasTranslationService
-        ? new PaymentService(services.translationService, services.walletService)
-        : undefined;
-
-  const resolvedAutomatedPaymentService =
-    services.automatedPaymentService ??
-    (hasTranslationService && resolvedPaymentService
-      ? new AutomatedPaymentService({
-          translationService: services.translationService,
-          paymentService: resolvedPaymentService,
-          walletService: services.walletService,
-          userGroupService: services.userGroupService,
-          credentialSecret: config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN,
-          resolvePublicBaseUrl: () =>
-            services.webAppUrl ||
-            services.translationService?.getSetting('webapp_url', '').trim() ||
-            config.WEBAPP_URL ||
-            config.WEBHOOK_URL,
-        })
-      : undefined);
-
-  registerPaymentWebhookRoutes(app, {
-    automatedPaymentService: resolvedAutomatedPaymentService,
-    userService: services.userService,
-    translationService: services.translationService,
-    adminService: services.adminService,
-    adminIds: services.adminIds,
-    botApi: services.botApi,
-  });
-
-  const resolvedBulkGiftService =
-    services.bulkGiftService ??
-    (services.panelRegistry ? new BulkGiftService(services.panelRegistry) : undefined);
-
-  registerAdminPaymentRoutes(app, {
-    automatedPaymentService: resolvedAutomatedPaymentService,
-    userService: services.userService,
-    adminService: services.adminService,
-    adminIds: services.adminIds,
-    translationService: services.translationService,
-    botApi: services.botApi,
-  });
-
-  registerAdminForcedJoinAndGiftRoutes(app, {
-    forcedJoinService: resolvedForcedJoinService,
-    bulkGiftService: resolvedBulkGiftService,
-    panelRegistry: services.panelRegistry,
-    userService: services.userService,
-    adminService: services.adminService,
-  });
-
-  const resolvedChannelPostService = services.channelPostService ?? new ChannelPostService();
-  const resolvedAnalyticsService = services.analyticsService ?? new AnalyticsService();
-  const resolvedCleanupService =
-    services.cleanupService ??
-    new CleanupService({
-      configService: services.configService,
-      configReconciliationService: services.configReconciliationService,
-      translationService: services.translationService,
-      panelRegistry: services.panelRegistry,
-      promoService: services.promoService,
-      inventoryService: services.inventoryService,
-      referralService: services.referralService,
-      invalidateUserCache: (telegramId) => services.walletService.invalidateUserCache(telegramId),
-    });
-  const resolvePublicWebAppUrl = () =>
-    services.translationService?.getSetting('webapp_url', '').trim() ||
-    services.webAppUrl ||
-    config.WEBAPP_URL;
-
-  registerAdminBroadcastRoutes(app, {
-    broadcastService: services.broadcastService,
-    adminService: services.adminService,
-    botApi: services.botApi,
-    resolveWebAppUrl: resolvePublicWebAppUrl,
-  });
-
-  registerAdminChannelRoutes(app, {
-    channelPostService: resolvedChannelPostService,
-    forcedJoinService: resolvedForcedJoinService,
-    adminService: services.adminService,
-    botApi: services.botApi,
-    resolveWebAppUrl: resolvePublicWebAppUrl,
-  });
-
-  registerAdminAnalyticsRoutes(app, {
-    analyticsService: resolvedAnalyticsService,
-    adminService: services.adminService,
-  });
-
-  registerAdminCleanupRoutes(app, {
-    cleanupService: resolvedCleanupService,
-    adminService: services.adminService,
-  });
-
-  registerUserRoutes(app, {
-    userService: services.userService,
-    walletService: services.walletService,
-    configService: services.configService,
-    pricingService: resolvedPricingService,
-    packageCategoryService: resolvedCategoryService,
-    promoService: services.promoService,
-    paymentService: services.paymentService,
-    automatedPaymentService: resolvedAutomatedPaymentService,
-    translationService: services.translationService,
-    botUsername: services.botUsername,
-    botApi: services.botApi,
-    adminService: services.adminService,
-    adminIds: services.adminIds,
-    supportUrl: services.supportUrl ?? config.SUPPORT_URL,
-    webAppUrl: services.webAppUrl ?? config.WEBAPP_URL,
-    luckyWheelService: services.luckyWheelService,
-    trialService: services.trialService,
-    referralService: services.referralService,
-    refundService: services.refundService,
-    configTransferService: services.configTransferService,
-    panelRegistry: services.panelRegistry,
-    inventoryService: services.inventoryService,
-    userGroupService: services.userGroupService,
-    purchaseCheckoutService: services.purchaseCheckoutService,
-    catalogDiscountService: resolvedCatalogDiscountService,
-    contactVerificationService: resolvedContactVerificationService,
-    forcedJoinService: resolvedForcedJoinService,
-    sessionSecret,
-  });
-
-  registerConnectRedirectRoutes(app, { sessionSecret });
-
-  // Static files & SPA fallback
+  // Pre-render cached SPA index.html with injected `<meta name="rsbot-base-path" ...>`
+  // once at server boot for zero per-request filesystem I/O.
   const staticRoot = options?.staticRoot ?? path.resolve(process.cwd(), 'dist/webapp');
-  if (options?.serveStatic !== false && fs.existsSync(staticRoot)) {
-    await app.register(fastifyStatic, {
-      root: staticRoot,
-      prefix: '/',
-      wildcard: false,
-      globIgnore: ['server/**'],
-      allowedPath: (pathname) => {
-        // Prevent accidental leaking of server artifacts
-        return !pathname.startsWith('/server') && !pathname.endsWith('.ts');
-      },
-      setHeaders: (reply, filePath) => {
-        const fileName = path.basename(filePath).toLowerCase();
-        if (fileName === 'index.html' || fileName.endsWith('.html')) {
-          reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
-        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
-        }
-      },
-    });
+  const hasStaticDir = options?.serveStatic !== false && fs.existsSync(staticRoot);
+  const indexHtmlPath = path.join(staticRoot, 'index.html');
+  const fallbackIndexHtml = injectBasePathMeta(
+    '<!DOCTYPE html><html><head></head><body>WebApp building...</body></html>',
+    basePath
+  );
+  let renderedIndexHtml = fallbackIndexHtml;
+  if (hasStaticDir && fs.existsSync(indexHtmlPath)) {
+    try {
+      const rawIndexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+      renderedIndexHtml = injectBasePathMeta(rawIndexHtml, basePath);
+    } catch (err) {
+      logger.warn({ err, indexHtmlPath }, 'Failed to read dist/webapp/index.html; using fallback');
+    }
+  }
 
-    app.setNotFoundHandler(async (request, reply) => {
-      const requestPath = request.url.split('?')[0] ?? '';
-      if (
-        request.method === 'GET' &&
-        !requestPath.startsWith('/api/') &&
-        requestPath !== '/api' &&
-        !isStaticAssetPath(requestPath)
-      ) {
-        reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
-        return reply.sendFile('index.html');
+  // Rebecca Panel Webhook service
+  const resolvedRebeccaWebhookService: Pick<RebeccaWebhookService, 'handleWebhook'> | undefined =
+    options?.rebeccaWebhookService ??
+    (services.panelRegistry && services.translationService
+      ? new RebeccaWebhookService({
+          panels: services.panelRegistry,
+          translationService: services.translationService,
+          telegramApi: {
+            sendMessage: (chatId, text, sendOpts) => {
+              if (!services.botApi) return Promise.resolve(undefined);
+              const parseMode =
+                sendOpts?.parse_mode === 'HTML' ||
+                sendOpts?.parse_mode === 'MarkdownV2' ||
+                sendOpts?.parse_mode === 'Markdown'
+                  ? sendOpts.parse_mode
+                  : undefined;
+              return services.botApi.sendMessage(chatId, text, {
+                ...(parseMode ? { parse_mode: parseMode } : {}),
+                ...(sendOpts?.reply_markup ? { reply_markup: sendOpts.reply_markup } : {}),
+              });
+            },
+          },
+          walletService: services.walletService,
+          pricingService: services.pricingService,
+          configReconciliationService: services.configReconciliationService,
+          secret: config.REBECCA_WEBHOOK_SECRET,
+        })
+      : undefined);
+
+  // Scoped Application Routes & Static Assets (mounted at root `/` or under `APP_BASE_PATH`)
+  await app.register(
+    async (scoped) => {
+      // Health check / readiness endpoint on webapp port
+      scoped.get('/api/health', { config: { rateLimit: false } }, async (_req, reply) => {
+        const appVersion = getAppVersionInfo();
+        const shouldProbeDb =
+          typeof options?.probeDatabase === 'function' ||
+          isDatabaseInitialized() ||
+          !process.env.VITEST;
+
+        if (shouldProbeDb) {
+          const probe = await runCachedHealthDbProbe();
+          if (probe.ok) {
+            return reply.send({
+              status: 'ok',
+              component: 'webapp',
+              database: 'ok',
+              dbLatencyMs: probe.dbLatencyMs,
+              version: appVersion.displayVersion,
+              channel: appVersion.channel,
+            });
+          }
+          return reply.code(503).send({
+            status: 'degraded',
+            component: 'webapp',
+            database: 'unavailable',
+            version: appVersion.displayVersion,
+            channel: appVersion.channel,
+          });
+        }
+
+        return reply.send({
+          status: 'ok',
+          component: 'webapp',
+          version: appVersion.displayVersion,
+          channel: appVersion.channel,
+        });
+      });
+
+      // Rebecca Panel Webhook mounted directly on Fastify so panel webhooks
+      // work behind Caddy / Rebecca proxy in both polling and webhook modes.
+      scoped.post(
+        scopedRebeccaWebhookPath,
+        {
+          bodyLimit: REBECCA_WEBHOOK_MAX_BYTES,
+          config: {
+            rateLimit: {
+              max: 120,
+              timeWindow: '1 minute',
+            },
+          },
+        },
+        async (request, reply) => {
+          if (!resolvedRebeccaWebhookService) {
+            return reply.code(503).send({ error: 'Rebecca webhook service unavailable' });
+          }
+          let payload: unknown = request.body;
+          if (typeof payload === 'string') {
+            try {
+              payload = JSON.parse(payload);
+            } catch {
+              return reply.code(400).send({ error: 'Invalid JSON payload' });
+            }
+          }
+          const result = await resolvedRebeccaWebhookService.handleWebhook(
+            payload as RebeccaWebhookPayload | RebeccaWebhookPayload[],
+            request.headers['x-webhook-secret']
+          );
+          return reply.code(result.statusCode).send(result);
+        }
+      );
+
+      scoped.route({
+        method: ['GET', 'PUT', 'PATCH', 'DELETE'],
+        url: scopedRebeccaWebhookPath,
+        handler: async (_request, reply) => {
+          return reply.code(405).send({ error: 'Method Not Allowed' });
+        },
+      });
+
+      // REST API Routes
+      const hasTranslationService =
+        Boolean(services.translationService) &&
+        typeof services.translationService?.getSetting === 'function';
+      const resolvedForcedJoinService =
+        services.forcedJoinService ??
+        (hasTranslationService
+          ? new ForcedJoinService({
+              translationService: services.translationService,
+              getAdapter: () =>
+                services.botApi
+                  ? {
+                      getChatMember: (chatId, userId) =>
+                        services.botApi!.getChatMember(chatId, userId),
+                      getMe: () => services.botApi!.getMe(),
+                      getChat: (chatId) => services.botApi!.getChat(chatId),
+                    }
+                  : undefined,
+              isAdmin: (telegramId) =>
+                Boolean(services.adminService?.isAdmin?.(telegramId)) ||
+                Boolean(services.adminIds?.includes(telegramId)),
+            })
+          : undefined);
+
+      registerAuthRoutes(scoped, {
+        botToken: config.BOT_TOKEN,
+        botUsername: services.botUsername,
+        adminService: services.adminService,
+        userService: services.userService,
+        walletService: services.walletService,
+        referralService: services.referralService,
+        forcedJoinService: resolvedForcedJoinService,
+        supportUrl: services.supportUrl ?? config.SUPPORT_URL,
+        translationService: services.translationService,
+        // `secure: true` cookies are rejected by browsers over plain HTTP, which
+        // broke session login on local dev. Only require Secure in production.
+        secureCookies: config.NODE_ENV === 'production',
+        cookiePath: getCookiePath(basePath),
+      });
+
+      registerAdminRoutes(scoped, {
+        walletService: services.walletService,
+        userService: services.userService,
+        configService: services.configService,
+        pricingService: services.pricingService,
+        paymentService: services.paymentService,
+        panelRegistry: services.panelRegistry,
+        inventoryService: services.inventoryService,
+        catalogDiscountService: services.catalogDiscountService ?? new CatalogDiscountService(),
+        purchaseCheckoutService: services.purchaseCheckoutService,
+        botToken: config.BOT_TOKEN,
+        adminService: services.adminService,
+        adminIds: services.adminIds,
+        botApi: services.botApi,
+        translationService: services.translationService,
+        userGroupService: services.userGroupService,
+        pendingUsernameGrantService:
+          services.pendingUsernameGrantService ??
+          (services.panelRegistry
+            ? new PendingUsernameGrantService(services.panelRegistry)
+            : undefined),
+      });
+
+      registerAdminGroupRoutes(scoped, {
+        userGroupService: services.userGroupService,
+        adminService: services.adminService,
+      });
+
+      const resolvedPricingService =
+        services.pricingService ??
+        (hasTranslationService ? new PricingService(services.translationService) : undefined);
+      const resolvedCategoryService =
+        typeof services.packageCategoryService?.listCategories === 'function'
+          ? services.packageCategoryService
+          : hasTranslationService
+            ? new PackageCategoryService(services.translationService)
+            : undefined;
+
+      registerAdminPackageRoutes(scoped, {
+        pricingService: resolvedPricingService,
+        packageCategoryService: resolvedCategoryService,
+        translationService: services.translationService,
+        panelRegistry: services.panelRegistry,
+        inventoryService: services.inventoryService,
+        userService: services.userService,
+        adminService: services.adminService,
+      });
+
+      const resolvedCatalogDiscountService =
+        services.catalogDiscountService ?? new CatalogDiscountService();
+      const resolvedContactVerificationService =
+        services.contactVerificationService ??
+        new ContactVerificationService({
+          translationService: services.translationService,
+          botToken: config.BOT_TOKEN,
+        });
+
+      const resolvedPaymentService =
+        services.paymentService && typeof services.paymentService.registerProvider === 'function'
+          ? services.paymentService
+          : hasTranslationService
+            ? new PaymentService(services.translationService, services.walletService)
+            : undefined;
+
+      const resolvedAutomatedPaymentService =
+        services.automatedPaymentService ??
+        (hasTranslationService && resolvedPaymentService
+          ? new AutomatedPaymentService({
+              translationService: services.translationService,
+              paymentService: resolvedPaymentService,
+              walletService: services.walletService,
+              userGroupService: services.userGroupService,
+              credentialSecret: config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN,
+              resolvePublicBaseUrl: () => {
+                if (isRebeccaExternalApp && config.WEBAPP_URL) {
+                  return config.WEBAPP_URL;
+                }
+                const webAppCandidate =
+                  services.webAppUrl ||
+                  services.translationService?.getSetting('webapp_url', '').trim() ||
+                  config.WEBAPP_URL;
+                if (webAppCandidate) return webAppCandidate;
+                if (config.WEBHOOK_URL) {
+                  try {
+                    return `${new URL(config.WEBHOOK_URL).origin}${basePath}`;
+                  } catch {
+                    return config.WEBHOOK_URL;
+                  }
+                }
+                return undefined;
+              },
+            })
+          : undefined);
+
+      registerPaymentWebhookRoutes(scoped, {
+        automatedPaymentService: resolvedAutomatedPaymentService,
+        userService: services.userService,
+        translationService: services.translationService,
+        adminService: services.adminService,
+        adminIds: services.adminIds,
+        botApi: services.botApi,
+      });
+
+      const resolvedBulkGiftService =
+        services.bulkGiftService ??
+        (services.panelRegistry ? new BulkGiftService(services.panelRegistry) : undefined);
+
+      registerAdminPaymentRoutes(scoped, {
+        automatedPaymentService: resolvedAutomatedPaymentService,
+        userService: services.userService,
+        adminService: services.adminService,
+        adminIds: services.adminIds,
+        translationService: services.translationService,
+        botApi: services.botApi,
+      });
+
+      registerAdminForcedJoinAndGiftRoutes(scoped, {
+        forcedJoinService: resolvedForcedJoinService,
+        bulkGiftService: resolvedBulkGiftService,
+        panelRegistry: services.panelRegistry,
+        userService: services.userService,
+        adminService: services.adminService,
+      });
+
+      const resolvedChannelPostService = services.channelPostService ?? new ChannelPostService();
+      const resolvedAnalyticsService = services.analyticsService ?? new AnalyticsService();
+      const resolvedCleanupService =
+        services.cleanupService ??
+        new CleanupService({
+          configService: services.configService,
+          configReconciliationService: services.configReconciliationService,
+          translationService: services.translationService,
+          panelRegistry: services.panelRegistry,
+          promoService: services.promoService,
+          inventoryService: services.inventoryService,
+          referralService: services.referralService,
+          invalidateUserCache: (telegramId) =>
+            services.walletService.invalidateUserCache(telegramId),
+        });
+      const resolvePublicWebAppUrl = () => {
+        if (isRebeccaExternalApp && config.WEBAPP_URL) {
+          return config.WEBAPP_URL;
+        }
+        return (
+          services.translationService?.getSetting('webapp_url', '').trim() ||
+          services.webAppUrl ||
+          config.WEBAPP_URL
+        );
+      };
+
+      registerAdminBroadcastRoutes(scoped, {
+        broadcastService: services.broadcastService,
+        adminService: services.adminService,
+        botApi: services.botApi,
+        resolveWebAppUrl: resolvePublicWebAppUrl,
+      });
+
+      registerAdminChannelRoutes(scoped, {
+        channelPostService: resolvedChannelPostService,
+        forcedJoinService: resolvedForcedJoinService,
+        adminService: services.adminService,
+        botApi: services.botApi,
+        resolveWebAppUrl: resolvePublicWebAppUrl,
+      });
+
+      registerAdminAnalyticsRoutes(scoped, {
+        analyticsService: resolvedAnalyticsService,
+        adminService: services.adminService,
+      });
+
+      registerAdminCleanupRoutes(scoped, {
+        cleanupService: resolvedCleanupService,
+        adminService: services.adminService,
+      });
+
+      registerUserRoutes(scoped, {
+        userService: services.userService,
+        walletService: services.walletService,
+        configService: services.configService,
+        pricingService: resolvedPricingService,
+        packageCategoryService: resolvedCategoryService,
+        promoService: services.promoService,
+        paymentService: services.paymentService,
+        automatedPaymentService: resolvedAutomatedPaymentService,
+        translationService: services.translationService,
+        botUsername: services.botUsername,
+        botApi: services.botApi,
+        adminService: services.adminService,
+        adminIds: services.adminIds,
+        supportUrl: services.supportUrl ?? config.SUPPORT_URL,
+        webAppUrl: services.webAppUrl ?? config.WEBAPP_URL,
+        luckyWheelService: services.luckyWheelService,
+        trialService: services.trialService,
+        referralService: services.referralService,
+        refundService: services.refundService,
+        configTransferService: services.configTransferService,
+        panelRegistry: services.panelRegistry,
+        inventoryService: services.inventoryService,
+        userGroupService: services.userGroupService,
+        purchaseCheckoutService: services.purchaseCheckoutService,
+        catalogDiscountService: resolvedCatalogDiscountService,
+        contactVerificationService: resolvedContactVerificationService,
+        forcedJoinService: resolvedForcedJoinService,
+        sessionSecret,
+      });
+
+      registerConnectRedirectRoutes(scoped, { sessionSecret });
+
+      // Static assets served from dist/webapp (with index disabled so our
+      // cached meta-injected HTML handler always serves `/` and `/index.html`).
+      if (hasStaticDir) {
+        await scoped.register(fastifyStatic, {
+          root: staticRoot,
+          prefix: '/',
+          index: false,
+          wildcard: false,
+          globIgnore: ['server/**', 'index.html'],
+          allowedPath: (pathname) => {
+            // Prevent accidental leaking of server artifacts or raw un-injected index.html
+            return (
+              pathname !== '/index.html' &&
+              !pathname.startsWith('/server') &&
+              !pathname.endsWith('.ts')
+            );
+          },
+          setHeaders: (reply, filePath) => {
+            const fileName = path.basename(filePath).toLowerCase();
+            if (fileName === 'index.html' || fileName.endsWith('.html')) {
+              reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        });
       }
-      return reply.code(404).send({ error: 'Not Found' });
-    });
-  } else {
-    // If static files have not been built yet (e.g. testing)
-    app.setNotFoundHandler(async (request, reply) => {
-      const requestPath = request.url.split('?')[0] ?? '';
-      if (
-        request.method === 'GET' &&
-        !requestPath.startsWith('/api/') &&
-        requestPath !== '/api' &&
-        !isStaticAssetPath(requestPath)
-      ) {
+
+      const sendSpaShell = async (_req: FastifyRequest, reply: FastifyReply) => {
         return reply
           .code(200)
           .header('Cache-Control', 'no-cache, no-store, must-revalidate')
-          .type('text/html')
-          .send('<!DOCTYPE html><html><body>WebApp building...</body></html>');
-      }
-      return reply.code(404).send({ error: 'Not Found' });
-    });
-  }
+          .type('text/html; charset=utf-8')
+          .send(renderedIndexHtml);
+      };
+
+      scoped.get(
+        '/',
+        basePath ? { prefixTrailingSlash: 'slash', config: { rateLimit: false } } : {},
+        sendSpaShell
+      );
+      scoped.get('/index.html', sendSpaShell);
+    },
+    basePath ? { prefix: basePath } : {}
+  );
+
+  // SPA fallback for client-side routes within the active basePath
+  app.setNotFoundHandler(async (request, reply) => {
+    const rawPath = request.url.split('?')[0] ?? '';
+    const isInsideBasePath =
+      !basePath || rawPath === `${basePath}/` || rawPath.startsWith(`${basePath}/`);
+    const scopedPath = stripBasePath(basePath, rawPath);
+    if (
+      request.method === 'GET' &&
+      isInsideBasePath &&
+      !scopedPath.startsWith('/api/') &&
+      scopedPath !== '/api' &&
+      !isStaticAssetPath(scopedPath)
+    ) {
+      return reply
+        .code(200)
+        .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        .type('text/html; charset=utf-8')
+        .send(renderedIndexHtml);
+    }
+    return reply.code(404).send({ error: 'Not Found' });
+  });
 
   return app;
 }
 
 export async function startWebAppServer(
   config: Config,
-  services: BotServices
+  services: BotServices,
+  options?: CreateWebAppServerOptions
 ): Promise<WebAppServerHandle> {
-  const server = await createWebAppServer(config, services);
+  const server = await createWebAppServer(config, services, options);
 
   await server.listen({
     port: config.WEBAPP_PORT,
@@ -1352,6 +1631,8 @@ export async function startWebAppServer(
     {
       host: config.WEBAPP_HOST,
       port: config.WEBAPP_PORT,
+      basePath: config.APP_BASE_PATH || '/',
+      unifiedHttpServer: config.UNIFIED_HTTP_SERVER,
       url: services.webAppUrl || config.WEBAPP_URL,
     },
     'Telegram Mini App Fastify server running'

@@ -3,6 +3,8 @@ import { localizedNumber, normalizeInputDigits, t } from '../../locale.js';
 import { parsePackageOptionsJson } from '../../../domain/services/PricingService.js';
 import { normalizeCardNumber } from '../../../domain/services/PaymentService.js';
 import { normalizeSupportDestinationInput } from '../../../domain/services/SupportDestination.js';
+import { extractBasePathFromUrl } from '../../../infra/appBasePath.js';
+import { isBlockedSsrfHost } from '../../../infra/rebeccaBaseUrl.js';
 import { getSettingDefinition, type SettingKey } from './catalog.js';
 
 const NAMING_MODES = new Set([
@@ -104,8 +106,19 @@ export function validateAdminSetting(
       if (key === 'webapp_url') {
         if (!value.startsWith('https://')) return undefined;
         try {
-          new URL(value);
-          return value;
+          const parsed = new URL(value);
+          if (
+            parsed.protocol !== 'https:' ||
+            parsed.username ||
+            parsed.password ||
+            parsed.search ||
+            parsed.hash ||
+            isBlockedSsrfHost(parsed.hostname)
+          ) {
+            return undefined;
+          }
+          const basePath = extractBasePathFromUrl(value);
+          return `${parsed.origin}${basePath}`;
         } catch {
           return undefined;
         }

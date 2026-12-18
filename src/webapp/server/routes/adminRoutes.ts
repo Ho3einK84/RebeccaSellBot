@@ -1571,12 +1571,22 @@ export function registerAdminRoutes(
         if (typeof baseUrl !== 'string') {
           return reply.code(400).send({ error: 'Invalid panel URL' });
         }
-        try {
-          changes.baseUrl = validateRebeccaBaseUrl(baseUrl);
-        } catch (err: unknown) {
-          return reply
-            .code(400)
-            .send({ error: err instanceof Error ? err.message : 'Invalid panel URL' });
+        const existingPanel =
+          typeof services.panelRegistry.getPanel === 'function'
+            ? services.panelRegistry.getPanel(id)
+            : undefined;
+        const trimmedBaseUrl = baseUrl.trim();
+        const isUnchangedExistingUrl =
+          Boolean(existingPanel?.baseUrl) &&
+          trimmedBaseUrl.replace(/\/+$/u, '') === existingPanel!.baseUrl!.replace(/\/+$/u, '');
+        if (!isUnchangedExistingUrl) {
+          try {
+            changes.baseUrl = validateRebeccaBaseUrl(trimmedBaseUrl);
+          } catch (err: unknown) {
+            return reply
+              .code(400)
+              .send({ error: err instanceof Error ? err.message : 'Invalid panel URL' });
+          }
         }
       }
 

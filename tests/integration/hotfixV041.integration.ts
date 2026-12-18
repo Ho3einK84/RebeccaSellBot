@@ -1,8 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { getDb, getPool } from '../../src/infra/db.js';
+import { runLegacySchemaUpgradeStatements } from '../../src/infra/legacySchemaUpgrade.js';
 import {
   catalogDiscounts,
   configMutationLeases,
@@ -378,16 +377,8 @@ describeIntegration('Hotfix v0.4.1 Critical P0 PostgreSQL Integration (C1–C5)'
         },
       });
 
-    const migrationSql = readFileSync(
-      resolve(process.cwd(), 'drizzle/0020_hotfix_v041_integrity_and_leases.sql'),
-      'utf8'
-    );
-    for (const stmt of migrationSql
-      .split('--> statement-breakpoint')
-      .map((s) => s.trim())
-      .filter(Boolean)) {
-      await getPool().query(stmt);
-    }
+    // Replay the isolated legacy schema upgrade to verify atomic ASCII ID rewriting across all references.
+    await runLegacySchemaUpgradeStatements(getDb());
 
     const migratedCats = await getDb()
       .select()

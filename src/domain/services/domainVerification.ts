@@ -1,5 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { extractBasePathFromUrl } from '../../infra/appBasePath.js';
 import { fetchServerPublicIp, probeDomainHealth } from '../../infra/networkProbe.js';
 import { isBlockedSsrfHost } from '../../infra/rebeccaBaseUrl.js';
 import { logger } from '../../infra/logger.js';
@@ -13,6 +14,8 @@ export interface NormalizedDomainResult {
 
 export interface NormalizeDomainOptions {
   allowLocalhost?: boolean;
+  /** Preserve a validated URL subpath (e.g. `/bot1a2b3c4d5e6f`) when present. */
+  preserveBasePath?: boolean;
 }
 
 export interface DomainDnsCheckResult {
@@ -64,9 +67,22 @@ export function normalizeDomainInput(
     return { valid: false, hostname: '', url: '', error: 'Invalid hostname format' };
   }
 
+  let preservedBasePath = '';
+  if (options?.preserveBasePath === true) {
+    try {
+      preservedBasePath = extractBasePathFromUrl(schemeMatch ? trimmed : `https://${trimmed}`);
+    } catch {
+      return { valid: false, hostname: '', url: '', error: 'Invalid base path format' };
+    }
+  }
+
   if (sanitized === 'localhost') {
     if (options?.allowLocalhost === true) {
-      return { valid: true, hostname: 'localhost', url: 'https://localhost' };
+      return {
+        valid: true,
+        hostname: 'localhost',
+        url: `https://localhost${preservedBasePath}`,
+      };
     }
     return { valid: false, hostname: '', url: '', error: 'Localhost is not allowed' };
   }
@@ -109,7 +125,7 @@ export function normalizeDomainInput(
   return {
     valid: true,
     hostname: sanitized,
-    url: `https://${sanitized}`,
+    url: `https://${sanitized}${preservedBasePath}`,
   };
 }
 

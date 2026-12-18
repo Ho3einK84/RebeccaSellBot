@@ -1,4 +1,5 @@
 import type { UserTabType } from '@/shared/types/userPortal.js';
+import { normalizeClientBasePath } from './basePath.js';
 
 export interface DeepLinkTarget {
   tab?: UserTabType;
@@ -149,7 +150,10 @@ export function buildClientConnectLinks(
 export type SmartConnectCustomAppId = Exclude<ClientConnectLink['id'], 'browser'>;
 
 export interface SmartConnectHandoffOptions {
+  /** Public app origin or full base URL (`https://example.com` or `https://example.com/bot12hex`). */
   origin: string;
+  /** Optional explicit subpath override (combined cleanly without duplication). */
+  basePath?: string;
   appId: SmartConnectCustomAppId;
   handoffToken: string;
   lang?: 'fa' | 'en';
@@ -168,11 +172,24 @@ export function buildSmartConnectHandoffUrl(options: SmartConnectHandoffOptions)
     return null;
   }
 
+  let baseOrigin: string;
+  let basePath: string;
   try {
     const originParsed = new URL(cleanOrigin);
-    if (originParsed.protocol !== 'https:' && originParsed.protocol !== 'http:') {
+    if (
+      (originParsed.protocol !== 'https:' && originParsed.protocol !== 'http:') ||
+      originParsed.username ||
+      originParsed.password ||
+      originParsed.search ||
+      originParsed.hash
+    ) {
       return null;
     }
+    baseOrigin = originParsed.origin;
+    basePath =
+      options.basePath !== undefined
+        ? normalizeClientBasePath(options.basePath)
+        : normalizeClientBasePath(originParsed.pathname);
   } catch {
     return null;
   }
@@ -182,5 +199,5 @@ export function buildSmartConnectHandoffUrl(options: SmartConnectHandoffOptions)
   params.set('t', cleanToken);
   params.set('lang', options.lang === 'en' ? 'en' : 'fa');
 
-  return `${cleanOrigin}/open?${params.toString()}`;
+  return `${baseOrigin}${basePath}/open?${params.toString()}`;
 }

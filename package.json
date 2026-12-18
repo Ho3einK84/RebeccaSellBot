@@ -1,6 +1,6 @@
 {
   "name": "rsbot",
-  "version": "0.7.3",
+  "version": "0.7.5",
   "private": true,
   "description": "RebeccaSellBot - Telegram VPN sales bot for Rebecca Panel (REST API only)",
   "type": "module",
@@ -23,14 +23,15 @@
     "postgresql"
   ],
   "engines": {
-    "node": ">=24 <27",
-    "npm": ">=11 <12"
+    "node": ">=22 <27",
+    "npm": ">=10 <12"
   },
   "packageManager": "npm@11.21.3",
   "scripts": {
     "build:webapp": "vite build --config webapp/vite.config.ts",
     "dev:webapp": "vite --config webapp/vite.config.ts",
     "build": "npm run build:webapp && node scripts/build.mjs",
+    "package:runtime": "node scripts/package-runtime.mjs",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "db:migrate": "node dist/infra/migrate.js",

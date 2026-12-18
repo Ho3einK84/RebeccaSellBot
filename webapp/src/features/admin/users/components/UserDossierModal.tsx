@@ -49,6 +49,7 @@ import {
   formatTransactionDescription,
 } from '@/shared/lib/transactionFormatters.js';
 import { formatAuditEntry } from '@/shared/lib/auditFormatters.js';
+import { withBasePath } from '@/shared/lib/basePath.js';
 import type { UserDossierResponse } from '@/shared/types/api.js';
 import type {
   AssignUserGroupPayload,
@@ -1466,7 +1467,9 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
 
       <ReceiptPhotoModal
         photoUrl={
-          photoTarget ? `/api/admin/receipts/${encodeURIComponent(photoTarget.id)}/photo` : null
+          photoTarget
+            ? withBasePath(`/api/admin/receipts/${encodeURIComponent(photoTarget.id)}/photo`)
+            : null
         }
         receiptId={photoTarget?.id ?? null}
         mediaType={photoTarget?.mediaType}

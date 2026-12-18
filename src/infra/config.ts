@@ -1,6 +1,13 @@
+import path from 'node:path';
 import { z } from 'zod';
 import dotenv from 'dotenv';
 import { validateRebeccaBaseUrl } from './rebeccaBaseUrl.js';
+import {
+  extractBasePathFromUrl,
+  joinBasePath,
+  normalizeBasePath,
+  stripBasePath,
+} from './appBasePath.js';
 
 dotenv.config();
 
@@ -50,25 +57,26 @@ const optionalSecretSchema = z
   .optional()
   .transform((value) => value?.trim() || undefined);
 
+const optionalBooleanSchema = (name: string, defaultValue: boolean) =>
+  z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      const trimmed = value?.trim().toLowerCase();
+      if (!trimmed) return defaultValue;
+      if (trimmed === 'true' || trimmed === '1') return true;
+      if (trimmed === 'false' || trimmed === '0') return false;
+      ctx.addIssue({
+        code: 'custom',
+        message: `${name} must be a boolean (true/false/1/0)`,
+      });
+      return z.NEVER;
+    });
+
 const panelCredentialsKeySchema = optionalSecretSchema.refine(
   (value) => !value || (value.length >= 32 && value.length <= 512),
   'PANEL_CREDENTIALS_KEY must contain 32–512 characters'
 );
-
-const optionalUrlSchema = z
-  .string()
-  .optional()
-  .transform((value) => value?.trim() || undefined)
-  .refine((value) => {
-    if (!value) return true;
-    try {
-      validateRebeccaBaseUrl(value);
-      return true;
-    } catch {
-      return false;
-    }
-  }, 'REBECCA_API_URL must be a clean HTTPS origin URL')
-  .transform((value) => (value ? validateRebeccaBaseUrl(value) : undefined));
 
 const optionalStringWithDefault = (defaultValue: string) =>
   z
@@ -79,6 +87,31 @@ const optionalStringWithDefault = (defaultValue: string) =>
 const configSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    EXTERNAL_APP_MODE: z
+      .string()
+      .optional()
+      .transform((value) => value?.trim().toLowerCase() || 'none')
+      .pipe(z.enum(['none', 'rebecca'])),
+    APP_BASE_PATH: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        if (value === undefined) return undefined;
+        const trimmed = value.trim();
+        if (!trimmed) return undefined;
+        try {
+          return normalizeBasePath(trimmed);
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'APP_BASE_PATH must be a clean URL subpath without traversal segments',
+          });
+          return z.NEVER;
+        }
+      }),
+    WEBHOOK_AUTO_REGISTER: optionalBooleanSchema('WEBHOOK_AUTO_REGISTER', true),
+    ALLOW_LOCAL_REBECCA_API: optionalBooleanSchema('ALLOW_LOCAL_REBECCA_API', false),
+    HOST: optionalSecretSchema,
     BOT_TOKEN: z.string().min(1, 'BOT_TOKEN is required'),
     ADMIN_IDS: z
       .string()
@@ -105,7 +138,7 @@ const configSchema = z
     ),
     // Legacy single-panel bootstrap only. A fresh installation may leave all
     // Rebecca values empty and configure one or more panels from Telegram.
-    REBECCA_API_URL: optionalUrlSchema,
+    REBECCA_API_URL: optionalSecretSchema,
     REBECCA_API_KEY: optionalSecretSchema,
     REBECCA_ADMIN_USERNAME: optionalStringWithDefault('admin'),
     REBECCA_ADMIN_PASSWORD: optionalSecretSchema,
@@ -155,9 +188,10 @@ const configSchema = z
       .transform((val) => {
         const trimmed = val?.trim();
         if (!trimmed) return undefined;
-        return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+        const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+        return withLeading.replace(/\/+$/u, '') || '/';
       }),
-    WEBHOOK_HOST: optionalStringWithDefault(process.env.HOST?.trim() || '0.0.0.0'),
+    WEBHOOK_HOST: optionalSecretSchema,
     REBECCA_WEBHOOK_SECRET: optionalSecretSchema,
     REBECCA_WEBHOOK_PATH: z
       .string()
@@ -165,7 +199,8 @@ const configSchema = z
       .transform((val) => {
         const trimmed = val?.trim();
         if (!trimmed) return '/api/rebecca-webhook';
-        return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+        const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+        return withLeading.replace(/\/+$/u, '') || '/';
       }),
     WEBAPP_URL: z
       .string()
@@ -181,11 +216,9 @@ const configSchema = z
           return false;
         }
       }, 'WEBAPP_URL must be a valid HTTPS URL'),
-    WEBAPP_PORT: positiveIntegerSchema('WEBAPP_PORT', 3002).pipe(
-      z.number().max(65_535, 'WEBAPP_PORT is out of range')
-    ),
+    WEBAPP_PORT: portRange('WEBAPP_PORT'),
     WEBAPP_HOST_PORT: portRange('WEBAPP_HOST_PORT'),
-    WEBAPP_HOST: optionalStringWithDefault('0.0.0.0'),
+    WEBAPP_HOST: optionalSecretSchema,
     ADMIN_SESSION_SECRET: optionalSecretSchema,
     BACKUP_ENCRYPTION_PASSPHRASE: optionalSecretSchema,
     TRUST_PROXY: z
@@ -269,9 +302,7 @@ const configSchema = z
         .min(7, 'PRUNE_NOTIFICATION_DELIVERIES_DAYS is out of range')
         .max(3650, 'PRUNE_NOTIFICATION_DELIVERIES_DAYS is out of range')
     ),
-    REGISTRY_DIR: optionalStringWithDefault(
-      process.env.REGISTRY_DIR?.trim() || '/app/data/registry'
-    ),
+    REGISTRY_DIR: optionalSecretSchema,
     WEBAPP_TARGET_URL: z
       .string()
       .optional()
@@ -286,16 +317,54 @@ const configSchema = z
         }
       }, 'WEBAPP_TARGET_URL must be a valid HTTP/HTTPS URL'),
   })
-  .transform((val) => {
-    const effectiveMode: 'polling' | 'webhook' =
-      val.BOT_DELIVERY_MODE ?? (val.WEBHOOK_URL ? 'webhook' : 'polling');
+  .transform((val, ctx) => {
+    const isRebeccaExternalApp = val.EXTERNAL_APP_MODE === 'rebecca';
+    const rawDeliveryMode = val.BOT_DELIVERY_MODE;
+
+    let normalizedRebeccaApiUrl: string | undefined;
+    if (val.REBECCA_API_URL) {
+      try {
+        normalizedRebeccaApiUrl = validateRebeccaBaseUrl(val.REBECCA_API_URL, {
+          allowLocalLoopback: val.ALLOW_LOCAL_REBECCA_API,
+        });
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['REBECCA_API_URL'],
+          message: val.ALLOW_LOCAL_REBECCA_API
+            ? 'REBECCA_API_URL must be a clean public HTTPS origin or loopback URL'
+            : 'REBECCA_API_URL must be a clean HTTPS origin URL',
+        });
+      }
+    }
+
+    let derivedBasePath = '';
+    if (val.APP_BASE_PATH !== undefined) {
+      derivedBasePath = val.APP_BASE_PATH;
+    } else if (val.WEBAPP_URL) {
+      try {
+        derivedBasePath = extractBasePathFromUrl(val.WEBAPP_URL);
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['WEBAPP_URL'],
+          message: 'WEBAPP_URL contains an invalid subpath',
+        });
+      }
+    }
+
+    const effectiveMode: 'polling' | 'webhook' = isRebeccaExternalApp
+      ? 'webhook'
+      : (val.BOT_DELIVERY_MODE ?? (val.WEBHOOK_URL ? 'webhook' : 'polling'));
+
     let effectivePath = val.WEBHOOK_PATH;
     if (!effectivePath) {
       if (val.WEBHOOK_URL) {
         try {
           const parsed = new URL(val.WEBHOOK_URL);
-          if (parsed.pathname && parsed.pathname !== '/') {
-            effectivePath = parsed.pathname;
+          const normalizedPathname = parsed.pathname.replace(/\/+$/u, '') || '/';
+          if (normalizedPathname !== '/') {
+            effectivePath = normalizedPathname;
           }
         } catch {
           // ignore
@@ -304,26 +373,65 @@ const configSchema = z
       effectivePath = effectivePath || '/webhook';
     }
 
-    const effectiveHealthPort = val.HEALTH_CHECK_PORT ?? val.PORT ?? 3001;
-    const effectiveWebhookPort = val.WEBHOOK_PORT ?? val.PORT ?? 3000;
+    let effectiveWebhookUrl = val.WEBHOOK_URL;
+    if (isRebeccaExternalApp && !effectiveWebhookUrl && val.WEBAPP_URL) {
+      try {
+        const parsedWebApp = new URL(val.WEBAPP_URL);
+        const fullWebhookPath = joinBasePath(derivedBasePath, effectivePath);
+        effectiveWebhookUrl = `${parsedWebApp.origin}${fullWebhookPath}`;
+      } catch {
+        // WEBAPP_URL validation errors are reported by the field schema
+      }
+    }
+
+    const hasExplicitSubPorts =
+      val.WEBAPP_PORT !== undefined ||
+      val.WEBHOOK_PORT !== undefined ||
+      val.HEALTH_CHECK_PORT !== undefined;
+    const unifiedHttpServer =
+      isRebeccaExternalApp || (val.PORT !== undefined && !hasExplicitSubPorts);
+
+    let effectiveWebAppPort: number;
+    let effectiveHealthPort: number;
+    let effectiveWebhookPort: number;
+    if (unifiedHttpServer) {
+      const unifiedPort = val.PORT ?? val.WEBAPP_PORT ?? 3000;
+      effectiveWebAppPort = unifiedPort;
+      effectiveHealthPort = unifiedPort;
+      effectiveWebhookPort = unifiedPort;
+    } else {
+      effectiveWebAppPort = val.WEBAPP_PORT ?? 3002;
+      effectiveHealthPort = val.HEALTH_CHECK_PORT ?? val.PORT ?? 3001;
+      effectiveWebhookPort = val.WEBHOOK_PORT ?? val.PORT ?? 3000;
+    }
+
     const effectiveWebhookHostPort = val.WEBHOOK_HOST_PORT ?? effectiveWebhookPort;
-    const effectiveWebAppHostPort = val.WEBAPP_HOST_PORT ?? val.WEBAPP_PORT;
-    const usesUnifiedPort =
-      val.PORT !== undefined &&
-      val.HEALTH_CHECK_PORT === undefined &&
-      val.WEBHOOK_PORT === undefined &&
-      effectiveHealthPort === val.PORT &&
-      effectiveWebhookPort === val.PORT;
+    const effectiveWebAppHostPort = val.WEBAPP_HOST_PORT ?? effectiveWebAppPort;
+    const defaultUnifiedHost = isRebeccaExternalApp ? '127.0.0.1' : '0.0.0.0';
+    const effectiveWebAppHost =
+      val.WEBAPP_HOST ?? (unifiedHttpServer ? (val.HOST ?? defaultUnifiedHost) : '0.0.0.0');
+    const effectiveWebhookHost = val.WEBHOOK_HOST ?? val.HOST ?? defaultUnifiedHost;
+    const effectiveRegistryDir =
+      val.REGISTRY_DIR ??
+      (isRebeccaExternalApp ? path.resolve(process.cwd(), 'data/registry') : '/app/data/registry');
 
     return {
       ...val,
+      REBECCA_API_URL: normalizedRebeccaApiUrl,
+      APP_BASE_PATH: derivedBasePath,
+      UNIFIED_HTTP_SERVER: unifiedHttpServer,
+      WEBAPP_PORT: effectiveWebAppPort,
       HEALTH_CHECK_PORT: effectiveHealthPort,
       WEBHOOK_PORT: effectiveWebhookPort,
       WEBHOOK_HOST_PORT: effectiveWebhookHostPort,
       WEBAPP_HOST_PORT: effectiveWebAppHostPort,
+      WEBAPP_HOST: effectiveWebAppHost,
+      WEBHOOK_HOST: effectiveWebhookHost,
+      REGISTRY_DIR: effectiveRegistryDir,
       BOT_DELIVERY_MODE: effectiveMode,
+      WEBHOOK_URL: effectiveWebhookUrl,
       WEBHOOK_PATH: effectivePath,
-      __usesUnifiedPort: usesUnifiedPort,
+      __rawDeliveryMode: rawDeliveryMode,
     };
   })
   .superRefine((value, ctx) => {
@@ -333,6 +441,22 @@ const configSchema = z
         path: ['PANEL_CREDENTIALS_KEY'],
         message: 'PANEL_CREDENTIALS_KEY is required in production',
       });
+    }
+    if (value.EXTERNAL_APP_MODE === 'rebecca') {
+      if (value.__rawDeliveryMode === 'polling') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['BOT_DELIVERY_MODE'],
+          message: 'BOT_DELIVERY_MODE must be "webhook" when EXTERNAL_APP_MODE=rebecca',
+        });
+      }
+      if (!value.WEBAPP_URL) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['WEBAPP_URL'],
+          message: 'WEBAPP_URL is required when EXTERNAL_APP_MODE=rebecca',
+        });
+      }
     }
     if (value.BOT_DELIVERY_MODE === 'webhook') {
       if (!value.WEBHOOK_URL) {
@@ -356,16 +480,45 @@ const configSchema = z
             'WEBHOOK_SECRET_TOKEN must contain only 1–256 alphanumeric characters, underscores, or hyphens',
         });
       }
-      if (!value.__usesUnifiedPort && value.WEBHOOK_PORT === value.HEALTH_CHECK_PORT) {
+      if (!value.UNIFIED_HTTP_SERVER && value.WEBHOOK_PORT === value.HEALTH_CHECK_PORT) {
         ctx.addIssue({
           code: 'custom',
           path: ['WEBHOOK_PORT'],
           message: 'WEBHOOK_PORT must differ from HEALTH_CHECK_PORT',
         });
       }
+      if (
+        value.UNIFIED_HTTP_SERVER &&
+        stripBasePath(value.APP_BASE_PATH, value.WEBHOOK_PATH) === '/'
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['WEBHOOK_PATH'],
+          message: 'WEBHOOK_PATH must be a non-root route path when unified HTTP server is enabled',
+        });
+      }
+    }
+    if (
+      (value.UNIFIED_HTTP_SERVER || value.WEBAPP_URL) &&
+      stripBasePath(value.APP_BASE_PATH, value.REBECCA_WEBHOOK_PATH) === '/'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REBECCA_WEBHOOK_PATH'],
+        message: 'REBECCA_WEBHOOK_PATH must be a non-root route path',
+      });
     }
     if (value.WEBAPP_URL) {
-      if (!value.ADMIN_SESSION_SECRET || value.ADMIN_SESSION_SECRET.length < 32) {
+      if (value.EXTERNAL_APP_MODE === 'rebecca') {
+        if (value.ADMIN_SESSION_SECRET && value.ADMIN_SESSION_SECRET.length < 32) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['ADMIN_SESSION_SECRET'],
+            message:
+              'ADMIN_SESSION_SECRET must contain at least 32 characters when WEBAPP_URL is configured',
+          });
+        }
+      } else if (!value.ADMIN_SESSION_SECRET || value.ADMIN_SESSION_SECRET.length < 32) {
         ctx.addIssue({
           code: 'custom',
           path: ['ADMIN_SESSION_SECRET'],
@@ -373,14 +526,18 @@ const configSchema = z
             'ADMIN_SESSION_SECRET must contain at least 32 characters when WEBAPP_URL is configured',
         });
       }
-      if (value.WEBAPP_PORT === value.HEALTH_CHECK_PORT) {
+      if (!value.UNIFIED_HTTP_SERVER && value.WEBAPP_PORT === value.HEALTH_CHECK_PORT) {
         ctx.addIssue({
           code: 'custom',
           path: ['WEBAPP_PORT'],
           message: 'WEBAPP_PORT must differ from HEALTH_CHECK_PORT',
         });
       }
-      if (value.BOT_DELIVERY_MODE === 'webhook' && value.WEBAPP_PORT === value.WEBHOOK_PORT) {
+      if (
+        !value.UNIFIED_HTTP_SERVER &&
+        value.BOT_DELIVERY_MODE === 'webhook' &&
+        value.WEBAPP_PORT === value.WEBHOOK_PORT
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['WEBAPP_PORT'],
@@ -398,7 +555,7 @@ const configSchema = z
       message: 'REBECCA_API_KEY or REBECCA_ADMIN_PASSWORD is required in production',
     });
   })
-  .transform(({ __usesUnifiedPort: _, ...clean }) => clean);
+  .transform(({ __rawDeliveryMode: _, ...clean }) => clean);
 
 export type Config = z.infer<typeof configSchema>;
 

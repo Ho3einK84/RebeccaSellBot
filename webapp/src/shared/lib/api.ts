@@ -148,6 +148,8 @@ import type {
   LuckyWheelSpinResponse,
 } from '@/shared/types/userPortal.js';
 
+import { withBasePath } from './basePath.js';
+
 export class ApiClientError extends Error {
   status: number;
   code?: string;
@@ -252,10 +254,11 @@ async function fetchWithAuth(
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
 
+  const requestUrl = withBasePath(url);
   const { signal, cleanup } = createRequestSignal(fetchInit.signal, timeoutMs);
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetch(requestUrl, {
       ...fetchInit,
       signal,
       // Same-origin is the production topology (Fastify serves /api + static),

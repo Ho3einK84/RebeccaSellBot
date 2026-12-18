@@ -1,4 +1,5 @@
 import http from 'node:http';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { Bot, webhookCallback } from 'grammy';
 import { run, type RunnerHandle } from '@grammyjs/runner';
 import type { Config } from '../infra/config.js';
@@ -121,6 +122,26 @@ export type RebeccaHttpWebhookHandler = (
   req: http.IncomingMessage,
   res: http.ServerResponse
 ) => Promise<boolean>;
+
+export type FastifyTelegramWebhookHandler = (
+  request: FastifyRequest,
+  reply: FastifyReply
+) => Promise<unknown>;
+
+export function createFastifyTelegramWebhookHandler(
+  bot: Bot<MenuContext>,
+  config: Config
+): FastifyTelegramWebhookHandler {
+  const callback = webhookCallback(bot, 'fastify', {
+    secretToken: config.WEBHOOK_SECRET_TOKEN,
+    timeoutMilliseconds: 25_000,
+    onTimeout: 'return',
+  });
+  return async (request: FastifyRequest, reply: FastifyReply): Promise<unknown> => {
+    await callback(request, reply);
+    return reply;
+  };
+}
 
 export function createWebhookHandler(
   bot: Bot<MenuContext>,

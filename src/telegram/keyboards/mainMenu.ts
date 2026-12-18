@@ -4,6 +4,7 @@
  */
 import { InlineKeyboard } from 'grammy';
 import { Menu } from '@grammyjs/menu';
+import { formatWebAppLaunchUrl } from '../../infra/appBasePath.js';
 import type { MenuContext, MyConversation } from '../types.js';
 import { languageKeyboard } from './language.js';
 import { renderHomeDashboard } from './homeDashboard.js';
@@ -560,7 +561,9 @@ export const mainMenu = new Menu<MenuContext>('main-menu', {
 })
   .dynamic(async (ctx, range) => {
     if (ctx.services?.webAppUrl) {
-      range.webApp((c) => t(c, 'menu_webapp_launch'), ctx.services.webAppUrl).row();
+      range
+        .webApp((c) => t(c, 'menu_webapp_launch'), formatWebAppLaunchUrl(ctx.services.webAppUrl))
+        .row();
     }
     const telegramId = ctx.from?.id;
     if (telegramId && typeof ctx.services?.configService?.listConfigsForOwner === 'function') {

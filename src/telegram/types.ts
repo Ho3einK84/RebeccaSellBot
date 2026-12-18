@@ -267,6 +267,8 @@ export type BotServices = {
   supportUrl?: string;
   /** Optional public HTTPS URL for Telegram Mini App. */
   webAppUrl?: string;
+  /** True when the Mini App lifecycle/URL is externally managed (e.g. Rebecca External Apps). */
+  webAppManagedExternally?: boolean;
   /** Port on which the local WebApp Fastify server is listening. */
   webAppPort?: number;
   /** Published host port mapped to the WebApp Fastify server for external reverse proxy routing. */

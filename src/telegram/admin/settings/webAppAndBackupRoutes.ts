@@ -1,4 +1,5 @@
 import { InlineKeyboard } from 'grammy';
+import { formatWebAppLaunchUrl } from '../../../infra/appBasePath.js';
 import {
   checkDomainDns,
   getServerPublicIp,
@@ -30,7 +31,10 @@ async function buildWebAppScreenPayload(
   notice?: AdminScreenNotice
 ): Promise<{ text: string; kb: InlineKeyboard }> {
   const ts = ctx.services!.translationService;
-  const enabled = ts.getSettingBool('webapp_enabled', false) && Boolean(ctx.services!.webAppUrl);
+  const managedExternally = Boolean(ctx.services!.webAppManagedExternally);
+  const enabled = managedExternally
+    ? Boolean(ctx.services!.webAppUrl)
+    : ts.getSettingBool('webapp_enabled', false) && Boolean(ctx.services!.webAppUrl);
   const webAppUrl = ctx.services!.webAppUrl || ts.getSetting('webapp_url', '').trim();
   const port = ctx.services!.webAppHostPort ?? ctx.services!.webAppPort ?? 3002;
   const isRunning = ctx.services!.isWebAppRunning
@@ -89,17 +93,19 @@ async function buildWebAppScreenPayload(
 
   const kb = new InlineKeyboard();
   if (enabled && webAppUrl) {
-    kb.webApp(t(ctx, 'admin_webapp_preview_button'), webAppUrl).row();
+    kb.webApp(t(ctx, 'admin_webapp_preview_button'), formatWebAppLaunchUrl(webAppUrl)).row();
   }
-  kb.text(
-    enabled ? t(ctx, 'admin_webapp_toggle_disable') : t(ctx, 'admin_webapp_toggle_enable'),
-    'adm:cfg:web:tg'
-  )
-    .row()
-    .text(
-      webAppUrl ? t(ctx, 'admin_webapp_change_url') : t(ctx, 'admin_webapp_edit_url'),
-      'adm:cfg:web:url'
-    );
+  if (!managedExternally) {
+    kb.text(
+      enabled ? t(ctx, 'admin_webapp_toggle_disable') : t(ctx, 'admin_webapp_toggle_enable'),
+      'adm:cfg:web:tg'
+    )
+      .row()
+      .text(
+        webAppUrl ? t(ctx, 'admin_webapp_change_url') : t(ctx, 'admin_webapp_edit_url'),
+        'adm:cfg:web:url'
+      );
+  }
   if (webAppUrl) {
     kb.row().text(t(ctx, 'admin_webapp_verify_dns_button'), 'adm:cfg:web:dns');
   }
@@ -231,6 +237,15 @@ export async function renderBackupScreen(
 export function registerWebAppAndBackupRoutes(): void {
   registerAdminRoute('adm:cfg:web:tg', async (ctx) => {
     if (!ctx.services) return;
+    if (ctx.services.webAppManagedExternally) {
+      await renderWebAppScreen(ctx, {
+        tone: 'info',
+        text: escapeTelegramMarkdown(
+          'Mini App domain is managed by Rebecca External App configuration (WEBAPP_URL).'
+        ),
+      });
+      return;
+    }
     const ts = ctx.services.translationService;
     const enabled = ts.getSettingBool('webapp_enabled', false) && Boolean(ctx.services.webAppUrl);
     const webAppUrl = ctx.services.webAppUrl || ts.getSetting('webapp_url', '').trim();
@@ -290,6 +305,15 @@ export function registerWebAppAndBackupRoutes(): void {
 
   registerAdminRoute('adm:cfg:web:url', async (ctx) => {
     if (!ctx.services) return;
+    if (ctx.services.webAppManagedExternally) {
+      await renderWebAppScreen(ctx, {
+        tone: 'info',
+        text: escapeTelegramMarkdown(
+          'Mini App domain is managed by Rebecca External App configuration (WEBAPP_URL).'
+        ),
+      });
+      return;
+    }
     const port = ctx.services.webAppHostPort ?? ctx.services.webAppPort ?? 3002;
     const ip = sanitizeTelegramInlineCode(
       (await getServerPublicIp().catch(() => '')) || 'SERVER_IP'
@@ -307,7 +331,7 @@ export function registerWebAppAndBackupRoutes(): void {
 
   registerAdminInputHandler('cfg:webapp_url', async (ctx, rawText) => {
     if (!ctx.services) return { status: 'done' };
-    const normalized = normalizeDomainInput(rawText.trim());
+    const normalized = normalizeDomainInput(rawText.trim(), { preserveBasePath: true });
     if (!normalized.valid) {
       const port = ctx.services.webAppHostPort ?? ctx.services.webAppPort ?? 3002;
       const ip = sanitizeTelegramInlineCode(
@@ -419,7 +443,7 @@ export function registerWebAppAndBackupRoutes(): void {
     markAdminContext(ctx);
     const webAppUrl =
       ctx.services.webAppUrl || ctx.services.translationService.getSetting('webapp_url', '').trim();
-    const normalized = normalizeDomainInput(webAppUrl);
+    const normalized = normalizeDomainInput(webAppUrl, { preserveBasePath: true });
     if (!normalized.valid) {
       await renderWebAppScreen(ctx, { tone: 'error', text: t(ctx, 'admin_webapp_invalid_url') });
       return;
