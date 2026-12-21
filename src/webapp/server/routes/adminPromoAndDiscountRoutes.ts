@@ -363,6 +363,7 @@ export function registerAdminPromoAndDiscountRoutes(
           maxDiscountAmount: body.maxDiscountAmount,
           firstPurchaseOnly: body.firstPurchaseOnly,
           expiresAt: parsedExpiry ?? null,
+          rejectIfExists: true,
         });
         const created = await options.promoService.getPromoCode(rawCode);
         await options.userService?.recordAdminAction?.({

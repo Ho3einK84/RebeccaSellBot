@@ -610,6 +610,12 @@ export function registerAdminUserManagementRoutes(
       if (!Number.isSafeInteger(amount) || amount < 0) {
         return reply.code(400).send({ error: 'Amount must be a non-negative integer' });
       }
+      if ((operation === 'add' || operation === 'deduct') && amount === 0) {
+        return reply.code(400).send({
+          error: 'Amount must be greater than zero for add or deduct',
+          code: 'INVALID_AMOUNT',
+        });
+      }
 
       const adminId = request.userSession!.telegramId;
 

@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { QrCode, Copy, Check, ExternalLink, AlertCircle, RefreshCw } from 'lucide-react';
-import { generateQrDataUrl } from '@/shared/lib/qrcode.js';
+import React from 'react';
+import { QrCode, Copy, Check, ExternalLink } from 'lucide-react';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { QrFrame } from '@/shared/components/ui/QrFrame.js';
 import { useToast } from '@/shared/components/ui/Toast.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useCopy } from '@/shared/hooks/useCopy.js';
@@ -26,43 +26,6 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
   const { copy, isCopied } = useCopy();
   const { triggerHaptic } = useHaptic();
   const { notify } = useToast();
-  const [qrSrc, setQrSrc] = useState<string>('');
-  const [hasError, setHasError] = useState<boolean>(false);
-  const [retryKey, setRetryKey] = useState<number>(0);
-
-  useEffect(() => {
-    setQrSrc('');
-    setHasError(false);
-
-    if (!subUrl || !isOpen) return;
-
-    let isCancelled = false;
-
-    generateQrDataUrl(subUrl, {
-      width: 280,
-      margin: 1.5,
-      color: {
-        dark: '#000000',
-        light: '#ffffff',
-      },
-    })
-      .then((url) => {
-        if (!isCancelled) {
-          setQrSrc(url);
-          setHasError(false);
-        }
-      })
-      .catch(() => {
-        if (!isCancelled) {
-          setQrSrc('');
-          setHasError(true);
-        }
-      });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [subUrl, isOpen, retryKey]);
 
   const handleCopy = async () => {
     triggerHaptic('light');
@@ -100,40 +63,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
           {t('user.services.qrHint')}
         </p>
 
-        {/* High-contrast light QR canvas for optical scan reliability in both themes */}
-        <div className="bg-white p-3.5 rounded-card border border-line shadow-[var(--shadow-card)] flex items-center justify-center min-w-[220px] min-h-[220px]">
-          {hasError ? (
-            <div className="w-[200px] h-[200px] sm:w-[220px] sm:h-[220px] flex flex-col items-center justify-center gap-2 p-2">
-              <AlertCircle className="w-7 h-7 text-red-700" />
-              <span className="text-xs text-red-700 font-medium text-center">
-                {t('user.services.qrError')}
-              </span>
-              <Button
-                type="button"
-                variant="danger"
-                size="xs"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setRetryKey((k) => k + 1);
-                }}
-                className="mt-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>{t('user.services.qrRetry')}</span>
-              </Button>
-            </div>
-          ) : qrSrc ? (
-            <img
-              src={qrSrc}
-              alt={t('user.services.qrTitle')}
-              className="w-[200px] h-[200px] sm:w-[220px] sm:h-[220px] select-none pointer-events-none anim-pop"
-            />
-          ) : (
-            <div className="w-[200px] h-[200px] sm:w-[220px] sm:h-[220px] flex items-center justify-center text-neutral-600 text-xs">
-              {t('common.loading')}
-            </div>
-          )}
-        </div>
+        <QrFrame value={subUrl} active={isOpen} alt={t('user.services.qrTitle')} size="md" />
 
         {/* Action Button: Copy Subscription Link */}
         <div className="w-full flex flex-col gap-2 mt-1">

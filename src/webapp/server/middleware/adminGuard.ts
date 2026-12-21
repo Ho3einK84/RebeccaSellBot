@@ -29,7 +29,7 @@ function extractBearerToken(authorization: string | undefined): string | undefin
  * the cookie is absent, expired, or pre-rotation. Query-string `?token=` is
  * intentionally unsupported to prevent token leaks in logs/Referrer.
  */
-async function verifyRequestSession(request: FastifyRequest): Promise<WebAppSession | null> {
+async function verifyCandidateSessions(request: FastifyRequest): Promise<WebAppSession[]> {
   const candidates: string[] = [];
   if (typeof request.cookies?.session === 'string' && request.cookies.session.length > 0) {
     candidates.push(request.cookies.session);
@@ -39,45 +39,52 @@ async function verifyRequestSession(request: FastifyRequest): Promise<WebAppSess
     candidates.push(bearer);
   }
 
+  const valid: WebAppSession[] = [];
   for (const token of candidates) {
     try {
       const decoded = (await request.server.jwt.verify(token)) as WebAppSession;
       if (decoded && Number.isSafeInteger(decoded.telegramId) && decoded.telegramId > 0) {
-        return decoded;
+        valid.push(decoded);
       }
     } catch {
       // Try next candidate token (e.g. fresh Bearer after stale cookie)
     }
   }
-  return null;
+  return valid;
 }
 
 /**
  * Admin guard with live registry re-validation.
  * The JWT `role` is only a hint: a removed admin keeps a valid signature for
  * up to 12h, so the current registry must be consulted on every request.
+ * Evaluates every valid candidate token (cookie + Authorization Bearer) so a
+ * stale non-admin session cookie cannot shadow a freshly promoted admin Bearer JWT.
  */
 export async function adminGuardWithCheck(
   request: FastifyRequest,
   reply: FastifyReply,
   isAdmin?: (telegramId: number) => boolean
 ): Promise<void> {
-  const decoded = await verifyRequestSession(request);
-  if (!decoded) {
+  const sessions = await verifyCandidateSessions(request);
+  if (sessions.length === 0) {
     await reply.code(401).send({ error: 'Unauthorized' });
     return;
   }
 
-  if (decoded.role !== 'admin' || (isAdmin && !isAdmin(decoded.telegramId))) {
+  const authorized = sessions.find(
+    (decoded) => decoded.role === 'admin' && (!isAdmin || isAdmin(decoded.telegramId))
+  );
+  if (!authorized) {
     await reply.code(403).send({ error: 'Forbidden' });
     return;
   }
 
-  request.userSession = decoded;
+  request.userSession = authorized;
 }
 
 export async function authGuard(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-  const decoded = await verifyRequestSession(request);
+  const sessions = await verifyCandidateSessions(request);
+  const decoded = sessions[0];
   if (!decoded) {
     await reply.code(401).send({ error: 'Unauthorized' });
     return;

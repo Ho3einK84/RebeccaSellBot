@@ -17,6 +17,7 @@ import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type {
@@ -32,6 +33,7 @@ import {
   ServiceTrafficBar,
   ServiceExpiryView,
   formatServiceCreatedDate,
+  isConfigUrgent,
 } from '@/features/user-portal/components/ServiceStatusTraffic.js';
 import { ServiceManagementModal } from '@/features/user-portal/components/ServiceManagementModal.js';
 import { ClaimSubLinkModal } from '@/features/user-portal/components/ClaimSubLinkModal.js';
@@ -64,29 +66,6 @@ interface ServicesTabProps {
 }
 
 type ServiceFilterType = 'all' | 'active' | 'attention' | 'inactive';
-
-function isServiceUrgentForRenewal(config: UserConfigRecord): boolean {
-  if (config.panelStatus === 'expired' || config.panelStatus === 'limited') {
-    return true;
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (
-    typeof config.panelExpire === 'number' &&
-    config.panelExpire > 0 &&
-    config.panelExpire - nowSec <= 3 * 86_400
-  ) {
-    return true;
-  }
-  if (
-    typeof config.panelDataLimit === 'number' &&
-    config.panelDataLimit > 0 &&
-    typeof config.panelUsedTraffic === 'number' &&
-    config.panelUsedTraffic / config.panelDataLimit >= 0.8
-  ) {
-    return true;
-  }
-  return false;
-}
 
 export const ServicesTab: React.FC<ServicesTabProps> = ({
   configs,
@@ -127,7 +106,8 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
   );
 
   const filteredConfigs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizeInputDigits(searchQuery.trim()).toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
     return configs.filter((c) => {
       if (
         q &&
@@ -140,7 +120,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
         return c.panelStatus === 'active' || c.panelStatus === 'on_hold';
       }
       if (statusFilter === 'attention') {
-        return isServiceUrgentForRenewal(c);
+        return isConfigUrgent(c, nowSec);
       }
       if (statusFilter === 'inactive') {
         return (
@@ -340,8 +320,8 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
           />
         </div>
       ) : filteredConfigs.length === 0 ? (
-        <Card padding="lg" className="text-center flex flex-col items-center gap-2">
-          <span className="text-xs text-ink-muted">{t('user.services.emptyTitle')}</span>
+        <Card padding="lg" className="text-center flex flex-col items-center gap-2.5">
+          <span className="text-xs text-ink-muted">{t('common.noData')}</span>
           <Button
             size="sm"
             variant="secondary"
@@ -357,7 +337,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 anim-stagger">
           {filteredConfigs.map((c) => {
             const isSubCopied = isCopied(`sub-${c.id}`);
-            const urgent = isServiceUrgentForRenewal(c);
+            const urgent = isConfigUrgent(c);
 
             return (
               <Card

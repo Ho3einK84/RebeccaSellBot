@@ -1259,13 +1259,24 @@ export class ForAppProcessor {
     const total = dbIntegerToSafeNumber(totalRow?.value ?? 0, 'forapp_deposits_total');
     const unmatchedCount = counts.unmatched;
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
-    const items = await this.enrichDepositsWithCandidates(rawItems);
+    const effectivePage = Math.min(safePage, totalPages);
+    const effectiveRawItems =
+      effectivePage !== safePage && total > 0
+        ? await db
+            .select()
+            .from(forappDeposits)
+            .where(whereClause)
+            .orderBy(desc(forappDeposits.createdAt))
+            .limit(safePageSize)
+            .offset((effectivePage - 1) * safePageSize)
+        : rawItems;
+    const items = await this.enrichDepositsWithCandidates(effectiveRawItems);
     return {
       items,
       total,
       unmatchedCount,
       counts,
-      page: Math.min(safePage, totalPages),
+      page: effectivePage,
       totalPages,
     };
   }

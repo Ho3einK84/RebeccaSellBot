@@ -64,8 +64,8 @@ export const ApproveReceiptModal: React.FC<ApproveReceiptModalProps> = ({
             disabled={loading}
             loading={loading}
             onClick={() => onConfirm(receipt)}
+            icon={<Check className="w-3.5 h-3.5" />}
           >
-            <Check className="w-3.5 h-3.5" />
             <span>{t('admin.receipts.approveConfirmBtn')}</span>
           </Button>
         </div>

@@ -1,3 +1,4 @@
+import '../../registerAdminLocale.js';
 import React from 'react';
 import {
   Check,
@@ -216,9 +217,9 @@ export const ReceiptCard: React.FC<ReceiptCardProps> = ({
         </Card>
 
         {hasDuplicateWarning && (
-          <div className="flex items-center gap-2 rounded-ctl border border-warn/35 bg-warn-soft px-2.5 py-1.5 text-[11px] font-medium text-warn-fg">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
+          <div className="flex items-start gap-2 rounded-ctl border border-warn/35 bg-warn-soft px-2.5 py-1.5 text-[11px] font-medium text-warn-fg leading-snug">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span className="line-clamp-2">
               {duplicateShortId
                 ? `${t('admin.receipts.duplicateWarningBadge')} · ${t('admin.receipts.duplicateOfLabel', { id: duplicateShortId })}`
                 : receipt.duplicateWarning || t('admin.receipts.duplicateWarningBadge')}

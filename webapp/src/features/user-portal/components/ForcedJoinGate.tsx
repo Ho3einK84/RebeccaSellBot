@@ -1,16 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import {
-  Megaphone,
-  ExternalLink,
-  CheckCircle2,
-  RefreshCw,
-  AlertTriangle,
-  Send,
-} from 'lucide-react';
-import { Card } from '@/shared/components/ui/Card.js';
+import { Megaphone, ExternalLink, CheckCircle2, AlertTriangle, Send } from 'lucide-react';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
+import { StatusScreen } from '@/shared/components/ui/StatusScreen.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
@@ -147,13 +140,9 @@ const ForcedJoinGateBody: React.FC<ForcedJoinGateBodyProps> = ({
           block
           loading={isChecking}
           disabled={isChecking}
+          icon={<CheckCircle2 className="w-4 h-4 shrink-0" />}
           onClick={() => void handleRecheck()}
         >
-          {isChecking ? (
-            <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          )}
           <span>
             {isChecking ? t('user.forcedJoin.checking') : t('user.forcedJoin.recheckBtn')}
           </span>
@@ -183,29 +172,20 @@ export const ForcedJoinFullScreen: React.FC<ForcedJoinFullScreenProps> = ({
 }) => {
   const { t } = useLanguage();
   return (
-    <div className="safe-top safe-bottom relative flex min-h-[100dvh] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
-      <Card
-        padding="lg"
-        className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-brand/30 text-center"
-      >
-        <IconTile tone="brand" size="lg">
-          <Megaphone />
-        </IconTile>
-        <div className="flex flex-col gap-1.5">
-          <h2 className="m-0 text-base font-semibold text-ink sm:text-lg leading-[1.4]">
-            {t('user.forcedJoin.title')}
-          </h2>
-          <p className="m-0 text-xs leading-relaxed text-ink-muted">{t('user.forcedJoin.desc')}</p>
-        </div>
-        <ForcedJoinGateBody
-          initialChannels={channels}
-          action="any"
-          onVerified={onVerified}
-          onNotify={onNotify}
-          showBackToBot
-        />
-      </Card>
-    </div>
+    <StatusScreen
+      tone="brand"
+      icon={<Megaphone />}
+      title={t('user.forcedJoin.title')}
+      description={t('user.forcedJoin.desc')}
+    >
+      <ForcedJoinGateBody
+        initialChannels={channels}
+        action="any"
+        onVerified={onVerified}
+        onNotify={onNotify}
+        showBackToBot
+      />
+    </StatusScreen>
   );
 };
 

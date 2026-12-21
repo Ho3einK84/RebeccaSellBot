@@ -19,6 +19,7 @@ import { computePurchaseShortfall } from '../../../../domain/services/WalletSupp
 import { RebeccaOriginDownError } from '../../../../domain/services/RebeccaService.js';
 import { resolvePurchasePackage } from '../../../../domain/services/PurchasePackageResolver.js';
 import {
+  customVolumeEnabled,
   isCustomServiceNameAllowed,
   onHoldDefaultEnabled,
   renewalRolloverEnabled,
@@ -408,6 +409,17 @@ export function registerUserShopRoutes(
       const telegramId = request.userSession?.telegramId;
       if (!telegramId) {
         return reply.code(401).send({ error: 'Unauthorized' });
+      }
+
+      if (
+        options.translationService &&
+        typeof options.translationService.getSetting === 'function' &&
+        !customVolumeEnabled(options.translationService)
+      ) {
+        return reply.code(403).send({
+          error: 'Custom volume orders are currently disabled',
+          code: 'CUSTOM_VOLUME_DISABLED',
+        });
       }
 
       const minGb =
@@ -1139,6 +1151,23 @@ export function registerUserShopRoutes(
 
         // Mirror permanent subscription artifact to user's Telegram chat (non-blocking)
         if (options.botApi && options.translationService) {
+          let artifactGbAmount = checkout.gbAmount;
+          if (
+            checkout.gbAmount > 0 &&
+            checkout.promoCode &&
+            typeof options.promoService?.getPromoCode === 'function'
+          ) {
+            try {
+              const appliedPromoRecord = await options.promoService.getPromoCode(
+                checkout.promoCode
+              );
+              if (appliedPromoRecord?.type === 'gift_gb' && appliedPromoRecord.value > 0) {
+                artifactGbAmount += appliedPromoRecord.value;
+              }
+            } catch {
+              // keep base gbAmount on lookup failure
+            }
+          }
           void sendWebAppConfigArtifact(
             options.botApi,
             {
@@ -1152,7 +1181,7 @@ export function registerUserShopRoutes(
               userLabel: configUserLabel,
               configId: checkout.configId ?? undefined,
               subUrl: result.subUrl,
-              gbAmount: checkout.gbAmount,
+              gbAmount: artifactGbAmount,
               durationDays: checkout.durationDays,
               startOnFirstUse,
               webAppUrl: options.webAppUrl,

@@ -27,7 +27,7 @@ export function registerAdminReceiptManagementRoutes(
       search?: string;
     };
   }>('/api/admin/receipts', async (request, reply) => {
-    const page = clampPositiveInt(request.query.page, 1, 1_000_000);
+    const page = clampPositiveInt(request.query.page, 1, 10_000);
     const limit = clampPositiveInt(request.query.limit, 10, 50);
     const status = request.query.status ?? 'pending';
     const rawSource = request.query.source;
@@ -136,20 +136,34 @@ export function registerAdminReceiptManagementRoutes(
             .filter((n) => Number.isSafeInteger(n) && n > 0);
 
     const allAdmins = services.adminService?.adminIds ?? services.adminIds ?? [];
-    const adminProfiles = await Promise.all(
-      allAdmins.map(async (id) => {
-        const profile =
-          typeof services.userService.findProfile === 'function'
-            ? await services.userService.findProfile(String(id)).catch(() => null)
-            : null;
-        return {
-          telegramId: id,
-          username: profile?.username ?? null,
-          firstName: profile?.firstName ?? null,
-          lastName: profile?.lastName ?? null,
-        };
-      })
-    );
+    const batchMap =
+      allAdmins.length > 0 && typeof services.userService.findBasicProfilesByIds === 'function'
+        ? await services.userService.findBasicProfilesByIds(allAdmins).catch(() => null)
+        : null;
+    const adminProfiles = batchMap
+      ? allAdmins.map((id) => {
+          const profile = batchMap.get(id);
+          return {
+            telegramId: id,
+            username: profile?.username ?? null,
+            firstName: profile?.firstName ?? null,
+            lastName: profile?.lastName ?? null,
+          };
+        })
+      : await Promise.all(
+          allAdmins.map(async (id) => {
+            const profile =
+              typeof services.userService.findProfile === 'function'
+                ? await services.userService.findProfile(String(id)).catch(() => null)
+                : null;
+            return {
+              telegramId: id,
+              username: profile?.username ?? null,
+              firstName: profile?.firstName ?? null,
+              lastName: profile?.lastName ?? null,
+            };
+          })
+        );
 
     return reply.code(200).send({
       enabled,
@@ -270,11 +284,19 @@ export function registerAdminReceiptManagementRoutes(
 
       if (action === 'approve') {
         let approvedCount = 0;
+        let skippedCount = 0;
+        const failedIds: string[] = [];
         for (const receiptId of cleanedIds) {
-          if (receiptId.toLowerCase().startsWith('fad_')) continue;
+          if (receiptId.toLowerCase().startsWith('fad_')) {
+            skippedCount += 1;
+            continue;
+          }
           try {
             const result = await services.walletService.approveTopup(receiptId, adminId);
-            if (!result) continue;
+            if (!result) {
+              skippedCount += 1;
+              continue;
+            }
             approvedCount += 1;
 
             if (services.botApi && services.translationService) {
@@ -292,11 +314,17 @@ export function registerAdminReceiptManagementRoutes(
               );
             }
           } catch (err) {
+            failedIds.push(receiptId);
             logger.error({ err, receiptId }, 'Batch receipt approval error');
           }
         }
 
-        return reply.code(200).send({ success: true, approvedCount });
+        return reply.code(200).send({
+          success: true,
+          approvedCount,
+          skippedCount,
+          failedIds,
+        });
       }
 
       return reply.code(400).send({ error: 'Unsupported batch action' });

@@ -1,10 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from '@/app/App.js';
+import { CHUNK_RELOAD_GUARD_KEY } from '@/shared/components/layout/ErrorBoundary.js';
 
-const CHUNK_RELOAD_GUARD_KEY = 'rsbot_chunk_reloaded';
-
-// Automatically recover once from stale hashed asset chunks after a fresh deploy
+// Automatically recover once from stale hashed asset chunks after a fresh deploy.
+// Note: CHUNK_RELOAD_GUARD_KEY is intentionally cleared inside App.tsx ONLY after
+// React mounts and remains stable, preventing infinite reload loops on persistent errors.
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
     try {
@@ -17,13 +18,6 @@ if (typeof window !== 'undefined') {
       // sessionStorage unavailable (e.g. restricted webview); allow ErrorBoundary fallback
     }
   });
-
-  // Clear reload guard once the app boots cleanly so future deploys can also auto-recover
-  try {
-    sessionStorage.removeItem(CHUNK_RELOAD_GUARD_KEY);
-  } catch {
-    // ignore
-  }
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

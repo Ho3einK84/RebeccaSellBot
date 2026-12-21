@@ -604,7 +604,8 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     );
   });
 
-  it('renders Hybrid Liquid Glass wrappers and verbatim primitives safely under SSR (fa/en), protects Persian cursive shaping, and excludes Three.js', () => {
+  it('renders Hybrid Liquid Glass wrappers and verbatim primitives safely under SSR (fa/en), protects Persian cursive shaping, and excludes Three.js', async () => {
+    await preloadLocale('en');
     resetGlassCapabilityCacheForTest();
     expect(detectWebGL2Support()).toBe(false);
     expect(detectReducedMotion()).toBe(false);

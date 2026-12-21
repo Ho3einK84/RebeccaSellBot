@@ -126,6 +126,7 @@ export function useReceiptSettings(enabled = true) {
   return {
     settings: query.data,
     isLoading: query.isLoading,
+    isError: query.isError,
     refetch: query.refetch,
     updateSettings: updateMutation.mutateAsync,
     isUpdating: updateMutation.isPending,

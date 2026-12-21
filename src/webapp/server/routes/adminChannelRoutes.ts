@@ -284,6 +284,12 @@ export function registerAdminChannelRoutes(
             .code(400)
             .send({ error: 'Invalid scheduledAt timestamp', code: 'INVALID_SCHEDULED_AT' });
         }
+        if (parsed.getTime() <= Date.now()) {
+          return reply.code(400).send({
+            error: 'Scheduled time must be in the future',
+            code: 'SCHEDULED_AT_IN_PAST',
+          });
+        }
         scheduledAt = parsed;
       }
 

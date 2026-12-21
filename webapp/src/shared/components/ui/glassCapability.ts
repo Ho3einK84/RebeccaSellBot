@@ -144,6 +144,21 @@ export function wrapGlassLabel(label: ReactNode, dir?: 'rtl' | 'ltr'): ReactNode
     if (dir === 'rtl' || hasComplexScript(str)) {
       return React.createElement('span', { dir: dir ?? 'rtl', className: 'inline-block' }, str);
     }
+    return label;
+  }
+  if (Array.isArray(label)) {
+    const hasStringWithScript = label.some(
+      (child) =>
+        (typeof child === 'string' || typeof child === 'number') &&
+        (dir === 'rtl' || hasComplexScript(String(child)))
+    );
+    if (hasStringWithScript) {
+      return React.createElement(
+        'span',
+        { dir: dir ?? 'rtl', className: 'inline-flex items-center gap-1' },
+        ...label
+      );
+    }
   }
   return label;
 }

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiClientError } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import type { NestedTranslationKey } from '@/shared/i18n/types.js';
@@ -42,15 +43,10 @@ function resolvePackageApiError(
   fallbackKey: NestedTranslationKey,
   t: (key: NestedTranslationKey) => string
 ): string {
-  if (err instanceof ApiClientError) {
-    if (err.code && err.code in SERVER_ERROR_KEY_MAP) {
-      return t(SERVER_ERROR_KEY_MAP[err.code as MappedServerCode]);
-    }
-    if (err.message) {
-      return err.message;
-    }
+  if (err instanceof ApiClientError && err.code && err.code in SERVER_ERROR_KEY_MAP) {
+    return t(SERVER_ERROR_KEY_MAP[err.code as MappedServerCode]);
   }
-  return t(fallbackKey);
+  return mapApiErrorToMessage(err, t, fallbackKey);
 }
 
 export function useAdminPackages(onNotify: (message: string, type?: 'success' | 'error') => void) {
@@ -446,6 +442,7 @@ export function useAdminPackages(onNotify: (message: string, type?: 'success' | 
     toggleCategory: (id: string, enabled?: boolean) =>
       toggleCategoryMutation.mutateAsync({ id, enabled }),
     isTogglingCategory: toggleCategoryMutation.isPending,
+    togglingCategoryId: toggleCategoryMutation.variables?.id ?? null,
 
     reorderCategories: reorderCategoriesMutation.mutateAsync,
     isReorderingCategories: reorderCategoriesMutation.isPending,

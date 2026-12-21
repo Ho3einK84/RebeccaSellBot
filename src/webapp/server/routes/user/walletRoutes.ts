@@ -457,16 +457,26 @@ export function registerUserWalletRoutes(
           const matchedByNum = configuredActiveCards.find(
             (c) => normalizeCardNumber(c.cardNumber) === rawCardNumber
           );
-          if (matchedByNum) {
-            cardId = matchedByNum.id;
-            normalizedCardNumber = matchedByNum.cardNumber;
+          if (!matchedByNum) {
+            return reply.code(400).send({
+              error: 'Selected bank card is not valid or inactive',
+              code: 'INVALID_BANK_CARD',
+            });
           }
+          cardId = matchedByNum.id;
+          normalizedCardNumber = matchedByNum.cardNumber;
         }
       } else {
         const legacyCardNum =
           typeof ts?.getSetting === 'function'
             ? normalizeCardNumber(ts.getSetting('card_number', ''))
             : '';
+        if (rawCardNumber && (!legacyCardNum || rawCardNumber !== legacyCardNum)) {
+          return reply.code(400).send({
+            error: 'Selected bank card is not valid or inactive',
+            code: 'INVALID_BANK_CARD',
+          });
+        }
         if (legacyCardNum && (!rawCardNumber || rawCardNumber === legacyCardNum)) {
           cardId = rawCardId === 'legacy_default' ? 'legacy_default' : undefined;
           normalizedCardNumber = legacyCardNum;

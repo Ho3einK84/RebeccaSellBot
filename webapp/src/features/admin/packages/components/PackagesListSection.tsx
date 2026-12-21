@@ -25,6 +25,7 @@ interface PackagesListSectionProps {
   categories: readonly AdminCategoryDto[];
   targets: readonly AdminTargetPanelDto[];
   maxPackages: number;
+  lowStockThreshold?: number;
   isFallbackActive: boolean;
   isTogglingPackage: boolean;
   togglingPackageId: string | null;
@@ -42,6 +43,7 @@ export const PackagesListSection: React.FC<PackagesListSectionProps> = ({
   categories,
   targets,
   maxPackages,
+  lowStockThreshold = 5,
   isFallbackActive,
   isTogglingPackage,
   togglingPackageId,
@@ -109,7 +111,7 @@ export const PackagesListSection: React.FC<PackagesListSectionProps> = ({
           <Input
             value={criteria.search}
             placeholder={t('admin.packages.filters.searchPlaceholder')}
-            className="ps-9 pe-8 text-xs"
+            className="ps-9 pe-8 text-base sm:text-xs"
             onChange={(e) => setCriteria((prev) => ({ ...prev, search: e.target.value }))}
           />
           {criteria.search && (
@@ -239,6 +241,8 @@ export const PackagesListSection: React.FC<PackagesListSectionProps> = ({
                 index={catalogIndex}
                 totalCount={packages.length}
                 reorderEnabled={!hasActiveFilters}
+                lowStockThreshold={lowStockThreshold}
+                atLimit={atLimit}
                 categoriesById={categoriesById}
                 targetsById={targetsById}
                 isToggling={isTogglingPackage && togglingPackageId === pkg.id}

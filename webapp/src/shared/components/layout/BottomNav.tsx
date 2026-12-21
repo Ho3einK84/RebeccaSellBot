@@ -53,7 +53,7 @@ export function BottomNav<T extends string>({
   return (
     <nav
       aria-label={ariaLabel}
-      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden pointer-events-none px-3 pb-3 safe-bottom ${className}`}
+      className={`rs-bottom-nav fixed inset-x-0 bottom-0 z-40 md:hidden pointer-events-none px-3 safe-bottom-pad ${className}`}
     >
       <div
         role="tablist"
@@ -69,7 +69,7 @@ export function BottomNav<T extends string>({
           const itemTone = item.badgeTone ?? badgeTone;
           const badgeBg =
             itemTone === 'danger'
-              ? 'bg-danger text-white'
+              ? 'bg-danger text-danger-ink'
               : itemTone === 'warn'
                 ? 'bg-warn text-warn-ink'
                 : 'bg-brand text-brand-ink';
@@ -90,7 +90,6 @@ export function BottomNav<T extends string>({
               type="button"
               role="tab"
               aria-selected={active}
-              aria-current={active ? 'page' : undefined}
               onClick={() => {
                 if (!active) {
                   triggerHaptic('selection');

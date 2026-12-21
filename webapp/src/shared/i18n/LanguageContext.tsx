@@ -4,6 +4,8 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
+  useRef,
   type ReactNode,
 } from 'react';
 import type {
@@ -12,40 +14,102 @@ import type {
   TranslationSchema,
   DeepPartial,
 } from './types.js';
-import { fa } from './locales/fa.js';
+import { coreFa } from './locales/core-fa.js';
 import { api } from '@/shared/lib/api.js';
 
-// Keep default `fa` dictionary synchronous for zero-flash first paint & SSR,
-// while lazy-loading secondary locales (`en`) on demand to shrink initial JS transfer.
-const loadedLocales: Partial<Record<SupportedLocale, DeepPartial<TranslationSchema>>> = {
-  fa,
-};
-const inflightLocaleLoads: Partial<
-  Record<SupportedLocale, Promise<DeepPartial<TranslationSchema>>>
-> = {};
+type CoreDict = DeepPartial<Omit<TranslationSchema, 'admin'>>;
+type AdminDict = DeepPartial<TranslationSchema['admin']>;
 
-export async function preloadLocale(
-  target: SupportedLocale
-): Promise<DeepPartial<TranslationSchema>> {
-  const cached = loadedLocales[target];
+// Keep default customer/core `fa` dictionary synchronous for zero-flash first paint & SSR,
+// while keeping the ~100 KB `admin` dictionary out of the customer bundle and lazy-loading
+// secondary locales (`en`, `admin-en`) on demand.
+const loadedCoreLocales: Partial<Record<SupportedLocale, CoreDict>> = {
+  fa: coreFa,
+};
+const loadedAdminLocales: Partial<Record<SupportedLocale, AdminDict>> = {};
+
+const inflightCoreLoads: Partial<Record<SupportedLocale, Promise<CoreDict>>> = {};
+const inflightAdminLoads: Partial<Record<SupportedLocale, Promise<AdminDict>>> = {};
+
+let adminScopeRegistered = false;
+const localeReadyListeners = new Set<() => void>();
+
+function notifyLocaleReady(): void {
+  for (const listener of localeReadyListeners) {
+    listener();
+  }
+}
+
+/**
+ * Called at module load time by Admin-only chunks (e.g. `AdminLayout`) so the Persian
+ * admin dictionary is available synchronously the instant the lazy Admin chunk loads,
+ * without adding ~100 KB to regular customer downloads.
+ */
+export function registerAdminLocaleDictionary(locale: SupportedLocale, dict: AdminDict): void {
+  adminScopeRegistered = true;
+  loadedAdminLocales[locale] = dict;
+  notifyLocaleReady();
+}
+
+export async function preloadAdminLocale(target: SupportedLocale): Promise<AdminDict> {
+  adminScopeRegistered = true;
+  const cached = loadedAdminLocales[target];
   if (cached) return cached;
 
-  const inflight = inflightLocaleLoads[target];
+  const inflight = inflightAdminLoads[target];
   if (inflight) return inflight;
 
   const promise = (async () => {
     if (target === 'en') {
-      const mod = await import('./locales/en.js');
-      loadedLocales.en = mod.en;
-      return mod.en;
+      const mod = await import('./locales/admin-en.js');
+      loadedAdminLocales.en = mod.adminEn;
+      notifyLocaleReady();
+      return mod.adminEn;
     }
-    return fa;
+    const mod = await import('./locales/admin-fa.js');
+    loadedAdminLocales.fa = mod.adminFa;
+    notifyLocaleReady();
+    return mod.adminFa;
   })().finally(() => {
-    delete inflightLocaleLoads[target];
+    delete inflightAdminLoads[target];
   });
 
-  inflightLocaleLoads[target] = promise;
+  inflightAdminLoads[target] = promise;
   return promise;
+}
+
+export async function preloadLocale(
+  target: SupportedLocale
+): Promise<DeepPartial<TranslationSchema>> {
+  const corePromise = (async (): Promise<CoreDict> => {
+    const cached = loadedCoreLocales[target];
+    if (cached) return cached;
+
+    const inflight = inflightCoreLoads[target];
+    if (inflight) return inflight;
+
+    const promise = (async () => {
+      if (target === 'en') {
+        const mod = await import('./locales/core-en.js');
+        loadedCoreLocales.en = mod.coreEn;
+        notifyLocaleReady();
+        return mod.coreEn;
+      }
+      return coreFa;
+    })().finally(() => {
+      delete inflightCoreLoads[target];
+    });
+
+    inflightCoreLoads[target] = promise;
+    return promise;
+  })();
+
+  const [coreDict, adminDict] = await Promise.all([
+    corePromise,
+    adminScopeRegistered ? preloadAdminLocale(target) : Promise.resolve(loadedAdminLocales[target]),
+  ]);
+
+  return adminDict ? { ...coreDict, admin: adminDict } : coreDict;
 }
 
 function getNestedValue(obj: unknown, path: string): string | undefined {
@@ -89,7 +153,21 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
 }) => {
   const [locale, setLocaleState] = useState<SupportedLocale>(initialLocale);
   const [loadedVersion, setLoadedVersion] = useState(0);
+  const localeRef = useRef<SupportedLocale>(locale);
+  const localeReqSeqRef = useRef(0);
   const isRtl = locale === 'fa';
+
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
+
+  useEffect(() => {
+    const onReady = () => setLoadedVersion((v) => v + 1);
+    localeReadyListeners.add(onReady);
+    return () => {
+      localeReadyListeners.delete(onReady);
+    };
+  }, []);
 
   // Sync locale state if initialLocale changes
   useEffect(() => {
@@ -98,9 +176,11 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
     }
   }, [initialLocale]);
 
-  // Lazily hydrate non-default locale bundle when selected
+  // Lazily hydrate non-default locale bundle when selected or once admin scope registers
   useEffect(() => {
-    if (loadedLocales[locale]) return;
+    const needsCore = !loadedCoreLocales[locale];
+    const needsAdmin = adminScopeRegistered && !loadedAdminLocales[locale];
+    if (!needsCore && !needsAdmin) return;
     let cancelled = false;
     void preloadLocale(locale).then(() => {
       if (!cancelled) {
@@ -110,7 +190,7 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [locale]);
+  }, [locale, loadedVersion]);
 
   // Sync html dir and lang attributes when locale changes
   useEffect(() => {
@@ -126,59 +206,87 @@ export const LanguageProvider: React.FC<LanguageProviderProps> = ({
     ): string => {
       void loadedVersion;
       const activeLocale = targetLocale ?? locale;
-      const currentDict = loadedLocales[activeLocale] ?? loadedLocales.fa ?? fa;
-      let text = getNestedValue(currentDict, key) ?? getNestedValue(fa, key) ?? key;
+      let text: string | undefined;
 
+      if (key.startsWith('admin.')) {
+        const subKey = key.slice(6);
+        const activeAdmin = loadedAdminLocales[activeLocale];
+        const fallbackAdmin = loadedAdminLocales.fa;
+        text = getNestedValue(activeAdmin, subKey) ?? getNestedValue(fallbackAdmin, subKey);
+        if (
+          text === undefined &&
+          typeof window !== 'undefined' &&
+          !loadedAdminLocales[activeLocale]
+        ) {
+          void preloadAdminLocale(activeLocale);
+        }
+      } else {
+        const currentCore = loadedCoreLocales[activeLocale] ?? loadedCoreLocales.fa ?? coreFa;
+        text = getNestedValue(currentCore, key) ?? getNestedValue(coreFa, key);
+      }
+
+      let resolved = text ?? key;
       if (params) {
         for (const [paramKey, val] of Object.entries(params)) {
-          text = text.replaceAll(`{${paramKey}}`, String(val));
+          resolved = resolved.replaceAll(`{${paramKey}}`, String(val));
         }
       }
-      return text;
+      return resolved;
     },
     [locale, loadedVersion]
   );
 
-  const setLocale = async (newLocale: SupportedLocale): Promise<boolean> => {
-    if (!languageSelectionEnabled || newLocale === locale) {
-      return false;
-    }
-
-    const previousLocale = locale;
-    // Load dictionary before flipping locale if not yet cached
-    if (!loadedLocales[newLocale]) {
-      try {
-        await preloadLocale(newLocale);
-        setLoadedVersion((v) => v + 1);
-      } catch {
-        // Fallback dictionary remains usable even if chunk fails
+  const setLocale = useCallback(
+    async (newLocale: SupportedLocale): Promise<boolean> => {
+      if (!languageSelectionEnabled || newLocale === localeRef.current) {
+        return false;
       }
-    }
-    // Optimistic update
-    setLocaleState(newLocale);
 
-    const ok = await api.updateUserLocale(newLocale);
-    if (!ok) {
-      // Revert if API failed
-      setLocaleState(previousLocale);
-      return false;
-    }
-    return true;
-  };
+      const previousLocale = localeRef.current;
+      const seq = ++localeReqSeqRef.current;
+      // Load dictionary before flipping locale if not yet cached
+      if (
+        !loadedCoreLocales[newLocale] ||
+        (adminScopeRegistered && !loadedAdminLocales[newLocale])
+      ) {
+        try {
+          await preloadLocale(newLocale);
+          setLoadedVersion((v) => v + 1);
+        } catch {
+          // Fallback dictionary remains usable even if chunk fails
+        }
+      }
+      if (seq !== localeReqSeqRef.current) return false;
+      // Optimistic update
+      localeRef.current = newLocale;
+      setLocaleState(newLocale);
 
-  return (
-    <LanguageContext.Provider
-      value={{
-        locale,
-        isRtl,
-        languageSelectionEnabled,
-        t,
-        setLocale,
-      }}
-    >
-      {children}
-    </LanguageContext.Provider>
+      const ok = await api.updateUserLocale(newLocale);
+      if (!ok) {
+        // Revert only if no newer locale toggle superseded this request
+        if (seq === localeReqSeqRef.current) {
+          localeRef.current = previousLocale;
+          setLocaleState(previousLocale);
+        }
+        return false;
+      }
+      return true;
+    },
+    [languageSelectionEnabled]
   );
+
+  const value = useMemo<LanguageContextType>(
+    () => ({
+      locale,
+      isRtl,
+      languageSelectionEnabled,
+      t,
+      setLocale,
+    }),
+    [locale, isRtl, languageSelectionEnabled, t, setLocale]
+  );
+
+  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 };
 
 export const useLanguage = (): LanguageContextType => {

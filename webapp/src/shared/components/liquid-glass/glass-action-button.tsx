@@ -50,28 +50,10 @@
 // Without WebGL2 it is a plain button with a divider. COPY VERBATIM. MIT.
 
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
 
 import { GlassLayer, type GlassMaterial } from './glass-layer'
-import { sweepFrom, sweepPage, type SWEEP, type SweepFrom } from './glass-sweep'
 
 export type GlassActionState = 'idle' | 'pending' | 'success'
-
-/** The page's turn on a success: `sweepPage`'s own options, with the action as its work. */
-export type GlassActionSweep = {
-  /**
-   * Turns the page as the band leaves: a navigation, or a state update (flushed for you). It runs
-   * inside a view transition, so the new page has to be there when it returns or resolves.
-   * Left out, the band crosses the page as it is, and the button's success is what has changed.
-   */
-  change?: () => unknown
-  /** Where the band comes from: a side of the screen, or `center`, a ring out of the button. Default: `SWEEP.from`. */
-  from?: SweepFrom
-  /** Four colours of your own (hex), from the back of the band's wake to its front; `null` is the kit's palette. Default: `SWEEP.colors`. */
-  colors?: readonly string[] | null
-  /** Numbers of `SWEEP` for this button's turn alone (a palette of its own, say), as `sweepPage` takes them. `from` and `colors` win over it. */
-  tune?: Partial<typeof SWEEP>
-}
 
 export type GlassActionButtonProps = {
   /** The idle label; also the button's accessible name. */
@@ -92,14 +74,6 @@ export type GlassActionButtonProps = {
   resetKey?: unknown
   /** The droplet's idle icon. Default: an arrow. */
   icon?: ReactNode
-  /**
-   * Turn the page on a success: the page leans in towards the button while the action runs (a
-   * second and a half at the least, `SWEEP.gather`), then a band of colour crosses the screen and
-   * the success lands behind it, with whatever `change` did to the page. `true` is the band alone.
-   * Where no sweep can play (reduced motion, no WebGL, no view transitions) the button behaves as
-   * it does without it, and `change` is still called. One per app, not one per button.
-   */
-  sweep?: boolean | GlassActionSweep
   material?: GlassMaterial
   size?: 'sm' | 'md' | 'lg'
   /** Clear glass: how much tint covers the backdrop (0–1). */
@@ -188,7 +162,6 @@ export function GlassActionButton({
   resetAfter = 0,
   resetKey,
   icon,
-  sweep = false,
   material = 'clear',
   size = 'md',
   tint,
@@ -245,7 +218,7 @@ export function GlassActionButton({
     setFailed(false)
   }, [resetKey])
 
-  const run = (host: HTMLButtonElement) => {
+  const run = () => {
     if (state !== 'idle' || disabled) return
     const id = ++runId.current
     const current = () => alive.current && id === runId.current
@@ -266,26 +239,7 @@ export function GlassActionButton({
       }
       onActionError?.(error)
     }
-    const turn = sweep === true ? {} : sweep || null
-    if (!turn) return void work.then(land, fail)
-    // The page turns on the success: it lands inside the sweep's change, with the caller's own,
-    // so that it is behind the band and not ahead of it. The updates are flushed there and then:
-    // the new page has to be there when the change returns.
-    const change = () => {
-      let turned: unknown
-      flushSync(() => {
-        land()
-        turned = turn.change?.()
-      })
-      return turned
-    }
-    // A failed action lets the page go by itself (`sweepPage` does that); the button is told here.
-    // Clear glass shows the page, so the ring crosses it as it crosses the page: kept clear of the
-    // ring, as a filled button is, it would be a hole of the page's colour in the band.
-    const from = sweepFrom(host, turn.from)
-    if (material === 'clear') from.under = null
-    if (sweepPage({ ...from, colors: turn.colors, tune: turn.tune, work, change })) work.catch(fail)
-    else work.then(change, fail)
+    void work.then(land, fail)
   }
 
   const swap = touched ? { 'data-glass-in': '' } : {}
@@ -304,7 +258,7 @@ export function GlassActionButton({
       aria-busy={state === 'pending'}
       aria-disabled={state !== 'idle' || undefined}
       disabled={disabled}
-      onClick={(event) => run(event.currentTarget)}
+      onClick={() => run()}
       style={{ paddingRight: s.merged }}
       className={`inline-flex shrink-0 cursor-pointer items-center rounded-full font-semibold whitespace-nowrap outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:cursor-default ${s.host} ${fallback[material]} ${className}`}
       {...rest}

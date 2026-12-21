@@ -196,8 +196,14 @@ export const QuoteSimulatorCard: React.FC<QuoteSimulatorCardProps> = ({
           </div>
 
           <div className="sm:pt-5">
-            <Button type="submit" variant="primary" size="md" loading={isSimulating} block>
-              <Calculator className="w-4 h-4" />
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              loading={isSimulating}
+              block
+              icon={<Calculator className="w-4 h-4" />}
+            >
               <span>
                 {isSimulating
                   ? t('admin.packages.simulator.calculating')

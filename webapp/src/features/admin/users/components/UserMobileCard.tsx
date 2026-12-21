@@ -61,13 +61,13 @@ export const UserMobileCard: React.FC<UserMobileCardProps> = ({
                 </Badge>
               )}
             </div>
-            <div className="text-xs tnum mt-0.5 truncate">
+            <div className="text-xs tnum mt-0.5 min-w-0">
               {user.username ? (
-                <bdi dir="ltr" className="font-medium text-brand-fg">
+                <bdi dir="ltr" className="block truncate text-start font-medium text-brand-fg">
                   @{user.username}
                 </bdi>
               ) : (
-                <span className="text-ink-muted">{t('admin.users.noUsername')}</span>
+                <span className="block truncate text-ink-muted">{t('admin.users.noUsername')}</span>
               )}
             </div>
           </div>

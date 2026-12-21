@@ -6,7 +6,6 @@ import {
   Check,
   Send,
   History,
-  ShieldCheck,
   ExternalLink,
   Gift,
   AlertCircle,
@@ -15,7 +14,6 @@ import {
   Receipt,
   ArrowLeftRight,
   ArrowRight,
-  FileImage,
   Zap,
   Coins,
   RefreshCw,
@@ -34,7 +32,14 @@ import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { TransactionItem } from '@/features/user-portal/components/TransactionItem.js';
 import { WalletTransferModal } from '@/features/user-portal/components/WalletTransferModal.js';
-import { formatCardNumberSpaced, parseTopupAmountInput } from '@/shared/lib/formatters.js';
+import { BankCardHero } from '@/shared/components/ui/BankCardHero.js';
+import { ReceiptDropzone } from '@/shared/components/ui/ReceiptDropzone.js';
+import {
+  formatDurationClock,
+  formatPercent,
+  parseTopupAmountInput,
+} from '@/shared/lib/formatters.js';
+import { useSubmitGuard } from '@/shared/hooks/useSubmitGuard.js';
 import { useUserReceipts, useUserTransactions } from '../hooks/useUserPortalData.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
@@ -64,18 +69,12 @@ interface WalletTabProps {
   pendingReceipt?: PendingReceiptInfo | null;
   activePaymentOrder?: UserPaymentOrderDto | null;
   deficitContext?: WalletDeficitContext | null;
+  isActive?: boolean;
   onClearDeficit?: () => void;
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
 const FORAPP_MANUAL_HINT_DELAY_SECONDS = 5 * 60;
-
-function formatCountdown(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
 
 const TOPUP_PRESETS = [50_000, 100_000, 200_000, 500_000];
 
@@ -145,14 +144,25 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   pendingReceipt,
   activePaymentOrder,
   deficitContext,
+  isActive = true,
   onClearDeficit,
   onNotify,
 }) => {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const { formatToman, formatNumber, formatIsoDate } = useFormatters();
   const { copy, isCopied } = useCopy();
   const { triggerHaptic } = useHaptic();
+  const { runGuarded: runTopupGuarded } = useSubmitGuard();
+  const { runGuarded: runCancelGuarded } = useSubmitGuard();
+  const { runGuarded: runGiftGuarded } = useSubmitGuard();
   const queryClient = useQueryClient();
+
+  const onNotifyRef = useRef(onNotify);
+  const onClearDeficitRef = useRef(onClearDeficit);
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+    onClearDeficitRef.current = onClearDeficit;
+  }, [onNotify, onClearDeficit]);
 
   const [historyMode, setHistoryMode] = useState<'transactions' | 'receipts'>('transactions');
   const [txFilter, setTxFilter] = useState<TransactionFilterType>('all');
@@ -165,6 +175,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     activePaymentOrder ?? null
   );
   const [showManualFallbackOnOrder, setShowManualFallbackOnOrder] = useState(false);
+  const [confirmCancelOrder, setConfirmCancelOrder] = useState(false);
   const [isCheckingOrder, setIsCheckingOrder] = useState(false);
   const [isCancellingOrder, setIsCancellingOrder] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
@@ -180,7 +191,6 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const [selectedFile, setSelectedFile] = useState<{ name: string; base64: string } | null>(null);
   const [isSubmittingReceipt, setIsSubmittingReceipt] = useState(false);
   const submittingReceiptRef = useRef(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastAppliedDeficitRef = useRef<WalletDeficitContext | null>(null);
 
   // Gift code & Transfer state
@@ -221,10 +231,17 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   // Sync active order from profile load — also clear stale orders that became
   // terminal or disappeared on the server when profile refreshes.
   const lastServerOrderIdRef = useRef<string | null>(activePaymentOrder?.id ?? null);
+  const dismissedOrderIdRef = useRef<string | null>(null);
   useEffect(() => {
     const serverId = activePaymentOrder?.id ?? null;
+    if (serverId !== dismissedOrderIdRef.current) {
+      dismissedOrderIdRef.current = null;
+    }
     if (activePaymentOrder) {
-      if (!activeOrder || activeOrder.id === serverId) {
+      if (
+        serverId !== dismissedOrderIdRef.current &&
+        (!activeOrder || activeOrder.id === serverId)
+      ) {
         setActiveOrder(activePaymentOrder);
         if (activePaymentOrder.provider === 'nowpayments') {
           setPaymentMethod('crypto');
@@ -244,12 +261,21 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     }
   }, [nowpaymentsEnabled, cardNumber, allCardsCapReached, activeOrder]);
 
-  // Live countdown & elapsed timer for active automated order
+  // Live countdown & elapsed timer for active automated order (paused when tab is inactive)
   useEffect(() => {
-    if (!activeOrder || (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')) {
-      setRemainingSeconds(0);
-      setElapsedSeconds(0);
-      setTotalOrderSeconds(0);
+    if (
+      !isActive ||
+      !activeOrder ||
+      (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')
+    ) {
+      if (
+        !activeOrder ||
+        (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')
+      ) {
+        setRemainingSeconds(0);
+        setElapsedSeconds(0);
+        setTotalOrderSeconds(0);
+      }
       return;
     }
     const createdMs = new Date(activeOrder.createdAt).getTime();
@@ -270,7 +296,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     updateTimers();
     const timer = setInterval(updateTimers, 1000);
     return () => clearInterval(timer);
-  }, [activeOrder]);
+  }, [activeOrder, isActive]);
 
   // Recover missed NOWPayments IPNs when returning from gateway with ?NP_id=...
   useEffect(() => {
@@ -346,9 +372,13 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   }, [activeOrder, currency, formatToman, onClearDeficit, onNotify, queryClient, t, triggerHaptic]);
 
   // Background auto-poll every 10s while automated order is pending/confirming.
-  // Pauses automatically while the tab/WebView is hidden and polls immediately on return.
+  // Pauses automatically while the tab/WebView is hidden or WalletTab is inactive.
   useEffect(() => {
-    if (!activeOrder || (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')) {
+    if (
+      !isActive ||
+      !activeOrder ||
+      (activeOrder.status !== 'pending' && activeOrder.status !== 'confirming')
+    ) {
       return;
     }
     let cancelled = false;
@@ -360,15 +390,16 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         if (res.order.status === 'completed') {
           setActiveOrder(null);
           setShowManualFallbackOnOrder(false);
+          setConfirmCancelOrder(false);
           setAmountInput('');
-          onClearDeficit?.();
+          onClearDeficitRef.current?.();
           queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
             prev ? { ...prev, activePaymentOrder: null } : prev
           );
           await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
           triggerHaptic('success');
-          onNotify(
+          onNotifyRef.current(
             t('user.wallet.orderCompletedToast')
               .replace('{amount}', formatToman(res.order.creditedAmount ?? res.order.payableAmount))
               .replace('{currency}', currency),
@@ -406,7 +437,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [activeOrder, currency, formatToman, onClearDeficit, onNotify, queryClient, t, triggerHaptic]);
+  }, [activeOrder, currency, formatToman, isActive, queryClient, t, triggerHaptic]);
 
   // Auto-fill deposit input ONLY when a new deficitContext arrives (do not overwrite
   // a user-typed amount when switching between Card and Crypto payment methods).
@@ -424,17 +455,23 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     setPreparedTopup(null);
   }, [deficitContext, minAmount, maxAmount]);
 
-  const { data: txQueryData, isFetching: isFetchingTx } = useUserTransactions(page, 10, txFilter);
+  const {
+    data: txQueryData,
+    isFetching: isFetchingTx,
+    isError: isTxError,
+    refetch: refetchTx,
+  } = useUserTransactions(page, 10, txFilter);
   const isLoadingTxPage = (page > 1 || txFilter !== 'all') && isFetchingTx && !txQueryData;
   const currentTransactions =
     txQueryData?.transactions ?? (page === 1 && txFilter === 'all' ? transactions : []);
   const totalPages = txQueryData?.totalPages ?? 1;
 
-  const { data: receiptsQueryData, isFetching: isFetchingReceipts } = useUserReceipts(
-    receiptsPage,
-    10,
-    historyMode === 'receipts'
-  );
+  const {
+    data: receiptsQueryData,
+    isFetching: isFetchingReceipts,
+    isError: isReceiptsError,
+    refetch: refetchReceipts,
+  } = useUserReceipts(receiptsPage, 10, historyMode === 'receipts');
   const receiptsList = receiptsQueryData?.receipts ?? [];
   const receiptsTotalPages = receiptsQueryData?.totalPages ?? 1;
 
@@ -491,54 +528,57 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const handlePrepareTopup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAmountValid || isPreparingTopup) return;
-    setIsPreparingTopup(true);
-    setTopupError(null);
-    triggerHaptic('medium');
+    await runTopupGuarded(async () => {
+      setIsPreparingTopup(true);
+      setTopupError(null);
+      setConfirmCancelOrder(false);
+      triggerHaptic('medium');
 
-    try {
-      if (paymentMethod === 'crypto' && nowpaymentsEnabled) {
-        const res = await api.createUserNowPaymentsOrder(parsedAmount);
-        setActiveOrder(res.order);
-        setShowManualFallbackOnOrder(false);
-        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
-          prev ? { ...prev, activePaymentOrder: res.order } : prev
-        );
-        void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-        triggerHaptic('success');
-      } else if (paymentMethod === 'card' && forappEnabled) {
-        const res = await api.createUserForAppOrder(parsedAmount);
-        setActiveOrder(res.order);
-        setShowManualFallbackOnOrder(false);
-        setSelectedFile(null);
-        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
-          prev ? { ...prev, activePaymentOrder: res.order } : prev
-        );
-        void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-        triggerHaptic('success');
-      } else {
-        const res = await api.prepareUserTopup(parsedAmount);
-        setPreparedTopup(res);
-        setSelectedFile(null);
-        triggerHaptic('success');
-      }
-    } catch (err: unknown) {
-      triggerHaptic('error');
-      let msg = t('common.error');
-      if (err instanceof ApiClientError) {
-        if (err.code === 'ALL_CARDS_CAP_REACHED') msg = t('user.wallet.allCardsCapDesc');
-        else if (err.code === 'NO_BANK_CARD') msg = t('user.wallet.cardTopupUnavailableDesc');
-        else if (err.code === 'AMOUNT_TOO_SMALL_USD')
-          msg = t('user.wallet.cryptoAmountTooSmallUsd');
-        else if (err.code === 'PENDING_RECEIPT_EXISTS') {
-          msg = t('user.wallet.pendingReceiptSubtitle');
+      try {
+        if (paymentMethod === 'crypto' && nowpaymentsEnabled) {
+          const res = await api.createUserNowPaymentsOrder(parsedAmount);
+          setActiveOrder(res.order);
+          setShowManualFallbackOnOrder(false);
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: res.order } : prev
+          );
           void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-        } else if (err.code === 'INVALID_TOPUP_AMOUNT') msg = t('common.invalidAmount');
-        else if (err.message) msg = err.message;
+          triggerHaptic('success');
+        } else if (paymentMethod === 'card' && forappEnabled) {
+          const res = await api.createUserForAppOrder(parsedAmount);
+          setActiveOrder(res.order);
+          setShowManualFallbackOnOrder(false);
+          setSelectedFile(null);
+          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+            prev ? { ...prev, activePaymentOrder: res.order } : prev
+          );
+          void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          triggerHaptic('success');
+        } else {
+          const res = await api.prepareUserTopup(parsedAmount);
+          setPreparedTopup(res);
+          setSelectedFile(null);
+          triggerHaptic('success');
+        }
+      } catch (err: unknown) {
+        triggerHaptic('error');
+        let msg = t('common.error');
+        if (err instanceof ApiClientError) {
+          if (err.code === 'ALL_CARDS_CAP_REACHED') msg = t('user.wallet.allCardsCapDesc');
+          else if (err.code === 'NO_BANK_CARD') msg = t('user.wallet.cardTopupUnavailableDesc');
+          else if (err.code === 'AMOUNT_TOO_SMALL_USD')
+            msg = t('user.wallet.cryptoAmountTooSmallUsd');
+          else if (err.code === 'PENDING_RECEIPT_EXISTS') {
+            msg = t('user.wallet.pendingReceiptSubtitle');
+            void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          } else if (err.code === 'INVALID_TOPUP_AMOUNT') msg = t('common.invalidAmount');
+          else if (err.message) msg = err.message;
+        }
+        setTopupError(msg);
+      } finally {
+        setIsPreparingTopup(false);
       }
-      setTopupError(msg);
-    } finally {
-      setIsPreparingTopup(false);
-    }
+    });
   };
 
   const handleCheckActiveOrderStatus = async () => {
@@ -601,23 +641,27 @@ export const WalletTab: React.FC<WalletTabProps> = ({
 
   const handleCancelActiveOrder = async () => {
     if (!activeOrder || isCancellingOrder) return;
-    setIsCancellingOrder(true);
-    triggerHaptic('medium');
-    try {
-      await api.cancelUserPaymentOrder(activeOrder.id);
-      setActiveOrder(null);
-      setShowManualFallbackOnOrder(false);
-      setSelectedFile(null);
-      queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
-        prev ? { ...prev, activePaymentOrder: null } : prev
-      );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-      onNotify(t('user.wallet.orderCancelledToast'), 'success');
-    } catch {
-      onNotify(t('common.error'), 'error');
-    } finally {
-      setIsCancellingOrder(false);
-    }
+    await runCancelGuarded(async () => {
+      setIsCancellingOrder(true);
+      triggerHaptic('medium');
+      try {
+        await api.cancelUserPaymentOrder(activeOrder.id);
+        setActiveOrder(null);
+        setShowManualFallbackOnOrder(false);
+        setConfirmCancelOrder(false);
+        setSelectedFile(null);
+        setTopupError(null);
+        queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+          prev ? { ...prev, activePaymentOrder: null } : prev
+        );
+        await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+        onNotify(t('user.wallet.orderCancelledToast'), 'success');
+      } catch {
+        onNotify(t('common.error'), 'error');
+      } finally {
+        setIsCancellingOrder(false);
+      }
+    });
   };
 
   const handleOpenExternalGateway = (url: string) => {
@@ -740,30 +784,41 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     e.preventDefault();
     const trimmed = giftCode.trim();
     if (!trimmed || isRedeemingGift) return;
-    setIsRedeemingGift(true);
-    setGiftFeedback(null);
-    triggerHaptic('medium');
-    try {
-      await api.redeemGiftPromo(trimmed);
-      setGiftCode('');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-      void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
-      triggerHaptic('success');
-      const msg = t('user.wallet.giftCodeSuccess');
-      setGiftFeedback({ type: 'success', message: msg });
-      onNotify(msg, 'success');
-    } catch (err: unknown) {
-      triggerHaptic('error');
-      let msg = t('user.shop.promoInvalid');
-      if (err instanceof ApiClientError && err.code === 'PROMO_NOT_ALLOWED') {
-        msg = t('user.shop.promoNotAllowedForGroup');
-      } else if (err instanceof ApiClientError && err.code === 'PROMO_PURCHASE_ONLY') {
-        msg = t('user.wallet.giftCodeNotCredit');
+    await runGiftGuarded(async () => {
+      setIsRedeemingGift(true);
+      setGiftFeedback(null);
+      triggerHaptic('medium');
+      try {
+        await api.redeemGiftPromo(trimmed);
+        setGiftCode('');
+        void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+        void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
+        triggerHaptic('success');
+        const msg = t('user.wallet.giftCodeSuccess');
+        setGiftFeedback({ type: 'success', message: msg });
+        onNotify(msg, 'success');
+      } catch (err: unknown) {
+        triggerHaptic('error');
+        let msg = t('common.networkError');
+        if (
+          err instanceof ApiClientError &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 408
+        ) {
+          if (err.code === 'PROMO_NOT_ALLOWED') {
+            msg = t('user.shop.promoNotAllowedForGroup');
+          } else if (err.code === 'PROMO_PURCHASE_ONLY') {
+            msg = t('user.wallet.giftCodeNotCredit');
+          } else {
+            msg = t('user.shop.promoInvalid');
+          }
+        }
+        setGiftFeedback({ type: 'error', message: msg });
+      } finally {
+        setIsRedeemingGift(false);
       }
-      setGiftFeedback({ type: 'error', message: msg });
-    } finally {
-      setIsRedeemingGift(false);
-    }
+    });
   };
 
   const activeCard = preparedTopup?.card ?? {
@@ -1058,7 +1113,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                         ? t('user.wallet.orderExpired')
                         : t('user.wallet.orderExpiresIn').replace(
                             '{time}',
-                            formatCountdown(remainingSeconds)
+                            formatDurationClock(remainingSeconds, locale)
                           )}
                 </Badge>
               </div>
@@ -1077,7 +1132,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                           <span>{t('user.wallet.forappListeningSms')}</span>
                         </span>
                         <span className="text-ink-muted tnum font-mono">
-                          {formatCountdown(remainingSeconds)}
+                          <bdi dir="ltr">{formatDurationClock(remainingSeconds, locale)}</bdi>
                         </span>
                       </div>
                       {totalOrderSeconds > 0 && (
@@ -1100,58 +1155,18 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                   )}
 
                   {/* Bank Card for ForApp Auto Transfer */}
-                  <div className="rounded-card rs-hero-bank text-obsidian-ink p-4 sm:p-5 flex flex-col justify-between gap-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-white/80">
-                        <ShieldCheck className="w-4 h-4 text-sky-400" />
-                        <span>{activeOrder.bankName || t('user.wallet.bankCard')}</span>
-                      </div>
-                      <Badge variant="success" size="xs">
-                        {t('user.wallet.methodCardAutoBadge')}
-                      </Badge>
-                    </div>
-                    <div className="flex flex-col gap-1 my-1">
-                      <span className="text-[11px] text-white/65">
-                        {t('user.wallet.cardNumber')}
-                      </span>
-                      <bdi
-                        dir="ltr"
-                        className="font-mono text-lg sm:text-xl font-semibold tracking-wider text-amber-300 text-start select-all"
-                      >
-                        {formatCardNumberSpaced(activeOrder.cardNumber || cardNumber)}
-                      </bdi>
-                    </div>
-                    <div className="flex items-center justify-between pt-3 border-t border-white/10 gap-3">
-                      <div className="flex flex-col min-w-0">
-                        <span className="text-[11px] text-white/65">
-                          {t('user.wallet.cardHolder')}
-                        </span>
-                        <span className="text-xs sm:text-sm font-semibold text-white truncate">
-                          {activeOrder.cardHolder || cardHolder || '—'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyCard(activeOrder.cardNumber || cardNumber)}
-                        className={`h-10 px-3 rounded-ctl font-medium text-xs inline-flex items-center gap-1.5 press rs-focus cursor-pointer shrink-0 border transition-colors ${
-                          isCopied('bank-card')
-                            ? 'bg-ok border-ok text-white'
-                            : 'bg-white/12 hover:bg-white/20 text-white border-white/20'
-                        }`}
-                      >
-                        {isCopied('bank-card') ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {isCopied('bank-card')
-                            ? t('user.wallet.cardCopied')
-                            : t('user.wallet.copyCard')}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
+                  <BankCardHero
+                    bankName={activeOrder.bankName || t('user.wallet.bankCard')}
+                    cardNumber={activeOrder.cardNumber || cardNumber}
+                    cardHolder={activeOrder.cardHolder || cardHolder}
+                    cardNumberLabel={t('user.wallet.cardNumber')}
+                    cardHolderLabel={t('user.wallet.cardHolder')}
+                    copyLabel={t('user.wallet.copyCard')}
+                    copiedLabel={t('user.wallet.cardCopied')}
+                    copied={isCopied('bank-card')}
+                    onCopy={() => void handleCopyCard(activeOrder.cardNumber || cardNumber)}
+                    badgeText={t('user.wallet.methodCardAutoBadge')}
+                  />
 
                   {/* Exact Unique Amount + Highlighted Suffix + Dual Copy (Toman & Rial) */}
                   {(() => {
@@ -1268,25 +1283,61 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                       className="flex-1"
                       loading={isCheckingOrder}
                       onClick={() => void handleCheckActiveOrderStatus()}
+                      icon={<RefreshCw className="w-4 h-4 shrink-0" />}
                     >
-                      <RefreshCw className="w-4 h-4 shrink-0" />
                       <span>
                         {isCheckingOrder
                           ? t('user.wallet.orderCheckingStatus')
                           : t('user.wallet.orderCheckStatusBtn')}
                       </span>
                     </Button>
-                    <Button
-                      type="button"
-                      size="md"
-                      variant="secondary"
-                      loading={isCancellingOrder}
-                      onClick={() => void handleCancelActiveOrder()}
-                    >
-                      <X className="w-4 h-4 shrink-0" />
-                      <span>{t('user.wallet.orderCancelBtn')}</span>
-                    </Button>
+                    {!confirmCancelOrder && (
+                      <Button
+                        type="button"
+                        size="md"
+                        variant="secondary"
+                        disabled={isCancellingOrder}
+                        onClick={() => {
+                          triggerHaptic('warning');
+                          setConfirmCancelOrder(true);
+                        }}
+                      >
+                        <X className="w-4 h-4 shrink-0" />
+                        <span>{t('user.wallet.orderCancelBtn')}</span>
+                      </Button>
+                    )}
                   </div>
+
+                  {confirmCancelOrder && (
+                    <div className="rounded-tile border border-warn/35 bg-warn-soft/75 p-3 flex flex-col gap-2.5 anim-pop">
+                      <div className="flex items-start gap-2 text-xs text-warn-fg leading-relaxed">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{t('user.wallet.orderCancelBtn')}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="flex-1"
+                          disabled={isCancellingOrder}
+                          onClick={() => setConfirmCancelOrder(false)}
+                        >
+                          {t('common.cancel')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          className="flex-1"
+                          loading={isCancellingOrder}
+                          onClick={() => void handleCancelActiveOrder()}
+                        >
+                          {t('common.confirm')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* 5-Minute Delayed Confirmation Guidance Banner */}
                   {activeOrder.status === 'pending' &&
@@ -1352,39 +1403,15 @@ export const WalletTab: React.FC<WalletTabProps> = ({
 
                       {showManualFallbackOnOrder && (
                         <div className="flex flex-col gap-2.5">
-                          <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,application/pdf"
-                            onChange={(e) => void handleFileChange(e)}
-                            className="hidden"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => fileInputRef.current?.click()}
+                          <ReceiptDropzone
+                            compact
+                            selectedFile={selectedFile}
+                            onFileSelect={(e) => void handleFileChange(e)}
                             disabled={isSubmittingReceipt}
-                            className={`w-full p-3.5 rounded-tile border-2 border-dashed flex flex-col items-center justify-center gap-1 text-center cursor-pointer transition-colors ${
-                              selectedFile
-                                ? 'border-ok/50 bg-ok-soft/50 text-ok-fg'
-                                : 'border-line-strong bg-surface-2 hover:bg-surface-3 text-ink-soft'
-                            }`}
-                          >
-                            {selectedFile ? (
-                              <>
-                                <FileImage className="w-5 h-5" />
-                                <span className="text-xs font-semibold truncate max-w-full px-2">
-                                  {selectedFile.name}
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <Upload className="w-5 h-5 text-brand-fg" />
-                                <span className="text-xs font-semibold text-ink">
-                                  {t('user.wallet.uploadReceiptLabel')}
-                                </span>
-                              </>
-                            )}
-                          </button>
+                            error={topupError}
+                            uploadLabel={t('user.wallet.uploadReceiptLabel')}
+                          />
+
                           <Button
                             type="button"
                             size="sm"
@@ -1393,8 +1420,8 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                             loading={isSubmittingReceipt}
                             disabled={!selectedFile || isSubmittingReceipt}
                             onClick={() => void handleSubmitReceipt()}
+                            icon={<Upload className="w-4 h-4 shrink-0" />}
                           >
-                            <Upload className="w-4 h-4 shrink-0" />
                             <span>
                               {isSubmittingReceipt
                                 ? t('user.wallet.submittingReceipt')
@@ -1474,7 +1501,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                           {t('user.wallet.cryptoCashbackLabel')}
                         </span>
                         <Badge variant="success" size="xs">
-                          +{formatNumber(activeOrder.cashbackPercent ?? 0)}%
+                          <bdi dir="ltr">
+                            +{formatPercent(activeOrder.cashbackPercent ?? 0, locale)}
+                          </bdi>
                         </Badge>
                       </div>
                     )}
@@ -1510,27 +1539,99 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                       className="flex-1"
                       loading={isCheckingOrder}
                       onClick={() => void handleCheckActiveOrderStatus()}
+                      icon={<RefreshCw className="w-4 h-4 shrink-0" />}
                     >
-                      <RefreshCw className="w-4 h-4 shrink-0" />
                       <span>
                         {isCheckingOrder
                           ? t('user.wallet.orderCheckingStatus')
                           : t('user.wallet.orderCheckStatusBtn')}
                       </span>
                     </Button>
-                    {activeOrder.status === 'pending' && (
+                    {activeOrder.status === 'pending' && !confirmCancelOrder && (
                       <Button
                         type="button"
                         size="md"
                         variant="secondary"
-                        loading={isCancellingOrder}
-                        onClick={() => void handleCancelActiveOrder()}
+                        disabled={isCancellingOrder}
+                        onClick={() => {
+                          triggerHaptic('warning');
+                          setConfirmCancelOrder(true);
+                        }}
                       >
                         <X className="w-4 h-4 shrink-0" />
                         <span>{t('user.wallet.orderCancelBtn')}</span>
                       </Button>
                     )}
+                    {(activeOrder.status === 'partially_paid' ||
+                      activeOrder.status === 'expired' ||
+                      activeOrder.status === 'failed' ||
+                      activeOrder.status === 'cancelled') && (
+                      <Button
+                        type="button"
+                        size="md"
+                        variant="secondary"
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          dismissedOrderIdRef.current = activeOrder.id;
+                          setActiveOrder(null);
+                          setShowManualFallbackOnOrder(false);
+                          setConfirmCancelOrder(false);
+                          setTopupError(null);
+                          queryClient.setQueryData<UserProfileResponse>(
+                            queryKeys.user.profile,
+                            (prev) => (prev ? { ...prev, activePaymentOrder: null } : prev)
+                          );
+                        }}
+                      >
+                        <X className="w-4 h-4 shrink-0" />
+                        <span>{t('common.back')}</span>
+                      </Button>
+                    )}
                   </div>
+
+                  {activeOrder.status === 'pending' && confirmCancelOrder && (
+                    <div className="rounded-tile border border-warn/35 bg-warn-soft/75 p-3 flex flex-col gap-2.5 anim-pop">
+                      <div className="flex items-start gap-2 text-xs text-warn-fg leading-relaxed">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{t('user.wallet.orderCancelBtn')}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="flex-1"
+                          disabled={isCancellingOrder}
+                          onClick={() => setConfirmCancelOrder(false)}
+                        >
+                          {t('common.cancel')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          className="flex-1"
+                          loading={isCancellingOrder}
+                          onClick={() => void handleCancelActiveOrder()}
+                        >
+                          {t('common.confirm')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeOrder.status === 'partially_paid' && settings?.supportUrl && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      block
+                      onClick={() => handleOpenExternalGateway(settings.supportUrl!)}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('user.dashboard.supportHelp')}</span>
+                    </Button>
+                  )}
                 </>
               )}
             </Card>
@@ -1797,67 +1898,18 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                 /* Step 2: Bank Card + Exact Unique Amount + Native Receipt Upload */
                 <div className="flex flex-col gap-4 anim-pop">
                   {/* Anodized Matte Bank Card Presentation */}
-                  <div className="rounded-card rs-hero-bank text-obsidian-ink p-4 sm:p-5 flex flex-col justify-between gap-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        className="w-10 h-7 rounded-md bg-gradient-to-br from-amber-200/30 via-amber-300/20 to-amber-500/15 border border-amber-300/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] flex items-center justify-center"
-                        aria-hidden="true"
-                      >
-                        <div className="w-6 h-4 border border-amber-300/40 rounded-xs grid grid-cols-2" />
-                      </div>
-
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-white/80">
-                        <ShieldCheck className="w-4 h-4 text-sky-400" />
-                        <span>{preparedTopup.card.bankName || t('user.wallet.bankCard')}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-1 my-1">
-                      <span className="text-[11px] text-white/65">
-                        {t('user.wallet.cardNumber')}
-                      </span>
-                      <bdi
-                        dir="ltr"
-                        className="font-mono text-lg sm:text-xl font-semibold tracking-wider text-amber-300 text-start select-all"
-                      >
-                        {formatCardNumberSpaced(preparedTopup.card.cardNumber)}
-                      </bdi>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-3 border-t border-white/10 gap-3">
-                      <div className="flex flex-col min-w-0">
-                        <span className="text-[11px] text-white/65">
-                          {t('user.wallet.cardHolder')}
-                        </span>
-                        <span className="text-xs sm:text-sm font-semibold text-white truncate">
-                          {preparedTopup.card.cardHolder || '—'}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyCard(preparedTopup.card.cardNumber)}
-                        className={`h-11 px-3.5 rounded-ctl font-medium text-xs inline-flex items-center justify-center gap-1.5 press rs-focus cursor-pointer shrink-0 border transition-colors ${
-                          isCopied('bank-card')
-                            ? 'bg-ok border-ok text-white'
-                            : 'bg-white/12 hover:bg-white/20 text-white border-white/20'
-                        }`}
-                        aria-label={t('user.wallet.copyCard')}
-                      >
-                        {isCopied('bank-card') ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 anim-pop" />
-                            <span>{t('user.wallet.cardCopied')}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>{t('user.wallet.copyCard')}</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
+                  <BankCardHero
+                    showChip
+                    bankName={preparedTopup.card.bankName || t('user.wallet.bankCard')}
+                    cardNumber={preparedTopup.card.cardNumber}
+                    cardHolder={preparedTopup.card.cardHolder}
+                    cardNumberLabel={t('user.wallet.cardNumber')}
+                    cardHolderLabel={t('user.wallet.cardHolder')}
+                    copyLabel={t('user.wallet.copyCard')}
+                    copiedLabel={t('user.wallet.cardCopied')}
+                    copied={isCopied('bank-card')}
+                    onCopy={() => void handleCopyCard(preparedTopup.card.cardNumber)}
+                  />
 
                   {/* Exact Payable Amount Banner */}
                   <div
@@ -1911,53 +1963,15 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                   {/* Native File Upload Box */}
                   {preparedTopup.nativeUploadEnabled && (
                     <div className="flex flex-col gap-2.5">
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,application/pdf"
-                        onChange={(e) => void handleFileChange(e)}
-                        className="hidden"
-                      />
-
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
+                      <ReceiptDropzone
+                        selectedFile={selectedFile}
+                        onFileSelect={(e) => void handleFileChange(e)}
                         disabled={isSubmittingReceipt}
-                        className={`w-full p-4 rounded-tile border-2 border-dashed flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors ${
-                          selectedFile
-                            ? 'border-ok/50 bg-ok-soft/50 text-ok-fg'
-                            : 'border-line-strong bg-surface-2 hover:bg-surface-3 text-ink-soft'
-                        }`}
-                      >
-                        {selectedFile ? (
-                          <>
-                            <FileImage className="w-6 h-6" />
-                            <span className="text-xs font-semibold truncate max-w-full px-2">
-                              {selectedFile.name}
-                            </span>
-                            <span className="text-[11px] underline">
-                              {t('user.wallet.changeReceiptFile')}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <Upload className="w-6 h-6 text-brand-fg" />
-                            <span className="text-xs font-semibold text-ink">
-                              {t('user.wallet.uploadReceiptLabel')}
-                            </span>
-                            <span className="text-[11px] text-ink-muted">
-                              {t('user.wallet.uploadReceiptHint')}
-                            </span>
-                          </>
-                        )}
-                      </button>
-
-                      {topupError && (
-                        <div className="rounded-tile border border-danger/30 bg-danger-soft p-2.5 text-xs text-danger-fg flex items-start gap-2">
-                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <span>{topupError}</span>
-                        </div>
-                      )}
+                        error={topupError}
+                        uploadLabel={t('user.wallet.uploadReceiptLabel')}
+                        uploadHint={t('user.wallet.uploadReceiptHint')}
+                        changeLabel={t('user.wallet.changeReceiptFile')}
+                      />
 
                       <LiquidGlassButton
                         type="button"
@@ -2125,6 +2139,21 @@ export const WalletTab: React.FC<WalletTabProps> = ({
 
               {isLoadingTxPage ? (
                 <SkeletonList count={3} />
+              ) : isTxError && currentTransactions.length === 0 ? (
+                <Card padding="lg" className="flex flex-col items-center gap-2.5 text-center">
+                  <p role="alert" className="text-xs text-danger-fg m-0">
+                    {t('common.networkError')}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void refetchTx()}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('common.retry')}</span>
+                  </Button>
+                </Card>
               ) : currentTransactions.length === 0 ? (
                 <Card padding="lg" className="text-center text-xs text-ink-muted">
                   {t('user.wallet.txEmpty')}
@@ -2158,6 +2187,21 @@ export const WalletTab: React.FC<WalletTabProps> = ({
             </>
           ) : isFetchingReceipts && receiptsList.length === 0 ? (
             <SkeletonList count={3} />
+          ) : isReceiptsError && receiptsList.length === 0 ? (
+            <Card padding="lg" className="flex flex-col items-center gap-2.5 text-center">
+              <p role="alert" className="text-xs text-danger-fg m-0">
+                {t('common.networkError')}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => void refetchReceipts()}
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('common.retry')}</span>
+              </Button>
+            </Card>
           ) : receiptsList.length === 0 ? (
             <Card padding="lg" className="text-center text-xs text-ink-muted">
               {t('user.wallet.receiptsEmpty')}
@@ -2195,8 +2239,13 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                           </Badge>
                         </div>
                         <span className="text-[11px] text-ink-muted tnum truncate">
-                          #{r.shortId} · {formatIsoDate(r.createdAt)}
-                          {r.cardNumber ? ` · ${r.cardNumber}` : ''}
+                          <bdi dir="ltr">#{r.shortId}</bdi> · {formatIsoDate(r.createdAt)}
+                          {r.cardNumber ? (
+                            <>
+                              {' '}
+                              · <bdi dir="ltr">{r.cardNumber}</bdi>
+                            </>
+                          ) : null}
                         </span>
                       </div>
                     </div>

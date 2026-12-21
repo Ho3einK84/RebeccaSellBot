@@ -29,148 +29,159 @@ export function registerAdminPanelManagementRoutes(
     return { ok: true, value: parsed };
   };
 
-  // GET /api/admin/panels
-  adminScope.get('/api/admin/panels', async (_request, reply) => {
-    const panels = services.panelRegistry.listPanels();
-    const customTarget = services.pricingService?.getCustomVolumeTarget();
-    const fleetSnapshot = services.inventoryService
-      ? await services.inventoryService.getFleetCapacitySnapshot().catch(() => null)
-      : null;
-    const panelSnapById = new Map(
-      (fleetSnapshot?.panels ?? []).map((snap) => [snap.panelId, snap])
-    );
+  // GET /api/admin/panels (?includeHealth=0 skips live 3.5s per-panel health probes for dropdown pickers)
+  adminScope.get<{ Querystring: { includeHealth?: string } }>(
+    '/api/admin/panels',
+    async (request, reply) => {
+      const includeHealth =
+        request.query?.includeHealth !== '0' && request.query?.includeHealth !== 'false';
+      const panels = services.panelRegistry.listPanels();
+      const customTarget = services.pricingService?.getCustomVolumeTarget();
+      const fleetSnapshot = services.inventoryService
+        ? await services.inventoryService.getFleetCapacitySnapshot().catch(() => null)
+        : null;
+      const panelSnapById = new Map(
+        (fleetSnapshot?.panels ?? []).map((snap) => [snap.panelId, snap])
+      );
 
-    const enrichedPanels = await Promise.all(
-      panels.map(async (panel) => {
-        const panelSnap = panelSnapById.get(panel.id);
-        let activeConfigsCount = panelSnap?.activeConfigsCount ?? 0;
-        let healthy = panel.enabled;
-        let latencyMs: number | undefined;
+      const enrichedPanels = await Promise.all(
+        panels.map(async (panel) => {
+          const panelSnap = panelSnapById.get(panel.id);
+          let activeConfigsCount = panelSnap?.activeConfigsCount ?? 0;
+          let healthy = panel.enabled;
+          let latencyMs: number | undefined;
 
-        if (!panelSnap) {
-          try {
-            if (typeof services.panelRegistry.getPanelUsage === 'function') {
-              const countRes = await services.panelRegistry.getPanelUsage(panel.id);
-              activeConfigsCount = countRes.activeConfigsCount;
+          if (!panelSnap) {
+            try {
+              if (typeof services.panelRegistry.getPanelUsage === 'function') {
+                const countRes = await services.panelRegistry.getPanelUsage(panel.id);
+                activeConfigsCount = countRes.activeConfigsCount;
+              }
+            } catch {
+              // default to 0
             }
-          } catch {
-            // default to 0
           }
-        }
 
-        try {
-          if (panel.enabled && typeof services.panelRegistry.testConnection === 'function') {
-            const testRes = await withTimeout(
-              services.panelRegistry.testConnection(panel.id),
-              3_500
-            );
-            healthy = testRes.ok;
-            latencyMs = testRes.latencyMs;
-          } else if (panel.enabled && typeof services.panelRegistry.getService === 'function') {
-            const service = services.panelRegistry.getService(panel.id);
-            const start = Date.now();
-            healthy = await withTimeout(service.checkHealth(), 3_500);
-            latencyMs = Date.now() - start;
+          if (includeHealth) {
+            try {
+              if (panel.enabled && typeof services.panelRegistry.testConnection === 'function') {
+                const testRes = await withTimeout(
+                  services.panelRegistry.testConnection(panel.id),
+                  3_500
+                );
+                healthy = testRes.ok;
+                latencyMs = testRes.latencyMs;
+              } else if (panel.enabled && typeof services.panelRegistry.getService === 'function') {
+                const service = services.panelRegistry.getService(panel.id);
+                const start = Date.now();
+                healthy = await withTimeout(service.checkHealth(), 3_500);
+                latencyMs = Date.now() - start;
+              } else if (!panel.enabled) {
+                healthy = false;
+              }
+            } catch {
+              healthy = false;
+            }
           } else if (!panel.enabled) {
             healthy = false;
           }
-        } catch {
-          healthy = false;
-        }
 
-        const packagesCount = services.pricingService
-          ? services.pricingService.getPackages(panel.id, undefined, true).length
-          : 0;
+          const packagesCount = services.pricingService
+            ? services.pricingService.getPackages(panel.id, undefined, true).length
+            : 0;
 
-        const svcSnapById = new Map((panelSnap?.services ?? []).map((svc) => [svc.serviceId, svc]));
-        const servicesWithCustom = panel.services.map((s) => {
-          const svcSnap = svcSnapById.get(s.serviceId);
+          const svcSnapById = new Map(
+            (panelSnap?.services ?? []).map((svc) => [svc.serviceId, svc])
+          );
+          const servicesWithCustom = panel.services.map((s) => {
+            const svcSnap = svcSnapById.get(s.serviceId);
+            return {
+              ...s,
+              enabled: svcSnap?.enabled ?? s.enabled ?? true,
+              maxConfigs: svcSnap?.maxConfigs ?? s.maxConfigs ?? null,
+              stockRemaining: svcSnap?.stockRemaining ?? s.stockRemaining ?? null,
+              dailyCreateLimit: svcSnap?.dailyCreateLimit ?? s.dailyCreateLimit ?? null,
+              activeConfigsCount: svcSnap?.activeConfigsCount ?? 0,
+              reservedCount: svcSnap?.reservedCount ?? 0,
+              todayCreatedCount: svcSnap?.todayCreatedCount ?? 0,
+              remainingCapacity: svcSnap?.remainingCapacity ?? null,
+              utilizationPercent: svcSnap?.utilizationPercent ?? null,
+              isAvailableForCreate:
+                svcSnap?.isAvailableForCreate ??
+                ((panelSnap?.isAvailableForCreate ?? panel.enabled) && (s.enabled ?? true)),
+              unavailableReason: svcSnap?.unavailableReason ?? null,
+              isCustomTarget:
+                customTarget?.panelId === panel.id && customTarget?.serviceId === s.serviceId,
+            };
+          });
+
           return {
-            ...s,
-            enabled: svcSnap?.enabled ?? s.enabled ?? true,
-            maxConfigs: svcSnap?.maxConfigs ?? s.maxConfigs ?? null,
-            stockRemaining: svcSnap?.stockRemaining ?? s.stockRemaining ?? null,
-            dailyCreateLimit: svcSnap?.dailyCreateLimit ?? s.dailyCreateLimit ?? null,
-            activeConfigsCount: svcSnap?.activeConfigsCount ?? 0,
-            reservedCount: svcSnap?.reservedCount ?? 0,
-            todayCreatedCount: svcSnap?.todayCreatedCount ?? 0,
-            remainingCapacity: svcSnap?.remainingCapacity ?? null,
-            utilizationPercent: svcSnap?.utilizationPercent ?? null,
-            isAvailableForCreate:
-              svcSnap?.isAvailableForCreate ??
-              ((panelSnap?.isAvailableForCreate ?? panel.enabled) && (s.enabled ?? true)),
-            unavailableReason: svcSnap?.unavailableReason ?? null,
-            isCustomTarget:
-              customTarget?.panelId === panel.id && customTarget?.serviceId === s.serviceId,
+            ...panel,
+            maxConfigs: panelSnap?.maxConfigs ?? panel.maxConfigs ?? null,
+            stockRemaining: panelSnap?.stockRemaining ?? panel.stockRemaining ?? null,
+            dailyCreateLimit: panelSnap?.dailyCreateLimit ?? panel.dailyCreateLimit ?? null,
+            reservedCount: panelSnap?.reservedCount ?? 0,
+            todayCreatedCount: panelSnap?.todayCreatedCount ?? 0,
+            remainingCapacity: panelSnap?.remainingCapacity ?? null,
+            utilizationPercent: panelSnap?.utilizationPercent ?? null,
+            isAvailableForCreate: panelSnap?.isAvailableForCreate ?? panel.enabled,
+            unavailableReason: panelSnap?.unavailableReason ?? null,
+            services: servicesWithCustom,
+            packagesCount,
+            activeConfigsCount,
+            healthy,
+            latencyMs,
           };
-        });
-
-        return {
-          ...panel,
-          maxConfigs: panelSnap?.maxConfigs ?? panel.maxConfigs ?? null,
-          stockRemaining: panelSnap?.stockRemaining ?? panel.stockRemaining ?? null,
-          dailyCreateLimit: panelSnap?.dailyCreateLimit ?? panel.dailyCreateLimit ?? null,
-          reservedCount: panelSnap?.reservedCount ?? 0,
-          todayCreatedCount: panelSnap?.todayCreatedCount ?? 0,
-          remainingCapacity: panelSnap?.remainingCapacity ?? null,
-          utilizationPercent: panelSnap?.utilizationPercent ?? null,
-          isAvailableForCreate: panelSnap?.isAvailableForCreate ?? panel.enabled,
-          unavailableReason: panelSnap?.unavailableReason ?? null,
-          services: servicesWithCustom,
-          packagesCount,
-          activeConfigsCount,
-          healthy,
-          latencyMs,
-        };
-      })
-    );
-
-    const totalPanels = enrichedPanels.length;
-    const enabledPanels = enrichedPanels.filter((p) => p.enabled);
-    const healthyPanels = enrichedPanels.filter((p) => p.enabled && p.healthy).length;
-    const disabledPanels = enrichedPanels.filter((p) => !p.enabled).length;
-    const unhealthyPanels = enrichedPanels.filter((p) => p.enabled && !p.healthy).length;
-    const totalActiveConfigs = enrichedPanels.reduce(
-      (acc, p) => acc + (p.activeConfigsCount ?? 0),
-      0
-    );
-    const totalServices = enrichedPanels.reduce((acc, p) => acc + p.services.length, 0);
-    const allHealthy = totalPanels > 0 && enabledPanels.length > 0 && unhealthyPanels === 0;
-    const fullPanelsCount =
-      fleetSnapshot?.summary.fullPanelsCount ??
-      enrichedPanels.filter((p) => p.enabled && !p.isAvailableForCreate).length;
-    const lowCapacityPanelsCount = fleetSnapshot?.summary.lowCapacityPanelsCount ?? 0;
-    const pausedServicesCount =
-      fleetSnapshot?.summary.pausedServicesCount ??
-      enrichedPanels.reduce(
-        (acc, p) => acc + p.services.filter((s) => s.enabled === false).length,
-        0
-      );
-    const fullServicesCount =
-      fleetSnapshot?.summary.fullServicesCount ??
-      enrichedPanels.reduce(
-        (acc, p) =>
-          acc + p.services.filter((s) => s.enabled !== false && !s.isAvailableForCreate).length,
-        0
+        })
       );
 
-    return reply.code(200).send({
-      panels: enrichedPanels,
-      fleetSummary: {
-        totalPanels,
-        healthyPanels,
-        disabledPanels,
-        unhealthyPanels,
-        totalActiveConfigs,
-        totalServices,
-        allHealthy,
-        fullPanelsCount,
-        lowCapacityPanelsCount,
-        pausedServicesCount,
-        fullServicesCount,
-      },
-    });
-  });
+      const totalPanels = enrichedPanels.length;
+      const enabledPanels = enrichedPanels.filter((p) => p.enabled);
+      const healthyPanels = enrichedPanels.filter((p) => p.enabled && p.healthy).length;
+      const disabledPanels = enrichedPanels.filter((p) => !p.enabled).length;
+      const unhealthyPanels = enrichedPanels.filter((p) => p.enabled && !p.healthy).length;
+      const totalActiveConfigs = enrichedPanels.reduce(
+        (acc, p) => acc + (p.activeConfigsCount ?? 0),
+        0
+      );
+      const totalServices = enrichedPanels.reduce((acc, p) => acc + p.services.length, 0);
+      const allHealthy = totalPanels > 0 && enabledPanels.length > 0 && unhealthyPanels === 0;
+      const fullPanelsCount =
+        fleetSnapshot?.summary.fullPanelsCount ??
+        enrichedPanels.filter((p) => p.enabled && !p.isAvailableForCreate).length;
+      const lowCapacityPanelsCount = fleetSnapshot?.summary.lowCapacityPanelsCount ?? 0;
+      const pausedServicesCount =
+        fleetSnapshot?.summary.pausedServicesCount ??
+        enrichedPanels.reduce(
+          (acc, p) => acc + p.services.filter((s) => s.enabled === false).length,
+          0
+        );
+      const fullServicesCount =
+        fleetSnapshot?.summary.fullServicesCount ??
+        enrichedPanels.reduce(
+          (acc, p) =>
+            acc + p.services.filter((s) => s.enabled !== false && !s.isAvailableForCreate).length,
+          0
+        );
+
+      return reply.code(200).send({
+        panels: enrichedPanels,
+        fleetSummary: {
+          totalPanels,
+          healthyPanels,
+          disabledPanels,
+          unhealthyPanels,
+          totalActiveConfigs,
+          totalServices,
+          allHealthy,
+          fullPanelsCount,
+          lowCapacityPanelsCount,
+          pausedServicesCount,
+          fullServicesCount,
+        },
+      });
+    }
+  );
 
   // POST /api/admin/panels
   adminScope.post<{

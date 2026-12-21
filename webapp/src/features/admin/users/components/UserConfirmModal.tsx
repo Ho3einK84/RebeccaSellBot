@@ -1,11 +1,7 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Check, ShieldCheck } from 'lucide-react';
-import { Modal } from '@/shared/components/ui/Modal.js';
-import { Button } from '@/shared/components/ui/Button.js';
-import { Input } from '@/shared/components/ui/Input.js';
-import { IconTile } from '@/shared/components/ui/IconTile.js';
+import React from 'react';
+import { AlertTriangle, ShieldCheck } from 'lucide-react';
+import { ConfirmModal } from '@/shared/components/ui/ConfirmModal.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
-import { useThemeTokens } from '@/shared/theme/useThemeTokens.js';
 
 interface UserConfirmModalProps {
   isOpen: boolean;
@@ -35,76 +31,22 @@ export const UserConfirmModal: React.FC<UserConfirmModalProps> = ({
   loading = false,
 }) => {
   const { t } = useLanguage();
-  const { textSecondary } = useThemeTokens();
-  const [reason, setReason] = useState('');
-
-  if (!isOpen) return null;
-
-  const handleConfirm = () => {
-    onConfirm(reason.trim() || undefined);
-  };
-
-  const handleClose = () => {
-    setReason('');
-    onClose();
-  };
-
-  const tileTone = variant === 'danger' ? 'danger' : variant === 'warning' ? 'warn' : 'ok';
 
   return (
-    <Modal
+    <ConfirmModal
       isOpen={isOpen}
-      onClose={handleClose}
-      maxWidth="sm"
-      closeOnBackdrop={!loading}
+      onClose={onClose}
+      onConfirm={onConfirm}
       title={title}
-      icon={
-        <IconTile tone={tileTone} size="sm">
-          {variant === 'primary' ? <ShieldCheck /> : <AlertTriangle />}
-        </IconTile>
-      }
-      footer={
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            className="flex-1"
-            onClick={handleClose}
-            disabled={loading}
-          >
-            {cancelLabel || t('common.cancel')}
-          </Button>
-
-          <Button
-            type="button"
-            variant={variant === 'danger' ? 'danger' : 'primary'}
-            className="flex-1"
-            onClick={handleConfirm}
-            loading={loading}
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>{confirmLabel}</span>
-          </Button>
-        </div>
-      }
-    >
-      <div className="space-y-4">
-        <p className={`text-xs leading-relaxed m-0 ${textSecondary}`}>{description}</p>
-
-        {showReasonInput && (
-          <div className="space-y-1.5">
-            <label className={`text-xs font-medium block ${textSecondary}`}>
-              {t('admin.users.banReasonLabel')}
-            </label>
-            <Input
-              type="text"
-              placeholder={reasonPlaceholder || t('admin.users.banReasonPlaceholder')}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </div>
-        )}
-      </div>
-    </Modal>
+      description={description}
+      confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
+      variant={variant === 'primary' ? 'success' : variant}
+      icon={variant === 'primary' ? <ShieldCheck /> : <AlertTriangle />}
+      showReasonInput={showReasonInput}
+      reasonLabel={t('admin.users.banReasonLabel')}
+      reasonPlaceholder={reasonPlaceholder || t('admin.users.banReasonPlaceholder')}
+      loading={loading}
+    />
   );
 };

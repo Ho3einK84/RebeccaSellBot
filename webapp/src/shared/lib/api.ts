@@ -279,6 +279,11 @@ async function fetchWithAuth(
       credentials: fetchInit.credentials ?? 'same-origin',
       headers,
     });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new ApiClientError('Request timed out', 408, 'REQUEST_TIMEOUT');
+    }
+    throw err;
   } finally {
     cleanup();
   }
@@ -298,13 +303,16 @@ async function fetchWithAuth(
         await refreshInFlight;
         return await fetchWithAuth(url, options, true);
       } catch {
-        // Refresh failed; notify listeners and fall through to 401 error
+        // Refresh failed; drop stale in-memory token before notifying listeners
+        inMemoryToken = null;
         notifySessionExpired();
       }
     } else {
+      inMemoryToken = null;
       notifySessionExpired();
     }
   } else if (response.status === 401 && isRetry && !url.includes('/api/auth/')) {
+    inMemoryToken = null;
     notifySessionExpired();
   }
 
@@ -335,7 +343,15 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<T>
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
-  const data = (await response.json()) as T;
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  let data: T;
+  try {
+    data = (await response.json()) as T;
+  } catch {
+    throw new ApiClientError('Invalid server response', response.status, 'INVALID_RESPONSE');
+  }
   // HTTP 202 with pending-outcome code (e.g. PURCHASE_OUTCOME_PENDING / REFUND_OUTCOME_PENDING)
   // has response.ok === true; surface it as ApiClientError(202) so callers transition cleanly
   // to the verification/reconciliation state instead of hanging in processing.
@@ -356,7 +372,7 @@ async function request<T>(url: string, options: RequestOptions = {}): Promise<T>
   return data;
 }
 
-async function requestBlob(url: string, options: RequestInit = {}): Promise<Blob> {
+async function requestBlob(url: string, options: RequestOptions = {}): Promise<Blob> {
   const response = await fetchWithAuth(url, options);
   if (!response.ok) {
     throw await parseErrorResponse(response);
@@ -393,7 +409,8 @@ export const api = {
     }
   },
 
-  fetchBlob: (url: string, options: RequestInit = {}): Promise<Blob> => requestBlob(url, options),
+  fetchBlob: (url: string, options: RequestOptions = {}): Promise<Blob> =>
+    requestBlob(url, options),
 
   getAdminStats: (options?: { refresh?: boolean }): Promise<StatsResponse> =>
     request<StatsResponse>(options?.refresh ? '/api/admin/stats?refresh=1' : '/api/admin/stats'),
@@ -809,7 +826,10 @@ export const api = {
       }
     ),
 
-  getAdminPanels: (): Promise<PanelsResponse> => request<PanelsResponse>('/api/admin/panels'),
+  getAdminPanels: (options?: { includeHealth?: boolean }): Promise<PanelsResponse> =>
+    request<PanelsResponse>(
+      options?.includeHealth === false ? '/api/admin/panels?includeHealth=0' : '/api/admin/panels'
+    ),
 
   getAdminPanelLimits: (panelId: string, forceRefresh = false): Promise<PanelLimitsResponse> =>
     request<PanelLimitsResponse>(
@@ -966,6 +986,7 @@ export const api = {
     disableNotification?: boolean;
     pinMessage?: boolean;
     scheduledAt?: string | null;
+    idempotencyKey?: string;
   }): Promise<{ job: AdminBroadcastJobDto }> =>
     request<{ job: AdminBroadcastJobDto }>('/api/admin/broadcasts', {
       method: 'POST',

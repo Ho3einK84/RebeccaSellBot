@@ -84,8 +84,17 @@ export function registerAdminModulesSummaryRoute(
         activeCount: fjChannels.filter((c) => c.enabled).length,
       };
 
-      // Concurrent DB-backed lightweight summaries (isolated per module so one error never breaks the tab)
+      // Concurrent DB-backed lightweight summaries (isolated per module so one error never breaks the tab).
+      // Avoid calling `getNowPaymentsAdminConfig()` when lightweight `isNowPaymentsEnabled()` is available
+      // so ModulesTab never stalls on an external USD/Toman exchange-rate HTTP fetch.
+      const hasLightForApp =
+        typeof options.automatedPaymentService?.isForAppEnabled === 'function' &&
+        typeof options.automatedPaymentService?.getForAppUnmatchedCount === 'function';
+      const hasLightNowPayments =
+        typeof options.automatedPaymentService?.isNowPaymentsEnabled === 'function';
+
       const [
+        forappLightUnmatched,
         forappCfg,
         nowpaymentsCfg,
         bulkGiftList,
@@ -93,12 +102,18 @@ export function registerAdminModulesSummaryRoute(
         broadcastList,
         channelsList,
         manualReviewList,
+        orphanSummary,
         promoSummary,
         discountsList,
       ] = await Promise.all([
+        hasLightForApp
+          ? options.automatedPaymentService!.getForAppUnmatchedCount().catch(() => 0)
+          : Promise.resolve(null),
+        !hasLightForApp &&
         typeof options.automatedPaymentService?.getForAppAdminConfig === 'function'
           ? options.automatedPaymentService.getForAppAdminConfig().catch(() => null)
           : Promise.resolve(null),
+        !hasLightNowPayments &&
         typeof options.automatedPaymentService?.getNowPaymentsAdminConfig === 'function'
           ? options.automatedPaymentService.getNowPaymentsAdminConfig().catch(() => null)
           : Promise.resolve(null),
@@ -117,6 +132,9 @@ export function registerAdminModulesSummaryRoute(
         typeof options.cleanupService?.listManualReview === 'function'
           ? options.cleanupService.listManualReview().catch(() => null)
           : Promise.resolve(null),
+        typeof options.cleanupService?.getOrphanSummary === 'function'
+          ? options.cleanupService.getOrphanSummary().catch(() => null)
+          : Promise.resolve(null),
         typeof options.promoService?.getPromoSummaryStats === 'function'
           ? options.promoService.getPromoSummaryStats(now).catch(() => null)
           : Promise.resolve(null),
@@ -126,9 +144,15 @@ export function registerAdminModulesSummaryRoute(
       ]);
 
       const gateways = {
-        forappEnabled: Boolean(forappCfg?.enabled),
-        forappUnmatchedCount: Number(forappCfg?.unmatchedCount ?? 0),
-        nowpaymentsEnabled: Boolean(nowpaymentsCfg?.enabled),
+        forappEnabled: hasLightForApp
+          ? Boolean(options.automatedPaymentService!.isForAppEnabled())
+          : Boolean(forappCfg?.enabled),
+        forappUnmatchedCount: hasLightForApp
+          ? Number(forappLightUnmatched ?? 0)
+          : Number(forappCfg?.unmatchedCount ?? 0),
+        nowpaymentsEnabled: hasLightNowPayments
+          ? Boolean(options.automatedPaymentService!.isNowPaymentsEnabled())
+          : Boolean(nowpaymentsCfg?.enabled),
       };
 
       const bulkGiftItems = bulkGiftList?.items ?? [];
@@ -150,12 +174,19 @@ export function registerAdminModulesSummaryRoute(
       };
 
       const jobs = broadcastList?.items ?? [];
+      const scheduledCount = jobs.filter(
+        (j) => j.status === 'queued' && Boolean(j.scheduledAt)
+      ).length;
+      const inProgressCount = jobs.filter(
+        (j) => j.status === 'running' || (j.status === 'queued' && !j.scheduledAt)
+      ).length;
       const broadcasts = {
         runningCount:
           typeof broadcastList?.activeCount === 'number'
             ? broadcastList.activeCount
             : jobs.filter((j) => ['running', 'queued'].includes(j.status)).length,
-        scheduledCount: jobs.filter((j) => j.status === 'queued' && Boolean(j.scheduledAt)).length,
+        inProgressCount,
+        scheduledCount,
       };
 
       const managedChannels = channelsList ?? [];
@@ -166,6 +197,7 @@ export function registerAdminModulesSummaryRoute(
 
       const cleanup = {
         manualReviewPendingCount: manualReviewList?.length ?? 0,
+        openOrphansCount: orphanSummary?.openTotal ?? 0,
       };
 
       const promos = {

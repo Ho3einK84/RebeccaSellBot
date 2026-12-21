@@ -58,8 +58,8 @@ export const Toast: React.FC<ToastProps> = ({
 
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role={type === 'error' ? 'alert' : 'status'}
+      aria-live={type === 'error' ? 'assertive' : 'polite'}
       className={`pointer-events-auto flex items-center gap-2.5 w-full rounded-[22px] border border-line-strong border-s-4 rs-glass-chrome text-ink px-3.5 py-2.5 text-xs font-medium shadow-[var(--shadow-popover)] anim-toast ${toneConfig.accent} ${className}`}
     >
       <span
@@ -99,7 +99,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
 
   const content = (
     <div
-      className={`fixed inset-x-3.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-sm z-[1100] flex flex-col gap-2 pointer-events-none ${className}`}
+      className={`fixed inset-x-3.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-sm z-[1200] flex flex-col gap-2 pointer-events-none ${className}`}
       style={{ top: 'calc(0.875rem + var(--rs-safe-top, 0px))' }}
     >
       {toasts.map((toast) => (
@@ -256,6 +256,14 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({
       if (glassToaster) {
         const key = `${type}:${message}`;
         const now = Date.now();
+        // Prune expired dedupe entries so recentGlassMapRef never grows unbounded
+        if (recentGlassMapRef.current.size > 24) {
+          for (const [k, entry] of recentGlassMapRef.current) {
+            if (now - entry.at >= 3200) {
+              recentGlassMapRef.current.delete(k);
+            }
+          }
+        }
         const prev = recentGlassMapRef.current.get(key);
         if (prev && now - prev.at < 3200) {
           return prev.id;
@@ -305,7 +313,7 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({
           tint={0.78}
           blur={14}
           aria-label={notificationsLabel}
-          labels={{ less: showLessLabel, clear: clearLabel }}
+          labels={{ less: showLessLabel, clear: clearLabel, close: dismissLabel }}
           className="rs-glass-toaster-region"
         />
       ) : null}

@@ -32,6 +32,7 @@ import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
 import { SegmentedControl, type SegmentedOption } from '@/shared/components/ui/SegmentedControl.js';
 import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
 import { withBasePath } from '@/shared/lib/basePath.js';
@@ -73,18 +74,18 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
   useEffect(() => {
     const trimmed = search.trim();
     const timer = setTimeout(() => {
-      setDebouncedSearch((prev) => {
-        if (prev === trimmed) return prev;
+      if (trimmed !== debouncedSearch) {
+        setDebouncedSearch(trimmed);
         setPage(1);
-        return trimmed;
-      });
+      }
     }, 300);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, debouncedSearch]);
 
   const {
     receipts,
     total,
+    page: serverPage,
     totalPages,
     pendingCount,
     isLoading,
@@ -102,6 +103,12 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
     search: debouncedSearch || undefined,
   });
 
+  useEffect(() => {
+    if (serverPage !== page && totalPages >= 1 && page > totalPages) {
+      setPage(serverPage);
+    }
+  }, [serverPage, page, totalPages]);
+
   const { data: gatewaysData } = useQuery({
     queryKey: queryKeys.paymentGateways,
     queryFn: () => api.getAdminPaymentGateways(),
@@ -114,7 +121,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [status, page]);
+  }, [status, page, debouncedSearch, effectiveSource]);
 
   const [photoTarget, setPhotoTarget] = useState<TopupReceipt | null>(null);
   const [approveTarget, setApproveTarget] = useState<TopupReceipt | null>(null);
@@ -207,8 +214,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
         return next;
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.notifications.receiptActionFailed');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'admin.notifications.receiptActionFailed'), 'error');
     }
   };
 
@@ -223,8 +229,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
         return next;
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.notifications.receiptActionFailed');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'admin.notifications.receiptActionFailed'), 'error');
     }
   };
 
@@ -242,8 +247,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
       onNotify(t('admin.notifications.receiptVoided'), 'success');
       setVoidTarget(null);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.notifications.receiptActionFailed');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'admin.notifications.receiptActionFailed'), 'error');
     }
   };
 
@@ -259,8 +263,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
       setSelectedIds(new Set());
       setIsBatchModalOpen(false);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.notifications.receiptActionFailed');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'admin.notifications.receiptActionFailed'), 'error');
     }
   };
 
@@ -298,7 +301,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
               {unmatchedForAppCount > 0 && (
                 <>
                   <span
-                    className="sm:hidden absolute -top-1 -end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-warn text-[10px] font-bold text-slate-950 flex items-center justify-center tnum shadow-sm"
+                    className="sm:hidden absolute -top-1 -end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-warn text-[10px] font-bold text-warn-ink flex items-center justify-center tnum shadow-sm"
                     aria-hidden="true"
                   >
                     {formatNumber(unmatchedForAppCount)}
@@ -347,7 +350,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
           <Search className="w-4 h-4 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none text-ink-muted" />
           <input
             type="text"
-            className="w-full h-11 ps-10 pe-10 rounded-tile border border-line rs-search-input text-ink placeholder:text-ink-muted text-xs sm:text-sm outline-none rs-focus"
+            className="w-full h-11 ps-10 pe-10 rounded-tile border border-line rs-search-input text-ink placeholder:text-ink-muted text-base sm:text-sm outline-none rs-focus"
             placeholder={t('admin.receipts.searchPlaceholder')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -522,7 +525,7 @@ export const ReceiptsTab: React.FC<ReceiptsTabProps> = ({
 
       {!isLoading && totalPages > 1 && (
         <Pagination
-          page={page}
+          page={serverPage}
           totalPages={totalPages}
           onPageChange={setPage}
           disabled={isProcessingAction}

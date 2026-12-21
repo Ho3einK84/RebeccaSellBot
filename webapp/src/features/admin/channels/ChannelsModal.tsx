@@ -35,7 +35,9 @@ import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
+import { countTelegramVisibleChars } from '@/shared/lib/idempotency.js';
 import type { ChannelPostDto, RichInlineButtonDto } from '@/shared/types/admin.js';
 
 interface ChannelsModalProps {
@@ -53,23 +55,27 @@ function postStatusVariant(status: string): BadgeVariant {
   return 'neutral';
 }
 
-function localizePostStatus(status: string, isFa: boolean): string {
-  const map: Record<string, { fa: string; en: string }> = {
-    draft: { fa: 'پیش‌نویس', en: 'Draft' },
-    scheduled: { fa: 'زمان‌بندی‌شده', en: 'Scheduled' },
-    published: { fa: 'منتشر شده', en: 'Published' },
-    failed: { fa: 'ناموفق', en: 'Failed' },
-    deleted: { fa: 'حذف شده', en: 'Deleted' },
-  };
-  const found = map[status];
-  return found ? (isFa ? found.fa : found.en) : status;
+function localizePostStatus(status: string, t: ReturnType<typeof useLanguage>['t']): string {
+  switch (status) {
+    case 'draft':
+      return t('admin.channels.postStatusDraft');
+    case 'scheduled':
+      return t('admin.channels.postStatusScheduled');
+    case 'published':
+      return t('admin.channels.postStatusPublished');
+    case 'failed':
+      return t('admin.channels.postStatusFailed');
+    case 'deleted':
+      return t('admin.channels.postStatusDeleted');
+    default:
+      return status;
+  }
 }
 
 export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, onNotify }) => {
-  const { locale, t } = useLanguage();
+  const { t } = useLanguage();
   const { formatNumber, formatIsoDate } = useFormatters();
   const queryClient = useQueryClient();
-  const isFa = locale === 'fa';
   const postTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [tab, setTab] = useState<'channels' | 'posts'>('channels');
@@ -94,6 +100,8 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
   // Confirmations & live edit
   const [confirmDeleteChannelId, setConfirmDeleteChannelId] = useState<string | null>(null);
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
+  const [confirmPublishNow, setConfirmPublishNow] = useState(false);
+  const [confirmPublishPostId, setConfirmPublishPostId] = useState<string | null>(null);
   const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
   const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
   const [editingPost, setEditingPost] = useState<ChannelPostDto | null>(null);
@@ -103,11 +111,22 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     if (!isOpen) {
       setConfirmDeleteChannelId(null);
       setConfirmDeletePostId(null);
+      setConfirmPublishNow(false);
+      setConfirmPublishPostId(null);
       setEditingPost(null);
     }
   }, [isOpen]);
 
-  const { data: channelsData, isLoading: channelsLoading } = useQuery({
+  useEffect(() => {
+    setConfirmPublishNow(false);
+  }, [selectedChannelId, postText, mediaType, mediaFileId, parseMode]);
+
+  const {
+    data: channelsData,
+    isLoading: channelsLoading,
+    isError: channelsError,
+    refetch: refetchChannels,
+  } = useQuery({
     queryKey: queryKeys.channels,
     queryFn: () => api.getAdminChannels(),
     enabled: isOpen,
@@ -125,6 +144,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     data: postsData,
     isLoading: postsLoading,
     isFetching: postsFetching,
+    isError: postsError,
     refetch: refetchPosts,
   } = useQuery({
     queryKey: queryKeys.channelPosts(activeChannelId || undefined),
@@ -136,7 +156,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
 
   const maxChars = mediaType === 'none' ? 4000 : 1024;
   const trimmedPostText = postText.trim();
-  const charCount = [...trimmedPostText].length;
+  const charCount = countTelegramVisibleChars(trimmedPostText, parseMode);
   const isOverCharLimit = charCount > maxChars;
   const missingMediaId = mediaType !== 'none' && !mediaFileId.trim();
 
@@ -144,17 +164,15 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     for (const row of buttons) {
       for (const btn of row) {
         if (!btn.text.trim()) {
-          return isFa ? 'عنوان همه دکمه‌ها باید پر شود.' : 'All button labels must be filled.';
+          return t('admin.channels.allButtonLabelsMustBe');
         }
         if (!SAFE_URL_RE.test((btn.url ?? '').trim())) {
-          return isFa
-            ? 'لینک دکمه باید با https:// یا tg:// شروع شود.'
-            : 'Button URL must start with https:// or tg://.';
+          return t('admin.channels.buttonUrlMustStartWith');
         }
       }
     }
     return null;
-  }, [buttons, isFa]);
+  }, [buttons, t]);
 
   const scheduleValidation = useMemo(() => {
     if (!scheduledLocal.trim()) return { valid: true as const, iso: null as string | null };
@@ -162,17 +180,17 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     if (Number.isNaN(parsed.getTime())) {
       return {
         valid: false as const,
-        error: isFa ? 'تاریخ زمان‌بندی نامعتبر است.' : 'Invalid schedule date.',
+        error: t('admin.channels.invalidScheduleDate'),
       };
     }
-    if (parsed.getTime() < Date.now() - 60_000) {
+    if (parsed.getTime() <= Date.now()) {
       return {
         valid: false as const,
-        error: isFa ? 'زمان‌بندی باید در آینده باشد.' : 'Scheduled time must be in the future.',
+        error: t('admin.channels.scheduledTimeMustBeIn'),
       };
     }
     return { valid: true as const, iso: parsed.toISOString() };
-  }, [scheduledLocal, isFa]);
+  }, [scheduledLocal, t]);
 
   const sanitizedButtons = useMemo(
     () =>
@@ -206,36 +224,22 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
       setChatId('');
       setChannelTitle('');
       setInviteLink('');
-      onNotify(isFa ? 'کانال با موفقیت ثبت شد.' : 'Channel added.', 'success');
+      onNotify(t('admin.channels.channelAdded'), 'success');
       void queryClient.invalidateQueries({ queryKey: queryKeys.channels });
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : isFa
-            ? 'ثبت کانال ناموفق بود.'
-            : 'Failed to add channel',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error'),
   });
 
   const importMutation = useMutation({
     mutationFn: () => api.importForcedJoinChannels(),
     onSuccess: (res) => {
       onNotify(
-        isFa
-          ? `${formatNumber(res.imported)} کانال جدید از عضویت اجباری ایمپورت شد.`
-          : `Imported ${res.imported} new channel(s) from Forced Join.`,
+        t('admin.channels.importedNewChannelSFrom', { v0: formatNumber(res.imported) }),
         'success'
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.channels });
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ایمپورت ناموفق بود.' : 'Import failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error'),
   });
 
   const testChannelMutation = useMutation({
@@ -246,20 +250,13 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     onSuccess: (res) => {
       onNotify(
         res.ok
-          ? isFa
-            ? `اتصال و دسترسی ارسال تایید شد (${res.title ?? ''}).`
-            : `Channel verified (${res.title ?? ''}).`
-          : res.error ||
-              (isFa ? 'ربات دسترسی ارسال در کانال ندارد.' : 'Bot cannot post in channel.'),
+          ? t('admin.channels.channelVerified', { v0: res.title ?? '' })
+          : res.error || t('admin.channels.botCannotPostInChannel'),
         res.ok ? 'success' : 'error'
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.channels });
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'تست کانال ناموفق بود.' : 'Test failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'admin.channels.testFailed'), 'error'),
     onSettled: () => setTestingChannelId(null),
   });
 
@@ -268,15 +265,12 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     onSuccess: (_res, deletedId) => {
       setConfirmDeleteChannelId(null);
       if (selectedChannelId === deletedId) setSelectedChannelId('');
-      onNotify(isFa ? 'کانال حذف شد.' : 'Channel removed.', 'success');
+      onNotify(t('admin.channels.channelRemoved'), 'success');
       void queryClient.invalidateQueries({ queryKey: queryKeys.channels });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'channelPosts'] });
     },
     onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'حذف کانال ناموفق بود.' : 'Delete failed',
-        'error'
-      ),
+      onNotify(mapApiErrorToMessage(err, t, 'admin.channels.deleteFailed'), 'error'),
   });
 
   const createPostMutation = useMutation({
@@ -298,11 +292,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
       void queryClient.invalidateQueries({ queryKey: ['admin', 'channelPosts'] });
       if (publishNow && (res.delivered === false || res.post.status === 'failed')) {
         onNotify(
-          res.error ||
-            res.post.lastError ||
-            (isFa
-              ? 'ارسال پست در کانال ناموفق بود. دسترسی ربات را بررسی کنید.'
-              : 'Failed to publish post to channel.'),
+          res.error || res.post.lastError || t('admin.channels.failedToPublishPostTo'),
           'error'
         );
         return;
@@ -317,24 +307,14 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
       setScheduledLocal('');
       onNotify(
         publishNow
-          ? isFa
-            ? 'پست در کانال منتشر شد.'
-            : 'Post published to channel.'
+          ? t('admin.channels.postPublishedToChannel')
           : scheduledLocal
-            ? isFa
-              ? 'پست زمان‌بندی شد.'
-              : 'Post scheduled.'
-            : isFa
-              ? 'پیش‌نویس ذخیره شد.'
-              : 'Draft saved.',
+            ? t('admin.channels.postScheduled')
+            : t('admin.channels.draftSaved'),
         'success'
       );
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ثبت پست ناموفق بود.' : 'Post failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'admin.channels.postFailed'), 'error'),
   });
 
   const publishPostMutation = useMutation({
@@ -345,19 +325,13 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'channelPosts'] });
       if (res.delivered === false || res.post.status === 'failed') {
-        onNotify(
-          res.error || res.post.lastError || (isFa ? 'انتشار پست ناموفق بود.' : 'Publish failed.'),
-          'error'
-        );
+        onNotify(res.error || res.post.lastError || t('admin.channels.publishFailed'), 'error');
         return;
       }
-      onNotify(isFa ? 'پست در کانال منتشر شد.' : 'Post published.', 'success');
+      onNotify(t('admin.channels.postPublished'), 'success');
     },
     onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'انتشار پست ناموفق بود.' : 'Publish failed',
-        'error'
-      ),
+      onNotify(mapApiErrorToMessage(err, t, 'admin.channels.publishFailed2'), 'error'),
     onSettled: () => setPublishingPostId(null),
   });
 
@@ -367,28 +341,21 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
     onSuccess: () => {
       setEditingPost(null);
       setEditText('');
-      onNotify(isFa ? 'پست در کانال ویرایش شد.' : 'Published post updated.', 'success');
+      onNotify(t('admin.channels.publishedPostUpdated'), 'success');
       void queryClient.invalidateQueries({ queryKey: ['admin', 'channelPosts'] });
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ویرایش پست ناموفق بود.' : 'Edit failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'admin.channels.editFailed'), 'error'),
   });
 
   const deletePostMutation = useMutation({
     mutationFn: (id: string) => api.deleteAdminChannelPost(id, true),
     onSuccess: () => {
       setConfirmDeletePostId(null);
-      onNotify(isFa ? 'پست حذف شد.' : 'Post deleted.', 'success');
+      onNotify(t('admin.channels.postDeleted'), 'success');
       void queryClient.invalidateQueries({ queryKey: ['admin', 'channelPosts'] });
     },
     onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'حذف پست ناموفق بود.' : 'Delete failed',
-        'error'
-      ),
+      onNotify(mapApiErrorToMessage(err, t, 'admin.channels.deleteFailed2'), 'error'),
   });
 
   const applyHtmlTag = (openTag: string, closeTag: string, placeholder: string) => {
@@ -413,10 +380,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
   };
 
   const addButtonRow = () => {
-    setButtons((prev) => [
-      ...prev,
-      [{ text: isFa ? 'ورود به ربات' : 'Open Bot', kind: 'url', url: '' }],
-    ]);
+    setButtons((prev) => [...prev, [{ text: t('admin.channels.openBot'), kind: 'url', url: '' }]]);
   };
 
   const updateButton = (rowIdx: number, colIdx: number, patch: Partial<RichInlineButtonDto>) => {
@@ -440,23 +404,23 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
       {
         id: 'b',
         icon: Bold,
-        label: isFa ? 'ضخیم' : 'Bold',
+        label: t('admin.channels.bold'),
         open: '<b>',
         close: '</b>',
-        placeholder: isFa ? 'متن ضخیم' : 'bold',
+        placeholder: t('admin.channels.bold2'),
       },
       {
         id: 'i',
         icon: Italic,
-        label: isFa ? 'کج' : 'Italic',
+        label: t('admin.channels.italic'),
         open: '<i>',
         close: '</i>',
-        placeholder: isFa ? 'متن کج' : 'italic',
+        placeholder: t('admin.channels.italic2'),
       },
       {
         id: 'code',
         icon: Code,
-        label: isFa ? 'کد' : 'Code',
+        label: t('admin.channels.code'),
         open: '<code>',
         close: '</code>',
         placeholder: 'code',
@@ -464,37 +428,37 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
       {
         id: 'quote',
         icon: Quote,
-        label: isFa ? 'نقل‌قول' : 'Quote',
+        label: t('admin.channels.quote'),
         open: '<blockquote>',
         close: '</blockquote>',
-        placeholder: isFa ? 'نقل‌قول' : 'quote',
+        placeholder: t('admin.channels.quote2'),
       },
       {
         id: 'expand',
         icon: ChevronsUpDown,
-        label: isFa ? 'بازشونده' : 'Expandable',
+        label: t('admin.channels.expandable'),
         open: '<blockquote expandable>',
         close: '</blockquote>',
-        placeholder: isFa ? 'جزئیات...' : 'details...',
+        placeholder: t('admin.channels.details'),
       },
       {
         id: 'spoiler',
         icon: EyeOff,
-        label: isFa ? 'اسپویلر' : 'Spoiler',
+        label: t('admin.channels.spoiler'),
         open: '<tg-spoiler>',
         close: '</tg-spoiler>',
-        placeholder: isFa ? 'متن مخفی' : 'spoiler',
+        placeholder: t('admin.channels.spoiler2'),
       },
       {
         id: 'link',
         icon: Link2,
-        label: isFa ? 'لینک' : 'Link',
+        label: t('admin.channels.link'),
         open: '<a href="https://example.com">',
         close: '</a>',
-        placeholder: isFa ? 'لینک' : 'link',
+        placeholder: t('admin.channels.link2'),
       },
     ],
-    [isFa]
+    [t]
   );
 
   const handleAddChannelSubmit = (e: React.FormEvent) => {
@@ -517,29 +481,50 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
             disabled={!canSaveOrSchedule || createPostMutation.isPending}
             loading={createPostMutation.isPending && createPostMutation.variables === false}
             onClick={() => createPostMutation.mutate(false)}
+            icon={<Save className="w-3.5 h-3.5" />}
           >
-            <Save className="w-3.5 h-3.5" />
             <span>
-              {scheduledLocal
-                ? isFa
-                  ? 'ثبت زمان‌بندی'
-                  : 'Schedule'
-                : isFa
-                  ? 'ذخیره پیش‌نویس'
-                  : 'Save Draft'}
+              {scheduledLocal ? t('admin.channels.schedule') : t('admin.channels.saveDraft')}
             </span>
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={!canPublishNow || createPostMutation.isPending}
-            loading={createPostMutation.isPending && createPostMutation.variables === true}
-            onClick={() => createPostMutation.mutate(true)}
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{isFa ? 'انتشار فوری در کانال' : 'Publish Now'}</span>
-          </Button>
+          {confirmPublishNow ? (
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={createPostMutation.isPending}
+                onClick={() => setConfirmPublishNow(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={!canPublishNow || createPostMutation.isPending}
+                loading={createPostMutation.isPending && createPostMutation.variables === true}
+                onClick={() => {
+                  setConfirmPublishNow(false);
+                  createPostMutation.mutate(true);
+                }}
+                icon={<Send className="w-3.5 h-3.5" />}
+              >
+                <span>{t('common.confirm')}</span>
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={!canPublishNow || createPostMutation.isPending}
+              onClick={() => setConfirmPublishNow(true)}
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{t('admin.channels.publishNow')}</span>
+            </Button>
+          )}
         </div>
       </div>
     ) : (
@@ -560,30 +545,26 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
           <Megaphone />
         </IconTile>
       }
-      title={isFa ? 'مدیریت کانال‌ها و ارسال پست' : 'Managed Channels & Posts'}
-      subtitle={
-        isFa
-          ? 'ثبت کانال، تست دسترسی ادمین، ارسال پست دکمه‌دار، زمان‌بندی و ویرایش زنده'
-          : 'Manage channels, verify admin post access, publish, schedule & live-edit posts'
-      }
+      title={t('admin.channels.managedChannelsPosts')}
+      subtitle={t('admin.channels.manageChannelsVerifyAdminPost')}
       footer={modalFooter}
     >
       <div className="space-y-4">
         <SegmentedControl
           value={tab}
           onChange={setTab}
-          ariaLabel={isFa ? 'بخش‌های کانال‌ها' : 'Channel sections'}
+          ariaLabel={t('admin.channels.channelSections')}
           options={[
             {
               id: 'channels',
-              label: isFa ? 'کانال‌ها' : 'Channels',
+              label: t('admin.channels.channels'),
               icon: Megaphone,
               count: formatNumber(channels.length),
               tone: 'brand',
             },
             {
               id: 'posts',
-              label: isFa ? 'پست‌ها و نگارش' : 'Posts & Composer',
+              label: t('admin.channels.postsComposer'),
               icon: FileText,
               count: tab === 'posts' ? formatNumber(posts.length) : null,
               tone: 'default',
@@ -596,7 +577,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
             <Card padding="md" className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-ink">
-                  {isFa ? 'افزودن کانال جدید' : 'Add Channel'}
+                  {t('admin.channels.addChannel')}
                 </span>
                 <Button
                   type="button"
@@ -604,9 +585,9 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                   size="xs"
                   loading={importMutation.isPending}
                   onClick={() => importMutation.mutate()}
+                  icon={<Download className="w-3.5 h-3.5" />}
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'ایمپورت از عضویت اجباری' : 'Import from Forced Join'}</span>
+                  <span>{t('admin.channels.importFromForcedJoin')}</span>
                 </Button>
               </div>
               <form onSubmit={handleAddChannelSubmit} className="space-y-2.5">
@@ -620,7 +601,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                   <Input
                     value={channelTitle}
                     onChange={(e) => setChannelTitle(e.target.value)}
-                    placeholder={isFa ? 'عنوان (اختیاری)' : 'Title (optional)'}
+                    placeholder={t('admin.channels.titleOptional')}
                   />
                   <Input
                     dir="ltr"
@@ -636,9 +617,9 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                     size="sm"
                     disabled={!chatId.trim() || addChannelMutation.isPending}
                     loading={addChannelMutation.isPending}
+                    icon={<Plus className="w-4 h-4" />}
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>{isFa ? 'ثبت کانال' : 'Add Channel'}</span>
+                    <span>{t('admin.channels.addChannel2')}</span>
                   </Button>
                 </div>
               </form>
@@ -647,16 +628,29 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
             <div className="space-y-2">
               {channelsLoading ? (
                 <SkeletonList count={2} />
+              ) : channelsError && !channelsData ? (
+                <AlertBanner
+                  tone="danger"
+                  action={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void refetchChannels()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  }
+                >
+                  {t('common.networkError')}
+                </AlertBanner>
               ) : channels.length === 0 ? (
                 <EmptyState
                   icon={<Megaphone />}
                   tone="neutral"
-                  title={isFa ? 'هنوز کانالی ثبت نشده است' : 'No channels added yet'}
-                  description={
-                    isFa
-                      ? 'شناسه کانال را بالا وارد کنید یا از بخش عضویت اجباری ایمپورت کنید.'
-                      : 'Add a channel above or import existing Forced Join channels.'
-                  }
+                  title={t('admin.channels.noChannelsAddedYet')}
+                  description={t('admin.channels.addAChannelAboveOr')}
                 />
               ) : (
                 channels.map((ch) => {
@@ -675,12 +669,8 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                           </span>
                           <Badge variant={ch.canPost ? 'success' : 'warning'} size="xs" dot>
                             {ch.canPost
-                              ? isFa
-                                ? 'دسترسی ارسال فعال'
-                                : 'Can post'
-                              : isFa
-                                ? 'تست نشده / بدون دسترسی'
-                                : 'Unverified'}
+                              ? t('admin.channels.canPost')
+                              : t('admin.channels.unverified')}
                           </Badge>
                         </div>
                         <div className="text-[11px] text-ink-muted font-mono truncate">
@@ -705,9 +695,9 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                               size="xs"
                               loading={deleteChannelMutation.isPending}
                               onClick={() => deleteChannelMutation.mutate(ch.id)}
+                              icon={<Trash2 className="w-3.5 h-3.5" />}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{isFa ? 'حذف قطعی' : 'Confirm'}</span>
+                              <span>{t('admin.channels.confirm')}</span>
                             </Button>
                           </>
                         ) : (
@@ -719,16 +709,16 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                               loading={isTesting}
                               disabled={testChannelMutation.isPending}
                               onClick={() => testChannelMutation.mutate(ch.id)}
+                              icon={<CheckCircle2 className="w-3.5 h-3.5" />}
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>{isFa ? 'تست دسترسی' : 'Test'}</span>
+                              <span>{t('admin.channels.test')}</span>
                             </Button>
                             <Button
                               type="button"
                               variant="danger"
                               size="xs"
                               disabled={deleteChannelMutation.isPending}
-                              aria-label={isFa ? `حذف کانال ${ch.title}` : `Remove ${ch.title}`}
+                              aria-label={t('admin.channels.remove', { v0: ch.title })}
                               onClick={() => setConfirmDeleteChannelId(ch.id)}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -749,13 +739,11 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                 tone="warn"
                 action={
                   <Button size="xs" variant="secondary" onClick={() => setTab('channels')}>
-                    {isFa ? 'افزودن کانال' : 'Add Channel'}
+                    {t('admin.channels.addChannel3')}
                   </Button>
                 }
               >
-                {isFa
-                  ? 'برای انتشار پست ابتدا حداقل یک کانال در تب کانال‌ها ثبت کنید.'
-                  : 'Add at least one channel first before composing posts.'}
+                {t('admin.channels.addAtLeastOneChannel')}
               </AlertBanner>
             ) : null}
 
@@ -763,7 +751,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'انتخاب کانال مقصد' : 'Target Channel'}
+                    {t('admin.channels.targetChannel')}
                   </label>
                   <Select
                     compact
@@ -771,9 +759,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                     onChange={(e) => setSelectedChannelId(e.target.value)}
                   >
                     {channels.length === 0 && (
-                      <option value="">
-                        {isFa ? 'ابتدا کانال اضافه کنید' : 'Add a channel first'}
-                      </option>
+                      <option value="">{t('admin.channels.addAChannelFirst')}</option>
                     )}
                     {channels.map((ch) => (
                       <option key={ch.id} value={ch.id}>
@@ -784,19 +770,19 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                 </div>
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'عنوان داخلی / قالب (اختیاری)' : 'Internal Title (optional)'}
+                    {t('admin.channels.internalTitleOptional')}
                   </label>
                   <Input
                     value={postTitle}
                     onChange={(e) => setPostTitle(e.target.value)}
-                    placeholder={isFa ? 'مثلاً اطلاعیه تخفیف عید' : 'e.g. Holiday Sale'}
+                    placeholder={t('admin.channels.eGHolidaySale')}
                   />
                 </div>
               </div>
 
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-ink">
-                  {isFa ? 'متن پست' : 'Post Content'}
+                  {t('admin.channels.postContent')}
                 </span>
                 <div className="flex items-center gap-2">
                   <span
@@ -816,7 +802,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                   >
                     <option value="HTML">HTML</option>
                     <option value="Markdown">Markdown</option>
-                    <option value="plain">{isFa ? 'متن ساده' : 'Plain'}</option>
+                    <option value="plain">{t('admin.channels.plain')}</option>
                   </Select>
                 </div>
               </div>
@@ -845,18 +831,18 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                 rows={4}
                 value={postText}
                 onChange={(e) => setPostText(e.target.value)}
-                placeholder={isFa ? 'متن پست کانال...' : 'Write channel post...'}
+                placeholder={t('admin.channels.writeChannelPost')}
               />
 
               {isOverCharLimit && (
                 <AlertBanner tone="danger">
                   {mediaType !== 'none'
-                    ? isFa
-                      ? `کپشن رسانه نمی‌تواند بیشتر از ${formatNumber(maxChars)} کاراکتر باشد.`
-                      : `Media captions cannot exceed ${maxChars} characters.`
-                    : isFa
-                      ? `طول پست نمی‌تواند بیشتر از ${formatNumber(maxChars)} کاراکتر باشد.`
-                      : `Post text cannot exceed ${maxChars} characters.`}
+                    ? t('admin.channels.mediaCaptionsCannotExceedCharacters', {
+                        v0: formatNumber(maxChars),
+                      })
+                    : t('admin.channels.postTextCannotExceedCharacters', {
+                        v0: formatNumber(maxChars),
+                      })}
                 </AlertBanner>
               )}
 
@@ -866,9 +852,9 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                   value={mediaType}
                   onChange={(e) => setMediaType(e.target.value as 'none' | 'photo' | 'video')}
                 >
-                  <option value="none">{isFa ? 'فقط متن' : 'Text only'}</option>
-                  <option value="photo">{isFa ? 'عکس' : 'Photo'}</option>
-                  <option value="video">{isFa ? 'ویدیو' : 'Video'}</option>
+                  <option value="none">{t('admin.channels.textOnly')}</option>
+                  <option value="photo">{t('admin.channels.photo')}</option>
+                  <option value="video">{t('admin.channels.video')}</option>
                 </Select>
                 {mediaType !== 'none' && (
                   <div className="sm:col-span-2">
@@ -883,20 +869,18 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
               </div>
               {missingMediaId && (
                 <p className="text-[11px] text-warn-fg m-0">
-                  {isFa
-                    ? 'شناسه فایل تلگرام یا لینک مستقیم رسانه را وارد کنید.'
-                    : 'Provide a Telegram file_id or HTTPS URL for this media.'}
+                  {t('admin.channels.provideATelegramFileId')}
                 </p>
               )}
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-medium text-ink-muted">
-                    {isFa ? 'دکمه‌های شیشه‌ای پست (لینک)' : 'Inline URL Buttons'}
+                    {t('admin.channels.inlineUrlButtons')}
                   </span>
                   <Button type="button" variant="secondary" size="xs" onClick={addButtonRow}>
                     <Plus className="w-3.5 h-3.5" />
-                    <span>{isFa ? 'دکمه جدید' : 'Add Button'}</span>
+                    <span>{t('admin.channels.addButton')}</span>
                   </Button>
                 </div>
                 {buttons.map((row, rIdx) => (
@@ -910,7 +894,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                           <Input
                             value={btn.text}
                             onChange={(e) => updateButton(rIdx, cIdx, { text: e.target.value })}
-                            placeholder={isFa ? 'متن دکمه' : 'Label'}
+                            placeholder={t('admin.channels.label')}
                           />
                         </div>
                         <div className="sm:col-span-7">
@@ -928,7 +912,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                             type="button"
                             variant="ghost"
                             size="xs"
-                            aria-label={isFa ? 'حذف دکمه' : 'Remove button'}
+                            aria-label={t('admin.channels.removeButton')}
                             onClick={() => removeButton(rIdx, cIdx)}
                           >
                             <Trash2 className="w-3.5 h-3.5 text-danger-fg" />
@@ -946,26 +930,26 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
                 <div className="grid grid-cols-2 gap-2">
                   <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-2.5 py-2">
-                    <span className="text-xs text-ink">{isFa ? 'بی‌صدا' : 'Silent'}</span>
+                    <span className="text-xs text-ink">{t('admin.channels.silent')}</span>
                     <Switch
                       checked={disableNotification}
                       onChange={setDisableNotification}
-                      ariaLabel={isFa ? 'ارسال بی‌صدا' : 'Silent'}
+                      ariaLabel={t('admin.channels.silent2')}
                     />
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-2.5 py-2">
-                    <span className="text-xs text-ink">{isFa ? 'پین' : 'Pin'}</span>
+                    <span className="text-xs text-ink">{t('admin.channels.pin')}</span>
                     <Switch
                       checked={pinMessage}
                       onChange={setPinMessage}
-                      ariaLabel={isFa ? 'پین در کانال' : 'Pin in channel'}
+                      ariaLabel={t('admin.channels.pinInChannel')}
                     />
                   </div>
                 </div>
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted flex items-center gap-1">
                     <Clock className="w-3 h-3" />
-                    <span>{isFa ? 'زمان‌بندی (اختیاری)' : 'Schedule (optional)'}</span>
+                    <span>{t('admin.channels.scheduleOptional')}</span>
                   </label>
                   <Input
                     type="datetime-local"
@@ -984,7 +968,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
             <div className="space-y-2">
               <div className="flex items-center justify-between px-0.5">
                 <span className="text-xs font-semibold text-ink">
-                  {isFa ? 'تاریخچه پست‌ها' : 'Post History'}
+                  {t('admin.channels.postHistory')}
                 </span>
                 <Button
                   type="button"
@@ -992,24 +976,37 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                   size="xs"
                   loading={postsFetching}
                   onClick={() => void refetchPosts()}
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'بروزرسانی' : 'Refresh'}</span>
+                  <span>{t('admin.channels.refresh')}</span>
                 </Button>
               </div>
 
               {postsLoading ? (
                 <SkeletonList count={2} />
+              ) : postsError && !postsData ? (
+                <AlertBanner
+                  tone="danger"
+                  action={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void refetchPosts()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  }
+                >
+                  {t('common.networkError')}
+                </AlertBanner>
               ) : posts.length === 0 ? (
                 <EmptyState
                   icon={<FileText />}
                   tone="neutral"
-                  title={isFa ? 'هنوز پستی ثبت نشده است' : 'No posts yet'}
-                  description={
-                    isFa
-                      ? 'از فرم بالا می‌توانید پیش‌نویس، زمان‌بندی یا انتشار فوری انجام دهید.'
-                      : 'Compose a draft, schedule, or publish a post using the form above.'
-                  }
+                  title={t('admin.channels.noPostsYet')}
+                  description={t('admin.channels.composeADraftScheduleOr')}
                 />
               ) : (
                 posts.map((post) => {
@@ -1024,7 +1021,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                       <div className="flex items-start justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                           <Badge variant={postStatusVariant(post.status)} size="xs" dot>
-                            {localizePostStatus(post.status, isFa)}
+                            {localizePostStatus(post.status, t)}
                           </Badge>
                           {ch && (
                             <Badge variant="neutral" size="xs">
@@ -1058,26 +1055,53 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                                 size="xs"
                                 loading={deletePostMutation.isPending}
                                 onClick={() => deletePostMutation.mutate(post.id)}
+                                icon={<Trash2 className="w-3 h-3" />}
                               >
-                                <Trash2 className="w-3 h-3" />
-                                <span>{isFa ? 'حذف قطعی' : 'Confirm'}</span>
+                                <span>{t('admin.channels.confirm')}</span>
                               </Button>
                             </>
                           ) : (
                             <>
-                              {post.status !== 'published' && post.status !== 'deleted' && (
-                                <Button
-                                  type="button"
-                                  variant="primary"
-                                  size="xs"
-                                  loading={isPublishing}
-                                  disabled={publishPostMutation.isPending}
-                                  onClick={() => publishPostMutation.mutate(post.id)}
-                                >
-                                  <Send className="w-3 h-3" />
-                                  <span>{isFa ? 'انتشار' : 'Publish'}</span>
-                                </Button>
-                              )}
+                              {post.status !== 'published' &&
+                                post.status !== 'deleted' &&
+                                (confirmPublishPostId === post.id ? (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="xs"
+                                      disabled={publishPostMutation.isPending}
+                                      onClick={() => setConfirmPublishPostId(null)}
+                                    >
+                                      {t('common.cancel')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="primary"
+                                      size="xs"
+                                      loading={isPublishing}
+                                      disabled={publishPostMutation.isPending}
+                                      onClick={() => {
+                                        setConfirmPublishPostId(null);
+                                        publishPostMutation.mutate(post.id);
+                                      }}
+                                      icon={<Send className="w-3 h-3" />}
+                                    >
+                                      <span>{t('common.confirm')}</span>
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    variant="primary"
+                                    size="xs"
+                                    disabled={publishPostMutation.isPending}
+                                    onClick={() => setConfirmPublishPostId(post.id)}
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    <span>{t('admin.channels.publish')}</span>
+                                  </Button>
+                                ))}
                               {post.status === 'published' && (
                                 <Button
                                   type="button"
@@ -1089,7 +1113,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                                   }}
                                 >
                                   <Edit3 className="w-3 h-3" />
-                                  <span>{isFa ? 'ویرایش زنده' : 'Edit Live'}</span>
+                                  <span>{t('admin.channels.editLive')}</span>
                                 </Button>
                               )}
                               {post.status !== 'deleted' && (
@@ -1098,7 +1122,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                                   variant="danger"
                                   size="xs"
                                   disabled={deletePostMutation.isPending}
-                                  aria-label={isFa ? 'حذف پست' : 'Delete post'}
+                                  aria-label={t('admin.channels.deletePost')}
                                   onClick={() => setConfirmDeletePostId(post.id)}
                                 >
                                   <Trash2 className="w-3 h-3" />
@@ -1149,7 +1173,7 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
                                   editPostMutation.mutate({ id: post.id, text: editText })
                                 }
                               >
-                                {isFa ? 'ذخیره و ویرایش در تلگرام' : 'Save & Update Telegram'}
+                                {t('admin.channels.saveUpdateTelegram')}
                               </Button>
                             </div>
                           </div>

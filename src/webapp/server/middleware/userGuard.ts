@@ -131,6 +131,7 @@ export function createUserAccessGuard(deps: UserGuardDeps) {
       !isAdmin &&
       deps.forcedJoinService &&
       routePath !== '/api/user/forced-join/check' &&
+      routePath !== '/api/user/locale' &&
       deps.forcedJoinService.getScope() === 'all'
     ) {
       const check = await deps.forcedJoinService.checkMembership(telegramId, 'any');

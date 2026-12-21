@@ -211,6 +211,12 @@ export function registerAuthRoutes(
             observedLocale,
             access.reason
           );
+          const support = resolveConfiguredSupportPayload({
+            translationService: options.translationService,
+            supportUrl: options.supportUrl,
+            fallbackAdminId: options.adminService?.adminIds?.[0],
+            blankWhenDisabled: true,
+          });
           return reply.code(403).send({
             error: copy.message,
             code: access.code,
@@ -218,6 +224,10 @@ export function registerAuthRoutes(
             message: copy.message,
             locale: observedLocale,
             registrationMode: mode,
+            supportUrl: support.supportUrl,
+            supportUsername: support.supportUsername,
+            supportLabel: support.supportLabel,
+            supportEnabled: support.supportEnabled,
           });
         }
       }

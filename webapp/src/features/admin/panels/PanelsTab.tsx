@@ -29,6 +29,7 @@ import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
 import { SegmentedControl, type SegmentedOption } from '@/shared/components/ui/SegmentedControl.js';
 import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import type { PanelSummary } from '@/shared/types/admin.js';
 import type {
@@ -56,7 +57,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
     isRefetching,
     refetch,
     testPanel,
-    testingPanelId,
+    testingPanelIds,
     togglingPanelId,
     settingDefaultPanelId,
     isTestingAll,
@@ -143,7 +144,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
         onNotify(t('admin.panels.createSuccessNotify'), 'success');
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -157,23 +158,25 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       onNotify(t('admin.panels.updateSuccessNotify'), 'success');
       setEditingPanel(null);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
   };
 
   // Handle toggle enable/disable
-  const handleToggle = async (panelId: string, enabled: boolean) => {
+  const handleToggle = async (panelId: string, enabled: boolean): Promise<boolean> => {
     try {
       await togglePanel(panelId, enabled);
       onNotify(
         enabled ? t('admin.panels.enableSuccessNotify') : t('admin.panels.disableSuccessNotify'),
         'success'
       );
+      return true;
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
+      return false;
     }
   };
 
@@ -183,7 +186,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       await setDefaultPanel(panelId);
       onNotify(t('admin.panels.setDefaultSuccessNotify'), 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
     }
   };
@@ -195,7 +198,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       onNotify(t('admin.panels.deleteSuccessNotify'), 'success');
       setDeletingPanel(null);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -207,7 +210,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       await addService(panelId, payload);
       onNotify(t('admin.panels.addServiceSuccessNotify'), 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -223,7 +226,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       await updateService(panelId, serviceId, payload);
       onNotify(t('admin.panels.updateServiceSuccessNotify'), 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -235,7 +238,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       await setDefaultService(panelId, serviceId);
       onNotify(t('admin.panels.setDefaultServiceSuccessNotify'), 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -247,7 +250,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       await setCustomTarget(panelId, serviceId);
       onNotify(t('admin.panels.setCustomTargetSuccessNotify'), 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -259,7 +262,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       await deleteService(panelId, serviceId);
       onNotify(t('admin.panels.deleteServiceSuccessNotify'), 'success');
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -290,7 +293,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
         );
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : t('admin.notifications.saveFailed');
+      const message = mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed');
       onNotify(message, 'error');
       throw err;
     }
@@ -427,8 +430,8 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
       )}
 
       {/* Fleet Status Summary & KPIs */}
-      {!isLoading && !isError && panels.length > 0 && (
-        <Card padding="md" className="space-y-4">
+      {!isLoading && panels.length > 0 && (
+        <Card plain padding="md" className="space-y-4">
           {((fleetSummary?.fullPanelsCount ?? 0) > 0 ||
             (fleetSummary?.pausedServicesCount ?? 0) > 0 ||
             (fleetSummary?.fullServicesCount ?? 0) > 0) && (
@@ -568,7 +571,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
               }}
               onSetDefault={(id) => void handleSetDefault(id)}
               onDelete={(target) => setDeletingPanel(target)}
-              isTesting={testingPanelId === p.id}
+              isTesting={testingPanelIds.has(p.id)}
               isToggling={togglingPanelId === p.id}
               isSettingDefault={settingDefaultPanelId === p.id}
             />
@@ -624,7 +627,7 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
         isOpen={Boolean(disablingPanel)}
         onClose={() => setDisablingPanel(null)}
         maxWidth="sm"
-        closeOnBackdrop={togglingPanelId !== disablingPanel?.id}
+        busy={togglingPanelId === disablingPanel?.id}
         title={t('admin.panels.disableConfirmTitle')}
         icon={
           <IconTile tone="warn" size="sm">
@@ -649,11 +652,11 @@ export const PanelsTab: React.FC<PanelsTabProps> = ({ onNotify }) => {
               loading={togglingPanelId === disablingPanel?.id}
               onClick={async () => {
                 if (!disablingPanel) return;
-                await handleToggle(disablingPanel.id, false);
-                setDisablingPanel(null);
+                const ok = await handleToggle(disablingPanel.id, false);
+                if (ok) setDisablingPanel(null);
               }}
+              icon={<Power className="w-3.5 h-3.5" />}
             >
-              <Power className="w-3.5 h-3.5" />
               <span>{t('admin.panels.disableConfirmBtn')}</span>
             </Button>
           </div>

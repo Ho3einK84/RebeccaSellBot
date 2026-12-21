@@ -38,6 +38,7 @@ export const queryKeys = {
       customGb ?? null,
     ] as const,
   panels: ['admin', 'panels'] as const,
+  panelsLite: ['admin', 'panels', 'lite'] as const,
   panelLimits: (panelId: string) => ['admin', 'panelLimits', panelId] as const,
   panelRemoteServices: (panelId: string) => ['admin', 'panelRemoteServices', panelId] as const,
   panelTelemetry: (panelId: string) => ['admin', 'panelTelemetry', panelId] as const,

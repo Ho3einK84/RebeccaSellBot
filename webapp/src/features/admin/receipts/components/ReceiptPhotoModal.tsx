@@ -282,13 +282,13 @@ export const ReceiptPhotoModal: React.FC<ReceiptPhotoModalProps> = ({
               disabled={isDownloading}
               loading={isDownloading}
               onClick={() => void handleDownload()}
+              icon={<Download className="w-3.5 h-3.5" />}
             >
-              <Download className="w-3.5 h-3.5" />
               <span>{t('admin.receipts.downloadReceipt')}</span>
             </Button>
           </div>
         ) : isLoadingPhoto || !previewSrc ? (
-          <div className="p-8 text-center flex flex-col items-center justify-center gap-2 text-sky-400 text-xs m-auto">
+          <div className="p-8 text-center flex flex-col items-center justify-center gap-2 text-obsidian-info text-xs m-auto">
             <Loader2 className="w-6 h-6 animate-spin" />
             <span>{t('common.loading')}</span>
           </div>

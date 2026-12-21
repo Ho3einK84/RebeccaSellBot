@@ -87,8 +87,8 @@ export const UserDirectMessageModal: React.FC<UserDirectMessageModalProps> = ({
             className="flex-1"
             disabled={!canSend}
             loading={loading}
+            icon={<Send className="w-3.5 h-3.5" />}
           >
-            <Send className="w-3.5 h-3.5" />
             <span>{loading ? t('admin.users.dmSending') : t('admin.users.dmSendBtn')}</span>
           </Button>
         </div>

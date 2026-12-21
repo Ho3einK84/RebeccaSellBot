@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Trash2, Loader2, CheckCircle2, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -7,6 +7,7 @@ import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { useSubmitGuard } from '@/shared/hooks/useSubmitGuard.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type { ConfigRefundQuoteResponse, UserConfigRecord } from '@/shared/types/userPortal.js';
@@ -31,26 +32,39 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
   const { t } = useLanguage();
   const { formatToman } = useFormatters();
   const { triggerHaptic } = useHaptic();
+  const { runGuarded } = useSubmitGuard();
   const queryClient = useQueryClient();
 
   const currency = propCurrency || t('common.currency');
 
   const [quote, setQuote] = useState<ConfigRefundQuoteResponse | null>(null);
+  const [quoteError, setQuoteError] = useState(false);
   const [isLoadingQuote, setIsLoadingQuote] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [confirmNoRefund, setConfirmNoRefund] = useState(false);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
+
+  const retryQuote = useCallback(() => {
+    setQuoteAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     if (!isOpen || !config) return;
     let cancelled = false;
     setIsLoadingQuote(true);
+    setQuoteError(false);
     setQuote(null);
+    setConfirmNoRefund(false);
     api
       .getUserConfigRefundQuote(config.id)
       .then((res) => {
         if (!cancelled) setQuote(res);
       })
       .catch(() => {
-        if (!cancelled) setQuote({ eligible: false, reason: 'remote_unavailable' });
+        if (!cancelled) {
+          setQuoteError(true);
+          setQuote(null);
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoadingQuote(false);
@@ -58,7 +72,7 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
     return () => {
       cancelled = true;
     };
-  }, [isOpen, config]);
+  }, [isOpen, config, quoteAttempt]);
 
   if (!isOpen || !config) return null;
 
@@ -79,42 +93,44 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
 
   const handleDelete = async (withRefund: boolean) => {
     if (isExecuting) return;
-    setIsExecuting(true);
-    triggerHaptic('warning');
-    try {
-      const res = await api.deleteUserConfig(config.id, withRefund);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-      await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
-      triggerHaptic('success');
-      if (res.refunded && res.refundAmount > 0) {
-        onNotify(
-          t('user.services.deleteRefundSuccess')
-            .replace('{amount}', formatToman(res.refundAmount))
-            .replace('{currency}', currency),
-          'success'
-        );
-      } else {
-        onNotify(t('user.services.deleteConfirmSuccess'), 'success');
-      }
-      onDeleted();
-    } catch (err: unknown) {
-      if (err instanceof ApiClientError && err.status === 202) {
+    await runGuarded(async () => {
+      setIsExecuting(true);
+      triggerHaptic('warning');
+      try {
+        const res = await api.deleteUserConfig(config.id, withRefund);
         await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
         await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-        onNotify(t('user.services.deleteRefundPending'), 'success');
+        await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
+        triggerHaptic('success');
+        if (res.refunded && res.refundAmount > 0) {
+          onNotify(
+            t('user.services.deleteRefundSuccess')
+              .replace('{amount}', formatToman(res.refundAmount))
+              .replace('{currency}', currency),
+            'success'
+          );
+        } else {
+          onNotify(t('user.services.deleteConfirmSuccess'), 'success');
+        }
         onDeleted();
-        return;
+      } catch (err: unknown) {
+        if (err instanceof ApiClientError && err.status === 202) {
+          await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
+          await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          onNotify(t('user.services.deleteRefundPending'), 'success');
+          onDeleted();
+          return;
+        }
+        triggerHaptic('error');
+        const msg =
+          err instanceof ApiClientError && err.code === 'PANEL_DOWN'
+            ? t('user.services.panelDownError')
+            : t('common.error');
+        onNotify(msg, 'error');
+      } finally {
+        setIsExecuting(false);
       }
-      triggerHaptic('error');
-      const msg =
-        err instanceof ApiClientError && err.code === 'PANEL_DOWN'
-          ? t('user.services.panelDownError')
-          : t('common.error');
-      onNotify(msg, 'error');
-    } finally {
-      setIsExecuting(false);
-    }
+    });
   };
 
   return (
@@ -144,6 +160,33 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
           <div className="flex items-center justify-center py-6 gap-2 text-xs text-ink-muted">
             <Loader2 className="w-4 h-4 animate-spin text-brand-fg" />
             <span>{t('common.loading')}</span>
+          </div>
+        ) : quoteError ? (
+          <div
+            role="alert"
+            className="rounded-tile border border-danger/30 bg-danger-soft p-3.5 flex flex-col gap-2.5"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-danger-fg shrink-0 mt-0.5" />
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-danger-fg">
+                  {t('common.networkError')}
+                </span>
+                <span className="text-[11px] text-ink-soft leading-relaxed">
+                  {t('user.services.refundReasonOther')}
+                </span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={retryQuote}
+              disabled={isExecuting}
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('common.retry')}</span>
+            </Button>
           </div>
         ) : quote?.eligible && (quote.refundAmount ?? 0) > 0 ? (
           <div className="rounded-tile border border-ok/35 bg-ok-soft p-3.5 flex flex-col gap-2">
@@ -182,7 +225,7 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
 
         {!isLoadingQuote && (
           <div className="flex flex-col gap-2 pt-1">
-            {quote?.eligible && (quote.refundAmount ?? 0) > 0 && (
+            {quote?.eligible && (quote.refundAmount ?? 0) > 0 && !confirmNoRefund && (
               <Button
                 type="button"
                 variant="primary"
@@ -191,8 +234,8 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
                 loading={isExecuting}
                 disabled={isExecuting}
                 onClick={() => void handleDelete(true)}
+                icon={<RefreshCw className="w-4 h-4 shrink-0" />}
               >
-                <RefreshCw className="w-4 h-4 shrink-0" />
                 <span>
                   {t('user.services.deleteWithRefundButton')
                     .replace('{amount}', formatToman(quote.refundAmount ?? 0))
@@ -201,29 +244,67 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
               </Button>
             )}
 
-            <Button
-              type="button"
-              variant="danger"
-              size="md"
-              block
-              loading={isExecuting}
-              disabled={isExecuting}
-              onClick={() => void handleDelete(false)}
-            >
-              <Trash2 className="w-4 h-4 shrink-0" />
-              <span>{t('user.services.deleteWithoutRefundButton')}</span>
-            </Button>
+            {!quoteError &&
+              (confirmNoRefund ? (
+                <div className="rounded-tile border border-danger/35 bg-danger-soft/75 p-3 flex flex-col gap-2.5 anim-pop">
+                  <div className="flex items-start gap-2 text-xs text-danger-fg leading-relaxed">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{t('user.services.deleteWithoutRefundButton')}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      className="flex-1"
+                      disabled={isExecuting}
+                      onClick={() => setConfirmNoRefund(false)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="md"
+                      className="flex-1"
+                      loading={isExecuting}
+                      disabled={isExecuting}
+                      onClick={() => void handleDelete(false)}
+                      icon={<Trash2 className="w-4 h-4 shrink-0" />}
+                    >
+                      <span>{t('common.confirm')}</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="md"
+                  block
+                  disabled={isExecuting}
+                  onClick={() => {
+                    triggerHaptic('warning');
+                    setConfirmNoRefund(true);
+                  }}
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>{t('user.services.deleteWithoutRefundButton')}</span>
+                </Button>
+              ))}
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              block
-              disabled={isExecuting}
-              onClick={onClose}
-            >
-              {t('common.cancel')}
-            </Button>
+            {!confirmNoRefund && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                block
+                disabled={isExecuting}
+                onClick={onClose}
+              >
+                {t('common.cancel')}
+              </Button>
+            )}
           </div>
         )}
       </div>

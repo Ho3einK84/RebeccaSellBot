@@ -1,3 +1,4 @@
+import './registerAdminLocale.js';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
@@ -439,14 +440,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {isPromosModalOpen && (
           <PromosModal
             isOpen={isPromosModalOpen}
-            onClose={() => setIsPromosModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsPromosModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
         {isDiscountsModalOpen && (
           <DiscountsModal
             isOpen={isDiscountsModalOpen}
-            onClose={() => setIsDiscountsModalOpen(false)}
+            onClose={() => closeModuleModal(() => setIsDiscountsModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}

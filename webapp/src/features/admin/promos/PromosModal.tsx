@@ -1,3 +1,4 @@
+import '../registerAdminLocale.js';
 import React, { useMemo, useState } from 'react';
 import {
   Ticket,
@@ -138,7 +139,7 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
     };
   }, [chipFilter, page, search]);
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: queryKeys.promos(queryParams),
     queryFn: () => api.getAdminPromos(queryParams),
     enabled: isOpen,
@@ -675,8 +676,13 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" variant="primary" size="sm" loading={updateMutation.isPending}>
-                <Save className="w-3.5 h-3.5" />
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={updateMutation.isPending}
+                icon={<Save className="w-3.5 h-3.5" />}
+              >
                 <span>{t('admin.promos.saveEditBtn')}</span>
               </Button>
             </div>
@@ -742,7 +748,8 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
                       setPage(1);
                     }}
                     placeholder={t('admin.promos.searchPlaceholder')}
-                    className="w-full h-10 ps-9 pe-9 rounded-ctl border border-line bg-surface-2/70 text-xs sm:text-sm text-ink placeholder:text-ink-muted outline-none rs-focus"
+                    aria-label={t('admin.promos.searchPlaceholder')}
+                    className="w-full h-10 ps-9 pe-9 rounded-ctl border border-line bg-surface-2/70 text-[16px] sm:text-sm text-ink placeholder:text-ink-muted outline-none rs-focus"
                   />
                   {search && (
                     <button
@@ -788,6 +795,22 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
                 {/* Promo Cards List */}
                 {isLoading ? (
                   <SkeletonList count={3} />
+                ) : isError && items.length === 0 ? (
+                  <AlertBanner
+                    tone="danger"
+                    action={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => void refetch()}
+                      >
+                        {t('common.retry')}
+                      </Button>
+                    }
+                  >
+                    {t('common.networkError')}
+                  </AlertBanner>
                 ) : items.length === 0 ? (
                   <EmptyState
                     icon={<Ticket />}

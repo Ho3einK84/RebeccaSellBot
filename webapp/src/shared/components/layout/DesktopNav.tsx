@@ -111,7 +111,6 @@ export function DesktopNav<T extends string>({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   if (!active) {
                     triggerHaptic('selection');

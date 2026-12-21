@@ -909,6 +909,7 @@ export interface CreateBulkGiftJobPayload extends BulkGiftPreviewPayload {
   giftGb: number;
   giftDays: number;
   notifyMessage?: string | null;
+  referenceId?: string;
 }
 
 export interface AdminUserGroupDto {
@@ -1490,6 +1491,7 @@ export interface AdminModulesSummaryResponse {
   };
   broadcasts: {
     runningCount: number;
+    inProgressCount?: number;
     scheduledCount: number;
   };
   channels: {
@@ -1498,6 +1500,7 @@ export interface AdminModulesSummaryResponse {
   };
   cleanup: {
     manualReviewPendingCount: number;
+    openOrphansCount?: number;
   };
   promos: {
     totalCount: number;

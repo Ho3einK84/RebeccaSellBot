@@ -35,8 +35,8 @@ const iconOnlySquareClasses: Record<GlassControlSize, string> = {
  */
 const glassTintedVariantClasses: Record<Exclude<LiquidButtonVariant, 'clear'>, string> = {
   primary: 'bg-brand text-brand-ink border border-white/15 shadow-[var(--shadow-brand)]',
-  success: 'bg-ok text-white border border-white/15 shadow-[var(--shadow-ok)]',
-  danger: 'bg-danger text-white border border-white/15 shadow-[var(--shadow-xs)]',
+  success: 'bg-ok text-ok-ink border border-white/15 shadow-[var(--shadow-ok)]',
+  danger: 'bg-danger text-danger-ink border border-white/15 shadow-[var(--shadow-xs)]',
   tonal: 'bg-brand-soft text-brand-fg border border-brand/25',
   surface:
     'bg-surface/92 dark:bg-surface-2/92 text-ink border border-line shadow-[var(--shadow-xs)]',
@@ -44,9 +44,9 @@ const glassTintedVariantClasses: Record<Exclude<LiquidButtonVariant, 'clear'>, s
 
 const cssFallbackVariantClasses: Record<LiquidButtonVariant, string> = {
   primary: 'bg-brand hover:bg-brand-hover text-brand-ink border border-white/15 rs-btn-primary',
-  success: 'bg-ok hover:bg-ok/90 text-white border border-white/15 rs-btn-success',
+  success: 'bg-ok hover:bg-ok/90 text-ok-ink border border-white/15 rs-btn-success',
   danger:
-    'bg-danger hover:bg-danger/90 text-white border border-white/15 shadow-[var(--shadow-xs)]',
+    'bg-danger hover:bg-danger/90 text-danger-ink border border-white/15 shadow-[var(--shadow-xs)]',
   tonal:
     'bg-brand-soft hover:bg-brand/20 text-brand-fg border border-brand/25 shadow-[var(--rs-specular-top)]',
   surface:
@@ -282,8 +282,7 @@ export const LiquidActionButton: React.FC<LiquidActionButtonProps> = ({
         : variant === 'success'
           ? glassTintedVariantClasses.success
           : glassTintedVariantClasses.primary;
-    const resolvedIcon =
-      icon ?? (isRtl ? <ArrowLeft aria-hidden="true" /> : <ArrowRight aria-hidden="true" />);
+    const resolvedIcon = icon ?? <ArrowRight aria-hidden="true" />;
 
     return (
       <GlassActionButton
@@ -547,8 +546,8 @@ export interface LiquidSlideToConfirmProps {
 
 const slideToneClasses: Record<'brand' | 'ok' | 'danger', string> = {
   brand: 'bg-brand text-brand-ink',
-  ok: 'bg-ok text-white',
-  danger: 'bg-danger text-white',
+  ok: 'bg-ok text-ok-ink',
+  danger: 'bg-danger text-danger-ink',
 };
 
 export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
@@ -569,10 +568,16 @@ export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
 }) => {
   const { runtime } = useGlassRuntime();
   const { triggerHaptic } = useHaptic();
+  const [fallbackPending, setFallbackPending] = useState(false);
+  const fallbackBusyRef = useRef(false);
 
-  const isDisabled = disabled || loading;
+  const isLoading = loading || fallbackPending;
+  const isBlocked = disabled || isLoading;
 
   const handleConfirmWithHaptics = async () => {
+    if (fallbackBusyRef.current) return;
+    fallbackBusyRef.current = true;
+    setFallbackPending(true);
     triggerHaptic('medium');
     try {
       await onConfirm();
@@ -580,6 +585,9 @@ export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
     } catch (error) {
       triggerHaptic('error');
       throw error;
+    } finally {
+      fallbackBusyRef.current = false;
+      setFallbackPending(false);
     }
   };
 
@@ -593,10 +601,10 @@ export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
           pendingLabel={pendingLabel}
           successLabel={successLabel}
           errorLabel={errorLabel}
-          disabled={isDisabled}
+          disabled={disabled}
           resetAfter={resetAfter}
-          hint={!isDisabled}
-          shimmer={!isDisabled}
+          hint={!isBlocked}
+          shimmer={!isBlocked}
           onConfirm={handleConfirmWithHaptics}
           onConfirmError={onConfirmError}
         >
@@ -612,16 +620,19 @@ export const LiquidSlideToConfirm: React.FC<LiquidSlideToConfirmProps> = ({
   return (
     <button
       type="button"
-      disabled={isDisabled}
+      disabled={isBlocked}
+      aria-busy={isLoading || undefined}
       onClick={() => void handleConfirmWithHaptics().catch((err) => onConfirmError?.(err))}
-      className={`inline-flex w-full shrink-0 cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap select-none outline-none transition-all duration-150 press rs-focus disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:shrink-0 ${buttonSizeClasses[size]} ${cssFallbackVariantClasses[fallbackVariant]} ${className}`}
+      className={`inline-flex w-full shrink-0 cursor-pointer items-center justify-center rounded-full font-semibold whitespace-nowrap select-none outline-none transition-all duration-150 press rs-focus disabled:cursor-not-allowed ${
+        disabled && !isLoading ? 'disabled:opacity-45' : 'disabled:opacity-90'
+      } [&_svg]:shrink-0 ${buttonSizeClasses[size]} ${cssFallbackVariantClasses[fallbackVariant]} ${className}`}
     >
-      {loading ? (
+      {isLoading ? (
         <Loader2 className="animate-spin" aria-hidden="true" />
       ) : (
         <CheckCircle2 aria-hidden="true" />
       )}
-      <span>{loading && pendingLabel ? pendingLabel : (confirmLabel ?? label)}</span>
+      <span>{isLoading && pendingLabel ? pendingLabel : (confirmLabel ?? label)}</span>
     </button>
   );
 };

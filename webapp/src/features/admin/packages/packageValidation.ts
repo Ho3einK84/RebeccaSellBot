@@ -315,7 +315,7 @@ export function filterAdminPackages<T extends FilterablePackage>(
   packages: readonly T[],
   criteria: PackageFilterCriteria
 ): T[] {
-  const query = criteria.search.trim().toLocaleLowerCase('en-US');
+  const query = normalizeInputDigits(criteria.search.trim()).toLocaleLowerCase('en-US');
 
   return packages.filter((pkg) => {
     if (criteria.status === 'active' && !pkg.enabled) {

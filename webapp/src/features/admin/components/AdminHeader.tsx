@@ -1,3 +1,4 @@
+import '../registerAdminLocale.js';
 import React from 'react';
 import { ShieldCheck, Eye, Settings2 } from 'lucide-react';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
@@ -15,7 +16,6 @@ interface AdminHeaderProps {
   appVersion?: AppVersionInfo;
   onRefresh: () => void;
   isRefreshing?: boolean;
-  onClose?: () => void;
   onSwitchToUserPortal?: () => void;
   onOpenMore?: () => void;
   isMoreActive?: boolean;

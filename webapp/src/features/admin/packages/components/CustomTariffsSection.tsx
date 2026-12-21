@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -68,6 +68,35 @@ interface CustomTariffsSectionProps {
   }) => Promise<AdminPricingQuoteResponse>;
 }
 
+function buildCustomForm(
+  s: CustomTariffsSectionProps['customPricing']['settings']
+): CustomSettingsFormValues {
+  return {
+    enabled: s.enabled,
+    pricePerGb: String(s.pricePerGb),
+    pricePerDay: String(s.pricePerDay),
+    minGb: String(s.minGb),
+    maxGb: String(s.maxGb),
+    defaultDays: String(s.defaultDays),
+    panelId: s.target?.panelId ?? '',
+    serviceId: s.target ? String(s.target.serviceId) : '',
+    stockRemaining: s.stockRemaining != null ? String(s.stockRemaining) : '',
+    dailyCreateLimit:
+      s.dailyCreateLimit && s.dailyCreateLimit > 0 ? String(s.dailyCreateLimit) : '',
+  };
+}
+
+function buildPoliciesForm(p: CustomTariffsSectionProps['policies']): PoliciesFormValues {
+  return {
+    packageDisplayMode: p.packageDisplayMode,
+    lowTrafficThresholdGb: String(p.lowTrafficThresholdGb),
+    expiryWarningDays: String(p.expiryWarningDays),
+    refundWindowHours: String(p.refundWindowHours),
+    showOutOfStockPackages: p.showOutOfStockPackages ?? true,
+    lowStockThreshold: String(p.lowStockThreshold ?? 5),
+  };
+}
+
 export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
   customPricing,
   policies,
@@ -91,62 +120,47 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
 
   const { settings, tiers, overrides, targets, bounds } = customPricing;
 
-  const [customForm, setCustomForm] = useState<CustomSettingsFormValues>({
-    enabled: settings.enabled,
-    pricePerGb: String(settings.pricePerGb),
-    pricePerDay: String(settings.pricePerDay),
-    minGb: String(settings.minGb),
-    maxGb: String(settings.maxGb),
-    defaultDays: String(settings.defaultDays),
-    panelId: settings.target?.panelId ?? '',
-    serviceId: settings.target ? String(settings.target.serviceId) : '',
-    stockRemaining: settings.stockRemaining != null ? String(settings.stockRemaining) : '',
-    dailyCreateLimit:
-      settings.dailyCreateLimit && settings.dailyCreateLimit > 0
-        ? String(settings.dailyCreateLimit)
-        : '',
-  });
+  const [customForm, setCustomForm] = useState<CustomSettingsFormValues>(() =>
+    buildCustomForm(settings)
+  );
   const [customIssues, setCustomIssues] = useState<ValidationIssue[]>([]);
 
-  const [policiesForm, setPoliciesForm] = useState<PoliciesFormValues>({
-    packageDisplayMode: policies.packageDisplayMode,
-    lowTrafficThresholdGb: String(policies.lowTrafficThresholdGb),
-    expiryWarningDays: String(policies.expiryWarningDays),
-    refundWindowHours: String(policies.refundWindowHours),
-    showOutOfStockPackages: policies.showOutOfStockPackages ?? true,
-    lowStockThreshold: String(policies.lowStockThreshold ?? 5),
-  });
+  const [policiesForm, setPoliciesForm] = useState<PoliciesFormValues>(() =>
+    buildPoliciesForm(policies)
+  );
   const [policyIssues, setPolicyIssues] = useState<ValidationIssue[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  const customFormRef = useRef(customForm);
+  const lastSyncedCustomRef = useRef(JSON.stringify(customForm));
+  const policiesFormRef = useRef(policiesForm);
+  const lastSyncedPoliciesRef = useRef(JSON.stringify(policiesForm));
+
   useEffect(() => {
-    setCustomForm({
-      enabled: settings.enabled,
-      pricePerGb: String(settings.pricePerGb),
-      pricePerDay: String(settings.pricePerDay),
-      minGb: String(settings.minGb),
-      maxGb: String(settings.maxGb),
-      defaultDays: String(settings.defaultDays),
-      panelId: settings.target?.panelId ?? '',
-      serviceId: settings.target ? String(settings.target.serviceId) : '',
-      stockRemaining: settings.stockRemaining != null ? String(settings.stockRemaining) : '',
-      dailyCreateLimit:
-        settings.dailyCreateLimit && settings.dailyCreateLimit > 0
-          ? String(settings.dailyCreateLimit)
-          : '',
-    });
+    customFormRef.current = customForm;
+  }, [customForm]);
+
+  useEffect(() => {
+    policiesFormRef.current = policiesForm;
+  }, [policiesForm]);
+
+  useEffect(() => {
+    const next = buildCustomForm(settings);
+    const nextSerialized = JSON.stringify(next);
+    const isDirty = JSON.stringify(customFormRef.current) !== lastSyncedCustomRef.current;
+    if (isDirty) return;
+    lastSyncedCustomRef.current = nextSerialized;
+    setCustomForm(next);
     setCustomIssues([]);
   }, [settings]);
 
   useEffect(() => {
-    setPoliciesForm({
-      packageDisplayMode: policies.packageDisplayMode,
-      lowTrafficThresholdGb: String(policies.lowTrafficThresholdGb),
-      expiryWarningDays: String(policies.expiryWarningDays),
-      refundWindowHours: String(policies.refundWindowHours),
-      showOutOfStockPackages: policies.showOutOfStockPackages ?? true,
-      lowStockThreshold: String(policies.lowStockThreshold ?? 5),
-    });
+    const next = buildPoliciesForm(policies);
+    const nextSerialized = JSON.stringify(next);
+    const isDirty = JSON.stringify(policiesFormRef.current) !== lastSyncedPoliciesRef.current;
+    if (isDirty) return;
+    lastSyncedPoliciesRef.current = nextSerialized;
+    setPoliciesForm(next);
     setPolicyIssues([]);
   }, [policies]);
 
@@ -228,6 +242,7 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
         payload.stockRemaining = parsed.stockRemaining;
       }
       await onSaveCustomSettings(payload);
+      lastSyncedCustomRef.current = JSON.stringify(customFormRef.current);
     } catch {
       // error toast handled by useAdminPackages onError
     }
@@ -243,6 +258,7 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
     setPolicyIssues([]);
     try {
       await onSavePolicies(validation.parsed);
+      lastSyncedPoliciesRef.current = JSON.stringify(policiesFormRef.current);
     } catch {
       // error toast handled by useAdminPackages onError
     }
@@ -608,8 +624,13 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
                 {t('admin.packages.custom.dirtyNotice')}
               </Badge>
             )}
-            <Button type="submit" variant="primary" size="sm" loading={isUpdatingCustomSettings}>
-              <Save className="w-4 h-4" />
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={isUpdatingCustomSettings}
+              icon={<Save className="w-4 h-4" />}
+            >
               <span>
                 {isUpdatingCustomSettings
                   ? t('admin.packages.custom.savingSettings')
@@ -1100,8 +1121,13 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
                     {t('admin.packages.policies.dirtyNotice')}
                   </Badge>
                 )}
-                <Button type="submit" variant="primary" size="sm" loading={isUpdatingPolicies}>
-                  <Save className="w-4 h-4" />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={isUpdatingPolicies}
+                  icon={<Save className="w-4 h-4" />}
+                >
                   <span>{t('admin.packages.policies.savePolicies')}</span>
                 </Button>
               </div>

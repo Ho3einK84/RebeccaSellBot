@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Send, Search, AlertCircle, UserCheck, AlertTriangle } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { Input } from '@/shared/components/ui/Input.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { useSubmitGuard } from '@/shared/hooks/useSubmitGuard.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type { RecipientPreview, UserConfigRecord } from '@/shared/types/userPortal.js';
@@ -27,7 +29,9 @@ export const ConfigTransferModal: React.FC<ConfigTransferModalProps> = ({
 }) => {
   const { t } = useLanguage();
   const { triggerHaptic } = useHaptic();
+  const { runGuarded } = useSubmitGuard();
   const queryClient = useQueryClient();
+  const recipientId = useId();
 
   const [recipientInput, setRecipientInput] = useState('');
   const [preview, setPreview] = useState<{
@@ -82,39 +86,40 @@ export const ConfigTransferModal: React.FC<ConfigTransferModalProps> = ({
 
   const handleConfirmTransfer = async () => {
     if (!preview || isTransferring) return;
-    setIsTransferring(true);
-    setErrorText(null);
-    triggerHaptic('warning');
+    await runGuarded(async () => {
+      setIsTransferring(true);
+      setErrorText(null);
+      triggerHaptic('warning');
 
-    try {
-      const res = await api.transferUserConfig(config.id, {
-        toTelegramId: preview.recipient.telegramId,
-      });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-      triggerHaptic('success');
-      onNotify(
-        t('user.services.transferSuccess').replace('{username}', res.configUsername),
-        'success'
-      );
-      setRecipientInput('');
-      setPreview(null);
-      onTransferred();
-    } catch (err) {
-      triggerHaptic('error');
-      setErrorText(mapTransferError(err));
-    } finally {
-      setIsTransferring(false);
-    }
+      try {
+        const res = await api.transferUserConfig(config.id, {
+          toTelegramId: preview.recipient.telegramId,
+        });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+        triggerHaptic('success');
+        onNotify(
+          t('user.services.transferSuccess').replace('{username}', res.configUsername),
+          'success'
+        );
+        setRecipientInput('');
+        setPreview(null);
+        onTransferred();
+      } catch (err) {
+        triggerHaptic('error');
+        setErrorText(mapTransferError(err));
+      } finally {
+        setIsTransferring(false);
+      }
+    });
   };
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
+      busy={isTransferring}
       maxWidth="sm"
-      closeOnBackdrop={!isTransferring}
-      hideCloseButton={isTransferring}
       title={t('user.services.transferModalTitle')}
       subtitle={t('user.services.transferModalSubtitle')}
       icon={
@@ -132,11 +137,12 @@ export const ConfigTransferModal: React.FC<ConfigTransferModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleLookup(e)} className="flex flex-col gap-2">
-          <label className="text-xs font-medium text-ink-soft">
+          <label htmlFor={recipientId} className="text-xs font-medium text-ink-soft">
             {t('user.services.transferRecipientLabel')}
           </label>
           <div className="flex items-center gap-2">
-            <input
+            <Input
+              id={recipientId}
               type="text"
               dir="ltr"
               value={recipientInput}
@@ -147,7 +153,7 @@ export const ConfigTransferModal: React.FC<ConfigTransferModalProps> = ({
               }}
               placeholder={t('user.services.transferRecipientPlaceholder')}
               disabled={isLookingUp || isTransferring}
-              className="flex-1 min-h-11 px-3 rounded-ctl border border-line bg-surface-2 text-xs sm:text-sm font-mono text-ink placeholder:text-ink-muted rs-focus"
+              className="flex-1 font-mono"
             />
             <Button
               type="submit"
@@ -155,15 +161,18 @@ export const ConfigTransferModal: React.FC<ConfigTransferModalProps> = ({
               variant="secondary"
               loading={isLookingUp}
               disabled={!recipientInput.trim() || isLookingUp || isTransferring}
+              icon={<Search className="w-4 h-4 shrink-0" />}
             >
-              <Search className="w-4 h-4 shrink-0" />
               <span>{t('user.services.transferLookup')}</span>
             </Button>
           </div>
         </form>
 
         {errorText && (
-          <div className="rounded-tile border border-danger/30 bg-danger-soft p-2.5 text-xs text-danger-fg flex items-start gap-2">
+          <div
+            role="alert"
+            className="rounded-tile border border-danger/30 bg-danger-soft p-2.5 text-xs text-danger-fg flex items-start gap-2"
+          >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{errorText}</span>
           </div>
@@ -206,8 +215,8 @@ export const ConfigTransferModal: React.FC<ConfigTransferModalProps> = ({
               loading={isTransferring}
               disabled={isTransferring}
               onClick={() => void handleConfirmTransfer()}
+              icon={<Send className="w-4 h-4 shrink-0" />}
             >
-              <Send className="w-4 h-4 shrink-0" />
               <span>{t('user.services.transferConfirmButton')}</span>
             </Button>
           </div>

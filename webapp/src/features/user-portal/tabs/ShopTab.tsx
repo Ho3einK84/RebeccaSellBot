@@ -357,93 +357,100 @@ export const ShopTab: React.FC<ShopTabProps> = ({
   return (
     <div className="w-full flex flex-col gap-4 pb-6">
       {/* Header */}
-      <div className="flex flex-col text-start gap-1">
+      <div className="flex flex-col text-start gap-0.5">
         <SectionHeader icon={<ShoppingBag />} title={t('user.shop.title')} />
-        <p className="text-xs text-ink-muted m-0">{t('user.shop.desc')}</p>
+        <p className="hidden sm:block text-xs text-ink-muted m-0">{t('user.shop.desc')}</p>
       </div>
 
-      {/* Group Pricing Banner */}
-      {group && hasGroupPricingPerk && (
-        <div className="rounded-tile border border-brand/30 bg-brand-soft px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-brand-fg flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span className="font-semibold truncate">
-              {t('user.shop.groupPricingBanner').replace(
-                '{group}',
-                groupDisplayLabel || t('user.group.badgeDefault')
-              )}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {group.discountPercent > 0 && (
-              <Badge variant="primary" size="xs" className="tnum">
-                {t('user.shop.groupDiscountOff').replace(
-                  '{percent}',
-                  formatNumber(group.discountPercent)
-                )}
-              </Badge>
-            )}
-            {(group.customPricePerGb !== null ||
-              (group.customPricePerDay !== null && group.customPricePerDay > 0)) && (
-              <Badge variant="success" size="xs">
-                {t('user.shop.groupCustomRateBadge')}
-              </Badge>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Eligible Free Trial Banner */}
-      {trial?.eligible && (
-        <FreeTrialBanner
-          trial={trial}
-          botUsername={botUsername}
-          compact
-          onClaimed={onTrialClaimed}
-          onNotify={onNotify ?? (() => {})}
-        />
-      )}
-
-      {/* Active Flash Sale Banner with Live Countdown */}
-      {activeFlashSale && activeFlashSale.activeDiscountTitle && (
-        <div className="rounded-tile border border-warn/35 bg-warn-soft px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-warn-fg flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            <Flame className="w-4 h-4 shrink-0" />
-            <span className="font-semibold truncate">
-              {t('user.shop.flashSaleBanner').replace(
-                '{title}',
-                activeFlashSale.activeDiscountTitle
-              )}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {formatDiscountTimeLeft(activeFlashSale.discountExpiresAt, locale) && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium tnum">
-                <Clock className="w-3 h-3 shrink-0" />
-                <span>
-                  {t('user.shop.discountEndsIn').replace(
-                    '{remaining}',
-                    formatDiscountTimeLeft(activeFlashSale.discountExpiresAt, locale)!
+      {/* Compact Notices Stack (keeps Package #1 visible above the fold on 360px/390px) */}
+      {(Boolean(group && hasGroupPricingPerk) ||
+        Boolean(trial?.eligible) ||
+        Boolean(activeFlashSale && activeFlashSale.activeDiscountTitle)) && (
+        <div className="flex flex-col gap-2">
+          {/* Group Pricing Banner — sleek single-row notice */}
+          {group && hasGroupPricingPerk && (
+            <div className="rounded-ctl border border-brand/30 bg-brand-soft px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-brand-fg">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="font-semibold truncate">
+                  {t('user.shop.groupPricingBanner').replace(
+                    '{group}',
+                    groupDisplayLabel || t('user.group.badgeDefault')
                   )}
                 </span>
-              </span>
-            )}
-            {activeFlashSale.originalPrice &&
-              activeFlashSale.originalPrice > activeFlashSale.price && (
-                <Badge variant="warning" size="xs" className="shrink-0 tnum">
-                  {t('user.shop.discountBadgeOff').replace(
-                    '{percent}',
-                    formatNumber(
-                      Math.round(
-                        ((activeFlashSale.originalPrice - activeFlashSale.price) /
-                          activeFlashSale.originalPrice) *
-                          100
-                      )
-                    )
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {group.discountPercent > 0 && (
+                  <Badge variant="primary" size="xs" className="tnum">
+                    {t('user.shop.groupDiscountOff').replace(
+                      '{percent}',
+                      formatNumber(group.discountPercent)
+                    )}
+                  </Badge>
+                )}
+                {(group.customPricePerGb !== null ||
+                  (group.customPricePerDay !== null && group.customPricePerDay > 0)) && (
+                  <Badge variant="success" size="xs" className="hidden sm:inline-flex">
+                    {t('user.shop.groupCustomRateBadge')}
+                  </Badge>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Active Flash Sale Banner — sleek single-row notice */}
+          {activeFlashSale && activeFlashSale.activeDiscountTitle && (
+            <div className="rounded-ctl border border-warn/35 bg-warn-soft px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-warn-fg">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Flame className="w-3.5 h-3.5 shrink-0" />
+                <span className="font-semibold truncate">
+                  {t('user.shop.flashSaleBanner').replace(
+                    '{title}',
+                    activeFlashSale.activeDiscountTitle
                   )}
-                </Badge>
-              )}
-          </div>
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {formatDiscountTimeLeft(activeFlashSale.discountExpiresAt, locale) && (
+                  <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium tnum">
+                    <Clock className="w-3 h-3 shrink-0" />
+                    <span>
+                      {t('user.shop.discountEndsIn').replace(
+                        '{remaining}',
+                        formatDiscountTimeLeft(activeFlashSale.discountExpiresAt, locale)!
+                      )}
+                    </span>
+                  </span>
+                )}
+                {activeFlashSale.originalPrice &&
+                  activeFlashSale.originalPrice > activeFlashSale.price && (
+                    <Badge variant="warning" size="xs" className="shrink-0 tnum">
+                      {t('user.shop.discountBadgeOff').replace(
+                        '{percent}',
+                        formatNumber(
+                          Math.round(
+                            ((activeFlashSale.originalPrice - activeFlashSale.price) /
+                              activeFlashSale.originalPrice) *
+                              100
+                          )
+                        )
+                      )}
+                    </Badge>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {/* Eligible Free Trial Banner */}
+          {trial?.eligible && (
+            <FreeTrialBanner
+              trial={trial}
+              botUsername={botUsername}
+              compact
+              onClaimed={onTrialClaimed}
+              onNotify={onNotify ?? (() => {})}
+            />
+          )}
         </div>
       )}
 
@@ -788,7 +795,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                           : 'bg-surface-2 border-line hover:border-line-strong hover:bg-surface-3 text-ink-soft'
                       }`}
                     >
-                      <bdi dir="ltr">{formatNumber(val)} GB</bdi>
+                      <bdi>{formatNumber(val)}</bdi> {t('common.gb')}
                     </button>
                   );
                 })}
@@ -826,7 +833,7 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                       aria-label={t('user.shop.customGbInputLabel')}
                       className="w-12 text-center tnum font-semibold text-base sm:text-lg text-brand-fg bg-transparent border-b border-line-strong focus:border-brand focus:outline-hidden py-0.5 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     />
-                    <span className="text-xs text-ink-muted">GB</span>
+                    <span className="text-xs text-ink-muted">{t('common.gb')}</span>
                   </div>
 
                   <button
@@ -857,9 +864,13 @@ export const ShopTab: React.FC<ShopTabProps> = ({
               />
 
               <div className="flex items-center justify-between text-[11px] text-ink-muted tnum">
-                <bdi dir="ltr">{formatNumber(minGb)} GB</bdi>
+                <span>
+                  <bdi>{formatNumber(minGb)}</bdi> {t('common.gb')}
+                </span>
                 <span>{t('user.shop.daysUnit').replace('{days}', formatNumber(customDays))}</span>
-                <bdi dir="ltr">{formatNumber(maxGb)} GB</bdi>
+                <span>
+                  <bdi>{formatNumber(maxGb)}</bdi> {t('common.gb')}
+                </span>
               </div>
             </Card>
 

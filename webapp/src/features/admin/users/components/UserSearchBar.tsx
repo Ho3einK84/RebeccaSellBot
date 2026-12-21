@@ -119,7 +119,7 @@ export const UserSearchBar: React.FC<UserSearchBarProps> = ({
           <Search className="w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-ink-muted" />
           <input
             type="text"
-            className="w-full h-11 ps-10 pe-10 text-xs sm:text-sm rounded-tile border border-line rs-search-input text-ink placeholder:text-ink-muted outline-none rs-focus"
+            className="w-full h-11 ps-10 pe-10 text-base sm:text-sm rounded-tile border border-line rs-search-input text-ink placeholder:text-ink-muted outline-none rs-focus"
             placeholder={t('admin.users.searchPlaceholder')}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}

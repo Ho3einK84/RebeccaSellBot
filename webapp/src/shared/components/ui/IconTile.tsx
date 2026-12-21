@@ -1,7 +1,7 @@
 import React, { type ReactNode } from 'react';
 
 export type TileTone = 'brand' | 'accent' | 'ok' | 'warn' | 'danger' | 'info' | 'neutral';
-export type TileSize = 'sm' | 'md' | 'lg';
+export type TileSize = 'sm' | 'md' | 'lg' | 'xl';
 
 const toneClasses: Record<TileTone, string> = {
   brand: 'bg-brand-soft text-brand-fg border-brand/20',
@@ -17,6 +17,7 @@ const sizeClasses: Record<TileSize, string> = {
   sm: 'w-8 h-8 rounded-[11px] [&>svg]:w-4 [&>svg]:h-4',
   md: 'w-10 h-10 rounded-[13px] [&>svg]:w-[19px] [&>svg]:h-[19px]',
   lg: 'w-12 h-12 rounded-[16px] [&>svg]:w-5 [&>svg]:h-5',
+  xl: 'w-14 h-14 rounded-[18px] [&>svg]:w-6 [&>svg]:h-6',
 };
 
 interface IconTileProps {

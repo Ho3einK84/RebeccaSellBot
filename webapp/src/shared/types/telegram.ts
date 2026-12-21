@@ -40,6 +40,7 @@ export interface TelegramWebApp {
   expand: () => void;
   close: () => void;
   minimize?: () => void;
+  isVersionAtLeast?: (version: string) => boolean;
   sendData: (data: string) => void;
   openTelegramLink?: (url: string) => void;
   openLink?: (url: string, options?: { try_instant_view?: boolean }) => void;

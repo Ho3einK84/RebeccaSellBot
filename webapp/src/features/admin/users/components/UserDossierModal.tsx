@@ -28,6 +28,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Avatar } from '@/shared/components/ui/Avatar.js';
@@ -115,14 +116,13 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     formatReceiptShortId,
     sanitizeDisplayName,
   } = useFormatters();
-  const isFa = locale === 'fa';
 
   const [activeTab, setActiveTab] = useState<DossierTabId>('finances');
 
   // Sub-modals state
   const [qrModalConfig, setQrModalConfig] = useState<UserConfigItem | null>(null);
   const [confirmModal, setConfirmModal] = useState<{
-    type: 'ban' | 'unban' | 'reset-usage' | 'revoke';
+    type: 'ban' | 'unban' | 'reset-usage' | 'revoke' | 'disable-config';
     config?: UserConfigItem;
   } | null>(null);
   const [isDmModalOpen, setIsDmModalOpen] = useState(false);
@@ -134,8 +134,25 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
   const [renewTargetConfig, setRenewTargetConfig] = useState<UserConfigItem | null>(null);
   const [receiptDetailTarget, setReceiptDetailTarget] = useState<TopupReceipt | null>(null);
 
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set());
   const [photoTarget, setPhotoTarget] = useState<{ id: string; mediaType?: string } | null>(null);
+
+  const addPendingAction = useCallback((key: string) => {
+    setPendingActions((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  const removePendingAction = useCallback((key: string) => {
+    setPendingActions((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
 
   const notifyAction = useCallback(
     (message: string, type: 'success' | 'error' = 'success') => {
@@ -158,7 +175,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     setReceiptDetailTarget(null);
     setIsDmModalOpen(false);
     setIsGroupModalOpen(false);
-    setActionLoading(null);
+    setPendingActions(new Set());
     setPhotoTarget(null);
   }, [dossier?.summary?.user?.telegramId]);
 
@@ -235,38 +252,38 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
 
   const handleSendDirectMessage = async (message: string) => {
     if (!onSendMessage) return;
-    setActionLoading('dm');
+    addPendingAction('dm');
     try {
       await onSendMessage(user.telegramId, message);
       notifyAction(t('admin.users.dmSuccess'), 'success');
       setIsDmModalOpen(false);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.users.dmFailed');
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.dmFailed');
       notifyAction(msg, 'error');
     } finally {
-      setActionLoading(null);
+      removePendingAction('dm');
     }
   };
 
   const handleAssignGroupSubmit = async (payload: AssignUserGroupPayload) => {
     if (!onAssignGroup) return;
-    setActionLoading('group');
+    addPendingAction('group');
     try {
       await onAssignGroup(user.telegramId, payload);
       notifyAction(t('admin.users.assignGroupSuccess'), 'success');
       setIsGroupModalOpen(false);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.users.assignGroupFailed');
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.assignGroupFailed');
       notifyAction(msg, 'error');
     } finally {
-      setActionLoading(null);
+      removePendingAction('group');
     }
   };
 
   const handleConfirmAction = async (reason?: string) => {
     if (!confirmModal) return;
     const { type, config } = confirmModal;
-    setActionLoading(type);
+    addPendingAction(type);
     try {
       if (type === 'ban' && onBanUser) {
         await onBanUser(user.telegramId, true, reason);
@@ -280,19 +297,22 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
       } else if (type === 'revoke' && config && onRevokeConfigSubUrl) {
         await onRevokeConfigSubUrl(user.telegramId, config.configUsername, config.panelId);
         notifyAction(t('admin.users.revokeSuccess'), 'success');
+      } else if (type === 'disable-config' && config && onToggleConfig) {
+        await handleToggle(config, { suppressErrorToast: true });
       }
+      setConfirmModal(null);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.users.actionFailed');
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.actionFailed');
       notifyAction(msg, 'error');
     } finally {
-      setActionLoading(null);
-      setConfirmModal(null);
+      removePendingAction(type);
     }
   };
 
-  const handleToggle = async (cfg: UserConfigItem) => {
+  const handleToggle = async (cfg: UserConfigItem, options?: { suppressErrorToast?: boolean }) => {
     if (!onToggleConfig) return;
-    setActionLoading(`toggle-${cfg.id}`);
+    const key = `toggle-${cfg.id}`;
+    addPendingAction(key);
     try {
       const res = await onToggleConfig(user.telegramId, cfg.configUsername, cfg.panelId);
       const nextStatus =
@@ -308,24 +328,28 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         'success'
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.users.actionFailed');
-      notifyAction(msg, 'error');
+      if (!options?.suppressErrorToast) {
+        const msg = mapApiErrorToMessage(err, t, 'admin.users.actionFailed');
+        notifyAction(msg, 'error');
+      }
+      throw err;
     } finally {
-      setActionLoading(null);
+      removePendingAction(key);
     }
   };
 
   const handleSync = async (cfg: UserConfigItem) => {
     if (!onSyncConfig) return;
-    setActionLoading(`sync-${cfg.id}`);
+    const key = `sync-${cfg.id}`;
+    addPendingAction(key);
     try {
       await onSyncConfig(user.telegramId, cfg.configUsername, cfg.panelId);
       notifyAction(t('admin.users.syncSuccess'), 'success');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.users.actionFailed');
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.actionFailed');
       notifyAction(msg, 'error');
     } finally {
-      setActionLoading(null);
+      removePendingAction(key);
     }
   };
 
@@ -666,7 +690,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   onClick={() => setConfigEditor({ mode: 'create', config: null })}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'ساخت سرویس جدید' : 'Create Service'}</span>
+                  <span>{t('admin.users.createServiceBtn')}</span>
                 </Button>
               </div>
               {configs.length === 0 ? (
@@ -688,8 +712,8 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                     ? Math.max(0, Math.ceil((cfg.panelExpire - nowSeconds) / 86400))
                     : null;
 
-                  const isToggling = actionLoading === `toggle-${cfg.id}`;
-                  const isSyncing = actionLoading === `sync-${cfg.id}`;
+                  const isToggling = pendingActions.has(`toggle-${cfg.id}`);
+                  const isSyncing = pendingActions.has(`sync-${cfg.id}`);
 
                   return (
                     <article
@@ -716,7 +740,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           {cfg.autoRenewEnabled && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-ctl bg-ok-soft text-ok-fg font-medium">
                               <Sparkles className="w-2.5 h-2.5" />
-                              <span>{isFa ? 'تمدید خودکار' : 'Auto-Renew'}</span>
+                              <span>{t('admin.users.autoRenewBadge')}</span>
                             </span>
                           )}
                         </div>
@@ -753,13 +777,13 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                             <span className="tnum font-semibold text-ink">
                               {formatBytes(usedTraffic)}
                               <span className="text-ink-muted font-normal mx-1">
-                                {isFa ? 'از' : '/'}
+                                {t('admin.users.trafficOfSeparator')}
                               </span>
                               {dataLimit > 0
                                 ? formatBytes(dataLimit)
                                 : t('admin.users.configTrafficUnlimited')}
                               {progressPct !== null &&
-                                ` (${formatNumber(progressPct)}${isFa ? '٪' : '%'})`}
+                                ` (${formatNumber(progressPct)}${t('admin.users.percentSuffix')})`}
                             </span>
                           </div>
                           {progressPct !== null && (
@@ -849,7 +873,13 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           <button
                             type="button"
                             disabled={isToggling}
-                            onClick={() => void handleToggle(cfg)}
+                            onClick={() => {
+                              if (cfg.panelStatus === 'disabled') {
+                                void handleToggle(cfg).catch(() => undefined);
+                              } else {
+                                setConfirmModal({ type: 'disable-config', config: cfg });
+                              }
+                            }}
                             className={`h-8 px-2.5 rounded-ctl border text-xs font-medium flex items-center gap-1 press rs-focus cursor-pointer disabled:opacity-50 ${
                               cfg.panelStatus === 'disabled'
                                 ? 'bg-ok-soft border-ok/30 text-ok-fg hover:bg-ok/15'
@@ -1024,16 +1054,12 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                   const specParts: string[] = [];
                   if (order.gbAmount && order.gbAmount > 0) {
                     specParts.push(
-                      isFa
-                        ? `${formatNumber(order.gbAmount)} گیگ`
-                        : `${formatNumber(order.gbAmount)} GB`
+                      t('admin.users.orderSpecGb', { count: formatNumber(order.gbAmount) })
                     );
                   }
                   if (order.durationDays && order.durationDays > 0) {
                     specParts.push(
-                      isFa
-                        ? `${formatNumber(order.durationDays)} روز`
-                        : `${formatNumber(order.durationDays)}d`
+                      t('admin.users.orderSpecDays', { count: formatNumber(order.durationDays) })
                     );
                   }
                   const isRenew = order.type === 'renew_config';
@@ -1373,7 +1399,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         isOpen={isDmModalOpen}
         onClose={() => setIsDmModalOpen(false)}
         onSend={handleSendDirectMessage}
-        loading={actionLoading === 'dm'}
+        loading={pendingActions.has('dm')}
       />
 
       <UserGroupAssignModal
@@ -1381,7 +1407,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         isOpen={isGroupModalOpen}
         onClose={() => setIsGroupModalOpen(false)}
         onSubmit={handleAssignGroupSubmit}
-        loading={actionLoading === 'group'}
+        loading={pendingActions.has('group')}
       />
 
       <UserConfigQrModal
@@ -1396,7 +1422,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
           isOpen={Boolean(confirmModal)}
           onClose={() => setConfirmModal(null)}
           onConfirm={(reason) => void handleConfirmAction(reason)}
-          loading={Boolean(actionLoading)}
+          loading={pendingActions.has(confirmModal.type)}
           title={
             confirmModal.type === 'ban'
               ? t('admin.users.banConfirmTitle')
@@ -1404,7 +1430,9 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                 ? t('admin.users.unbanConfirmTitle')
                 : confirmModal.type === 'reset-usage'
                   ? t('admin.users.resetTrafficConfirmTitle')
-                  : t('admin.users.revokeConfirmTitle')
+                  : confirmModal.type === 'disable-config'
+                    ? t('admin.users.btnToggleDisable')
+                    : t('admin.users.revokeConfirmTitle')
           }
           description={
             confirmModal.type === 'ban'
@@ -1413,7 +1441,9 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                 ? t('admin.users.unbanConfirmDesc')
                 : confirmModal.type === 'reset-usage'
                   ? t('admin.users.resetTrafficConfirmDesc')
-                  : t('admin.users.revokeConfirmDesc')
+                  : confirmModal.type === 'disable-config'
+                    ? `${confirmModal.config?.configUsername ?? ''}`
+                    : t('admin.users.revokeConfirmDesc')
           }
           confirmLabel={
             confirmModal.type === 'ban'
@@ -1422,10 +1452,12 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                 ? t('admin.users.btnUnban')
                 : confirmModal.type === 'reset-usage'
                   ? t('admin.users.btnResetTraffic')
-                  : t('admin.users.btnRevokeSub')
+                  : confirmModal.type === 'disable-config'
+                    ? t('admin.users.btnToggleDisable')
+                    : t('admin.users.btnRevokeSub')
           }
           variant={
-            confirmModal.type === 'ban'
+            confirmModal.type === 'ban' || confirmModal.type === 'disable-config'
               ? 'danger'
               : confirmModal.type === 'unban'
                 ? 'primary'

@@ -11,12 +11,10 @@ function isEditableElement(el: Element | null): boolean {
 
 /**
  * Tracks mobile soft-keyboard height and live visual viewport metrics across iOS WKWebView,
- * Android WebView, and Telegram Mini App `viewportChanged` events.
+ * Android WebView (`adjustResize` & `adjustPan`), and Telegram Mini App `viewportChanged` events.
  *
- * Publishes CSS variables on `:root`:
- * - `--rs-vvh`: current visible viewport height (px)
- * - `--rs-kb-offset`: occluded bottom keyboard height (px)
- * - `data-kb-open="true"` attribute on `<html>` while the virtual keyboard is open
+ * Writes `:root` CSS variables and `data-kb-open` strictly on value deltas so scrolling
+ * never thrashes WebGL2 `MutationObserver` texture invalidations.
  */
 export function useVisualViewport(): void {
   useEffect(() => {
@@ -25,61 +23,95 @@ export function useVisualViewport(): void {
     const root = document.documentElement;
     const vv = window.visualViewport;
     let baselineHeight = window.innerHeight;
+    let lastVvh = '';
+    let lastKbOffset = '';
+    let lastKbOpen = false;
 
-    const syncViewport = () => {
-      const innerH = window.innerHeight;
-      const tg = window.Telegram?.WebApp;
-
-      // Update baseline when viewport grows (orientation change / Telegram expand)
-      if (innerH > baselineHeight) {
-        baselineHeight = innerH;
+    const applyMetrics = (vvhPx: number, kbOffsetPx: number, kbOpen: boolean) => {
+      const nextVvh = `${vvhPx}px`;
+      const nextKbOffset = `${kbOpen ? kbOffsetPx : 0}px`;
+      if (nextVvh !== lastVvh) {
+        root.style.setProperty('--rs-vvh', nextVvh);
+        lastVvh = nextVvh;
       }
-
-      if (vv) {
-        const visualH = Math.max(120, Math.round(vv.height));
-        const kbOffset = Math.max(0, Math.round(innerH - vv.height - vv.offsetTop));
-        const kbOpen =
-          kbOffset > KEYBOARD_OPEN_THRESHOLD_PX &&
-          (isEditableElement(document.activeElement) || kbOffset > 160);
-
-        root.style.setProperty('--rs-vvh', `${visualH}px`);
-        root.style.setProperty('--rs-kb-offset', `${kbOpen ? kbOffset : 0}px`);
+      if (nextKbOffset !== lastKbOffset) {
+        root.style.setProperty('--rs-kb-offset', nextKbOffset);
+        lastKbOffset = nextKbOffset;
+      }
+      if (kbOpen !== lastKbOpen) {
         if (kbOpen) {
           root.setAttribute('data-kb-open', 'true');
         } else {
           root.removeAttribute('data-kb-open');
         }
+        lastKbOpen = kbOpen;
+      }
+    };
+
+    const syncViewport = () => {
+      const innerH = window.innerHeight;
+      const tg = window.Telegram?.WebApp;
+      const tgStableH =
+        typeof tg?.viewportStableHeight === 'number' && tg.viewportStableHeight > 0
+          ? Math.round(tg.viewportStableHeight)
+          : 0;
+      const editableFocused = isEditableElement(document.activeElement);
+
+      if (vv) {
+        const visualH = Math.max(120, Math.round(vv.height));
+        const overlayGap = Math.max(0, Math.round(innerH - vv.height));
+
+        // Update baseline upward on expand, and recalibrate downward when no editable
+        // control is focused and there is no overlay keyboard gap (e.g. desktop window
+        // shrink, tablet split-screen, Telegram half-sheet drag-down, or orientation change).
+        if (innerH > baselineHeight) {
+          baselineHeight = innerH;
+        } else if (!editableFocused && overlayGap < 40) {
+          baselineHeight = innerH;
+        }
+
+        const referenceH =
+          !editableFocused && overlayGap < 40
+            ? innerH
+            : Math.max(innerH, baselineHeight, tgStableH);
+        // Compare against referenceH (covers both iOS overlay keyboards where innerH stays
+        // large AND Android adjustResize WebViews where innerH shrinks alongside vv.height).
+        // Do NOT subtract vv.offsetTop so scrolled iOS WebViews do not drop keyboard detection.
+        const kbOffset = Math.max(0, Math.round(referenceH - vv.height));
+        const kbOpen =
+          kbOffset > KEYBOARD_OPEN_THRESHOLD_PX && (editableFocused || overlayGap > 160);
+
+        applyMetrics(visualH, kbOffset, kbOpen);
         return;
       }
 
+      if (innerH > baselineHeight || !editableFocused) {
+        baselineHeight = innerH;
+      }
+      const referenceH = !editableFocused ? innerH : Math.max(innerH, baselineHeight, tgStableH);
       const fallbackH =
         typeof tg?.viewportHeight === 'number' && tg.viewportHeight > 0
           ? Math.round(tg.viewportHeight)
           : innerH;
-      const stableH =
-        typeof tg?.viewportStableHeight === 'number' && tg.viewportStableHeight > 0
-          ? Math.round(tg.viewportStableHeight)
-          : baselineHeight;
-      const kbOffset = Math.max(0, stableH - fallbackH);
-      const kbOpen =
-        kbOffset > KEYBOARD_OPEN_THRESHOLD_PX && isEditableElement(document.activeElement);
+      const kbOffset = Math.max(0, referenceH - fallbackH);
+      const kbOpen = kbOffset > KEYBOARD_OPEN_THRESHOLD_PX && editableFocused;
 
-      root.style.setProperty('--rs-vvh', `${fallbackH}px`);
-      root.style.setProperty('--rs-kb-offset', `${kbOpen ? kbOffset : 0}px`);
-      if (kbOpen) {
-        root.setAttribute('data-kb-open', 'true');
-      } else {
-        root.removeAttribute('data-kb-open');
-      }
+      applyMetrics(fallbackH, kbOffset, kbOpen);
     };
 
     let focusTimer: number | null = null;
     let settleTimer: number | null = null;
+    let orientationTimer: number | null = null;
 
     const handleOrientationChange = () => {
-      // Reset baseline on rotation so portrait -> landscape never sticks as keyboard-open
+      // Reset baseline immediately and once more after mobile innerHeight settles
       baselineHeight = window.innerHeight;
       syncViewport();
+      if (orientationTimer !== null) window.clearTimeout(orientationTimer);
+      orientationTimer = window.setTimeout(() => {
+        baselineHeight = window.innerHeight;
+        syncViewport();
+      }, 150);
     };
 
     const handleFocusChange = () => {
@@ -105,6 +137,7 @@ export function useVisualViewport(): void {
     return () => {
       if (focusTimer !== null) window.clearTimeout(focusTimer);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
+      if (orientationTimer !== null) window.clearTimeout(orientationTimer);
       vv?.removeEventListener('resize', syncViewport);
       vv?.removeEventListener('scroll', syncViewport);
       window.removeEventListener('resize', syncViewport);

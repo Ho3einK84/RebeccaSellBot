@@ -35,6 +35,8 @@ import {
   ServiceStatusBadge,
   ServiceAutoRenewBadge,
   ServiceTrafficBar,
+  isConfigTrulyActive,
+  isConfigUrgent,
 } from '@/features/user-portal/components/ServiceStatusTraffic.js';
 import { TransactionItem } from '@/features/user-portal/components/TransactionItem.js';
 import { FreeTrialBanner } from '@/features/user-portal/components/FreeTrialSection.js';
@@ -58,37 +60,6 @@ interface DashboardTabProps {
   onRenewConfig?: (config: UserConfigRecord) => void;
   onTrialClaimed?: (res: TrialClaimResponse) => void;
   onNotify?: (message: string, type?: 'success' | 'error') => void;
-}
-
-function isConfigTrulyActive(cfg: UserConfigRecord, nowSec: number): boolean {
-  if (cfg.panelStatus === 'on_hold') return true;
-  if (cfg.panelStatus !== 'active') return false;
-  if (typeof cfg.panelExpire === 'number' && cfg.panelExpire > 0 && cfg.panelExpire <= nowSec) {
-    return false;
-  }
-  return true;
-}
-
-function isConfigUrgent(cfg: UserConfigRecord, nowSec: number): boolean {
-  if (cfg.panelStatus === 'expired' || cfg.panelStatus === 'limited') return true;
-  if (
-    cfg.panelStatus === 'active' &&
-    typeof cfg.panelExpire === 'number' &&
-    cfg.panelExpire > 0 &&
-    cfg.panelExpire - nowSec <= 3 * 86_400
-  ) {
-    return true;
-  }
-  if (
-    cfg.panelStatus === 'active' &&
-    typeof cfg.panelDataLimit === 'number' &&
-    cfg.panelDataLimit > 0 &&
-    typeof cfg.panelUsedTraffic === 'number' &&
-    cfg.panelUsedTraffic / cfg.panelDataLimit >= 0.85
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function formatShortCountdown(seconds: number | null, locale: string): string {
@@ -264,18 +235,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   {t('user.dashboard.walletBalance')}
                 </span>
                 {groupLabel ? (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/35 text-[10px] font-semibold text-amber-200">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-obsidian-warn/18 border border-obsidian-warn/35 text-[10px] font-semibold text-obsidian-warn whitespace-nowrap">
                     {groupLabel}
                   </span>
                 ) : null}
               </div>
 
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.09] border border-white/15 text-[11px] font-medium text-white/90 tnum backdrop-blur-md">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.09] border border-white/15 text-[11px] font-medium text-white/90 tnum backdrop-blur-md whitespace-nowrap shrink-0">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     activeConfigs.length > 0
-                      ? 'bg-emerald-400 ring-2 ring-emerald-400/30 anim-breathe'
-                      : 'bg-sky-400 ring-2 ring-sky-400/25'
+                      ? 'bg-obsidian-ok ring-2 ring-obsidian-ok/30 anim-breathe'
+                      : 'bg-obsidian-info ring-2 ring-obsidian-info/25'
                   }`}
                   aria-hidden="true"
                 />
@@ -293,7 +264,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <bdi
                   dir="ltr"
                   className={`text-[28px] sm:text-[34px] font-bold tracking-tight leading-none tnum ${
-                    availableBalance < 0 ? 'text-rose-300' : 'text-white'
+                    availableBalance < 0 ? 'text-obsidian-danger' : 'text-white'
                   }`}
                 >
                   {formatToman(availableBalance)}
@@ -303,7 +274,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               {showCreditInfo && (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] tnum">
                   {debtAmount > 0 && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-300/35 text-rose-200">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-obsidian-danger/18 border border-obsidian-danger/35 text-obsidian-danger">
                       <span>{t('user.wallet.debtLabel')}:</span>
                       <bdi dir="ltr" className="font-semibold">
                         {formatToman(debtAmount)}
@@ -320,7 +291,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                         </bdi>
                         <span>{currency}</span>
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-300/30 text-emerald-200">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-obsidian-ok/18 border border-obsidian-ok/35 text-obsidian-ok">
                         <span>{t('user.wallet.purchasingPowerLabel')}:</span>
                         <bdi dir="ltr" className="font-semibold">
                           {formatToman(purchasingPower)}
@@ -356,7 +327,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       aria-label={t('user.referral.copyLink')}
                     >
                       {isCopied('dashboard-ref-code') ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400 anim-pop" />
+                        <Check className="w-3.5 h-3.5 text-obsidian-ok anim-pop" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
@@ -395,12 +366,14 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </section>
 
         {/* Free Trial Hero CTA (auto-hides once claimed) */}
-        <FreeTrialBanner
-          trial={trial}
-          botUsername={settings?.botUsername}
-          onClaimed={onTrialClaimed}
-          onNotify={notify}
-        />
+        <div id="free-trial-section">
+          <FreeTrialBanner
+            trial={trial}
+            botUsername={settings?.botUsername}
+            onClaimed={onTrialClaimed}
+            onNotify={notify}
+          />
+        </div>
 
         {/* Lucky Wheel Shortcut Card */}
         {showWheelShortcut && luckyWheel && (

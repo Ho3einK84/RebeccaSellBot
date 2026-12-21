@@ -152,6 +152,55 @@ export class UserService {
   }
 
   /**
+   * Lightweight single-query batch identity lookup (avoids N+1 full `findProfile`
+   * aggregations when only display identity fields are needed, e.g. admin pickers).
+   */
+  async findBasicProfilesByIds(telegramIds: readonly number[]): Promise<
+    Map<
+      number,
+      {
+        telegramId: number;
+        username: string | null;
+        firstName: string | null;
+        lastName: string | null;
+      }
+    >
+  > {
+    const uniqueIds = Array.from(
+      new Set(telegramIds.filter((id) => Number.isSafeInteger(id) && id > 0))
+    );
+    const result = new Map<
+      number,
+      {
+        telegramId: number;
+        username: string | null;
+        firstName: string | null;
+        lastName: string | null;
+      }
+    >();
+    if (uniqueIds.length === 0) return result;
+    const db = getDb();
+    const rows = await db
+      .select({
+        telegramId: users.telegramId,
+        username: users.username,
+        firstName: users.firstName,
+        lastName: users.lastName,
+      })
+      .from(users)
+      .where(inArray(users.telegramId, uniqueIds));
+    for (const row of rows) {
+      result.set(row.telegramId, {
+        telegramId: row.telegramId,
+        username: row.username ?? null,
+        firstName: row.firstName ?? null,
+        lastName: row.lastName ?? null,
+      });
+    }
+    return result;
+  }
+
+  /**
    * Omnisearch: Find a user profile by Telegram ID, UUID, username (exact or partial),
    * display name, Rebecca config username, subscription link, topup receipt ID,
    * or transaction ID.

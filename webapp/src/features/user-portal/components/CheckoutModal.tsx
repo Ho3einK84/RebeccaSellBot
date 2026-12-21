@@ -1,5 +1,5 @@
 import React, { useReducer, useEffect, useCallback, useRef, useState } from 'react';
-import { generateQrDataUrl } from '@/shared/lib/qrcode.js';
+import { QrFrame } from '@/shared/components/ui/QrFrame.js';
 import {
   ShoppingCart,
   CheckCircle2,
@@ -128,7 +128,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     deficitAmount,
     remainingSeconds,
     successData,
-    qrSrc,
   } = state;
 
   // Renewal package selector state
@@ -529,6 +528,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         });
         activeCheckoutId = refreshed.checkoutId;
         dispatch({ type: 'CREATE_SUCCESS', checkout: refreshed });
+        // Never silently charge if the recreated checkout price changed — return to review step!
+        if (refreshed.price !== checkout.price) {
+          triggerHaptic('warning');
+          notify(t('user.shop.checkoutPriceChanged'), 'warning');
+          return;
+        }
         dispatch({ type: 'CONFIRM_START' });
       }
 
@@ -550,16 +555,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             availableBalanceAfter: res.availableBalanceAfter,
           },
         });
-
-        if (!isRenewal && res.subUrl) {
-          generateQrDataUrl(res.subUrl, {
-            width: 220,
-            margin: 1.5,
-            color: { dark: '#000000', light: '#ffffff' },
-          })
-            .then((url) => dispatch({ type: 'SET_QR', qrSrc: url }))
-            .catch(() => dispatch({ type: 'SET_QR', qrSrc: '' }));
-        }
 
         onSuccess(isRenewal ? t('user.services.renewSuccessTitle') : t('user.shop.orderSuccess'));
       } else {
@@ -849,7 +844,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 }}
                 placeholder={t('user.shop.promoPlaceholder')}
                 aria-label={t('user.shop.promoToggleLabel')}
-                className="flex-1 h-9 px-2.5 rounded-ctl border border-line bg-surface text-xs font-mono text-ink placeholder:text-ink-muted rs-focus"
+                className="flex-1 h-10 sm:h-9 px-2.5 rounded-ctl border border-line bg-surface text-base sm:text-xs font-mono text-ink placeholder:text-ink-muted rs-focus"
               />
               <Button
                 type="submit"
@@ -1127,7 +1122,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             }}
                             onBlur={() => handleRenewCustomGbChange(renewCustomGb)}
                             aria-label={t('user.shop.customGbInputLabel')}
-                            className="w-12 text-center tnum font-semibold text-sm text-brand-fg bg-transparent border-b border-line-strong focus:border-brand focus:outline-hidden"
+                            className="w-12 text-center tnum font-semibold text-base sm:text-sm text-brand-fg bg-transparent border-b border-line-strong focus:border-brand focus:outline-hidden"
                           />
                           <button
                             type="button"
@@ -1400,7 +1395,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   value={customNameInput}
                   onChange={(e) => setCustomNameInput(e.target.value)}
                   placeholder={t('user.shop.customNamePlaceholder')}
-                  className={`h-10 px-3 rounded-ctl border bg-surface-2 text-xs font-mono text-ink placeholder:text-ink-muted rs-focus ${
+                  className={`h-10 px-3 rounded-ctl border bg-surface-2 text-base sm:text-xs font-mono text-ink placeholder:text-ink-muted rs-focus ${
                     isCustomNameInvalid ? 'border-danger' : 'border-line'
                   }`}
                 />
@@ -1651,8 +1646,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     loading={phoneVerify.isVerifying}
                     disabled={phoneVerify.isVerifying}
                     onClick={phoneVerify.startVerification}
+                    icon={<Smartphone className="w-4 h-4 shrink-0" />}
                   >
-                    <Smartphone className="w-4 h-4 shrink-0" />
                     <span>
                       {phoneVerify.isVerifying
                         ? t('user.shop.verifyPhoneWaiting')
@@ -1776,6 +1771,28 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
 
             <div className="w-full flex flex-col gap-2 mt-1">
+              {(customNameHasInput || appliedPromo) && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  block
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    if (customNameHasInput) setCustomNameInput('');
+                    if (appliedPromo) {
+                      setAppliedPromo(null);
+                      setPromoInput('');
+                      setPromoError(null);
+                    }
+                    void createCheckoutSession({ promoCode: null, requestedUsername: null });
+                  }}
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{t('common.back')}</span>
+                </Button>
+              )}
+
               <Button
                 type="button"
                 variant="primary"
@@ -1867,7 +1884,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     dir="ltr"
                     value={successData.subUrl}
                     aria-label={t('user.shop.subUrl')}
-                    className="flex-1 h-10 px-3 rounded-ctl border text-xs font-mono bg-surface-2 border-line select-all truncate text-ink-soft rs-focus"
+                    className="flex-1 h-10 px-3 rounded-ctl border text-base sm:text-xs font-mono bg-surface-2 border-line select-all truncate text-ink-soft rs-focus"
                   />
                   <Button
                     type="button"
@@ -1916,17 +1933,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             )}
 
             {/* High-contrast white QR Code frame (Purchase only) */}
-            {!isRenewal && qrSrc ? (
-              <div className="bg-white p-3 rounded-card border border-line shadow-[var(--shadow-card)] flex items-center justify-center my-1 anim-pop">
-                <img
-                  src={qrSrc}
-                  alt={t('user.services.qrTitle')}
-                  className="w-[160px] h-[160px] sm:w-[180px] sm:h-[180px] select-none pointer-events-none"
-                />
-              </div>
-            ) : !isRenewal && successData.subUrl ? (
-              <div className="bg-surface-2 p-3 rounded-card border border-line flex items-center justify-center my-1 w-[184px] h-[184px] sm:w-[204px] sm:h-[204px]">
-                <Loader2 className="w-6 h-6 animate-spin text-ink-muted" />
+            {!isRenewal && successData.subUrl ? (
+              <div className="my-1">
+                <QrFrame value={successData.subUrl} alt={t('user.services.qrTitle')} size="sm" />
               </div>
             ) : null}
 

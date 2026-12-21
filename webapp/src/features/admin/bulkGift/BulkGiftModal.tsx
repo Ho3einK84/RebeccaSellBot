@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Gift,
   Rocket,
@@ -15,7 +15,8 @@ import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { formatPercent, parseSafeIntegerInput } from '@/shared/lib/formatters.js';
+import { createIdempotencyKey } from '@/shared/lib/idempotency.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -54,7 +55,7 @@ function jobStatusBadgeVariant(status: BulkGiftJobStatusDto): BadgeVariant {
 }
 
 export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, onNotify }) => {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const { formatNumber, formatIsoDate } = useFormatters();
   const queryClient = useQueryClient();
 
@@ -70,12 +71,19 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
   const [notifyMessage, setNotifyMessage] = useState('');
   const [confirmLaunch, setConfirmLaunch] = useState(false);
   const [confirmCancelJobId, setConfirmCancelJobId] = useState<string | null>(null);
+  const referenceIdRef = useRef<string>(createIdempotencyKey('bg'));
 
   // Live audience preview
   const [preview, setPreview] = useState<BulkGiftPreviewResponse | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
 
-  const { data, isLoading, refetch, isRefetching } = useQuery({
+  useEffect(() => {
+    referenceIdRef.current = createIdempotencyKey('bg');
+  }, [isOpen, giftGbInput, giftDaysInput, statuses, panelId, serviceId, notifyMessage]);
+
+  const { data, isLoading, isError, refetch, isRefetching } = useQuery({
     queryKey: queryKeys.bulkGiftJobs(page),
     queryFn: () => api.getAdminBulkGiftJobs(page, 8),
     enabled: isOpen,
@@ -90,6 +98,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
     if (!isOpen || tab !== 'create') return;
     let cancelled = false;
     setIsPreviewLoading(true);
+    setPreviewError(false);
     const timer = setTimeout(async () => {
       try {
         const res = await api.previewAdminBulkGift({
@@ -97,9 +106,15 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
           panelId: panelId || null,
           serviceId: panelId && serviceId ? Number(serviceId) : null,
         });
-        if (!cancelled) setPreview(res);
+        if (!cancelled) {
+          setPreview(res);
+          setPreviewError(false);
+        }
       } catch {
-        if (!cancelled) setPreview(null);
+        if (!cancelled) {
+          setPreview(null);
+          setPreviewError(true);
+        }
       } finally {
         if (!cancelled) setIsPreviewLoading(false);
       }
@@ -109,12 +124,13 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, tab, statuses, panelId, serviceId]);
+  }, [isOpen, tab, statuses, panelId, serviceId, previewAttempt]);
 
   const createMutation = useMutation({
     mutationFn: api.createAdminBulkGiftJob,
     onSuccess: () => {
       onNotify(t('admin.bulkGift.launchedNotify'), 'success');
+      referenceIdRef.current = createIdempotencyKey('bg');
       setConfirmLaunch(false);
       setGiftGbInput('0');
       setGiftDaysInput('0');
@@ -131,9 +147,13 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
 
   const cancelMutation = useMutation({
     mutationFn: (id: string) => api.cancelAdminBulkGiftJob(id),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setConfirmCancelJobId(null);
-      onNotify(t('admin.bulkGift.cancelRequestedNotify'), 'success');
+      if (res.requested) {
+        onNotify(t('admin.bulkGift.cancelRequestedNotify'), 'success');
+      } else {
+        onNotify(t('common.error'), 'error');
+      }
       void queryClient.invalidateQueries({ queryKey: ['admin', 'bulkGiftJobs'] });
     },
     onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
@@ -147,15 +167,20 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
   const maxDays = data?.limits?.maxDays ?? 3_650;
   const maxMsgLen = data?.limits?.maxMessageLength ?? 3_800;
 
-  const parsedGb = Number.parseInt(normalizeInputDigits(giftGbInput).trim() || '0', 10);
-  const parsedDays = Number.parseInt(normalizeInputDigits(giftDaysInput).trim() || '0', 10);
-  const validGb = Number.isSafeInteger(parsedGb) && parsedGb >= 0 && parsedGb <= maxGb;
-  const validDays = Number.isSafeInteger(parsedDays) && parsedDays >= 0 && parsedDays <= maxDays;
+  const parsedGb =
+    giftGbInput.trim() === '' ? 0 : parseSafeIntegerInput(giftGbInput, { min: 0, max: maxGb });
+  const parsedDays =
+    giftDaysInput.trim() === ''
+      ? 0
+      : parseSafeIntegerInput(giftDaysInput, { min: 0, max: maxDays });
+  const validGb = parsedGb !== null;
+  const validDays = parsedDays !== null;
   const hasReward = validGb && validDays && (parsedGb > 0 || parsedDays > 0);
   const canLaunch =
     hasReward &&
     statuses.length > 0 &&
     !isPreviewLoading &&
+    !previewError &&
     (preview?.configCount ?? 0) > 0 &&
     !createMutation.isPending;
 
@@ -199,7 +224,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
   };
 
   const handleLaunch = () => {
-    if (!canLaunch) return;
+    if (!canLaunch || parsedGb === null || parsedDays === null) return;
     createMutation.mutate({
       giftGb: parsedGb,
       giftDays: parsedDays,
@@ -207,6 +232,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
       panelId: panelId || null,
       serviceId: panelId && serviceId ? Number(serviceId) : null,
       notifyMessage: notifyMessage.trim() || null,
+      referenceId: referenceIdRef.current,
     });
   };
 
@@ -248,7 +274,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
             </div>
           </div>
           <span className="text-xs font-bold tnum text-brand-fg shrink-0">
-            {formatNumber(pct)}%
+            {formatPercent(pct, locale)}
           </span>
         </div>
 
@@ -313,8 +339,8 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                     variant="danger"
                     loading={cancelMutation.isPending}
                     onClick={() => cancelMutation.mutate(job.id)}
+                    icon={<StopCircle className="w-3.5 h-3.5 shrink-0" />}
                   >
-                    <StopCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('admin.bulkGift.cancelConfirmBtn')}</span>
                   </Button>
                 </div>
@@ -382,12 +408,15 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                   type="text"
                   inputMode="numeric"
                   dir="ltr"
+                  aria-invalid={!validGb ? 'true' : undefined}
                   value={giftGbInput}
                   onChange={(e) => {
                     setConfirmLaunch(false);
                     setGiftGbInput(e.target.value);
                   }}
-                  className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-sm font-semibold text-ink tnum rs-focus"
+                  className={`w-full h-10 px-3 rounded-ctl border bg-surface-2 text-base sm:text-sm font-semibold text-ink tnum rs-focus ${
+                    !validGb ? 'border-danger' : 'border-line'
+                  }`}
                 />
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {[0, 5, 10, 20, 50].map((preset) => (
@@ -415,12 +444,15 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                   type="text"
                   inputMode="numeric"
                   dir="ltr"
+                  aria-invalid={!validDays ? 'true' : undefined}
                   value={giftDaysInput}
                   onChange={(e) => {
                     setConfirmLaunch(false);
                     setGiftDaysInput(e.target.value);
                   }}
-                  className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-sm font-semibold text-ink tnum rs-focus"
+                  className={`w-full h-10 px-3 rounded-ctl border bg-surface-2 text-base sm:text-sm font-semibold text-ink tnum rs-focus ${
+                    !validDays ? 'border-danger' : 'border-line'
+                  }`}
                 />
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {[0, 3, 7, 15, 30].map((preset) => (
@@ -518,13 +550,27 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
               )}
 
               {/* Live Preview Box */}
-              <div className="rounded-tile border border-brand/25 bg-brand-soft/45 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="rounded-tile border border-brand/25 bg-brand-soft/45 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 text-xs font-medium text-ink">
                   <Users className="w-4 h-4 text-brand-fg shrink-0" />
                   <span>{t('admin.bulkGift.previewLabel')}</span>
                 </div>
                 {isPreviewLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin text-brand-fg" />
+                ) : previewError ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-danger-fg font-medium">
+                      {t('common.networkError')}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => setPreviewAttempt((n) => n + 1)}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
                 ) : (
                   <span className="text-xs font-bold tnum text-brand-fg">
                     {t('admin.bulkGift.previewValue', {
@@ -534,6 +580,23 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                   </span>
                 )}
               </div>
+              {isError && (
+                <AlertBanner
+                  tone="danger"
+                  action={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => void refetch()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  }
+                >
+                  {t('common.networkError')}
+                </AlertBanner>
+              )}
             </Card>
 
             {/* Optional Notification Message */}
@@ -567,7 +630,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold">
                     {t('admin.bulkGift.confirmTitle', {
-                      reward: formatReward(parsedGb, parsedDays),
+                      reward: formatReward(parsedGb ?? 0, parsedDays ?? 0),
                       configs: formatNumber(preview?.configCount ?? 0),
                     })}
                   </div>
@@ -587,8 +650,8 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                       variant="primary"
                       loading={createMutation.isPending}
                       onClick={handleLaunch}
+                      icon={<Rocket className="w-3.5 h-3.5 shrink-0" />}
                     >
-                      <Rocket className="w-3.5 h-3.5 shrink-0" />
                       <span>{t('admin.bulkGift.launchBtn')}</span>
                     </Button>
                   </div>

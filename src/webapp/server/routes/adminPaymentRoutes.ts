@@ -204,6 +204,33 @@ export function registerAdminPaymentRoutes(
           .send({ error: 'Target user is required', code: 'INVALID_TARGET_USER' });
       }
 
+      const rawOverride = request.body?.overrideAmountToman;
+      let overrideAmountToman: number | undefined;
+      if (rawOverride !== undefined && rawOverride !== null) {
+        if (
+          typeof rawOverride !== 'number' ||
+          !Number.isSafeInteger(rawOverride) ||
+          rawOverride < 1 ||
+          rawOverride > 1_000_000_000
+        ) {
+          return reply.code(400).send({
+            error: 'Override amount must be a positive integer up to 1,000,000,000',
+            code: 'INVALID_AMOUNT',
+          });
+        }
+        overrideAmountToman = rawOverride;
+      }
+
+      const rawNote = request.body?.note;
+      if (rawNote !== undefined && rawNote !== null) {
+        if (typeof rawNote !== 'string' || rawNote.length > 500) {
+          return reply.code(400).send({
+            error: 'Note must be a string up to 500 characters',
+            code: 'INVALID_NOTE',
+          });
+        }
+      }
+
       const relatedOrderId =
         typeof request.body?.relatedOrderId === 'string' && request.body.relatedOrderId.trim()
           ? request.body.relatedOrderId.trim().slice(0, 120)
@@ -214,8 +241,8 @@ export function registerAdminPaymentRoutes(
           depositId: request.params.id,
           targetTelegramId,
           adminId: request.userSession!.telegramId,
-          overrideAmountToman: request.body?.overrideAmountToman,
-          note: request.body?.note,
+          overrideAmountToman,
+          note: rawNote?.trim() || undefined,
           ...(relatedOrderId ? { relatedOrderId } : {}),
         });
 

@@ -14,6 +14,7 @@ import { EmptyState } from '@/shared/components/ui/EmptyState.js';
 import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import type {
   AssignUserGroupPayload,
@@ -121,8 +122,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
       );
       setBalanceModalUser(null);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('admin.notifications.balanceFailed');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'admin.notifications.balanceFailed'), 'error');
     }
   };
 
@@ -208,7 +208,7 @@ export const UsersTab: React.FC<UsersTabProps> = ({
       )}
 
       {!isLoading && users.length > 0 && (
-        <div className="grid grid-cols-1 gap-3 md:hidden">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 lg:hidden">
           {users.map((u, idx) => (
             <div key={u.telegramId} className={idx >= 4 ? 'rs-list-item-auto' : undefined}>
               <UserMobileCard

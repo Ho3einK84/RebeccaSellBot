@@ -1,9 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, Clock, Gift, Trophy, History, CheckCircle2, Lock } from 'lucide-react';
+import {
+  Sparkles,
+  Clock,
+  Gift,
+  Trophy,
+  History,
+  CheckCircle2,
+  Lock,
+  AlertCircle,
+  RefreshCw,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
+import { formatDecimal, formatDurationClock, formatNumber } from '@/shared/lib/formatters.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { useUserWheelStatus } from '../hooks/useUserPortalData.js';
@@ -48,25 +59,20 @@ function buildSlicePath(cx: number, cy: number, r: number, startAngle: number, e
   return `M ${cx} ${cy} L ${start.x} ${start.y} A ${r} ${r} 0 ${largeArc} 0 ${end.x} ${end.y} Z`;
 }
 
-function formatCompactPrize(amount: number, locale: string): string {
-  const isFa = locale === 'fa';
+function formatCompactPrize(
+  amount: number,
+  locale: string,
+  t: ReturnType<typeof useLanguage>['t']
+): string {
   if (amount >= 1_000_000) {
-    const val = (amount / 1_000_000).toFixed(amount % 1_000_000 === 0 ? 0 : 1);
-    return isFa ? `${val}M` : `${val}M`;
+    const val = formatDecimal(amount / 1_000_000, locale, amount % 1_000_000 === 0 ? 0 : 1);
+    return t('user.wheel.compactMillion', { value: val });
   }
   if (amount >= 1_000) {
     const val = Math.round(amount / 1_000);
-    return isFa ? `${val.toLocaleString('fa-IR')} هزار` : `${val}K`;
+    return t('user.wheel.compactThousand', { value: formatNumber(val, locale) });
   }
-  return amount.toLocaleString(isFa ? 'fa-IR' : 'en-US');
-}
-
-function formatCooldownClock(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+  return formatNumber(amount, locale);
 }
 
 export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
@@ -79,7 +85,7 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
   const queryClient = useQueryClient();
 
   const currency = propCurrency || t('common.currency');
-  const { data: wheelData, isLoading } = useUserWheelStatus(true);
+  const { data: wheelData, isLoading, isError, refetch } = useUserWheelStatus(true);
 
   const [rotationDeg, setRotationDeg] = useState(0);
   const [isSpinning, setIsSpinning] = useState(false);
@@ -102,24 +108,37 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
     return () => clearAnimTimers();
   }, []);
 
-  // Live countdown ticker while cooldown is active
+  // Live countdown ticker while cooldown is active (stops cleanly once diff reaches 0)
   useEffect(() => {
     if (!wheelData?.nextSpinAt || wheelData.canSpin) {
       setRemainingSec(0);
       return;
     }
     const targetMs = new Date(wheelData.nextSpinAt).getTime();
+    if (!Number.isFinite(targetMs)) {
+      setRemainingSec(0);
+      return;
+    }
+    let id: ReturnType<typeof setInterval> | null = null;
     const update = () => {
       const diff = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
       setRemainingSec(diff);
       if (diff === 0) {
+        if (id !== null) {
+          clearInterval(id);
+          id = null;
+        }
         void queryClient.invalidateQueries({ queryKey: queryKeys.user.wheel });
         void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
       }
     };
     update();
-    const id = setInterval(update, 1000);
-    return () => clearInterval(id);
+    if (targetMs > Date.now()) {
+      id = setInterval(update, 1000);
+    }
+    return () => {
+      if (id !== null) clearInterval(id);
+    };
   }, [wheelData?.nextSpinAt, wheelData?.canSpin, queryClient]);
 
   // Build 8 evenly spread display prizes across [minPrize, maxPrize]
@@ -160,38 +179,47 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
         }
       });
 
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
       // Calculate final rotation so pointer at 12 o'clock lands squarely on bestIdx
       const sliceCenterAngle = bestIdx * SLICE_ANGLE + SLICE_ANGLE / 2;
       const targetModulo = (360 - sliceCenterAngle + 360) % 360;
       const currentModulo = ((rotationDeg % 360) + 360) % 360;
       const deltaToTarget = (targetModulo - currentModulo + 360) % 360;
-      const fullSpins = 5 * 360;
+      const fullSpins = prefersReducedMotion ? 0 : 5 * 360;
       setRotationDeg((prev) => prev + fullSpins + deltaToTarget);
 
-      // Schedule decelerating haptic ticks during the 4.2s wheel spin
+      // Schedule decelerating haptic ticks during the 4.2s wheel spin (skipped under reduced motion)
       clearAnimTimers();
-      const tickDelays = [180, 360, 560, 780, 1020, 1300, 1620, 1980, 2400, 2900, 3450, 3900];
-      tickTimersRef.current = tickDelays.map((delay) =>
-        setTimeout(() => {
-          triggerHaptic('selection');
-        }, delay)
-      );
-
-      finishTimerRef.current = setTimeout(() => {
-        spinningRef.current = false;
-        setIsSpinning(false);
-        setWinResult(res);
-        triggerHaptic('success');
-        onNotify(
-          t('user.wheel.winDesc')
-            .replace('{amount}', formatToman(res.amount))
-            .replace('{currency}', currency),
-          'success'
+      if (!prefersReducedMotion) {
+        const tickDelays = [180, 360, 560, 780, 1020, 1300, 1620, 1980, 2400, 2900, 3450, 3900];
+        tickTimersRef.current = tickDelays.map((delay) =>
+          setTimeout(() => {
+            triggerHaptic('selection');
+          }, delay)
         );
-        void queryClient.invalidateQueries({ queryKey: queryKeys.user.wheel });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
-        void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
-      }, 4300);
+      }
+
+      finishTimerRef.current = setTimeout(
+        () => {
+          spinningRef.current = false;
+          setIsSpinning(false);
+          setWinResult(res);
+          triggerHaptic('success');
+          onNotify(
+            t('user.wheel.winDesc')
+              .replace('{amount}', formatToman(res.amount))
+              .replace('{currency}', currency),
+            'success'
+          );
+          void queryClient.invalidateQueries({ queryKey: queryKeys.user.wheel });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+          void queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
+        },
+        prefersReducedMotion ? 180 : 4300
+      );
     } catch (err: unknown) {
       spinningRef.current = false;
       setIsSpinning(false);
@@ -213,6 +241,26 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
         <Skeleton className="h-5 w-36" />
         <Skeleton className="h-56 w-56 rounded-full mx-auto" />
         <Skeleton className="h-11 w-full rounded-ctl" />
+      </Card>
+    );
+  }
+
+  if (isError) {
+    return (
+      <Card padding="lg" className="flex flex-col gap-3 text-start">
+        <div role="alert" className="flex items-start gap-3">
+          <IconTile tone="danger" size="md">
+            <AlertCircle />
+          </IconTile>
+          <div className="flex flex-col gap-1 min-w-0 flex-1">
+            <h3 className="text-sm font-semibold text-ink m-0">{t('user.wheel.title')}</h3>
+            <p className="text-xs text-danger-fg m-0 leading-relaxed">{t('common.networkError')}</p>
+          </div>
+        </div>
+        <Button type="button" variant="secondary" size="sm" onClick={() => void refetch()}>
+          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('common.retry')}</span>
+        </Button>
       </Card>
     );
   }
@@ -328,9 +376,9 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
                     fontWeight="700"
                     textAnchor="middle"
                     dominantBaseline="central"
-                    transform={`rotate(${midAngle}, ${labelPos.x}, ${labelPos.y})`}
+                    transform={`rotate(${midAngle > 90 && midAngle < 270 ? midAngle + 180 : midAngle}, ${labelPos.x}, ${labelPos.y})`}
                   >
-                    {formatCompactPrize(val, locale)}
+                    {formatCompactPrize(val, locale, t)}
                   </text>
                   <circle cx={pinPos.x} cy={pinPos.y} r="2.2" fill="rgba(255,255,255,0.88)" />
                 </g>
@@ -420,8 +468,8 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
           loading={isSpinning}
           disabled={isSpinning}
           onClick={() => void handleSpin()}
+          icon={<Sparkles className="w-4 h-4 shrink-0" />}
         >
-          <Sparkles className="w-4 h-4 shrink-0" />
           <span>{isSpinning ? t('user.wheel.spinning') : t('user.wheel.spinButton')}</span>
         </Button>
       ) : isCooldown ? (
@@ -431,7 +479,7 @@ export const LuckyWheelSection: React.FC<LuckyWheelSectionProps> = ({
             <span>{t('user.wheel.nextSpinLabel')}</span>
           </div>
           <bdi dir="ltr" className="font-mono text-sm font-bold tnum text-warn-fg">
-            {formatCooldownClock(remainingSec)}
+            {formatDurationClock(remainingSec, locale)}
           </bdi>
         </div>
       ) : (

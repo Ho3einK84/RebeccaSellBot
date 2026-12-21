@@ -1,4 +1,4 @@
-import React, { type ButtonHTMLAttributes } from 'react';
+import React, { type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 
@@ -10,6 +10,8 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
+  /** Optional leading icon cleanly replaced by a spinner when `loading` is true. */
+  icon?: ReactNode;
   haptic?: 'light' | 'medium' | 'heavy' | 'selection';
   /** Stretch to the full width of the container. */
   block?: boolean;
@@ -57,14 +59,28 @@ const variantClasses: Record<ButtonVariant, string> = {
   ghost:
     'bg-transparent hover:bg-surface-2/80 border border-transparent text-ink-soft hover:text-ink font-medium',
   danger: 'bg-danger-soft hover:bg-danger/18 border border-danger/20 text-danger-fg font-semibold',
-  success: 'bg-ok hover:bg-ok/90 border border-white/15 text-white font-semibold rs-btn-success',
+  success: 'bg-ok hover:bg-ok/90 border border-white/15 text-ok-ink font-semibold rs-btn-success',
 };
+
+export function getButtonClassName(options: {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  block?: boolean;
+  className?: string;
+}): string {
+  const { variant = 'primary', size = 'md', block = false, className = '' } = options;
+  const hasCustomHorizontalPadding = /(?:^|\s)(?:!?(?:p|px|ps|pe)-)/.test(className);
+  const hasCustomHeight = /(?:^|\s)!?(?:h|min-h)-/.test(className);
+  const hasCustomRadius = /(?:^|\s)!?rounded-/.test(className);
+  return `inline-flex items-center justify-center [&>svg]:shrink-0 font-medium whitespace-nowrap select-none cursor-pointer press rs-focus disabled:opacity-45 disabled:pointer-events-none ${block ? 'w-full' : ''} ${sizeTextGapClasses[size]} ${hasCustomHeight ? '' : sizeHeightClasses[size]} ${hasCustomRadius ? '' : sizeRadiusClasses[size]} ${hasCustomHorizontalPadding ? '' : sizePaddingClasses[size]} ${variantClasses[variant]} ${className}`;
+}
 
 export const Button: React.FC<ButtonProps> = ({
   children,
   variant = 'primary',
   size = 'md',
   loading = false,
+  icon,
   disabled,
   haptic = 'light',
   block = false,
@@ -73,9 +89,6 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const { triggerHaptic } = useHaptic();
-  const hasCustomHorizontalPadding = /(?:^|\s)(?:!?(?:p|px|ps|pe)-)/.test(className);
-  const hasCustomHeight = /(?:^|\s)!?(?:h|min-h)-/.test(className);
-  const hasCustomRadius = /(?:^|\s)!?rounded-/.test(className);
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (loading || disabled) return;
@@ -86,11 +99,25 @@ export const Button: React.FC<ButtonProps> = ({
   return (
     <button
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       onClick={handleClick}
-      className={`inline-flex items-center justify-center [&>svg]:shrink-0 font-medium whitespace-nowrap select-none cursor-pointer press rs-focus disabled:opacity-45 disabled:pointer-events-none ${block ? 'w-full' : ''} ${sizeTextGapClasses[size]} ${hasCustomHeight ? '' : sizeHeightClasses[size]} ${hasCustomRadius ? '' : sizeRadiusClasses[size]} ${hasCustomHorizontalPadding ? '' : sizePaddingClasses[size]} ${variantClasses[variant]} ${className}`}
+      className={getButtonClassName({ variant, size, block, className })}
       {...props}
     >
-      {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : null}
+      {loading ? (
+        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+      ) : icon ? (
+        <span
+          className={`inline-flex items-center shrink-0 ${
+            size === 'xs' || size === 'sm'
+              ? '[&>svg]:w-3.5 [&>svg]:h-3.5'
+              : '[&>svg]:w-4 [&>svg]:h-4'
+          }`}
+          aria-hidden="true"
+        >
+          {icon}
+        </span>
+      ) : null}
       {children}
     </button>
   );

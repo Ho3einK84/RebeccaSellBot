@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Bell, Save, Check, Users, Loader2, ShieldAlert } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Bell, Save, Check, Users, Loader2, ShieldAlert, RefreshCw } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useThemeTokens } from '@/shared/theme/useThemeTokens.js';
@@ -8,6 +8,7 @@ import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Switch } from '@/shared/components/ui/Switch.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { useReceiptSettings } from '../hooks/useAdminReceipts.js';
 
 interface ReceiptSettingsModalProps {
@@ -24,16 +25,23 @@ export const ReceiptSettingsModal: React.FC<ReceiptSettingsModalProps> = ({
   const { t } = useLanguage();
   const { formatId, sanitizeDisplayName } = useFormatters();
   const { textPrimary, textSecondary, textMuted } = useThemeTokens();
-  const { settings, isLoading, updateSettings, isUpdating } = useReceiptSettings(isOpen);
+  const { settings, isLoading, isError, refetch, updateSettings, isUpdating } =
+    useReceiptSettings(isOpen);
 
   const [enabled, setEnabled] = useState(true);
   const [mode, setMode] = useState<'full' | 'simple'>('full');
   const [duplicatePolicy, setDuplicatePolicy] = useState<'warn' | 'block'>('warn');
   const [isAllAdmins, setIsAllAdmins] = useState(true);
   const [selectedAdmins, setSelectedAdmins] = useState<number[]>([]);
+  const hydratedForOpenRef = useRef(false);
 
   useEffect(() => {
-    if (settings) {
+    if (!isOpen) {
+      hydratedForOpenRef.current = false;
+      return;
+    }
+    if (settings && !hydratedForOpenRef.current) {
+      hydratedForOpenRef.current = true;
       setEnabled(settings.enabled);
       setMode(settings.mode);
       setDuplicatePolicy(settings.duplicatePolicy ?? 'warn');
@@ -90,7 +98,8 @@ export const ReceiptSettingsModal: React.FC<ReceiptSettingsModalProps> = ({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={isUpdating ? () => undefined : onClose}
+      closeOnBackdrop={!isUpdating}
       title={t('admin.receipts.settingsModalTitle')}
       icon={
         <IconTile tone="brand" size="sm">
@@ -99,7 +108,7 @@ export const ReceiptSettingsModal: React.FC<ReceiptSettingsModalProps> = ({
       }
       maxWidth="md"
       footer={
-        !isLoading ? (
+        !isLoading && !isError && Boolean(settings) ? (
           <div className="flex items-center gap-2.5">
             <Button
               type="button"
@@ -114,11 +123,11 @@ export const ReceiptSettingsModal: React.FC<ReceiptSettingsModalProps> = ({
               type="button"
               variant="primary"
               className="flex-1"
-              disabled={isUpdating}
+              disabled={isUpdating || !settings}
               loading={isUpdating}
               onClick={handleSave}
+              icon={<Save className="w-3.5 h-3.5" />}
             >
-              <Save className="w-3.5 h-3.5" />
               <span>{t('admin.receipts.settingsSaveBtn')}</span>
             </Button>
           </div>
@@ -131,6 +140,18 @@ export const ReceiptSettingsModal: React.FC<ReceiptSettingsModalProps> = ({
             <Loader2 className="w-6 h-6 animate-spin text-brand-fg" />
             <span className={`text-xs ${textMuted}`}>{t('common.loading')}</span>
           </div>
+        ) : isError || !settings ? (
+          <AlertBanner
+            tone="danger"
+            action={
+              <Button type="button" size="xs" variant="secondary" onClick={() => void refetch()}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{t('common.retry')}</span>
+              </Button>
+            }
+          >
+            {t('common.networkError')}
+          </AlertBanner>
         ) : (
           <>
             <Card subCard padding="md" className="flex items-center justify-between gap-3">

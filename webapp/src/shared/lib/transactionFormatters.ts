@@ -111,7 +111,10 @@ export function formatTransactionDescription(
     const details = m[3]?.trim() ?? '';
     if (isFa) {
       const faDetails = toPersianDigits(
-        details.replace(/(\d+)\s*GB/gi, '$1 گیگ').replace(/(\d+)\s*d/gi, '$1 روز')
+        details
+          .replace(/(\d+(?:\.\d+)?)\s*GB/gi, (_, gb: string) => `${gb.replace('.', '٫')} گیگ`)
+          .replace(/(\d+)\s*d/gi, '$1 روز')
+          .replace(/\bUnlimited\b/gi, 'نامحدود')
       );
       return `تکمیل خودکار ${isRenew ? 'تمدید' : 'خرید'}: ${username} (${faDetails})`;
     }
@@ -132,7 +135,10 @@ export function formatTransactionDescription(
 
     if (isFa) {
       const faDetails = toPersianDigits(
-        details.replace(/(\d+)\s*GB/gi, '$1 گیگ').replace(/(\d+)\s*d/gi, '$1 روز')
+        details
+          .replace(/(\d+(?:\.\d+)?)\s*GB/gi, (_, gb: string) => `${gb.replace('.', '٫')} گیگ`)
+          .replace(/(\d+)\s*d/gi, '$1 روز')
+          .replace(/\bUnlimited\b/gi, 'نامحدود')
       );
       const actionLabel = isRenew ? 'تمدید اشتراک' : 'خرید اشتراک جدید';
       const promoSuffix = promo ? ` | کد تخفیف: ${promo}` : '';

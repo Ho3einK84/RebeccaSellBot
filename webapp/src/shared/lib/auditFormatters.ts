@@ -276,10 +276,11 @@ function humanizeFallbackAction(action: string): string {
 
 export function formatAuditEntry(
   entry: UserAuditLogItem,
-  locale: 'fa' | 'en' = 'fa'
+  locale: 'fa' | 'en' = 'fa',
+  currencyOverride?: string
 ): FormattedAuditEntry {
   const isFa = locale === 'fa';
-  const currency = isFa ? 'تومان' : 'Toman';
+  const currency = currencyOverride || (isFa ? 'تومان' : 'Toman');
   const def = AUDIT_LABELS[entry.action];
   const title = def ? (isFa ? def.fa : def.en) : humanizeFallbackAction(entry.action);
   const tone: AuditTone = def?.tone ?? 'neutral';

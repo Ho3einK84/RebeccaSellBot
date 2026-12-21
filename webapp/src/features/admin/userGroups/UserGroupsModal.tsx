@@ -22,7 +22,7 @@ import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { formatPercent, normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -88,7 +88,7 @@ function parseOptionalNonNegativeInt(raw: string): number | null | 'invalid' {
 }
 
 export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClose, onNotify }) => {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const { formatNumber, formatMoney } = useFormatters();
   const { triggerHaptic } = useHaptic();
   const queryClient = useQueryClient();
@@ -101,7 +101,7 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
   const [deletingGroup, setDeletingGroup] = useState<AdminUserGroupDto | null>(null);
   const [transferTargetId, setTransferTargetId] = useState<string>('__none__');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.userGroups,
     queryFn: () => api.getAdminUserGroups(),
     enabled: isOpen,
@@ -624,8 +624,8 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
                 size="sm"
                 loading={createMutation.isPending || updateMutation.isPending}
                 disabled={isBusy}
+                icon={<Save className="w-3.5 h-3.5 shrink-0" />}
               >
-                <Save className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('common.save')}</span>
               </Button>
             </div>
@@ -651,7 +651,23 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
               </Button>
             </div>
 
-            {groups.length === 0 ? (
+            {isError && !data ? (
+              <AlertBanner
+                tone="danger"
+                action={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => void refetch()}
+                  >
+                    {t('common.retry')}
+                  </Button>
+                }
+              >
+                {t('common.networkError')}
+              </AlertBanner>
+            ) : groups.length === 0 ? (
               <Card padding="lg" className="text-center space-y-2.5">
                 <div className="mx-auto w-10 h-10 rounded-tile bg-surface-2 border border-line flex items-center justify-center text-ink-muted">
                   <Tags className="w-5 h-5" />
@@ -710,7 +726,7 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
                           <Badge variant="success" size="xs" className="tnum shrink-0">
                             <Percent className="w-3 h-3 me-0.5" />
                             <span>
-                              {formatNumber(group.discountPercent)}% ·{' '}
+                              {formatPercent(group.discountPercent, locale)} ·{' '}
                               {group.applyDiscountToCustomVolume
                                 ? t('admin.userGroups.discountScopeWithCustom')
                                 : t('admin.userGroups.discountScopePackagesOnly')}
@@ -895,8 +911,8 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
                                     transferTargetId === '__none__' ? null : transferTargetId,
                                 })
                               }
+                              icon={<Trash2 className="w-3.5 h-3.5 shrink-0" />}
                             >
-                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
                               <span>{t('admin.userGroups.deleteConfirmBtn')}</span>
                             </Button>
                           </div>

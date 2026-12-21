@@ -15,6 +15,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
@@ -55,7 +56,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
   const [channelTests, setChannelTests] = useState<Record<string, AdminForcedJoinTestResponse>>({});
   const [testingChannelKey, setTestingChannelKey] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.forcedJoin,
     queryFn: () => api.getAdminForcedJoin(),
     enabled: isOpen,
@@ -190,7 +191,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
         onNotify(res.errorMessage || t('admin.forcedJoin.testFailed'), 'error');
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : t('common.error'), 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     } finally {
       setTestingChannelKey(null);
     }
@@ -207,7 +208,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
         onNotify(res.errorMessage || t('admin.forcedJoin.testFailed'), 'error');
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : t('common.error'), 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     } finally {
       setTestingChannelKey(null);
     }
@@ -266,6 +267,17 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>{t('common.loading')}</span>
           </div>
+        ) : isError && !data ? (
+          <AlertBanner
+            tone="danger"
+            action={
+              <Button type="button" size="xs" variant="secondary" onClick={() => void refetch()}>
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            {t('common.networkError')}
+          </AlertBanner>
         ) : editing !== null ? (
           <form onSubmit={handleSaveChannel} className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -301,7 +313,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                   value={channelId}
                   onChange={(e) => setChannelId(e.target.value)}
                   placeholder="@mychannel or -1001234567890"
-                  className="flex-1 h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs text-ink font-mono rs-focus"
+                  className="flex-1 h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink font-mono rs-focus"
                 />
                 <Button
                   type="button"
@@ -311,8 +323,8 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                   disabled={testingChannelKey === 'form' || !channelId.trim()}
                   onClick={() => void handleTestFormAccess()}
                   className="h-10 shrink-0"
+                  icon={<Stethoscope className="w-3.5 h-3.5 shrink-0" />}
                 >
-                  <Stethoscope className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('admin.forcedJoin.testAccessBtn')}</span>
                 </Button>
               </div>
@@ -348,7 +360,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                 onChange={(e) => setTitle(e.target.value)}
                 maxLength={80}
                 placeholder={t('admin.forcedJoin.titlePlaceholder')}
-                className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs text-ink rs-focus"
+                className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink rs-focus"
               />
             </div>
 
@@ -362,7 +374,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                 value={inviteLink}
                 onChange={(e) => setInviteLink(e.target.value)}
                 placeholder="https://t.me/+..."
-                className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs text-ink font-mono rs-focus"
+                className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink font-mono rs-focus"
               />
               <p className="text-[11px] text-ink-muted m-0">
                 {t('admin.forcedJoin.inviteLinkHint')}
@@ -388,8 +400,8 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                 size="sm"
                 loading={createMutation.isPending || updateMutation.isPending}
                 disabled={createMutation.isPending || updateMutation.isPending}
+                icon={<Save className="w-3.5 h-3.5 shrink-0" />}
               >
-                <Save className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('common.save')}</span>
               </Button>
             </div>
@@ -569,8 +581,8 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                             loading={testingChannelKey === ch.id}
                             disabled={testingChannelKey === ch.id}
                             onClick={() => void handleTestExistingChannel(ch)}
+                            icon={<Stethoscope className="w-3.5 h-3.5 shrink-0" />}
                           >
-                            <Stethoscope className="w-3.5 h-3.5 shrink-0" />
                             <span>{t('admin.forcedJoin.testAccessBtn')}</span>
                           </Button>
                           <Button

@@ -20,7 +20,8 @@ import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { useSubmitGuard } from '@/shared/hooks/useSubmitGuard.js';
+import { parseSafeIntegerInput } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type {
@@ -92,6 +93,7 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
   const { t } = useLanguage();
   const { formatToman, formatNumber } = useFormatters();
   const { triggerHaptic } = useHaptic();
+  const { runGuarded } = useSubmitGuard();
   const queryClient = useQueryClient();
 
   const currency = propCurrency || t('common.currency');
@@ -109,11 +111,18 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
   const [typedGb, setTypedGb] = useState<string>(() =>
     String(Math.min(Math.max(30, minGb), maxGb))
   );
-  const [customQuote, setCustomQuote] = useState<CustomVolumeQuoteResponse | null>(null);
+  const [taggedQuote, setTaggedQuote] = useState<{
+    gb: number;
+    days: number;
+    quote: CustomVolumeQuoteResponse;
+  } | null>(null);
   const [isFetchingQuote, setIsFetchingQuote] = useState(false);
+  const [quoteError, setQuoteError] = useState(false);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     if (!isOpen || !config) return;
@@ -159,18 +168,25 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, config, t, minGb, maxGb]);
+  }, [isOpen, config, t, minGb, maxGb, loadAttempt]);
 
   useEffect(() => {
     if (!isOpen || mode !== 'custom' || !customVolumeAllowed) return;
     let cancelled = false;
     setIsFetchingQuote(true);
+    setQuoteError(false);
     const timer = setTimeout(async () => {
       try {
         const quote = await api.getUserQuote(customGb, defaultDays);
-        if (!cancelled) setCustomQuote(quote);
+        if (!cancelled) {
+          setTaggedQuote({ gb: customGb, days: defaultDays, quote });
+          setQuoteError(false);
+        }
       } catch {
-        if (!cancelled) setCustomQuote(null);
+        if (!cancelled) {
+          setTaggedQuote(null);
+          setQuoteError(true);
+        }
       } finally {
         if (!cancelled) setIsFetchingQuote(false);
       }
@@ -179,10 +195,15 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, mode, customVolumeAllowed, customGb, defaultDays]);
+  }, [isOpen, mode, customVolumeAllowed, customGb, defaultDays, quoteAttempt]);
 
   if (!isOpen || !config) return null;
 
+  const customQuote =
+    taggedQuote && taggedQuote.gb === customGb && taggedQuote.days === defaultDays
+      ? taggedQuote.quote
+      : null;
+  const isQuoteStale = mode === 'custom' && (isFetchingQuote || !customQuote);
   const selectedPkg = packages.find((p) => p.id === selectedPackageId) ?? null;
   const fallbackCustomPrice = Math.max(0, customGb * basePricePerGb + defaultDays * pricePerDay);
   const customPrice = resolveAutoRenewCustomPrice(customQuote, fallbackCustomPrice);
@@ -193,7 +214,9 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
     customQuote.originalPrice > customPrice
   );
   const canConfirm =
-    mode === 'custom' ? customVolumeAllowed && customGb >= minGb : Boolean(selectedPkg);
+    mode === 'custom'
+      ? customVolumeAllowed && customGb >= minGb && !isQuoteStale
+      : Boolean(selectedPkg);
 
   const handleGbChange = (val: number) => {
     const clamped = Math.min(Math.max(val, minGb), maxGb);
@@ -203,32 +226,34 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
 
   const handleConfirm = async () => {
     if (!canConfirm || isSubmitting) return;
-    setIsSubmitting(true);
-    triggerHaptic('medium');
-    try {
-      const res =
-        mode === 'custom'
-          ? await api.toggleAutoRenew(config.id, true, undefined, customPrice, {
-              gb: customGb,
-              days: defaultDays,
-            })
-          : await api.toggleAutoRenew(
-              config.id,
-              true,
-              selectedPkg!.id,
-              resolveAutoRenewCyclePrice(selectedPkg!)
-            );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
-      triggerHaptic('success');
-      onNotify(t('user.services.autoRenewOn'), 'success');
-      onEnabled?.(res);
-      onClose();
-    } catch {
-      triggerHaptic('error');
-      onNotify(t('common.error'), 'error');
-    } finally {
-      setIsSubmitting(false);
-    }
+    await runGuarded(async () => {
+      setIsSubmitting(true);
+      triggerHaptic('medium');
+      try {
+        const res =
+          mode === 'custom'
+            ? await api.toggleAutoRenew(config.id, true, undefined, customPrice, {
+                gb: customGb,
+                days: defaultDays,
+              })
+            : await api.toggleAutoRenew(
+                config.id,
+                true,
+                selectedPkg!.id,
+                resolveAutoRenewCyclePrice(selectedPkg!)
+              );
+        await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
+        triggerHaptic('success');
+        onNotify(t('user.services.autoRenewOn'), 'success');
+        onEnabled?.(res);
+        onClose();
+      } catch {
+        triggerHaptic('error');
+        onNotify(t('common.error'), 'error');
+      } finally {
+        setIsSubmitting(false);
+      }
+    });
   };
 
   const validPresets = CUSTOM_PRESETS.filter((v) => v >= minGb && v <= maxGb);
@@ -265,8 +290,8 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
             onClick={() => void handleConfirm()}
             disabled={!canConfirm || isLoading || isSubmitting}
             loading={isSubmitting}
+            icon={<Check className="w-4 h-4 shrink-0" />}
           >
-            <Check className="w-4 h-4 shrink-0" />
             <span>{t('user.services.autoRenewConfirmEnable')}</span>
           </Button>
         </div>
@@ -284,9 +309,23 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
             <span>{t('common.loading')}</span>
           </div>
         ) : loadError ? (
-          <div className="p-4 rounded-tile border border-danger/25 bg-danger-soft text-danger-fg text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{loadError}</span>
+          <div
+            role="alert"
+            className="p-4 rounded-tile border border-danger/25 bg-danger-soft text-danger-fg text-xs flex flex-col gap-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{loadError}</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => setLoadAttempt((n) => n + 1)}
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('common.retry')}</span>
+            </Button>
           </div>
         ) : (
           <>
@@ -425,16 +464,17 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
                       type="text"
                       inputMode="numeric"
                       dir="ltr"
+                      aria-label={t('user.shop.customVolumeGbLabel')}
                       value={typedGb}
                       onChange={(e) => {
                         setTypedGb(e.target.value);
-                        const parsed = parseInt(normalizeInputDigits(e.target.value), 10);
-                        if (!isNaN(parsed)) {
+                        const parsed = parseSafeIntegerInput(e.target.value, { min: 1 });
+                        if (parsed !== null) {
                           setCustomGb(Math.min(Math.max(parsed, minGb), maxGb));
                         }
                       }}
                       onBlur={() => handleGbChange(customGb)}
-                      className="w-12 text-center tnum font-semibold text-sm text-brand-fg bg-transparent border-b border-line-strong focus:border-brand focus:outline-hidden"
+                      className="w-14 text-center tnum font-semibold text-base sm:text-sm text-brand-fg bg-transparent border-b border-line-strong focus:border-brand focus:outline-hidden"
                     />
                     <button
                       type="button"
@@ -467,6 +507,27 @@ export const AutoRenewModal: React.FC<AutoRenewModalProps> = ({
                     <span className="text-ink-muted">{currency}</span>
                   </div>
                 </div>
+
+                {quoteError && !isFetchingQuote && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-tile border border-danger/25 bg-danger-soft text-danger-fg text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('common.networkError')}</span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      icon={<RefreshCw className="w-3 h-3" />}
+                      onClick={() => setQuoteAttempt((n) => n + 1)}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </>

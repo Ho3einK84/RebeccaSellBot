@@ -44,19 +44,23 @@ export function registerAdminCleanupRoutes(
             .map((s) => s.trim())
             .filter(Boolean)
         : undefined;
-      const minDaysExpired =
-        request.query.minDaysExpired !== undefined && request.query.minDaysExpired !== ''
-          ? Number(request.query.minDaysExpired)
-          : undefined;
+      let minDaysExpired: number | undefined;
+      if (request.query.minDaysExpired !== undefined && request.query.minDaysExpired !== '') {
+        const parsed = Number(request.query.minDaysExpired);
+        if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 3650) {
+          return reply.code(400).send({
+            error: 'minDaysExpired must be an integer between 0 and 3650',
+            code: 'INVALID_MIN_DAYS_EXPIRED',
+          });
+        }
+        minDaysExpired = parsed;
+      }
       const excludeVipGroups =
         request.query.excludeVipGroups === '1' || request.query.excludeVipGroups === 'true';
 
       const result = await options.cleanupService.previewExpiredConfigs({
         statuses,
-        minDaysExpired:
-          typeof minDaysExpired === 'number' && Number.isFinite(minDaysExpired)
-            ? minDaysExpired
-            : undefined,
+        minDaysExpired,
         panelId: request.query.panelId?.trim() || undefined,
         excludeVipGroups,
       });

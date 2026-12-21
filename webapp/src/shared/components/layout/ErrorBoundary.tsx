@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { StatusScreen } from '@/shared/components/ui/StatusScreen.js';
 
 interface Props {
   children: ReactNode;
@@ -12,7 +13,7 @@ interface State {
   error: Error | null;
 }
 
-const CHUNK_RELOAD_GUARD_KEY = 'rsbot_chunk_reloaded';
+export const CHUNK_RELOAD_GUARD_KEY = 'rsbot_chunk_reloaded';
 
 const CHUNK_LOAD_ERROR_REGEX =
   /chunkloaderror|loading (?:css )?chunk|failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|unable to preload css|failed to load module script|not a valid javascript mime type|strict mime type checking|disallowed mime type|expected a javascript(?:-or-wasm)? module script|mime type.*text\/html|dynamically imported module/iu;
@@ -65,32 +66,33 @@ export class ErrorBoundary extends Component<Props, State> {
       const retryLabel = isEn ? 'Retry' : 'تلاش مجدد';
 
       return (
-        <div
+        <StatusScreen
           dir={isEn ? 'ltr' : 'rtl'}
-          className="min-h-[var(--rs-vh)] w-full flex items-center justify-center p-4 bg-canvas text-ink safe-top safe-bottom"
-        >
-          <div className="rounded-card border border-line rs-glass-card p-6 max-w-md w-full text-center flex flex-col items-center gap-3.5 anim-rise">
-            <div className="w-12 h-12 rounded-tile bg-danger-soft border border-danger/25 flex items-center justify-center text-danger-fg">
-              <AlertTriangle className="w-5 h-5" />
+          tone="danger"
+          maxWidth="md"
+          icon={<AlertTriangle />}
+          title={this.props.fallbackTitle || defaultTitle}
+          description={
+            <div className="space-y-1.5">
+              <p className="m-0">{this.props.fallbackMessage || defaultBody}</p>
+              {import.meta.env.DEV && this.state.error?.message ? (
+                <p dir="ltr" className="text-[11px] font-mono text-ink-muted/80 break-all m-0">
+                  {this.state.error.message}
+                </p>
+              ) : null}
             </div>
-            <div className="space-y-1">
-              <h3 className="text-base font-semibold text-ink m-0 leading-[1.4]">
-                {this.props.fallbackTitle || defaultTitle}
-              </h3>
-              <p className="text-xs text-ink-muted leading-relaxed max-w-xs m-0">
-                {this.state.error?.message || this.props.fallbackMessage || defaultBody}
-              </p>
-            </div>
+          }
+          actions={
             <button
               type="button"
               onClick={this.handleReset}
-              className="mt-1 inline-flex h-10 items-center justify-center gap-2 rounded-ctl border border-line-strong bg-surface-2 px-4 text-xs font-medium text-ink hover:bg-surface-3 rs-focus press cursor-pointer"
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-ctl border border-line-strong bg-surface-2 px-4 text-xs font-medium text-ink hover:bg-surface-3 rs-focus press cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{retryLabel}</span>
             </button>
-          </div>
-        </div>
+          }
+        />
       );
     }
 

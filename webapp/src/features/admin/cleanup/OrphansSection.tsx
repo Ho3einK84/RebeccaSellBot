@@ -37,6 +37,7 @@ import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { api } from '@/shared/lib/api.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
@@ -87,17 +88,24 @@ function formatOrphanUserPrimaryName(user: OrphanUserSummaryDto): string {
   return `#${user.telegramId}`;
 }
 
-function localizeRemoteStatus(status: string | null | undefined, isFa: boolean): string {
-  const map: Record<string, { fa: string; en: string }> = {
-    active: { fa: 'فعال', en: 'Active' },
-    expired: { fa: 'منقضی', en: 'Expired' },
-    limited: { fa: 'اتمام حجم', en: 'Limited' },
-    disabled: { fa: 'غیرفعال', en: 'Disabled' },
-    on_hold: { fa: 'در انتظار اتصال', en: 'On Hold' },
-  };
-  if (!status) return isFa ? 'نامشخص' : 'Unknown';
-  const entry = map[status];
-  return entry ? (isFa ? entry.fa : entry.en) : status;
+function localizeRemoteStatus(
+  status: string | null | undefined,
+  t: ReturnType<typeof useLanguage>['t']
+): string {
+  switch (status) {
+    case 'active':
+      return t('admin.orphans.statusActive');
+    case 'expired':
+      return t('admin.orphans.statusExpired');
+    case 'limited':
+      return t('admin.orphans.statusLimited');
+    case 'disabled':
+      return t('admin.orphans.statusDisabled');
+    case 'on_hold':
+      return t('admin.orphans.statusOnHold');
+    default:
+      return status ? status : t('admin.orphans.statusUnknown');
+  }
 }
 
 function remoteStatusVariant(status: string | null | undefined): BadgeVariant {
@@ -111,9 +119,9 @@ function remoteStatusVariant(status: string | null | undefined): BadgeVariant {
 function formatUnixExpire(
   expireSec: number | null | undefined,
   locale: string,
-  isFa: boolean
+  t: ReturnType<typeof useLanguage>['t']
 ): string {
-  if (!expireSec || expireSec <= 0) return isFa ? 'نامحدود' : 'No expiry';
+  if (!expireSec || expireSec <= 0) return t('admin.orphans.noExpiry');
   try {
     return new Intl.DateTimeFormat(locale === 'fa' ? 'fa-IR' : 'en-US', {
       dateStyle: 'medium',
@@ -134,7 +142,6 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
   const { triggerHaptic } = useHaptic();
   const { copy, isCopied } = useCopy();
   const queryClient = useQueryClient();
-  const isFa = locale === 'fa';
 
   const [orphanStatus, setOrphanStatus] = useState<OrphanStatusTab>('open');
   const [kindFilter, setKindFilter] = useState<OrphanKindFilter>('all');
@@ -180,6 +187,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
   const {
     data: orphansData,
     isLoading: orphansLoading,
+    isError: orphansError,
     isFetching: orphansFetching,
     refetch: refetchOrphans,
   } = useQuery({
@@ -260,14 +268,13 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
       triggerHaptic('success');
       const warnSuffix =
         res.failedPanels && res.failedPanels.length > 0
-          ? isFa
-            ? ` (${formatNumber(res.failedPanels.length)} پنل در دسترس نبود)`
-            : ` (${res.failedPanels.length} panel unreachable)`
+          ? t('admin.orphans.panelUnreachable', { v0: formatNumber(res.failedPanels.length) })
           : '';
       onNotify(
-        isFa
-          ? `اسکن زنده انجام شد: ${formatNumber(res.summary?.openTotal ?? res.issues.length)} مورد باز${warnSuffix}`
-          : `Live scan complete: ${res.summary?.openTotal ?? res.issues.length} open issues${warnSuffix}`,
+        t('admin.orphans.liveScanCompleteOpenIssues', {
+          v0: formatNumber(res.summary?.openTotal ?? res.issues.length),
+          v1: warnSuffix,
+        }),
         res.failedPanels && res.failedPanels.length > 0 ? 'error' : 'success'
       );
       setSnapshotsById({});
@@ -275,10 +282,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
     },
     onError: (err) => {
       triggerHaptic('error');
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'اسکن پنل‌ها ناموفق بود.' : 'Scan failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'admin.orphans.scanFailed'), 'error');
     },
   });
 
@@ -302,30 +306,19 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
       }
       const msg =
         vars.action === 'bind'
-          ? isFa
-            ? 'سرویس با موفقیت به کاربر متصل شد.'
-            : 'Service bound to user.'
+          ? t('admin.orphans.serviceBoundToUser')
           : vars.action === 'ignore'
-            ? isFa
-              ? 'مورد به لیست نادیده‌گرفته‌شده منتقل شد.'
-              : 'Issue moved to ignored.'
+            ? t('admin.orphans.issueMovedToIgnored')
             : vars.action === 'reopen'
-              ? isFa
-                ? 'مورد دوباره به لیست باز برگردانده شد.'
-                : 'Issue reopened.'
-              : isFa
-                ? 'مورد Orphan با موفقیت حذف شد.'
-                : 'Orphan removed successfully.';
+              ? t('admin.orphans.issueReopened')
+              : t('admin.orphans.orphanRemovedSuccessfully');
       onNotify(msg, 'success');
       invalidateAfterOrphanChange();
       void refetchOrphans();
     },
     onError: (err) => {
       triggerHaptic('error');
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'عملیات ناموفق بود.' : 'Action failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'admin.orphans.actionFailed'), 'error');
     },
   });
 
@@ -337,9 +330,11 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
       setSelectedIds(new Set());
       setConfirmBulkAction(null);
       onNotify(
-        isFa
-          ? `انجام شد: ${formatNumber(res.succeeded)} · رد شد: ${formatNumber(res.skipped)} · خطا: ${formatNumber(res.failed)}`
-          : `Succeeded: ${res.succeeded} · Skipped: ${res.skipped} · Failed: ${res.failed}`,
+        t('admin.orphans.succeededSkippedFailed', {
+          v0: formatNumber(res.succeeded),
+          v1: formatNumber(res.skipped),
+          v2: formatNumber(res.failed),
+        }),
         res.failed > 0 ? 'error' : 'success'
       );
       invalidateAfterOrphanChange();
@@ -347,14 +342,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
     },
     onError: (err) => {
       triggerHaptic('error');
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : isFa
-            ? 'عملیات گروهی ناموفق بود.'
-            : 'Bulk action failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'admin.orphans.bulkActionFailed'), 'error');
     },
   });
 
@@ -364,19 +352,14 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
       triggerHaptic('success');
       setConfirmMaintenanceAction(null);
       onNotify(
-        isFa
-          ? `ثبت دستی انجام شد: ${formatNumber(res.ignoredUnbound)} سرویس بدون مالک نادیده گرفته شد.`
-          : `Baseline set: ${res.ignoredUnbound} manual remote configs marked ignored.`,
+        t('admin.orphans.baselineSetManualRemoteConfigs', { v0: formatNumber(res.ignoredUnbound) }),
         'success'
       );
       invalidateAfterOrphanChange();
     },
     onError: (err) => {
       triggerHaptic('error');
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ثبت دستی ناموفق بود.' : 'Baseline failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'admin.orphans.baselineFailed'), 'error');
     },
   });
 
@@ -386,23 +369,17 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
       triggerHaptic(res.failed > 0 ? 'warning' : 'success');
       setConfirmMaintenanceAction(null);
       onNotify(
-        isFa
-          ? `پاکسازی لوکال‌ها انجام شد: ${formatNumber(res.removed)} حذف · ${formatNumber(res.reappeared)} بازیابی‌شده`
-          : `Local cleanup done: ${res.removed} removed · ${res.reappeared} reappeared`,
+        t('admin.orphans.localCleanupDoneRemovedReappeared', {
+          v0: formatNumber(res.removed),
+          v1: formatNumber(res.reappeared),
+        }),
         res.failed > 0 ? 'error' : 'success'
       );
       invalidateAfterOrphanChange();
     },
     onError: (err) => {
       triggerHaptic('error');
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : isFa
-            ? 'پاکسازی رکوردهای محلی ناموفق بود.'
-            : 'Local cleanup failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'admin.orphans.localCleanupFailed'), 'error');
     },
   });
 
@@ -439,12 +416,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
         ...prev,
         [issueId]: {
           loading: false,
-          error:
-            err instanceof Error
-              ? err.message
-              : isFa
-                ? 'دریافت وضعیت زنده از پنل ناموفق بود.'
-                : 'Failed to inspect remote config.',
+          error: mapApiErrorToMessage(err, t, 'admin.orphans.failedToInspectRemoteConfig'),
           snapshot: null,
           noteSuggestedOwner: null,
         },
@@ -493,8 +465,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
     cleanLocalMutation.isPending;
 
   const isActionableTab = orphanStatus !== 'resolved';
-  const allVisibleSelected =
-    filteredOrphans.length > 0 && selectedIds.size === filteredOrphans.length;
+  const maxSelectableCount = Math.min(50, filteredOrphans.length);
+  const allVisibleSelected = maxSelectableCount > 0 && selectedIds.size >= maxSelectableCount;
 
   const toggleSelectAll = () => {
     triggerHaptic('selection');
@@ -507,6 +479,23 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
 
   return (
     <div className="space-y-3.5">
+      {orphansError && (
+        <AlertBanner
+          tone="danger"
+          action={
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => void refetchOrphans()}
+            >
+              {t('common.retry')}
+            </Button>
+          }
+        >
+          {t('common.networkError')}
+        </AlertBanner>
+      )}
       {/* 1. Compact Interactive KPI Summary Strip */}
       <div className="grid grid-cols-3 gap-2">
         <button
@@ -531,7 +520,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             </span>
           </div>
           <span className="mt-1.5 block text-[10.5px] sm:text-[11px] font-medium text-ink-soft leading-tight truncate">
-            {isFa ? 'پنل بدون مالک' : 'Remote Unbound'}
+            {t('admin.orphans.remoteUnbound')}
           </span>
         </button>
 
@@ -559,7 +548,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             </span>
           </div>
           <span className="mt-1.5 block text-[10.5px] sm:text-[11px] font-medium text-ink-soft leading-tight truncate">
-            {isFa ? 'لوکال بی‌سرور' : 'Missing Remote'}
+            {t('admin.orphans.missingRemote')}
           </span>
         </button>
 
@@ -583,7 +572,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             </span>
           </div>
           <span className="mt-1.5 block text-[10.5px] sm:text-[11px] font-medium text-ink-soft leading-tight truncate">
-            {isFa ? 'نادیده‌گرفته‌شده' : 'Ignored'}
+            {t('admin.orphans.ignored')}
           </span>
         </button>
       </div>
@@ -598,23 +587,23 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
           }}
           fullWidth
           className="w-full sm:w-auto"
-          ariaLabel={isFa ? 'وضعیت Orphanها' : 'Orphan status filter'}
+          ariaLabel={t('admin.orphans.orphanStatusFilter')}
           options={[
             {
               id: 'open',
-              label: isFa ? 'باز' : 'Open',
+              label: t('admin.orphans.open'),
               count: summary.openTotal > 0 ? formatNumber(summary.openTotal) : null,
               tone: 'warn',
             },
             {
               id: 'ignored',
-              label: isFa ? 'نادیده‌گرفته' : 'Ignored',
+              label: t('admin.orphans.ignored2'),
               count: summary.ignored > 0 ? formatNumber(summary.ignored) : null,
               tone: 'default',
             },
             {
               id: 'resolved',
-              label: isFa ? 'حل‌شده' : 'Resolved',
+              label: t('admin.orphans.resolved'),
               count: summary.resolved > 0 ? formatNumber(summary.resolved) : null,
               tone: 'ok',
             },
@@ -630,9 +619,9 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             disabled={isBusy}
             onClick={() => scanMutation.mutate()}
             className="w-full sm:w-auto"
+            icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{isFa ? 'اسکن زنده پنل‌ها' : 'Scan Panels'}</span>
+            <span>{t('admin.orphans.scanPanels')}</span>
           </Button>
 
           {orphanStatus === 'open' &&
@@ -658,7 +647,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     className="w-full sm:w-auto"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 text-brand-fg" />
-                    <span>{isFa ? 'ثبت دستی‌ها' : 'Mark Manual'}</span>
+                    <span>{t('admin.orphans.markManual')}</span>
                   </Button>
                 )}
 
@@ -676,7 +665,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     className="w-full sm:w-auto"
                   >
                     <Layers className="w-3.5 h-3.5 text-warn-fg" />
-                    <span>{isFa ? 'پاکسازی لوکال‌ها' : 'Clean Local'}</span>
+                    <span>{t('admin.orphans.cleanLocal')}</span>
                   </Button>
                 )}
               </div>
@@ -705,16 +694,16 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                 size="xs"
                 loading={baselineMutation.isPending}
                 onClick={() => baselineMutation.mutate()}
+                icon={<ShieldCheck className="w-3.5 h-3.5" />}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{isFa ? 'تأیید ثبت Baseline' : 'Confirm Baseline'}</span>
+                <span>{t('admin.orphans.confirmBaseline')}</span>
               </Button>
             </div>
           }
         >
-          {isFa
-            ? `همه ${formatNumber(summary.remoteUnbound)} سرویس بدون مالک فعلی به‌عنوان «سرویس دستی» در لیست نادیده‌گرفته‌شده ثبت می‌شوند (هیچ سرویسی از پنل حذف نمی‌شود).`
-            : `Mark all ${summary.remoteUnbound} unbound remote configs as manual/ignored without deleting anything on the panel.`}
+          {t('admin.orphans.markAllUnboundRemoteConfigs', {
+            v0: formatNumber(summary.remoteUnbound),
+          })}
         </AlertBanner>
       )}
 
@@ -738,16 +727,16 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                 size="xs"
                 loading={cleanLocalMutation.isPending}
                 onClick={() => cleanLocalMutation.mutate()}
+                icon={<Trash2 className="w-3.5 h-3.5" />}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isFa ? 'تأیید پاکسازی لوکال' : 'Clean Stale Local'}</span>
+                <span>{t('admin.orphans.cleanStaleLocal')}</span>
               </Button>
             </div>
           }
         >
-          {isFa
-            ? `همه ${formatNumber(summary.localMissingRemote)} رکورد محلی که روی پنل وجود ندارند پس از بررسی مجدد زنده از دیتابیس ربات حذف شوند؟`
-            : `Live-verify and remove all ${summary.localMissingRemote} stale local records missing on remote panels?`}
+          {t('admin.orphans.liveVerifyAndRemoveAll', {
+            v0: formatNumber(summary.localMissingRemote),
+          })}
         </AlertBanner>
       )}
 
@@ -761,12 +750,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={
-                  isFa
-                    ? 'جستجو با نام کانفیگ، پنل یا آیدی کاربر...'
-                    : 'Search config username, panel, or user ID...'
-                }
-                className="w-full h-9 ps-9 pe-8 rounded-ctl border border-line bg-surface-2 text-xs text-ink placeholder:text-ink-muted outline-none rs-focus"
+                placeholder={t('admin.orphans.searchConfigUsernamePanelOr')}
+                className="w-full h-10 sm:h-9 ps-9 pe-8 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink placeholder:text-ink-muted outline-none rs-focus"
               />
               {searchQuery && (
                 <button
@@ -786,9 +771,9 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                 value={panelFilter}
                 onChange={(e) => setPanelFilter(e.target.value)}
                 className="sm:w-44"
-                aria-label={isFa ? 'فیلتر پنل' : 'Filter by panel'}
+                aria-label={t('admin.orphans.filterByPanel')}
               >
-                <option value="">{isFa ? 'همه پنل‌ها' : 'All panels'}</option>
+                <option value="">{t('admin.orphans.allPanels')}</option>
                 {panels.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -802,9 +787,9 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             <div className="flex items-center gap-1.5 flex-wrap">
               {(
                 [
-                  { id: 'all', fa: 'همه نوع‌ها', en: 'All types' },
-                  { id: 'remote_unbound', fa: 'روی پنل بدون مالک', en: 'Remote Unbound' },
-                  { id: 'local_missing_remote', fa: 'لوکال بدون پنل', en: 'Missing Remote' },
+                  { id: 'all', labelKey: 'admin.orphans.kindAll' },
+                  { id: 'remote_unbound', labelKey: 'admin.orphans.kindRemoteUnbound' },
+                  { id: 'local_missing_remote', labelKey: 'admin.orphans.kindLocalMissingRemote' },
                 ] as const
               ).map((chip) => {
                 const active = kindFilter === chip.id;
@@ -822,7 +807,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                         : 'bg-surface-2 border-line text-ink-soft hover:text-ink'
                     }`}
                   >
-                    {isFa ? chip.fa : chip.en}
+                    {t(chip.labelKey)}
                   </button>
                 );
               })}
@@ -831,10 +816,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             <span className="text-[11px] text-ink-muted tnum">
               {orphansFetching ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
-              ) : isFa ? (
-                `${formatNumber(filteredOrphans.length)} مورد`
               ) : (
-                `${filteredOrphans.length} shown`
+                t('admin.orphans.shown', { v0: formatNumber(filteredOrphans.length) })
               )}
             </span>
           </div>
@@ -859,12 +842,13 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
             />
             <span className="tnum">
               {selectedIds.size > 0
-                ? isFa
-                  ? `${formatNumber(selectedIds.size)} از ${formatNumber(filteredOrphans.length)} انتخاب‌شده`
-                  : `${selectedIds.size} of ${filteredOrphans.length} selected`
-                : isFa
-                  ? `انتخاب همه (${formatNumber(Math.min(filteredOrphans.length, 50))})`
-                  : `Select all (${Math.min(filteredOrphans.length, 50)})`}
+                ? t('admin.orphans.ofSelected', {
+                    v0: formatNumber(selectedIds.size),
+                    v1: formatNumber(filteredOrphans.length),
+                  })
+                : t('admin.orphans.selectAll', {
+                    v0: formatNumber(Math.min(filteredOrphans.length, 50)),
+                  })}
             </span>
           </label>
 
@@ -884,11 +868,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                   }
                 >
                   <EyeOff className="w-3.5 h-3.5" />
-                  <span>
-                    {isFa
-                      ? `نادیده‌گیری (${formatNumber(selectedIds.size)})`
-                      : `Ignore (${selectedIds.size})`}
-                  </span>
+                  <span>{t('admin.orphans.ignore', { v0: formatNumber(selectedIds.size) })}</span>
                 </Button>
               ) : (
                 <Button
@@ -904,11 +884,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                   }
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>
-                    {isFa
-                      ? `بازگردانی (${formatNumber(selectedIds.size)})`
-                      : `Reopen (${selectedIds.size})`}
-                  </span>
+                  <span>{t('admin.orphans.reopen', { v0: formatNumber(selectedIds.size) })}</span>
                 </Button>
               )}
 
@@ -920,11 +896,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                 onClick={() => setConfirmBulkAction('delete')}
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>
-                  {isFa
-                    ? `حذف گروهی (${formatNumber(selectedIds.size)})`
-                    : `Delete (${selectedIds.size})`}
-                </span>
+                <span>{t('admin.orphans.delete', { v0: formatNumber(selectedIds.size) })}</span>
               </Button>
             </div>
           )}
@@ -957,16 +929,14 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     action: 'delete',
                   })
                 }
+                icon={<Trash2 className="w-3.5 h-3.5" />}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isFa ? 'تأیید حذف گروهی' : 'Confirm Bulk Delete'}</span>
+                <span>{t('admin.orphans.confirmBulkDelete')}</span>
               </Button>
             </div>
           }
         >
-          {isFa
-            ? `${formatNumber(selectedIds.size)} مورد انتخاب‌شده حذف شوند؟ سرویس‌های «روی پنل بدون مالک» از پنل ریموت پاک می‌شوند و این عملیات غیرقابل بازگشت است.`
-            : `Delete ${selectedIds.size} selected orphan(s)? Remote-unbound configs will be removed from the remote panel permanently.`}
+          {t('admin.orphans.deleteSelectedOrphanSRemote', { v0: formatNumber(selectedIds.size) })}
         </AlertBanner>
       )}
 
@@ -979,29 +949,17 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
           tone={searchQuery || kindFilter !== 'all' || panelFilter ? 'neutral' : 'ok'}
           title={
             searchQuery || kindFilter !== 'all' || panelFilter
-              ? isFa
-                ? 'موردی با این فیلتر پیدا نشد'
-                : 'No matching orphans'
+              ? t('admin.orphans.noMatchingOrphans')
               : orphanStatus === 'open'
-                ? isFa
-                  ? 'همه سرویس‌ها کاملاً همگام هستند'
-                  : 'All configs are in sync'
+                ? t('admin.orphans.allConfigsAreInSync')
                 : orphanStatus === 'ignored'
-                  ? isFa
-                    ? 'مورد نادیده‌گرفته‌شده‌ای وجود ندارد'
-                    : 'No ignored orphans'
-                  : isFa
-                    ? 'تاریخچه حل‌شده خالی است'
-                    : 'No resolved orphans yet'
+                  ? t('admin.orphans.noIgnoredOrphans')
+                  : t('admin.orphans.noResolvedOrphansYet')
           }
           description={
             searchQuery || kindFilter !== 'all' || panelFilter
-              ? isFa
-                ? 'جستجو یا فیلترهای فعال را پاک کنید تا همه موارد نمایش داده شوند.'
-                : 'Clear search or active filters to see all items.'
-              : isFa
-                ? 'برای بررسی زنده ناهماهنگی بین پنل‌های Rebecca و دیتابیس ربات، اسکن زنده بزنید.'
-                : 'Run a live panel scan to check for drift between Rebecca panels and the bot database.'
+              ? t('admin.orphans.clearSearchOrActiveFilters')
+              : t('admin.orphans.runALivePanelScan')
           }
           action={
             searchQuery || kindFilter !== 'all' || panelFilter ? (
@@ -1015,7 +973,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                   setPanelFilter('');
                 }}
               >
-                {isFa ? 'پاک کردن فیلترها' : 'Reset filters'}
+                {t('admin.orphans.resetFilters')}
               </Button>
             ) : undefined
           }
@@ -1077,10 +1035,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                             triggerHaptic('light');
                             const ok = await copy(issue.configUsername, copyKey);
                             if (ok) {
-                              onNotify(
-                                isFa ? 'نام سرویس کپی شد.' : 'Config username copied.',
-                                'success'
-                              );
+                              onNotify(t('admin.orphans.configUsernameCopied'), 'success');
                             }
                           }}
                           title={t('common.copy')}
@@ -1116,12 +1071,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     className="shrink-0"
                   >
                     {isRemoteUnbound
-                      ? isFa
-                        ? 'روی پنل بدون مالک'
-                        : 'Remote Unbound'
-                      : isFa
-                        ? 'لوکال بدون پنل'
-                        : 'Missing Remote'}
+                      ? t('admin.orphans.remoteUnbound2')
+                      : t('admin.orphans.missingRemote2')}
                   </Badge>
                 </div>
 
@@ -1129,9 +1080,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                 {!isRemoteUnbound && issue.localOwnerTelegramId && (
                   <div className="flex items-center gap-2 rounded-ctl border border-line bg-surface-2/80 px-2.5 py-1.5 text-[11px]">
                     <User className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-                    <span className="text-ink-muted shrink-0">
-                      {isFa ? 'مالک محلی:' : 'Local owner:'}
-                    </span>
+                    <span className="text-ink-muted shrink-0">{t('admin.orphans.localOwner')}</span>
                     <span className="font-medium text-ink truncate">
                       {formatOrphanUserLabel(issue.localOwner, issue.localOwnerTelegramId)}
                     </span>
@@ -1150,7 +1099,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     <span className="inline-flex items-center gap-1.5 min-w-0 font-medium">
                       <Sparkles className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
-                        {isFa ? 'پیشنهاد:' : 'Suggested:'}{' '}
+                        {t('admin.orphans.suggested')}{' '}
                         <strong className="font-semibold">
                           {formatOrphanUserPrimaryName(bestSuggestion)}
                         </strong>
@@ -1167,7 +1116,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     </span>
                     <span className="inline-flex items-center gap-1 font-semibold shrink-0">
                       <Link2 className="w-3 h-3" />
-                      <span>{isFa ? 'اتصال سریع' : 'Quick bind'}</span>
+                      <span>{t('admin.orphans.quickBind')}</span>
                     </span>
                   </button>
                 )}
@@ -1178,7 +1127,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-soft">
                         <Activity className="w-3.5 h-3.5 text-brand-fg" />
-                        <span>{isFa ? 'وضعیت زنده روی پنل' : 'Live Panel Snapshot'}</span>
+                        <span>{t('admin.orphans.livePanelSnapshot')}</span>
                       </span>
                       <button
                         type="button"
@@ -1189,24 +1138,20 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                         <RefreshCw
                           className={`w-3 h-3 ${snapEntry?.loading ? 'animate-spin' : ''}`}
                         />
-                        <span>{isFa ? 'بروزرسانی' : 'Refresh'}</span>
+                        <span>{t('admin.orphans.refresh')}</span>
                       </button>
                     </div>
 
                     {snapEntry?.loading ? (
                       <div className="flex items-center gap-2 py-2 text-[11px] text-ink-muted">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-fg" />
-                        <span>
-                          {isFa ? 'در حال استعلام از پنل Rebecca...' : 'Querying remote panel...'}
-                        </span>
+                        <span>{t('admin.orphans.queryingRemotePanel')}</span>
                       </div>
                     ) : snapEntry?.error ? (
                       <p className="text-[11px] text-danger-fg m-0">{snapEntry.error}</p>
                     ) : !snapEntry?.snapshot ? (
                       <p className="text-[11px] text-ink-muted m-0">
-                        {isFa
-                          ? 'این کانفیگ در حال حاضر روی پنل یافت نشد (احتمالاً حذف شده). برای همگام‌سازی، اسکن زنده بزنید.'
-                          : 'Config no longer exists on the remote panel. Run a live scan to refresh.'}
+                        {t('admin.orphans.configNoLongerExistsOn')}
                       </p>
                     ) : (
                       (() => {
@@ -1220,20 +1165,20 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                               <div className="flex items-center gap-1.5">
                                 <Badge variant={remoteStatusVariant(snap.status)} size="xs" dot>
-                                  {localizeRemoteStatus(snap.status, isFa)}
+                                  {localizeRemoteStatus(snap.status, t)}
                                 </Badge>
                                 {snap.serviceId !== null && (
                                   <Badge variant="neutral" size="xs" className="tnum">
-                                    {isFa
-                                      ? `سرویس #${formatNumber(snap.serviceId)}`
-                                      : `Service #${snap.serviceId}`}
+                                    {t('admin.orphans.service', {
+                                      v0: formatNumber(snap.serviceId),
+                                    })}
                                   </Badge>
                                 )}
                               </div>
                               <span className="text-[11px] text-ink-muted tnum">
-                                {isFa ? 'انقضا:' : 'Expires:'}{' '}
+                                {t('admin.orphans.expires')}{' '}
                                 <b className="text-ink-soft">
-                                  {formatUnixExpire(snap.expire, locale, isFa)}
+                                  {formatUnixExpire(snap.expire, locale, t)}
                                 </b>
                               </span>
                             </div>
@@ -1242,15 +1187,13 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                               <div className="flex items-center justify-between text-[11px] tnum">
                                 <span className="inline-flex items-center gap-1 text-ink-muted">
                                   <HardDrive className="w-3 h-3" />
-                                  <span>{isFa ? 'مصرف ترافیک' : 'Traffic'}</span>
+                                  <span>{t('admin.orphans.traffic')}</span>
                                 </span>
                                 <span className="font-semibold text-ink">
                                   {formatBytes(snap.usedTraffic)} /{' '}
                                   {hasLimit
                                     ? formatBytes(snap.dataLimit)
-                                    : isFa
-                                      ? 'نامحدود'
-                                      : 'Unlimited'}
+                                    : t('admin.orphans.unlimited')}
                                 </span>
                               </div>
                               {hasLimit && (
@@ -1266,14 +1209,14 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
 
                             <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-ink-muted tnum">
                               <span>
-                                {isFa ? 'آخرین اتصال:' : 'Last online:'}{' '}
+                                {t('admin.orphans.lastOnline')}{' '}
                                 <b className="text-ink-soft">
                                   {snap.onlineAt ? formatIsoDate(snap.onlineAt) : '—'}
                                 </b>
                               </span>
                               {snap.createdAt && (
                                 <span>
-                                  {isFa ? 'ایجاد:' : 'Created:'}{' '}
+                                  {t('admin.orphans.created')}{' '}
                                   <b className="text-ink-soft">{formatIsoDate(snap.createdAt)}</b>
                                 </span>
                               )}
@@ -1281,9 +1224,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
 
                             {snap.note && (
                               <div className="rounded-ctl bg-surface border border-line/70 px-2.5 py-1.5 text-[11px] text-ink-soft">
-                                <span className="text-ink-muted">
-                                  {isFa ? 'یادداشت پنل: ' : 'Note: '}
-                                </span>
+                                <span className="text-ink-muted">{t('admin.orphans.note')}</span>
                                 <span className="break-words">{snap.note}</span>
                               </div>
                             )}
@@ -1296,7 +1237,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                               >
                                 <UserCheck className="w-3.5 h-3.5" />
                                 <span>
-                                  {isFa ? 'پیشنهاد از یادداشت:' : 'Found in note:'}{' '}
+                                  {t('admin.orphans.foundInNote')}{' '}
                                   {formatOrphanUserLabel(snapEntry.noteSuggestedOwner)}
                                 </span>
                               </button>
@@ -1314,7 +1255,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-fg">
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>{isFa ? 'انتخاب کاربر برای اتصال' : 'Select User to Bind'}</span>
+                        <span>{t('admin.orphans.selectUserToBind')}</span>
                       </span>
                       <button
                         type="button"
@@ -1340,12 +1281,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                           setBindSearch(e.target.value);
                           setSelectedBindUser(null);
                         }}
-                        placeholder={
-                          isFa
-                            ? 'جستجوی نام، @یوزرنیم یا آیدی عددی تلگرام...'
-                            : 'Search name, @username, or Telegram ID...'
-                        }
-                        className="w-full h-9 ps-8 pe-8 rounded-ctl border border-line bg-surface text-xs text-ink placeholder:text-ink-muted outline-none rs-focus"
+                        placeholder={t('admin.orphans.searchNameUsernameOrTelegram')}
+                        className="w-full h-10 sm:h-9 ps-8 pe-8 rounded-ctl border border-line bg-surface text-base sm:text-xs text-ink placeholder:text-ink-muted outline-none rs-focus"
                       />
                       {userSearchFetching ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-fg absolute end-2.5 top-1/2 -translate-y-1/2" />
@@ -1385,7 +1322,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                         </div>
                         <Badge variant="success" size="xs">
                           <Check className="w-3 h-3" />
-                          <span>{isFa ? 'انتخاب‌شده' : 'Selected'}</span>
+                          <span>{t('admin.orphans.selected')}</span>
                         </Badge>
                       </div>
                     )}
@@ -1427,13 +1364,13 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                               <div className="flex items-center gap-1 shrink-0">
                                 {u.isBanned ? (
                                   <Badge variant="error" size="xs">
-                                    {isFa ? 'مسدود' : 'Banned'}
+                                    {t('admin.orphans.banned')}
                                   </Badge>
                                 ) : (
                                   <Badge variant="neutral" size="xs" className="tnum">
-                                    {isFa
-                                      ? `${formatNumber(u.activeSubscriptionCount ?? 0)} سرویس`
-                                      : `${u.activeSubscriptionCount ?? 0} cfg`}
+                                    {t('admin.orphans.cfg', {
+                                      v0: formatNumber(u.activeSubscriptionCount ?? 0),
+                                    })}
                                   </Badge>
                                 )}
                               </div>
@@ -1442,9 +1379,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                         </div>
                       ) : !userSearchFetching && !parsedDirectTargetId ? (
                         <p className="text-[11px] text-ink-muted m-0 px-0.5">
-                          {isFa
-                            ? 'کاربری پیدا نشد. نام، @یوزرنیم یا آیدی عددی تلگرام را بررسی کنید.'
-                            : 'No matching users found. Check the name, @username, or Telegram ID.'}
+                          {t('admin.orphans.noMatchingUsersFoundCheck')}
                         </p>
                       ) : null)}
 
@@ -1480,16 +1415,14 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                             targetTelegramId: resolvedBindTargetId,
                           });
                         }}
+                        icon={<Link2 className="w-3.5 h-3.5" />}
                       >
-                        <Link2 className="w-3.5 h-3.5" />
                         <span>
                           {resolvedBindTargetId
-                            ? isFa
-                              ? `تأیید اتصال به #${formatId(resolvedBindTargetId)}`
-                              : `Bind to #${resolvedBindTargetId}`
-                            : isFa
-                              ? 'تأیید اتصال'
-                              : 'Confirm Bind'}
+                            ? t('admin.orphans.confirmBindTarget', {
+                                id: formatId(resolvedBindTargetId),
+                              })
+                            : t('admin.orphans.confirmBind')}
                         </span>
                       </Button>
                     </div>
@@ -1502,12 +1435,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                     <div className="flex items-center justify-between gap-2 flex-wrap rounded-ctl border border-danger/30 bg-danger-soft px-3 py-2">
                       <span className="text-[11.5px] text-danger-fg font-medium">
                         {isRemoteUnbound
-                          ? isFa
-                            ? 'این سرویس برای همیشه از پنل ریموت حذف شود؟'
-                            : 'Permanently delete this config from the remote panel?'
-                          : isFa
-                            ? 'این رکورد محلی از دیتابیس حذف شود؟'
-                            : 'Remove this stale local binding from the database?'}
+                          ? t('admin.orphans.permanentlyDeleteThisConfigFrom')
+                          : t('admin.orphans.removeThisStaleLocalBinding')}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <Button
@@ -1529,9 +1458,9 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                             resolveMutation.variables?.action === 'delete'
                           }
                           onClick={() => resolveMutation.mutate({ id: issue.id, action: 'delete' })}
+                          icon={<Trash2 className="w-3 h-3" />}
                         >
-                          <Trash2 className="w-3 h-3" />
-                          <span>{isFa ? 'تأیید حذف' : 'Confirm Delete'}</span>
+                          <span>{t('admin.orphans.confirmDelete')}</span>
                         </Button>
                       </div>
                     </div>
@@ -1550,12 +1479,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                               <Link2 className="w-3.5 h-3.5" />
                               <span>
                                 {isBinding
-                                  ? isFa
-                                    ? 'بستن انتخابگر'
-                                    : 'Close Picker'
-                                  : isFa
-                                    ? 'اتصال به کاربر'
-                                    : 'Bind User'}
+                                  ? t('admin.orphans.closePicker')
+                                  : t('admin.orphans.bindUser')}
                               </span>
                             </Button>
 
@@ -1569,12 +1494,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                               <Activity className="w-3.5 h-3.5 text-brand-fg" />
                               <span>
                                 {isInspecting
-                                  ? isFa
-                                    ? 'بستن جزئیات'
-                                    : 'Hide Live'
-                                  : isFa
-                                    ? 'وضعیت زنده'
-                                    : 'Inspect'}
+                                  ? t('admin.orphans.hideLive')
+                                  : t('admin.orphans.inspect')}
                               </span>
                             </Button>
                           </>
@@ -1596,9 +1517,9 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                             onClick={() =>
                               resolveMutation.mutate({ id: issue.id, action: 'ignore' })
                             }
+                            icon={<EyeOff className="w-3.5 h-3.5" />}
                           >
-                            <EyeOff className="w-3.5 h-3.5" />
-                            <span>{isFa ? 'نادیده‌گیری' : 'Ignore'}</span>
+                            <span>{t('admin.orphans.ignore2')}</span>
                           </Button>
                         ) : (
                           <Button
@@ -1614,9 +1535,9 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                             onClick={() =>
                               resolveMutation.mutate({ id: issue.id, action: 'reopen' })
                             }
+                            icon={<RotateCcw className="w-3.5 h-3.5" />}
                           >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>{isFa ? 'بازگردانی' : 'Reopen'}</span>
+                            <span>{t('admin.orphans.reopen2')}</span>
                           </Button>
                         )}
 
@@ -1633,12 +1554,8 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>
                             {isRemoteUnbound
-                              ? isFa
-                                ? 'حذف'
-                                : 'Delete'
-                              : isFa
-                                ? 'حذف رکورد'
-                                : 'Remove'}
+                              ? t('admin.orphans.delete2')
+                              : t('admin.orphans.remove')}
                           </span>
                         </Button>
                       </div>
@@ -1648,7 +1565,7 @@ export const OrphansSection: React.FC<OrphansSectionProps> = ({
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/70 text-[11px] text-ok-fg tnum">
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isFa ? 'حل‌وفصل شده' : 'Resolved'}</span>
+                      <span>{t('admin.orphans.resolved2')}</span>
                     </span>
                     {issue.resolvedAt && (
                       <span className="text-ink-muted">{formatIsoDate(issue.resolvedAt)}</span>

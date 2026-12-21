@@ -1,3 +1,4 @@
+import '../../registerAdminLocale.js';
 import React from 'react';
 import { Copy, Check, Eye, Wallet, Loader2 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
@@ -31,7 +32,7 @@ export const UserTable: React.FC<UserTableProps> = ({
   const { formatMoney, formatNumber, formatId, sanitizeDisplayName } = useFormatters();
 
   return (
-    <Card plain className="hidden md:block overflow-hidden">
+    <Card plain className="hidden lg:block overflow-hidden">
       <div
         role="region"
         aria-label={t('admin.users.title')}

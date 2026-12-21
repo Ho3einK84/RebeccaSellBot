@@ -6,6 +6,7 @@ import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import type { CreatePanelPayload } from '@/shared/types/api.js';
 
@@ -112,7 +113,7 @@ export const AddPanelModal: React.FC<AddPanelModalProps> = ({
       setDailyCreateLimit('');
       onClose();
     } catch (err: unknown) {
-      setValidationError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setValidationError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -133,8 +134,13 @@ export const AddPanelModal: React.FC<AddPanelModalProps> = ({
           <Button type="button" variant="secondary" onClick={onClose} disabled={loading}>
             {t('common.cancel')}
           </Button>
-          <Button type="submit" form="add-panel-form" variant="primary" loading={loading}>
-            <Plus className="w-4 h-4" />
+          <Button
+            type="submit"
+            form="add-panel-form"
+            variant="primary"
+            loading={loading}
+            icon={<Plus className="w-4 h-4" />}
+          >
             <span>{t('admin.panels.createButton')}</span>
           </Button>
         </div>

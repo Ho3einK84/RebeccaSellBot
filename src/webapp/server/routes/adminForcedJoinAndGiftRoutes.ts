@@ -401,6 +401,7 @@ export function registerAdminForcedJoinAndGiftRoutes(
         panelId?: string | null;
         serviceId?: number | null;
         notifyMessage?: string | null;
+        referenceId?: string | null;
       };
     }>('/api/admin/bulk-gift/jobs', async (request, reply) => {
       if (!options.bulkGiftService) {
@@ -425,6 +426,17 @@ export function registerAdminForcedJoinAndGiftRoutes(
           });
         }
 
+        const headerIdempotency =
+          typeof request.headers['idempotency-key'] === 'string'
+            ? request.headers['idempotency-key'].trim()
+            : '';
+        const rawRef =
+          typeof request.body?.referenceId === 'string' && request.body.referenceId.trim()
+            ? request.body.referenceId.trim().slice(0, 128)
+            : headerIdempotency
+              ? headerIdempotency.slice(0, 128)
+              : undefined;
+
         const job = await options.bulkGiftService.createJob({
           actorTelegramId: request.userSession!.telegramId,
           giftGb: Number(request.body?.giftGb ?? 0),
@@ -433,6 +445,7 @@ export function registerAdminForcedJoinAndGiftRoutes(
           panelId,
           serviceId,
           notifyMessage: request.body?.notifyMessage ?? null,
+          ...(rawRef ? { referenceId: rawRef } : {}),
         });
         return reply.code(201).send({
           success: true,
@@ -465,6 +478,15 @@ export function registerAdminForcedJoinAndGiftRoutes(
           request.userSession!.telegramId
         );
         const updated = (await options.bulkGiftService.getJob(request.params.id)) ?? existing;
+        if (!requested) {
+          return reply.code(409).send({
+            success: false,
+            requested: false,
+            error: 'Bulk gift campaign cannot be cancelled (already finished)',
+            code: 'BULK_GIFT_NOT_CANCELLABLE',
+            job: serializeBulkGiftJob(updated),
+          });
+        }
         return reply.code(200).send({
           success: true,
           requested,

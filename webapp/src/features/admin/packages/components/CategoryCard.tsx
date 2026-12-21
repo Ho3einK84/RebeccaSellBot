@@ -14,6 +14,7 @@ interface CategoryCardProps {
   index: number;
   totalCount: number;
   isReordering: boolean;
+  isToggling?: boolean;
   onToggle: (category: AdminCategoryDto) => void;
   onMove: (category: AdminCategoryDto, direction: 'up' | 'down') => void;
   onEdit: (category: AdminCategoryDto) => void;
@@ -25,6 +26,7 @@ export const CategoryCard: React.FC<CategoryCardProps> = ({
   index,
   totalCount,
   isReordering,
+  isToggling = false,
   onToggle,
   onMove,
   onEdit,
@@ -36,6 +38,7 @@ export const CategoryCard: React.FC<CategoryCardProps> = ({
 
   return (
     <Card
+      plain
       padding="md"
       className={`transition-colors text-start ${
         category.enabled ? 'hover:border-line-strong' : 'opacity-80 bg-surface-2/60 border-line'
@@ -76,6 +79,7 @@ export const CategoryCard: React.FC<CategoryCardProps> = ({
 
         <Switch
           checked={category.enabled}
+          disabled={isToggling}
           onChange={() => onToggle(category)}
           ariaLabel={
             category.enabled

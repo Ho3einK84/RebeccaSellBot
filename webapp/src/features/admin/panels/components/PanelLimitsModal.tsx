@@ -36,115 +36,109 @@ interface PanelLimitsModalProps {
 
 function localizeRole(
   role: string,
-  isFa: boolean
+  t: ReturnType<typeof useLanguage>['t']
 ): { label: string; variant: 'success' | 'info' | 'neutral' } {
   const r = role.toLowerCase();
   if (r === 'full_access' || r === 'sudo' || r === 'owner' || r === 'superadmin') {
-    return { label: isFa ? 'دسترسی کامل' : 'Full Access', variant: 'success' };
+    return { label: t('admin.panelLimits.roleFullAccess'), variant: 'success' };
   }
   if (r === 'reseller' || r === 'standard' || r === 'limited') {
-    return { label: isFa ? 'فروشنده' : 'Reseller', variant: 'info' };
+    return { label: t('admin.panelLimits.roleReseller'), variant: 'info' };
   }
   if (r === 'readonly' || r === 'viewer') {
-    return { label: isFa ? 'فقط مشاهده' : 'Read Only', variant: 'neutral' };
+    return { label: t('admin.panelLimits.roleReadOnly'), variant: 'neutral' };
   }
   return { label: role, variant: 'info' };
 }
 
 function localizeAdminStatus(
   status: string,
-  isFa: boolean
+  t: ReturnType<typeof useLanguage>['t']
 ): { label: string; variant: 'success' | 'warning' | 'error' | 'neutral' } {
   const s = status.toLowerCase();
-  if (s === 'active') return { label: isFa ? 'فعال' : 'Active', variant: 'success' };
-  if (s === 'disabled') return { label: isFa ? 'غیرفعال' : 'Disabled', variant: 'error' };
-  if (s === 'expired') return { label: isFa ? 'منقضی' : 'Expired', variant: 'error' };
-  if (s === 'limited') return { label: isFa ? 'محدودشده' : 'Limited', variant: 'warning' };
+  if (s === 'active') return { label: t('admin.panelLimits.statusActive'), variant: 'success' };
+  if (s === 'disabled') return { label: t('admin.panelLimits.statusDisabled'), variant: 'error' };
+  if (s === 'expired') return { label: t('admin.panelLimits.statusExpired'), variant: 'error' };
+  if (s === 'limited') return { label: t('admin.panelLimits.statusLimited'), variant: 'warning' };
   return { label: status, variant: 'neutral' };
 }
 
-function localizeTrafficBasis(basis: string | null | undefined, isFa: boolean): string | null {
+function localizeTrafficBasis(
+  basis: string | null | undefined,
+  t: ReturnType<typeof useLanguage>['t']
+): string | null {
   if (!basis) return null;
   const b = basis.toLowerCase();
-  if (b === 'used_traffic') return isFa ? 'مبنای محاسبه: ترافیک مصرفی' : 'Basis: Used Traffic';
-  if (b === 'created_traffic')
-    return isFa ? 'مبنای محاسبه: حجم تخصیصی' : 'Basis: Allocated Traffic';
-  return isFa ? `مبنای محاسبه: ${basis}` : `Basis: ${basis}`;
+  if (b === 'used_traffic') return t('admin.panelLimits.basisUsedTraffic');
+  if (b === 'created_traffic') return t('admin.panelLimits.basisAllocatedTraffic');
+  return t('admin.panelLimits.basisCustom', { basis });
 }
 
 function localizeWarningReason(
   reason: string,
-  isFa: boolean,
+  t: ReturnType<typeof useLanguage>['t'],
   formatNumber: (n: number) => string,
   formatDecimal: (n: number, d?: number) => string
 ): string {
   if (reason === 'legacy_password_auth') {
-    return isFa
-      ? 'این پنل با نام کاربری و رمز عبور متصل است؛ توصیه می‌شود به کلید API ربکا (پشتیبانی 2FA و پایداری بیشتر) مهاجرت کنید.'
-      : 'This panel uses legacy password authentication; switch to a Rebecca API key for 2FA compatibility and stability.';
+    return t('admin.panelLimits.warnLegacyPasswordAuth');
   }
   if (reason.startsWith('service_broken:')) {
-    const sid = Number(reason.split(':')[1]);
-    return isFa
-      ? `سرویس #${Number.isFinite(sid) ? formatNumber(sid) : reason.split(':')[1]} روی پنل ربکا معیوب (broken) گزارش شده است.`
-      : `Service #${reason.split(':')[1]} is reported as broken on Rebecca.`;
+    const rawId = reason.split(':')[1] ?? '';
+    const sid = Number(rawId);
+    return t('admin.panelLimits.warnServiceBroken', {
+      id: Number.isFinite(sid) ? formatNumber(sid) : rawId,
+    });
   }
   if (reason.startsWith('service_no_hosts:')) {
-    const sid = Number(reason.split(':')[1]);
-    return isFa
-      ? `سرویس #${Number.isFinite(sid) ? formatNumber(sid) : reason.split(':')[1]} هیچ هاست فعالی ندارد؛ ساخت اشتراک با خطا یا لینک خالی مواجه می‌شود.`
-      : `Service #${reason.split(':')[1]} has no hosts configured on Rebecca.`;
+    const rawId = reason.split(':')[1] ?? '';
+    const sid = Number(rawId);
+    return t('admin.panelLimits.warnServiceNoHosts', {
+      id: Number.isFinite(sid) ? formatNumber(sid) : rawId,
+    });
   }
   if (reason.startsWith('service_not_allowed:')) {
-    const sid = Number(reason.split(':')[1]);
-    return isFa
-      ? `سرویس #${Number.isFinite(sid) ? formatNumber(sid) : reason.split(':')[1]} در لیست سرویس‌های مجاز این ادمین نیست.`
-      : `Service #${reason.split(':')[1]} is not in this admin's allowed services.`;
+    const rawId = reason.split(':')[1] ?? '';
+    const sid = Number(rawId);
+    return t('admin.panelLimits.warnServiceNotAllowed', {
+      id: Number.isFinite(sid) ? formatNumber(sid) : rawId,
+    });
   }
   if (reason.startsWith('exceeds_max_per_user_gb:')) {
-    const gb = Number(reason.split(':')[1]);
-    const gbText = Number.isFinite(gb) ? formatDecimal(gb, 1) : reason.split(':')[1];
-    return isFa
-      ? `حجم بسته از سقف مجاز هر کاربر (${gbText} گیگابایت) بیشتر است.`
-      : `Package exceeds max traffic per user (${gbText} GB).`;
+    const rawGb = reason.split(':')[1] ?? '';
+    const gb = Number(rawGb);
+    const gbText = Number.isFinite(gb) ? formatDecimal(gb, 1) : rawGb;
+    return t('admin.panelLimits.warnExceedsMaxPerUserGb', { gb: gbText });
   }
   if (reason.startsWith('below_min_per_user_gb:')) {
-    const gb = Number(reason.split(':')[1]);
-    const gbText = Number.isFinite(gb) ? formatDecimal(gb, 1) : reason.split(':')[1];
-    return isFa
-      ? `حجم بسته از حداقل مجاز هر کاربر (${gbText} گیگابایت) کمتر است.`
-      : `Package is below min traffic per user (${gbText} GB).`;
+    const rawGb = reason.split(':')[1] ?? '';
+    const gb = Number(rawGb);
+    const gbText = Number.isFinite(gb) ? formatDecimal(gb, 1) : rawGb;
+    return t('admin.panelLimits.warnBelowMinPerUserGb', { gb: gbText });
   }
   if (reason === 'unlimited_data_not_allowed') {
-    return isFa
-      ? 'این ادمین اجازه ساخت سرویس با حجم نامحدود را ندارد.'
-      : 'This admin is not allowed to create unlimited-data configs.';
+    return t('admin.panelLimits.warnUnlimitedDataNotAllowed');
   }
   if (reason === 'on_hold_not_allowed') {
-    return isFa
-      ? 'این ادمین اجازه ساخت سرویس «شروع با اولین اتصال» را ندارد.'
-      : 'This admin is not allowed to create On-Hold configs.';
+    return t('admin.panelLimits.warnOnHoldNotAllowed');
   }
   if (reason === 'create_not_allowed') {
-    return isFa
-      ? 'دسترسی ساخت کاربر برای این ادمین پنل غیرفعال است.'
-      : 'User creation permission is disabled for this panel admin.';
+    return t('admin.panelLimits.warnCreateNotAllowed');
   }
   if (reason === 'admin_expired') {
-    return isFa ? 'اکانت ادمین این پنل منقضی شده است.' : 'This panel admin account has expired.';
+    return t('admin.panelLimits.warnAdminExpired');
   }
   if (reason.startsWith('admin_status:')) {
-    const st = localizeAdminStatus(reason.split(':')[1] ?? '', isFa).label;
-    return isFa ? `وضعیت اکانت ادمین پنل «${st}» است.` : `Panel admin status is "${st}".`;
+    const st = localizeAdminStatus(reason.split(':')[1] ?? '', t).label;
+    return t('admin.panelLimits.warnAdminStatus', { status: st });
   }
   return reason;
 }
 
 export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpen, onClose }) => {
-  const { locale } = useLanguage();
+  const { t } = useLanguage();
   const { formatBytes, formatNumber, formatDecimal, formatId, formatIsoDate } = useFormatters();
   const queryClient = useQueryClient();
-  const isFa = locale === 'fa';
   const panelId = panel?.id ?? '';
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
@@ -192,57 +186,55 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
       ? Math.min(100, Math.round((limits.currentUsersCount / limits.usersLimit) * 100))
       : null;
 
-  const roleMeta = limits ? localizeRole(limits.role, isFa) : null;
-  const statusMeta = limits ? localizeAdminStatus(limits.status, isFa) : null;
-  const basisLabel = limits ? localizeTrafficBasis(limits.trafficBasis, isFa) : null;
+  const roleMeta = limits ? localizeRole(limits.role, t) : null;
+  const statusMeta = limits ? localizeAdminStatus(limits.status, t) : null;
+  const basisLabel = limits ? localizeTrafficBasis(limits.trafficBasis, t) : null;
 
   const permItems = limits?.userPermissions
     ? [
         {
           key: 'create',
-          label: isFa ? 'ساخت کاربر' : 'Create User',
+          label: t('admin.panelLimits.createUser'),
           allowed: limits.userPermissions.create,
         },
         {
           key: 'delete',
-          label: isFa ? 'حذف کاربر' : 'Delete User',
+          label: t('admin.panelLimits.deleteUser'),
           allowed: limits.userPermissions.delete,
         },
         {
           key: 'on_hold',
-          label: isFa ? 'شروع با اولین اتصال' : 'On-Hold Activation',
+          label: t('admin.panelLimits.onHoldActivation'),
           allowed: limits.userPermissions.create_on_hold,
         },
         {
           key: 'ip',
           label:
             limits.userPermissions.manage_ip_limit && limits.userPermissions.max_ip_limit_per_user
-              ? isFa
-                ? `محدودیت IP (حداکثر ${formatNumber(limits.userPermissions.max_ip_limit_per_user)})`
-                : `IP Limit (max ${formatNumber(limits.userPermissions.max_ip_limit_per_user)})`
-              : isFa
-                ? 'محدودیت IP'
-                : 'IP Limit',
+              ? t('admin.panelLimits.ipLimitMax', {
+                  v0: formatNumber(limits.userPermissions.max_ip_limit_per_user),
+                })
+              : t('admin.panelLimits.ipLimit'),
           allowed: limits.userPermissions.manage_ip_limit,
         },
         {
           key: 'reset',
-          label: isFa ? 'ریست ترافیک' : 'Reset Usage',
+          label: t('admin.panelLimits.resetUsage'),
           allowed: limits.userPermissions.reset_usage,
         },
         {
           key: 'revoke',
-          label: isFa ? 'تغییر لینک اشتراک' : 'Revoke Link',
+          label: t('admin.panelLimits.revokeLink'),
           allowed: limits.userPermissions.revoke,
         },
         {
           key: 'unlim_data',
-          label: isFa ? 'حجم نامحدود' : 'Unlimited Data',
+          label: t('admin.panelLimits.unlimitedData'),
           allowed: limits.userPermissions.allow_unlimited_data,
         },
         {
           key: 'unlim_exp',
-          label: isFa ? 'زمان نامحدود' : 'Unlimited Expiry',
+          label: t('admin.panelLimits.unlimitedExpiry'),
           allowed: limits.userPermissions.allow_unlimited_expire,
         },
         ...(limits.userPermissions.manage_speed_limit !== undefined
@@ -252,12 +244,10 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                 label:
                   limits.userPermissions.manage_speed_limit &&
                   limits.userPermissions.max_speed_limit_per_user
-                    ? isFa
-                      ? `محدودیت سرعت (تا ${formatNumber(limits.userPermissions.max_speed_limit_per_user)} Kbps)`
-                      : `Speed Limit (max ${formatNumber(limits.userPermissions.max_speed_limit_per_user)} Kbps)`
-                    : isFa
-                      ? 'محدودیت سرعت'
-                      : 'Speed Limit',
+                    ? t('admin.panelLimits.speedLimitMaxKbps', {
+                        v0: formatNumber(limits.userPermissions.max_speed_limit_per_user),
+                      })
+                    : t('admin.panelLimits.speedLimit'),
                 allowed: limits.userPermissions.manage_speed_limit,
               },
             ]
@@ -266,7 +256,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
           ? [
               {
                 key: 'periodic_reset',
-                label: isFa ? 'ریست دوره‌ای ترافیک' : 'Periodic Traffic Reset',
+                label: t('admin.panelLimits.periodicTrafficReset'),
                 allowed: limits.userPermissions.periodic_usage_reset,
               },
             ]
@@ -275,7 +265,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
           ? [
               {
                 key: 'next_plan',
-                label: isFa ? 'پلن بعدی (Next Plan)' : 'Next Plan Queue',
+                label: t('admin.panelLimits.nextPlanQueue'),
                 allowed: limits.userPermissions.allow_next_plan,
               },
             ]
@@ -284,7 +274,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
           ? [
               {
                 key: 'custom_key',
-                label: isFa ? 'کلید اشتراک دلخواه' : 'Custom Credential Key',
+                label: t('admin.panelLimits.customCredentialKey'),
                 allowed: limits.userPermissions.allow_custom_key,
               },
             ]
@@ -297,10 +287,10 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="lg"
-      title={isFa ? `سهمیه و تله‌متری — ${panel.name}` : `Role, Quotas & Telemetry — ${panel.name}`}
+      title={t('admin.panelLimits.roleQuotasTelemetry', { v0: panel.name })}
       subtitle={
         limits?.fetchedAt
-          ? `${isFa ? 'بروزرسانی:' : 'Synced:'} ${formatIsoDate(limits.fetchedAt)}`
+          ? `${t('admin.panelLimits.synced')} ${formatIsoDate(limits.fetchedAt)}`
           : undefined
       }
       icon={
@@ -316,12 +306,12 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
             variant="tonal"
             loading={isFetching || isTelemetryFetching}
             onClick={() => void handleForceRefresh()}
+            icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>{isFa ? 'بروزرسانی زنده' : 'Refresh Live'}</span>
+            <span>{t('admin.panelLimits.refreshLive')}</span>
           </Button>
           <Button type="button" size="sm" variant="secondary" onClick={onClose}>
-            <span>{isFa ? 'بستن' : 'Close'}</span>
+            <span>{t('admin.panelLimits.close')}</span>
           </Button>
         </div>
       }
@@ -339,15 +329,11 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
             action={
               <Button size="xs" variant="secondary" onClick={() => void refetch()}>
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                <span>{t('admin.panelLimits.retry')}</span>
               </Button>
             }
           >
-            {error instanceof Error
-              ? error.message
-              : isFa
-                ? 'دریافت محدودیت‌های پنل ناموفق بود'
-                : 'Failed to load panel role limits'}
+            {error instanceof Error ? error.message : t('admin.panelLimits.failedToLoadPanelRole')}
           </AlertBanner>
         ) : limits ? (
           <>
@@ -374,7 +360,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted tnum">
                     <Clock className="w-3 h-3" />
                     <span>
-                      {isFa ? 'انقضا:' : 'Expires:'}{' '}
+                      {t('admin.panelLimits.expires')}{' '}
                       {formatIsoDate(new Date(limits.expire * 1000).toISOString())}
                     </span>
                   </span>
@@ -390,31 +376,29 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="inline-flex items-center gap-1.5 text-ink-muted">
                       <HardDrive className="w-3.5 h-3.5 text-brand-fg" />
-                      <span>{isFa ? 'سقف ترافیک ادمین' : 'Traffic Quota'}</span>
+                      <span>{t('admin.panelLimits.trafficQuota')}</span>
                     </span>
                     {trafficPct === null ? (
                       <Badge variant="success" size="xs">
                         <InfinityIcon className="w-3 h-3" />
-                        <span>{isFa ? 'نامحدود' : 'Unlimited'}</span>
+                        <span>{t('admin.panelLimits.unlimited')}</span>
                       </Badge>
                     ) : (
                       <span className="text-[11px] font-semibold tnum text-ink-muted">
                         {formatNumber(trafficPct)}
-                        {isFa ? '٪' : '%'}
+                        {t('admin.panelLimits.label')}
                       </span>
                     )}
                   </div>
                   <div className="text-sm font-bold text-ink tnum">
                     <span>{formatBytes(limits.usedTraffic)}</span>
                     <span className="text-xs font-normal text-ink-muted mx-1">
-                      {isFa ? 'از' : '/'}
+                      {t('admin.panelLimits.label2')}
                     </span>
                     <span className="text-xs font-semibold text-ink-soft">
                       {limits.dataLimit && limits.dataLimit > 0
                         ? formatBytes(limits.dataLimit)
-                        : isFa
-                          ? 'نامحدود'
-                          : 'Unlimited'}
+                        : t('admin.panelLimits.unlimited')}
                     </span>
                   </div>
                   {trafficPct !== null && (
@@ -426,7 +410,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   )}
                   {limits.remainingData !== null && limits.dataLimit && limits.dataLimit > 0 ? (
                     <div className="text-[11px] text-ink-muted tnum">
-                      {isFa ? 'باقی‌مانده:' : 'Remaining:'}{' '}
+                      {t('admin.panelLimits.remaining')}{' '}
                       <b className="text-ink-soft">{formatBytes(limits.remainingData)}</b>
                     </div>
                   ) : null}
@@ -437,31 +421,29 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="inline-flex items-center gap-1.5 text-ink-muted">
                       <Users className="w-3.5 h-3.5 text-info-fg" />
-                      <span>{isFa ? 'سقف کاربران' : 'Users Quota'}</span>
+                      <span>{t('admin.panelLimits.usersQuota')}</span>
                     </span>
                     {usersPct === null ? (
                       <Badge variant="success" size="xs">
                         <InfinityIcon className="w-3 h-3" />
-                        <span>{isFa ? 'نامحدود' : 'Unlimited'}</span>
+                        <span>{t('admin.panelLimits.unlimited')}</span>
                       </Badge>
                     ) : (
                       <span className="text-[11px] font-semibold tnum text-ink-muted">
                         {formatNumber(usersPct)}
-                        {isFa ? '٪' : '%'}
+                        {t('admin.panelLimits.label')}
                       </span>
                     )}
                   </div>
                   <div className="text-sm font-bold text-ink tnum">
                     <span>{formatNumber(limits.currentUsersCount)}</span>
                     <span className="text-xs font-normal text-ink-muted mx-1">
-                      {isFa ? 'از' : '/'}
+                      {t('admin.panelLimits.label2')}
                     </span>
                     <span className="text-xs font-semibold text-ink-soft">
                       {limits.usersLimit !== null
-                        ? `${formatNumber(limits.usersLimit)} ${isFa ? 'کاربر' : 'users'}`
-                        : isFa
-                          ? 'نامحدود'
-                          : 'Unlimited'}
+                        ? `${formatNumber(limits.usersLimit)} ${t('admin.panelLimits.users')}`
+                        : t('admin.panelLimits.unlimited')}
                     </span>
                   </div>
                   {usersPct !== null && (
@@ -473,7 +455,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   )}
                   {limits.remainingUsers !== null ? (
                     <div className="text-[11px] text-ink-muted tnum">
-                      {isFa ? 'ظرفیت باقی‌مانده:' : 'Remaining slots:'}{' '}
+                      {t('admin.panelLimits.remainingSlots')}{' '}
                       <b className="text-ink-soft">{formatNumber(limits.remainingUsers)}</b>
                     </div>
                   ) : null}
@@ -486,15 +468,15 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
               <AlertBanner tone="warn">
                 <div className="space-y-1.5 w-full">
                   <div className="font-semibold">
-                    {isFa
-                      ? `هشدار ناسازگاری با محدودیت پنل (${formatNumber(data.warnings.length)} مورد)`
-                      : `Panel Compatibility Warnings (${formatNumber(data.warnings.length)})`}
+                    {t('admin.panelLimits.panelCompatibilityWarnings', {
+                      v0: formatNumber(data.warnings.length),
+                    })}
                   </div>
                   <ul className="m-0 ps-4 space-y-1 text-[11px] list-disc">
                     {data.warnings.map((w) => (
                       <li key={`${w.packageId}-${w.reason}`}>
                         <b>{w.packageName}:</b>{' '}
-                        {localizeWarningReason(w.reason, isFa, formatNumber, formatDecimal)}
+                        {localizeWarningReason(w.reason, t, formatNumber, formatDecimal)}
                       </li>
                     ))}
                   </ul>
@@ -507,7 +489,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
               <Card subCard padding="md" className="space-y-2.5">
                 <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-brand-fg" />
-                  <span>{isFa ? 'دسترسی‌های ساخت و مدیریت کاربر' : 'User Permissions'}</span>
+                  <span>{t('admin.panelLimits.userPermissions')}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {permItems.map((item) => (
@@ -533,13 +515,13 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line/60">
                     {limits.userPermissions.min_data_limit_per_user ? (
                       <Badge variant="info" size="xs">
-                        {isFa ? 'حداقل حجم هر کاربر:' : 'Min/user:'}{' '}
+                        {t('admin.panelLimits.minUser')}{' '}
                         {formatBytes(limits.userPermissions.min_data_limit_per_user)}
                       </Badge>
                     ) : null}
                     {limits.userPermissions.max_data_limit_per_user ? (
                       <Badge variant="warning" size="xs">
-                        {isFa ? 'حداکثر حجم هر کاربر:' : 'Max/user:'}{' '}
+                        {t('admin.panelLimits.maxUser')}{' '}
                         {formatBytes(limits.userPermissions.max_data_limit_per_user)}
                       </Badge>
                     ) : null}
@@ -557,9 +539,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
                       <Activity className="w-3.5 h-3.5 text-brand-fg" />
-                      <span>
-                        {isFa ? 'تله‌متری زنده سرور و نودها' : 'Live System & Node Telemetry'}
-                      </span>
+                      <span>{t('admin.panelLimits.liveSystemNodeTelemetry')}</span>
                     </div>
                     {telemetry.system && (
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -588,7 +568,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                       <div className="p-2.5 rounded-tile bg-surface border border-line space-y-1">
                         <div className="text-[10.5px] text-ink-muted flex items-center gap-1">
                           <Users className="w-3 h-3 text-ok-fg" />
-                          <span>{isFa ? 'کاربران آنلاین' : 'Online Users'}</span>
+                          <span>{t('admin.panelLimits.onlineUsers')}</span>
                         </div>
                         <div className="text-sm font-bold text-ok-fg tnum">
                           {formatNumber(telemetry.system.online_users)}
@@ -605,7 +585,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                         </div>
                         <div className="text-sm font-bold text-ink tnum">
                           {formatDecimal(telemetry.system.cpu_usage, 1)}
-                          {isFa ? '٪' : '%'}
+                          {t('admin.panelLimits.label')}
                         </div>
                       </div>
 
@@ -613,17 +593,22 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                         <div className="text-[10.5px] text-ink-muted">RAM</div>
                         <div className="text-sm font-bold text-ink tnum">
                           {telemetry.system.memory
-                            ? `${formatDecimal(telemetry.system.memory.percent, 1)}${isFa ? '٪' : '%'}`
+                            ? `${formatDecimal(telemetry.system.memory.percent, 1)}${t('admin.panelLimits.label')}`
                             : '—'}
                         </div>
                       </div>
 
                       <div className="p-2.5 rounded-tile bg-surface border border-line space-y-1">
                         <div className="text-[10.5px] text-ink-muted">
-                          {isFa ? 'پهنای باند زنده' : 'Live Speed'}
+                          {t('admin.panelLimits.liveSpeed')}
                         </div>
-                        <div className="text-[11px] font-semibold text-ink tnum" dir="ltr">
-                          ↓ {formatBytes(telemetry.system.total_outgoing_bandwidth_speed)}/s
+                        <div className="text-[11px] font-semibold text-ink tnum">
+                          <bdi dir="ltr">
+                            ↓{' '}
+                            {t('admin.panelLimits.s', {
+                              v0: formatBytes(telemetry.system.total_outgoing_bandwidth_speed),
+                            })}
+                          </bdi>
                         </div>
                       </div>
                     </div>
@@ -634,9 +619,9 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                       <div className="text-[11px] font-semibold text-ink-soft flex items-center gap-1.5">
                         <Server className="w-3 h-3 text-brand-fg" />
                         <span>
-                          {isFa
-                            ? `نودها (${formatNumber(telemetry.nodes.length)})`
-                            : `Nodes (${formatNumber(telemetry.nodes.length)})`}
+                          {t('admin.panelLimits.nodes', {
+                            v0: formatNumber(telemetry.nodes.length),
+                          })}
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -657,8 +642,10 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                                 <div className="text-[10px] text-ink-muted tnum">
                                   {hasHostMetrics ? (
                                     <>
-                                      CPU {formatDecimal(node.cpu_usage_percent, 0)}% · RAM{' '}
-                                      {formatDecimal(node.memory_usage_percent, 0)}%
+                                      CPU {formatDecimal(node.cpu_usage_percent, 0)}
+                                      {t('admin.panelLimits.label')} · RAM{' '}
+                                      {formatDecimal(node.memory_usage_percent, 0)}
+                                      {t('admin.panelLimits.label')}
                                     </>
                                   ) : (
                                     <>
@@ -688,7 +675,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                     <div className="space-y-1.5 pt-1 border-t border-line/60">
                       <div className="text-[11px] font-semibold text-ink-soft flex items-center gap-1.5">
                         <Server className="w-3 h-3 text-brand-fg" />
-                        <span>{isFa ? 'مصرف نودهای اکانت' : 'Account Node Traffic'}</span>
+                        <span>{t('admin.panelLimits.accountNodeTraffic')}</span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                         {telemetry.accountNodes.map((n, idx) => (
@@ -713,7 +700,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-ink flex items-center gap-1.5 px-0.5">
                   <Layers className="w-3.5 h-3.5 text-brand-fg" />
-                  <span>{isFa ? 'سهمیه تفکیکی سرویس‌ها' : 'Per-Service Quotas'}</span>
+                  <span>{t('admin.panelLimits.perServiceQuotas')}</span>
                   <Badge variant="neutral" size="xs">
                     {formatNumber(limits.serviceLimits.length)}
                   </Badge>
@@ -733,9 +720,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                           <div className="min-w-0 flex items-center gap-1.5">
                             <span className="font-semibold text-ink truncate">
                               {sl.serviceName ||
-                                (isFa
-                                  ? `سرویس ${formatNumber(sl.serviceId)}`
-                                  : `Service #${sl.serviceId}`)}
+                                t('admin.panelLimits.service', { v0: formatNumber(sl.serviceId) })}
                             </span>
                             <bdi
                               dir="ltr"
@@ -748,13 +733,14 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                           <div className="shrink-0 tnum">
                             {sl.usersLimit !== null ? (
                               <Badge variant="info" size="xs">
-                                {isFa
-                                  ? `${formatNumber(sl.currentUsersCount)} از ${formatNumber(sl.usersLimit)} کاربر`
-                                  : `${formatNumber(sl.currentUsersCount)} / ${formatNumber(sl.usersLimit)} users`}
+                                {t('admin.panelLimits.users2', {
+                                  v0: formatNumber(sl.currentUsersCount),
+                                  v1: formatNumber(sl.usersLimit),
+                                })}
                               </Badge>
                             ) : (
                               <Badge variant="neutral" size="xs">
-                                {isFa ? 'کاربر نامحدود' : 'Unlimited users'}
+                                {t('admin.panelLimits.unlimitedUsers')}
                               </Badge>
                             )}
                           </div>
@@ -762,23 +748,23 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
 
                         <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted tnum">
                           <span>
-                            {isFa ? 'مصرف:' : 'Used:'}{' '}
+                            {t('admin.panelLimits.used')}{' '}
                             <b className="text-ink-soft">{formatBytes(sl.usedTraffic)}</b>
                             {sl.dataLimit && sl.dataLimit > 0 ? (
                               <>
-                                <span className="mx-1">{isFa ? 'از' : '/'}</span>
+                                <span className="mx-1">{t('admin.panelLimits.label2')}</span>
                                 <span>{formatBytes(sl.dataLimit)}</span>
                               </>
                             ) : (
                               <span className="mx-1 opacity-75">
-                                {isFa ? '(سقف نامحدود)' : '(unlimited)'}
+                                {t('admin.panelLimits.unlimited2')}
                               </span>
                             )}
                           </span>
                           {svcTrafficPct !== null ? (
                             <span className="font-semibold text-ink-soft">
                               {formatNumber(svcTrafficPct)}
-                              {isFa ? '٪' : '%'}
+                              {t('admin.panelLimits.label')}
                             </span>
                           ) : null}
                         </div>

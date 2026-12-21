@@ -239,6 +239,7 @@ export class PromoService {
     maxDiscountAmount?: number | null;
     firstPurchaseOnly?: boolean;
     expiresAt?: Date | null;
+    rejectIfExists?: boolean;
   }): Promise<void> {
     const db = getDb();
     const cleanCode = normalizeCode(params.code);
@@ -263,6 +264,33 @@ export class PromoService {
         .where(eq(promoCodes.code, cleanCode))
         .for('update')
         .limit(1);
+
+      if (params.rejectIfExists) {
+        if (existing) {
+          throw new Error('PROMO_CODE_ALREADY_EXISTS');
+        }
+        const inserted = await tx
+          .insert(promoCodes)
+          .values({
+            code: cleanCode,
+            type: params.type,
+            value,
+            maxUses,
+            maxUsesPerUser,
+            currentUses: 0,
+            minPurchaseAmount,
+            maxDiscountAmount,
+            firstPurchaseOnly,
+            expiresAt: params.expiresAt ?? null,
+            active: true,
+          })
+          .onConflictDoNothing({ target: promoCodes.code })
+          .returning({ id: promoCodes.id });
+        if (inserted.length === 0) {
+          throw new Error('PROMO_CODE_ALREADY_EXISTS');
+        }
+        return;
+      }
 
       // Changing the meaning of a code after someone has redeemed it corrupts
       // its audit trail. Admins may still deactivate it by setting max uses or

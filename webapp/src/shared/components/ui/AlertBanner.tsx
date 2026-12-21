@@ -41,6 +41,8 @@ export const AlertBanner: React.FC<AlertBannerProps> = ({
 
   return (
     <div
+      role={tone === 'danger' ? 'alert' : 'status'}
+      aria-live={tone === 'danger' ? 'assertive' : 'polite'}
       className={`p-3 rounded-tile border ${dashed ? 'border-dashed' : ''} text-xs flex items-start justify-between gap-2.5 flex-wrap leading-relaxed ${toneClasses[tone]} ${className}`}
     >
       <div className="flex items-start gap-2 min-w-0 flex-1">

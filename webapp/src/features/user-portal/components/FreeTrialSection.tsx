@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Gift, Sparkles, Copy, Check, Phone, CheckCircle2, Wifi, Send } from 'lucide-react';
-import { generateQrDataUrl } from '@/shared/lib/qrcode.js';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
@@ -15,6 +14,7 @@ import { Badge } from '@/shared/components/ui/Badge.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
+import { QrFrame } from '@/shared/components/ui/QrFrame.js';
 import { SmartConnectButtons } from './SmartConnectButtons.js';
 import { ForcedJoinModal, extractForcedJoinPayload } from './ForcedJoinGate.js';
 import type {
@@ -283,29 +283,6 @@ export const FreeTrialResultModal: React.FC<FreeTrialResultModalProps> = ({
   const { t } = useLanguage();
   const { copy, isCopied } = useCopy();
   const { triggerHaptic } = useHaptic();
-  const [qrSrc, setQrSrc] = useState('');
-
-  useEffect(() => {
-    if (!result?.subUrl) {
-      setQrSrc('');
-      return;
-    }
-    let cancelled = false;
-    generateQrDataUrl(result.subUrl, {
-      width: 210,
-      margin: 1.5,
-      color: { dark: '#000000', light: '#ffffff' },
-    })
-      .then((url) => {
-        if (!cancelled) setQrSrc(url);
-      })
-      .catch(() => {
-        if (!cancelled) setQrSrc('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [result?.subUrl]);
 
   if (!result) return null;
 
@@ -349,11 +326,9 @@ export const FreeTrialResultModal: React.FC<FreeTrialResultModalProps> = ({
       }
     >
       <div className="flex flex-col gap-4 text-start">
-        {qrSrc && (
+        {result.subUrl && (
           <div className="flex justify-center">
-            <div className="rounded-tile bg-white p-2.5 border border-line shadow-sm">
-              <img src={qrSrc} alt="Trial QR Code" className="w-44 h-44 block" />
-            </div>
+            <QrFrame value={result.subUrl} alt={t('user.services.qrTitle')} size="sm" />
           </div>
         )}
 

@@ -39,12 +39,34 @@ import {
 import { buildUserConfigsPayload } from './configRoutes.js';
 import { buildUserTransactionsPayload } from './walletRoutes.js';
 
+async function resolveUsdRateWithTimeout(
+  resolveFn: () => Promise<{ rateToman: number }>,
+  fallbackRate: number,
+  timeoutMs = 1_500
+): Promise<number> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const resolved = await Promise.race([
+      resolveFn(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+    return resolved?.rateToman ?? fallbackRate;
+  } catch {
+    return fallbackRate;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function buildUserProfilePayload(
   telegramId: number,
   options: UserRoutesOptions,
-  contactVerificationService: ContactVerificationService
+  contactVerificationService: ContactVerificationService,
+  preloadedProfile?: Awaited<ReturnType<UserRoutesOptions['userService']['findProfile']>>
 ) {
-  let profile = await options.userService.findProfile(String(telegramId));
+  let profile = preloadedProfile ?? (await options.userService.findProfile(String(telegramId)));
   if (!profile) {
     await options.walletService.getOrCreateUser(telegramId);
     profile = await options.userService.findProfile(String(telegramId));
@@ -54,8 +76,92 @@ async function buildUserProfilePayload(
     return null;
   }
 
-  const locale = await resolveUserLocale(telegramId, options);
-  const currency = options.translationService?.getSetting('currency', 'تومان') || 'تومان';
+  const ts = options.translationService;
+  const isNowPaymentsEnabled = Boolean(options.automatedPaymentService?.isNowPaymentsEnabled?.());
+  const manualUsdRate = ts ? nowpaymentsManualUsdRateToman(ts) : 80_000;
+
+  // Run independent DB & external-rate lookups concurrently instead of serially
+  const [
+    locale,
+    userPolicy,
+    pendingReceiptRow,
+    npUsdRate,
+    activeOrderRow,
+    phoneFlags,
+    inventoryAvail,
+    wheelStatus,
+    refStats,
+    cardUsageOrSelected,
+  ] = await Promise.all([
+    resolveUserLocale(telegramId, options),
+    safeGetEffectiveUserPolicy(options.userGroupService, telegramId),
+    options.walletService.getPendingReceiptForUser
+      ? options.walletService.getPendingReceiptForUser(telegramId).catch(() => null)
+      : Promise.resolve(null),
+    isNowPaymentsEnabled &&
+    typeof options.automatedPaymentService?.resolveUsdToTomanRate === 'function'
+      ? resolveUsdRateWithTimeout(
+          () => options.automatedPaymentService!.resolveUsdToTomanRate(),
+          manualUsdRate
+        )
+      : Promise.resolve(manualUsdRate),
+    typeof options.automatedPaymentService?.getActivePendingOrderForUser === 'function'
+      ? options.automatedPaymentService.getActivePendingOrderForUser(telegramId).catch(() => null)
+      : Promise.resolve(null),
+    Promise.all([
+      contactVerificationService.shouldRequirePhoneForPurchase(telegramId, ts),
+      contactVerificationService.isUserPhoneVerified(telegramId),
+      contactVerificationService.shouldRequirePhoneForTrial(telegramId, ts),
+    ]).catch(() => [false, false, false] as [boolean, boolean, boolean]),
+    (async () => {
+      if (!options.inventoryService) return { custom: null, trial: null };
+      try {
+        const fleetSnapshot = await options.inventoryService.getFleetCapacitySnapshot();
+        const cvTarget = options.pricingService?.getCustomVolumeTarget?.();
+        const [custom, trial] = await Promise.all([
+          options.inventoryService
+            .getCustomVolumeAvailability(cvTarget, { fleetSnapshot })
+            .catch(() => null),
+          options.inventoryService
+            .getTrialAvailability(undefined, { fleetSnapshot })
+            .catch(() => null),
+        ]);
+        return { custom, trial };
+      } catch {
+        return { custom: null, trial: null };
+      }
+    })(),
+    typeof options.luckyWheelService?.getStatus === 'function'
+      ? options.luckyWheelService.getStatus(telegramId).catch(() => null)
+      : Promise.resolve(null),
+    typeof options.referralService?.getReferralStats === 'function'
+      ? options.referralService.getReferralStats(telegramId).catch(() => null)
+      : Promise.resolve(null),
+    (async () => {
+      if (!options.paymentService) return { kind: 'none' as const };
+      if (typeof options.paymentService.getActiveBankCards === 'function') {
+        const activeCards = options.paymentService.getActiveBankCards();
+        if (
+          activeCards.length > 0 &&
+          typeof options.paymentService.getTodayCardUsageMap === 'function' &&
+          typeof options.paymentService.canCardAcceptAmount === 'function'
+        ) {
+          const usageMap = await options.paymentService.getTodayCardUsageMap();
+          return { kind: 'usage' as const, activeCards, usageMap };
+        }
+        return { kind: 'active' as const, activeCards };
+      }
+      const selectedCard =
+        typeof options.paymentService.selectCardForTopupWithDailyCaps === 'function'
+          ? await options.paymentService.selectCardForTopupWithDailyCaps()
+          : typeof options.paymentService.selectCardForTopup === 'function'
+            ? options.paymentService.selectCardForTopup()
+            : null;
+      return { kind: 'selected' as const, selectedCard };
+    })(),
+  ]);
+
+  const currency = ts?.getSetting('currency', 'تومان') || 'تومان';
   let cardNumber = '';
   let cardHolder = '';
   let bankName = '';
@@ -63,51 +169,39 @@ async function buildUserProfilePayload(
   let allCardsCapReached = false;
 
   // Read-only card preview on profile load (never mutates PaymentService.rotationCounter!)
-  if (options.paymentService) {
-    if (typeof options.paymentService.getActiveBankCards === 'function') {
-      const activeCards = options.paymentService.getActiveBankCards();
-      if (activeCards.length > 0) {
-        let picked = activeCards[0]!;
-        if (
-          typeof options.paymentService.getTodayCardUsageMap === 'function' &&
-          typeof options.paymentService.canCardAcceptAmount === 'function'
-        ) {
-          const usageMap = await options.paymentService.getTodayCardUsageMap();
-          const eligible = activeCards.filter((card) =>
-            options.paymentService!.canCardAcceptAmount(card, 0, usageMap)
-          );
-          if (eligible.length > 0) {
-            picked = eligible[0]!;
-          } else {
-            allCardsCapReached = true;
-            picked = undefined as never;
-          }
-        }
-        if (picked) {
-          cardId = picked.id;
-          cardNumber = picked.cardNumber;
-          cardHolder = picked.cardHolder;
-          bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
-        }
-      }
+  if (cardUsageOrSelected.kind === 'usage') {
+    const eligible = cardUsageOrSelected.activeCards.filter((card) =>
+      options.paymentService!.canCardAcceptAmount!(card, 0, cardUsageOrSelected.usageMap)
+    );
+    if (eligible.length > 0) {
+      const picked = eligible[0]!;
+      cardId = picked.id;
+      cardNumber = picked.cardNumber;
+      cardHolder = picked.cardHolder;
+      bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
     } else {
-      const selectedCard =
-        typeof options.paymentService.selectCardForTopupWithDailyCaps === 'function'
-          ? await options.paymentService.selectCardForTopupWithDailyCaps()
-          : typeof options.paymentService.selectCardForTopup === 'function'
-            ? options.paymentService.selectCardForTopup()
-            : null;
-      if (selectedCard) {
-        cardId = selectedCard.id;
-        cardNumber = selectedCard.cardNumber;
-        cardHolder = selectedCard.cardHolder;
-        bankName = selectedCard.bankName || detectIranianBankName(cardNumber, locale) || '';
-      }
+      allCardsCapReached = true;
     }
-  } else if (options.translationService) {
-    const configuredEnabled = parseBankCardsJson(
-      options.translationService.getSetting('bank_cards_json', '[]')
-    ).filter((card) => card.enabled);
+  } else if (cardUsageOrSelected.kind === 'active') {
+    const picked = cardUsageOrSelected.activeCards[0];
+    if (picked) {
+      cardId = picked.id;
+      cardNumber = picked.cardNumber;
+      cardHolder = picked.cardHolder;
+      bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
+    }
+  } else if (cardUsageOrSelected.kind === 'selected') {
+    const selectedCard = cardUsageOrSelected.selectedCard;
+    if (selectedCard) {
+      cardId = selectedCard.id;
+      cardNumber = selectedCard.cardNumber;
+      cardHolder = selectedCard.cardHolder;
+      bankName = selectedCard.bankName || detectIranianBankName(cardNumber, locale) || '';
+    }
+  } else if (ts) {
+    const configuredEnabled = parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter(
+      (card) => card.enabled
+    );
     if (configuredEnabled.length > 0) {
       const picked = configuredEnabled[0]!;
       cardId = picked.id;
@@ -115,21 +209,19 @@ async function buildUserProfilePayload(
       cardHolder = picked.cardHolder;
       bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
     } else {
-      cardNumber = normalizeCardNumber(options.translationService.getSetting('card_number', ''));
-      cardHolder = options.translationService.getSetting('card_holder', '').trim();
+      cardNumber = normalizeCardNumber(ts.getSetting('card_number', ''));
+      cardHolder = ts.getSetting('card_holder', '').trim();
       bankName = cardNumber ? (detectIranianBankName(cardNumber, locale) ?? '') : '';
     }
   }
 
   const support = resolveSupportInfoForUser(options);
-  const userPolicy = await safeGetEffectiveUserPolicy(options.userGroupService, telegramId);
   const availableBalance = profile.balance - profile.reservedBalance;
   const transferableBalance = Math.max(0, availableBalance);
   const creditLimit = userPolicy.creditLimit;
   const purchasingPower = Math.max(0, availableBalance + creditLimit);
   const debtAmount = Math.max(0, -profile.balance);
 
-  const pendingReceiptRow = await options.walletService.getPendingReceiptForUser?.(telegramId);
   const pendingReceipt = pendingReceiptRow
     ? {
         id: pendingReceiptRow.id,
@@ -142,7 +234,6 @@ async function buildUserProfilePayload(
       }
     : null;
 
-  const ts = options.translationService;
   const cvEnabled = ts ? customVolumeEnabled(ts) : true;
   const basePricePerGb =
     typeof ts?.getSettingNum === 'function' ? ts.getSettingNum('price_per_gb', 5000) : 5000;
@@ -179,22 +270,9 @@ async function buildUserProfilePayload(
   const walletTransferMin = ts ? walletTransferMinAmount(ts) : 5_000;
   const isForAppEnabled = Boolean(options.automatedPaymentService?.isForAppEnabled?.());
   const forAppExpiryMin = ts ? forappOrderExpiryMinutes(ts) : 20;
-  const isNowPaymentsEnabled = Boolean(options.automatedPaymentService?.isNowPaymentsEnabled?.());
   const npMinAmount = ts ? nowpaymentsMinAmountToman(ts) : 100_000;
   const npMaxAmount = ts ? nowpaymentsMaxAmountToman(ts) : 50_000_000;
   const npCashback = userPolicy.allowCashback && ts ? nowpaymentsCashbackPercent(ts) : 0;
-  let npUsdRate = ts ? nowpaymentsManualUsdRateToman(ts) : 80_000;
-  if (
-    isNowPaymentsEnabled &&
-    typeof options.automatedPaymentService?.resolveUsdToTomanRate === 'function'
-  ) {
-    try {
-      const resolved = await options.automatedPaymentService.resolveUsdToTomanRate();
-      npUsdRate = resolved.rateToman;
-    } catch {
-      // keep fallback rate
-    }
-  }
 
   let activePaymentOrder: {
     id: string;
@@ -220,49 +298,41 @@ async function buildUserProfilePayload(
     expiresAt: string;
     createdAt: string;
   } | null = null;
-  if (typeof options.automatedPaymentService?.getActivePendingOrderForUser === 'function') {
-    try {
-      const activeOrderRow =
-        await options.automatedPaymentService.getActivePendingOrderForUser(telegramId);
-      if (activeOrderRow) {
-        const orderMeta = parseOrderMetadataObject(activeOrderRow.metadata);
-        const rawCbPct = Number(orderMeta.cashbackPercent);
-        const orderCashbackPercent =
-          Number.isSafeInteger(rawCbPct) && rawCbPct > 0 && rawCbPct <= 50 ? rawCbPct : 0;
-        activePaymentOrder = {
-          id: activeOrderRow.id,
-          shortId: formatPaymentOrderShortId(activeOrderRow.id),
-          provider: activeOrderRow.provider,
-          status: activeOrderRow.status,
-          requestedAmount: activeOrderRow.requestedAmount,
-          payableAmount: activeOrderRow.payableAmount,
-          payableAmountRial: activeOrderRow.payableAmountRial ?? null,
-          cardId: activeOrderRow.cardId ?? null,
-          cardNumber: activeOrderRow.cardNumber ?? null,
-          cardHolder: activeOrderRow.cardHolder ?? null,
-          bankName: activeOrderRow.bankName ?? null,
-          paymentUrl: activeOrderRow.paymentUrl ?? null,
-          fiatAmountUsd: activeOrderRow.fiatAmountUsd ?? null,
-          exchangeRateTomanPerUsd: activeOrderRow.exchangeRateTomanPerUsd ?? null,
-          payCurrency: activeOrderRow.payCurrency ?? null,
-          payAmount: activeOrderRow.payAmount ?? null,
-          actuallyPaid: activeOrderRow.actuallyPaid ?? null,
-          providerStatus: activeOrderRow.providerStatus ?? null,
-          cashbackAmount: activeOrderRow.cashbackAmount ?? 0,
-          cashbackPercent: orderCashbackPercent,
-          expiresAt:
-            activeOrderRow.expiresAt instanceof Date
-              ? activeOrderRow.expiresAt.toISOString()
-              : String(activeOrderRow.expiresAt),
-          createdAt:
-            activeOrderRow.createdAt instanceof Date
-              ? activeOrderRow.createdAt.toISOString()
-              : String(activeOrderRow.createdAt),
-        };
-      }
-    } catch {
-      activePaymentOrder = null;
-    }
+  if (activeOrderRow) {
+    const orderMeta = parseOrderMetadataObject(activeOrderRow.metadata);
+    const rawCbPct = Number(orderMeta.cashbackPercent);
+    const orderCashbackPercent =
+      Number.isSafeInteger(rawCbPct) && rawCbPct > 0 && rawCbPct <= 50 ? rawCbPct : 0;
+    activePaymentOrder = {
+      id: activeOrderRow.id,
+      shortId: formatPaymentOrderShortId(activeOrderRow.id),
+      provider: activeOrderRow.provider,
+      status: activeOrderRow.status,
+      requestedAmount: activeOrderRow.requestedAmount,
+      payableAmount: activeOrderRow.payableAmount,
+      payableAmountRial: activeOrderRow.payableAmountRial ?? null,
+      cardId: activeOrderRow.cardId ?? null,
+      cardNumber: activeOrderRow.cardNumber ?? null,
+      cardHolder: activeOrderRow.cardHolder ?? null,
+      bankName: activeOrderRow.bankName ?? null,
+      paymentUrl: activeOrderRow.paymentUrl ?? null,
+      fiatAmountUsd: activeOrderRow.fiatAmountUsd ?? null,
+      exchangeRateTomanPerUsd: activeOrderRow.exchangeRateTomanPerUsd ?? null,
+      payCurrency: activeOrderRow.payCurrency ?? null,
+      payAmount: activeOrderRow.payAmount ?? null,
+      actuallyPaid: activeOrderRow.actuallyPaid ?? null,
+      providerStatus: activeOrderRow.providerStatus ?? null,
+      cashbackAmount: activeOrderRow.cashbackAmount ?? 0,
+      cashbackPercent: orderCashbackPercent,
+      expiresAt:
+        activeOrderRow.expiresAt instanceof Date
+          ? activeOrderRow.expiresAt.toISOString()
+          : String(activeOrderRow.expiresAt),
+      createdAt:
+        activeOrderRow.createdAt instanceof Date
+          ? activeOrderRow.createdAt.toISOString()
+          : String(activeOrderRow.createdAt),
+    };
   }
   const botEnabled =
     typeof ts?.getSettingBool === 'function' ? ts.getSettingBool('bot_enabled', true) : true;
@@ -270,24 +340,7 @@ async function buildUserProfilePayload(
     Boolean(options.adminService?.isAdmin?.(telegramId)) ||
     Boolean(options.adminIds?.includes(telegramId));
 
-  let phoneVerificationRequired: boolean;
-  let phoneVerified: boolean;
-  let trialPhoneRequired: boolean;
-  try {
-    phoneVerificationRequired = await contactVerificationService.shouldRequirePhoneForPurchase(
-      telegramId,
-      ts
-    );
-    phoneVerified = await contactVerificationService.isUserPhoneVerified(telegramId);
-    trialPhoneRequired = await contactVerificationService.shouldRequirePhoneForTrial(
-      telegramId,
-      ts
-    );
-  } catch {
-    phoneVerificationRequired = false;
-    phoneVerified = false;
-    trialPhoneRequired = false;
-  }
+  const [phoneVerificationRequired, phoneVerified, trialPhoneRequired] = phoneFlags;
 
   // Free Trial summary
   const trialEnabled =
@@ -296,29 +349,8 @@ async function buildUserProfilePayload(
   const trialDays = typeof ts?.getSettingNum === 'function' ? ts.getSettingNum('trial_days', 3) : 3;
   const trialRequiresPhoneSetting = ts ? requirePhoneForTrial(ts) : false;
 
-  let customAvailability: Awaited<
-    ReturnType<NonNullable<typeof options.inventoryService>['getCustomVolumeAvailability']>
-  > | null = null;
-  let trialAvailability: Awaited<
-    ReturnType<NonNullable<typeof options.inventoryService>['getTrialAvailability']>
-  > | null = null;
-  if (options.inventoryService) {
-    try {
-      const fleetSnapshot = await options.inventoryService.getFleetCapacitySnapshot();
-      const cvTarget = options.pricingService?.getCustomVolumeTarget?.();
-      [customAvailability, trialAvailability] = await Promise.all([
-        options.inventoryService
-          .getCustomVolumeAvailability(cvTarget, { fleetSnapshot })
-          .catch(() => null),
-        options.inventoryService
-          .getTrialAvailability(undefined, { fleetSnapshot })
-          .catch(() => null),
-      ]);
-    } catch {
-      customAvailability = null;
-      trialAvailability = null;
-    }
-  }
+  const customAvailability = inventoryAvail.custom;
+  const trialAvailability = inventoryAvail.trial;
 
   // Lucky Wheel summary (best-effort)
   let luckyWheelSummary: {
@@ -334,8 +366,7 @@ async function buildUserProfilePayload(
     secondsRemaining: number | null;
   } | null = null;
   if (typeof options.luckyWheelService?.getStatus === 'function') {
-    try {
-      const wheelStatus = await options.luckyWheelService.getStatus(telegramId);
+    if (wheelStatus) {
       luckyWheelSummary = {
         enabled: wheelStatus.enabled,
         canSpin: wheelStatus.canSpin,
@@ -348,8 +379,6 @@ async function buildUserProfilePayload(
         nextSpinAt: wheelStatus.nextSpinAt ? wheelStatus.nextSpinAt.toISOString() : null,
         secondsRemaining: wheelStatus.secondsRemaining ?? null,
       };
-    } catch {
-      luckyWheelSummary = null;
     }
   } else {
     const wheelEnabled =
@@ -388,15 +417,7 @@ async function buildUserProfilePayload(
       reason: 'disabled',
     };
   }
-  let activeBuyers = 0;
-  if (typeof options.referralService?.getReferralStats === 'function') {
-    try {
-      const refStats = await options.referralService.getReferralStats(telegramId);
-      activeBuyers = refStats.activeBuyers;
-    } catch {
-      activeBuyers = 0;
-    }
-  }
+  const activeBuyers = refStats?.activeBuyers ?? 0;
 
   const groupSummary = userPolicy.groupId
     ? {
@@ -564,19 +585,24 @@ export function registerUserProfileRoutes(
         return reply.code(401).send({ error: 'Unauthorized' });
       }
 
-      const profilePayload = await buildUserProfilePayload(
-        telegramId,
-        options,
-        contactVerificationService
-      );
-      if (!profilePayload) {
+      let existingProfile = await options.userService.findProfile(String(telegramId));
+      if (!existingProfile) {
+        await options.walletService.getOrCreateUser(telegramId);
+        existingProfile = await options.userService.findProfile(String(telegramId));
+      }
+      if (!existingProfile) {
         return reply.code(404).send({ error: 'User profile not found' });
       }
 
-      const [configs, transactions] = await Promise.all([
+      const [profilePayload, configs, transactions] = await Promise.all([
+        buildUserProfilePayload(telegramId, options, contactVerificationService, existingProfile),
         buildUserConfigsPayload(telegramId, options),
         buildUserTransactionsPayload(telegramId, options, { page: 1, limit: 10, type: 'all' }),
       ]);
+
+      if (!profilePayload) {
+        return reply.code(404).send({ error: 'User profile not found' });
+      }
 
       return reply.code(200).send({
         profile: profilePayload,

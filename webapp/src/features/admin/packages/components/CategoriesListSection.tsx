@@ -12,6 +12,8 @@ import { CategoryCard } from './CategoryCard.js';
 interface CategoriesListSectionProps {
   categories: readonly AdminCategoryDto[];
   uncategorizedCount: number;
+  isTogglingCategory?: boolean;
+  togglingCategoryId?: string | null;
   isReordering: boolean;
   onNewCategory: () => void;
   onEditCategory: (cat: AdminCategoryDto) => void;
@@ -23,6 +25,8 @@ interface CategoriesListSectionProps {
 export const CategoriesListSection: React.FC<CategoriesListSectionProps> = ({
   categories,
   uncategorizedCount,
+  isTogglingCategory = false,
+  togglingCategoryId = null,
   isReordering,
   onNewCategory,
   onEditCategory,
@@ -75,6 +79,7 @@ export const CategoriesListSection: React.FC<CategoriesListSectionProps> = ({
               category={cat}
               index={idx}
               totalCount={categories.length}
+              isToggling={isTogglingCategory && togglingCategoryId === cat.id}
               isReordering={isReordering}
               onToggle={onToggleCategory}
               onMove={onMoveCategory}

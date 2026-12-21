@@ -6,7 +6,6 @@ import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import type { UserPortalProfile, UserPortalSettings } from '@/shared/types/userPortal.js';
 import { LuckyWheelSection } from '@/features/user-portal/components/LuckyWheelSection.js';
-import { Button } from '@/shared/components/ui/Button.js';
 import { LiquidGlassButton } from '@/shared/components/ui/GlassPrimitives.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
@@ -70,7 +69,9 @@ export const ReferralTab: React.FC<ReferralTabProps> = ({ profile, settings, onN
     <div className="w-full flex flex-col gap-5 pb-6 text-start">
       {/* Unified Rewards Hub: Interactive Lucky Wheel */}
       {settings?.allowLuckyWheel !== false && profile?.group?.allowLuckyWheel !== false && (
-        <LuckyWheelSection currency={currency} onNotify={onNotify} />
+        <div id="lucky-wheel-section">
+          <LuckyWheelSection currency={currency} onNotify={onNotify} />
+        </div>
       )}
 
       {/* Referrals & Cashback Program */}
@@ -240,28 +241,7 @@ export const ReferralTab: React.FC<ReferralTabProps> = ({ profile, settings, onN
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-            <Button
-              size="md"
-              variant={isCopied('referral-link') ? 'success' : 'secondary'}
-              onClick={() => void handleCopyLink()}
-              disabled={!inviteLink}
-              block
-              className="h-10 min-h-10 rounded-full"
-            >
-              {isCopied('referral-link') ? (
-                <>
-                  <Check className="w-4 h-4 shrink-0 anim-pop" />
-                  <span>{t('user.referral.linkCopied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 shrink-0" />
-                  <span>{t('user.referral.copyLink')}</span>
-                </>
-              )}
-            </Button>
-
+          <div className="pt-1">
             <LiquidGlassButton
               size="md"
               variant="primary"

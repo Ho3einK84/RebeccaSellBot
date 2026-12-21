@@ -18,16 +18,67 @@ export function normalizeInputDigits(input: string): string {
  * Safely parses a user-entered currency amount (handles Persian/Arabic digits,
  * thousands separators, BiDi marks, and trailing decimals like `50,000.00` without
  * multiplying by 100 or accepting negative signs).
+ * Returns `null` when empty, negative, malformed, or out of bounds.
  */
-export function parseTopupAmountInput(input: string): number {
+export function parseSafeCurrencyInput(
+  input: string,
+  options?: { allowZero?: boolean; max?: number; allowFractionalTruncate?: boolean }
+): number | null {
   const normalized = normalizeInputDigits(input).trim();
-  if (!normalized || normalized.startsWith('-')) return 0;
+  if (!normalized || normalized.startsWith('-')) return null;
   const stripped = normalized.replace(/[,٬،_\s]+/gu, '').replace(/٫/gu, '.');
   const match = /^(\d+)(?:\.(\d*))?$/u.exec(stripped);
-  if (!match) return 0;
+  if (!match) return null;
+  if (!options?.allowFractionalTruncate && match[2] && !/^0*$/u.test(match[2])) return null;
   const intValue = Number.parseInt(match[1]!, 10);
-  if (!Number.isSafeInteger(intValue) || intValue <= 0) return 0;
+  if (!Number.isSafeInteger(intValue)) return null;
+  if (options?.allowZero ? intValue < 0 : intValue <= 0) return null;
+  if (options?.max !== undefined && intValue > options.max) return null;
   return intValue;
+}
+
+/**
+ * Safely parses a user-entered integer (handles Persian/Arabic digits and thousands
+ * separators without `parseInt("1,000") -> 1` truncation or silent decimal stripping).
+ */
+export function parseSafeIntegerInput(
+  input: string,
+  options?: { min?: number; max?: number }
+): number | null {
+  const normalized = normalizeInputDigits(input).trim();
+  if (!normalized) return null;
+  const stripped = normalized.replace(/[,٬،_\s]+/gu, '').replace(/٫/gu, '.');
+  const match = /^(-?\d+)(?:\.(\d*))?$/u.exec(stripped);
+  if (!match) return null;
+  if (match[2] && !/^0*$/u.test(match[2])) return null;
+  const intValue = Number.parseInt(match[1]!, 10);
+  if (!Number.isSafeInteger(intValue)) return null;
+  if (options?.min !== undefined && intValue < options.min) return null;
+  if (options?.max !== undefined && intValue > options.max) return null;
+  return intValue;
+}
+
+export function parseTopupAmountInput(input: string): number {
+  return parseSafeCurrencyInput(input, { allowFractionalTruncate: true }) ?? 0;
+}
+
+export function formatPercent(value: number, locale: string = 'fa', maxFractionDigits = 0): string {
+  if (!Number.isFinite(value)) return '-';
+  const formatted =
+    maxFractionDigits > 0
+      ? formatDecimal(value, locale, maxFractionDigits)
+      : formatNumber(value, locale);
+  return locale === 'fa' ? `${formatted}٪` : `${formatted}%`;
+}
+
+export function formatDurationClock(totalSeconds: number, locale: string = 'fa'): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const raw = hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  return locale === 'fa' ? toPersianDigits(raw) : raw;
 }
 
 export function formatMoney(amount: number, locale: string = 'fa'): string {
@@ -116,7 +167,9 @@ export function sanitizeDisplayName(
   const rawName = [cleanFirst, cleanLast].filter(Boolean).join(' ').trim();
   const isMeaningful = rawName.replace(/[\s.,_\-!?:;~*#@^&()[\]{}|/\\]/g, '').length > 0;
   const displayName = isMeaningful ? rawName : fallback;
-  const initials = isMeaningful ? ((cleanFirst[0] || '') + (cleanLast[0] || '')).toUpperCase() : '';
+  const firstChar = Array.from(cleanFirst)[0] ?? '';
+  const lastChar = Array.from(cleanLast)[0] ?? '';
+  const initials = isMeaningful ? `${firstChar}${lastChar}`.toUpperCase() : '';
 
   return { displayName, isMeaningful, initials };
 }
@@ -173,13 +226,14 @@ export function formatIsoDate(isoString?: string | null, locale: string = 'fa'):
 export function formatShortDate(ymdOrIso?: string | null, locale: string = 'fa'): string {
   if (!ymdOrIso) return '-';
   try {
-    const normalized = /^\d{4}-\d{2}-\d{2}$/u.test(ymdOrIso) ? `${ymdOrIso}T12:00:00Z` : ymdOrIso;
+    const isDateOnly = /^\d{4}-\d{2}-\d{2}$/u.test(ymdOrIso);
+    const normalized = isDateOnly ? `${ymdOrIso}T12:00:00Z` : ymdOrIso;
     const date = new Date(normalized);
     if (isNaN(date.getTime())) return ymdOrIso;
     return new Intl.DateTimeFormat(locale === 'fa' ? 'fa-IR' : 'en-US', {
       month: 'short',
       day: 'numeric',
-      timeZone: 'UTC',
+      ...(isDateOnly ? { timeZone: 'UTC' } : {}),
     }).format(date);
   } catch {
     return ymdOrIso;

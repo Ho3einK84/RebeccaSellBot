@@ -454,6 +454,7 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
               categories={categories}
               targets={targets}
               maxPackages={packagesData.bounds.maxPackages}
+              lowStockThreshold={policies.lowStockThreshold ?? 5}
               isFallbackActive={packagesData.isFallbackActive}
               isTogglingPackage={adminPkg.isTogglingPackage}
               togglingPackageId={adminPkg.togglingPackageId}
@@ -519,6 +520,8 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
                     categoriesData?.uncategorizedPackagesCount ??
                     packages.filter((p) => !p.categoryId).length
                   }
+                  isTogglingCategory={adminPkg.isTogglingCategory}
+                  togglingCategoryId={adminPkg.togglingCategoryId}
                   isReordering={adminPkg.isReorderingCategories}
                   onNewCategory={openCreateCategory}
                   onEditCategory={openEditCategory}

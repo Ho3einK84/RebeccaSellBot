@@ -57,12 +57,22 @@ export default defineConfig({
             {
               name: 'locale-fa',
               priority: 20,
-              test: /\/shared\/i18n\/locales\/fa\.ts/,
+              test: /\/shared\/i18n\/locales\/core-fa\.ts/,
             },
             {
               name: 'locale-en',
               priority: 20,
-              test: /\/shared\/i18n\/locales\/en\.ts/,
+              test: /\/shared\/i18n\/locales\/core-en\.ts/,
+            },
+            {
+              name: 'locale-admin-fa',
+              priority: 20,
+              test: /\/shared\/i18n\/locales\/admin-fa\.ts/,
+            },
+            {
+              name: 'locale-admin-en',
+              priority: 20,
+              test: /\/shared\/i18n\/locales\/admin-en\.ts/,
             },
           ],
         },

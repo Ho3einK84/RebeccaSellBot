@@ -3104,16 +3104,23 @@ function createEngine(): GlassEngine | null {
     true,
   )
   // Theme switches (class="dark", data-theme, color-scheme) re-read every colour.
-  new MutationObserver(invalidateAll).observe(document.documentElement, {
+  const htmlThemeObserver = new MutationObserver(invalidateAll)
+  htmlThemeObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['class', 'data-theme', 'style'],
   })
-  new MutationObserver(invalidateAll).observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', invalidateAll)
+  const bodyThemeObserver = new MutationObserver(invalidateAll)
+  bodyThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
+  const darkMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+  darkMediaQuery.addEventListener('change', invalidateAll)
   // A radial bend scales with the viewport.
   window.addEventListener('resize', invalidateAll, { passive: true })
   glCanvas.addEventListener('webglcontextlost', () => {
     dead = true
+    htmlThemeObserver.disconnect()
+    bodyThemeObserver.disconnect()
+    darkMediaQuery.removeEventListener('change', invalidateAll)
+    window.removeEventListener('resize', invalidateAll)
     for (const v of views) {
       v.lost()
       v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)

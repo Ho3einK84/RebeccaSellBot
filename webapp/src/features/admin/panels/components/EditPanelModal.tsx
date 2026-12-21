@@ -7,6 +7,7 @@ import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import type { PanelSummary } from '@/shared/types/admin.js';
 import type { UpdatePanelPayload } from '@/shared/types/api.js';
@@ -103,7 +104,7 @@ export const EditPanelModal: React.FC<EditPanelModalProps> = ({
       });
       onClose();
     } catch (err: unknown) {
-      setValidationError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setValidationError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -125,8 +126,13 @@ export const EditPanelModal: React.FC<EditPanelModalProps> = ({
           <Button type="button" variant="secondary" onClick={onClose} disabled={loading}>
             {t('common.cancel')}
           </Button>
-          <Button type="submit" form="edit-panel-form" variant="primary" loading={loading}>
-            <Save className="w-4 h-4" />
+          <Button
+            type="submit"
+            form="edit-panel-form"
+            variant="primary"
+            loading={loading}
+            icon={<Save className="w-4 h-4" />}
+          >
             <span>{t('admin.panels.saveChangesButton')}</span>
           </Button>
         </div>

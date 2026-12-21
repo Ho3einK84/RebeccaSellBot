@@ -25,6 +25,9 @@ import {
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/shared/components/ui/Card.js';
+import { Button } from '@/shared/components/ui/Button.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
+import { ListRow } from '@/shared/components/ui/ListRow.js';
 import { IconTile, type TileTone } from '@/shared/components/ui/IconTile.js';
 import { Badge, type BadgeVariant } from '@/shared/components/ui/Badge.js';
 import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
@@ -35,13 +38,11 @@ import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { openTelegramLinkAndMinimize } from '@/shared/lib/telegramNavigation.js';
-import type { TabType } from '@/shared/types/admin.js';
 import type { AppVersionInfo } from '@/shared/types/api.js';
 
 interface ModulesTabProps {
   botUsername?: string;
   appVersion?: AppVersionInfo;
-  onSwitchTab?: (tab: TabType) => void;
   onOpenUserGroups?: () => void;
   onOpenBankCards?: () => void;
   onOpenPaymentGateways?: () => void;
@@ -128,7 +129,11 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   const cleanBotUsername = botUsername?.trim().replace(/^@+/u, '') || '';
 
   // Single aggregated summary query replaces 9 concurrent requests on ModulesTab mount.
-  const { data: summary } = useQuery({
+  const {
+    data: summary,
+    isError: isSummaryError,
+    refetch: refetchSummary,
+  } = useQuery({
     queryKey: queryKeys.modulesSummary,
     queryFn: () => api.getAdminModulesSummary(),
     staleTime: 45_000,
@@ -286,15 +291,16 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
 
   const broadcastPills: StatusPill[] = [];
   if (summary?.broadcasts) {
-    if (summary.broadcasts.runningCount > 0) {
+    const activeBroadcasts = summary.broadcasts.inProgressCount ?? summary.broadcasts.runningCount;
+    if (activeBroadcasts > 0) {
       broadcastPills.push({
         label: t('admin.modules.statusBroadcastRunning', {
-          count: formatNumber(summary.broadcasts.runningCount),
+          count: formatNumber(activeBroadcasts),
         }),
         variant: 'info',
         dot: true,
       });
-    } else {
+    } else if (summary.broadcasts.scheduledCount === 0) {
       broadcastPills.push({
         label: t('admin.modules.statusIdle'),
         variant: 'neutral',
@@ -307,6 +313,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           count: formatNumber(summary.broadcasts.scheduledCount),
         }),
         variant: 'warning',
+        dot: activeBroadcasts === 0,
       });
     }
   }
@@ -339,6 +346,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   const cleanupPills: StatusPill[] = [];
   if (summary?.cleanup) {
     const pendingReview = summary.cleanup.manualReviewPendingCount;
+    const openOrphans = summary.cleanup.openOrphansCount ?? 0;
     if (pendingReview > 0) {
       cleanupPills.push({
         label: t('admin.modules.statusManualReviewPending', {
@@ -347,7 +355,17 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
         variant: 'error',
         dot: true,
       });
-    } else {
+    }
+    if (openOrphans > 0) {
+      cleanupPills.push({
+        label: t('admin.modules.statusOpenOrphans', {
+          count: formatNumber(openOrphans),
+        }),
+        variant: 'warning',
+        dot: pendingReview === 0,
+      });
+    }
+    if (pendingReview === 0 && openOrphans === 0) {
       cleanupPills.push({
         label: t('admin.modules.statusHealthyClean'),
         variant: 'success',
@@ -651,6 +669,24 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
         </div>
       </Card>
 
+      {isSummaryError && (
+        <AlertBanner
+          tone="danger"
+          action={
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => void refetchSummary()}
+            >
+              {t('common.retry')}
+            </Button>
+          }
+        >
+          {t('common.networkError')}
+        </AlertBanner>
+      )}
+
       {/* Zone 1: Live WebApp Tools — Categorized Apple Settings Inset Groups */}
       <section className="space-y-3.5" aria-label={t('admin.modules.sectionActiveTitle')}>
         <SectionHeader
@@ -777,55 +813,38 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
                   {group.items.map((mod) => {
                     const Icon = mod.icon;
                     const canDeepLink = Boolean(cleanBotUsername);
-                    const rowContent = (
-                      <>
-                        <IconTile tone={mod.tone} size="sm">
-                          <Icon />
-                        </IconTile>
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="text-[13px] font-semibold text-ink leading-snug truncate">
-                            {mod.title}
-                          </div>
-                          <p className="text-[11px] text-ink-muted m-0 leading-snug line-clamp-2">
-                            {mod.desc}
-                          </p>
-                        </div>
-                        {canDeepLink ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-surface-2/80 border border-line shadow-[var(--rs-specular-top)] px-2.5 h-6 text-[11px] font-medium text-brand-fg shrink-0 group-hover:border-brand/40 group-hover:bg-brand-soft transition-colors">
-                            <span className="sm:hidden">{t('admin.modules.botBadge')}</span>
-                            <span className="hidden sm:inline">{t('admin.modules.openInBot')}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </span>
-                        ) : (
-                          <Badge variant="neutral" size="xs" className="shrink-0">
-                            {t('admin.modules.tagComingSoon')}
-                          </Badge>
-                        )}
-                      </>
-                    );
-
-                    if (canDeepLink) {
-                      return (
-                        <button
-                          key={mod.id}
-                          type="button"
-                          title={t('admin.modules.openInBot')}
-                          aria-label={`${mod.title} — ${t('admin.modules.openInBot')}`}
-                          onClick={() => openBotDeepLink(mod.deepLink)}
-                          className="group w-full flex items-center gap-3 px-3.5 py-3 text-start transition-colors hover:bg-surface-2/75 active:bg-surface-2/95 rs-focus cursor-pointer"
-                        >
-                          {rowContent}
-                        </button>
-                      );
-                    }
-
                     return (
-                      <div
+                      <ListRow
                         key={mod.id}
-                        className="w-full flex items-center gap-3 px-3.5 py-3 text-start"
-                      >
-                        {rowContent}
-                      </div>
+                        icon={
+                          <IconTile tone={mod.tone} size="sm">
+                            <Icon />
+                          </IconTile>
+                        }
+                        title={mod.title}
+                        subtitle={mod.desc}
+                        showChevron={false}
+                        tooltip={canDeepLink ? t('admin.modules.openInBot') : undefined}
+                        ariaLabel={
+                          canDeepLink ? `${mod.title} — ${t('admin.modules.openInBot')}` : undefined
+                        }
+                        onClick={canDeepLink ? () => openBotDeepLink(mod.deepLink) : undefined}
+                        trailing={
+                          canDeepLink ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-surface-2/80 border border-line shadow-[var(--rs-specular-top)] px-2.5 h-6 text-[11px] font-medium text-brand-fg shrink-0 group-hover:border-brand/40 group-hover:bg-brand-soft transition-colors">
+                              <span className="sm:hidden">{t('admin.modules.botBadge')}</span>
+                              <span className="hidden sm:inline">
+                                {t('admin.modules.openInBot')}
+                              </span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </span>
+                          ) : (
+                            <Badge variant="neutral" size="xs" className="shrink-0">
+                              {t('admin.modules.tagComingSoon')}
+                            </Badge>
+                          )
+                        }
+                      />
                     );
                   })}
                 </Card>

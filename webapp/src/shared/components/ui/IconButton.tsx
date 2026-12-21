@@ -58,7 +58,7 @@ export const IconButton: React.FC<IconButtonProps> = ({
         triggerHaptic('light');
         onClick?.(e);
       }}
-      className={`${displayClass} items-center justify-center shrink-0 border transition-all duration-150 rs-focus press cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${radiusClass} ${sizeClasses[size]} ${
+      className={`${displayClass} rs-touch-hit items-center justify-center shrink-0 border transition-all duration-150 rs-focus press cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${radiusClass} ${sizeClasses[size]} ${
         active ? toneClasses.brand : toneClasses[tone]
       } ${className}`}
       {...props}

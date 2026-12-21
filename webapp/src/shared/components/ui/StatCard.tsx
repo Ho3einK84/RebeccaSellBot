@@ -53,7 +53,9 @@ export const StatCard: React.FC<StatCardProps> = ({
     >
       <div className="flex items-start justify-between gap-2.5 min-w-0">
         <div className="min-w-0 flex-1">
-          <span className="block truncate text-[11.5px] font-medium text-ink-muted">{label}</span>
+          <span className="block line-clamp-2 text-[11.5px] font-medium leading-snug text-ink-muted">
+            {label}
+          </span>
           <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap min-w-0">
             <span className="tnum text-xl sm:text-2xl font-bold tracking-tight text-ink leading-tight">
               {value}

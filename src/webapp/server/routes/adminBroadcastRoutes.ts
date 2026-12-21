@@ -61,15 +61,28 @@ export function registerAdminBroadcastRoutes(
     );
 
     // GET /api/admin/broadcasts
-    adminScope.get('/api/admin/broadcasts', async (_request, reply) => {
-      if (!options.broadcastService) {
-        return reply
-          .code(503)
-          .send({ error: 'Broadcast service unavailable', code: 'SERVICE_UNAVAILABLE' });
+    adminScope.get<{ Querystring: { page?: string; limit?: string } }>(
+      '/api/admin/broadcasts',
+      async (request, reply) => {
+        if (!options.broadcastService) {
+          return reply
+            .code(503)
+            .send({ error: 'Broadcast service unavailable', code: 'SERVICE_UNAVAILABLE' });
+        }
+        const rawPage = Number(request.query?.page);
+        const rawLimit = Number(request.query?.limit);
+        const pageNum = Number.isSafeInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, 1000) : 1;
+        const limitNum =
+          Number.isSafeInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 50) : 20;
+        const page = await options.broadcastService.listRecentJobs(pageNum, limitNum);
+        return reply.code(200).send({
+          jobs: page.items,
+          total: page.total,
+          page: page.page,
+          totalPages: page.totalPages,
+        });
       }
-      const page = await options.broadcastService.listRecentJobs(1, 20);
-      return reply.code(200).send({ jobs: page.items });
-    });
+    );
 
     // POST /api/admin/broadcasts/preview-audience
     adminScope.post<{
@@ -191,6 +204,7 @@ export function registerAdminBroadcastRoutes(
         disableNotification?: boolean;
         pinMessage?: boolean;
         scheduledAt?: string | null;
+        idempotencyKey?: string | null;
       };
     }>(
       '/api/admin/broadcasts',
@@ -248,8 +262,25 @@ export function registerAdminBroadcastRoutes(
               .code(400)
               .send({ error: 'Invalid scheduledAt timestamp', code: 'INVALID_SCHEDULED_AT' });
           }
+          if (parsed.getTime() <= Date.now()) {
+            return reply.code(400).send({
+              error: 'Scheduled time must be in the future',
+              code: 'SCHEDULED_AT_IN_PAST',
+            });
+          }
           scheduledAt = parsed;
         }
+
+        const headerIdempotency =
+          typeof request.headers['idempotency-key'] === 'string'
+            ? request.headers['idempotency-key'].trim()
+            : '';
+        const idempotencyKey =
+          typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+            ? body.idempotencyKey.trim().slice(0, 128)
+            : headerIdempotency
+              ? headerIdempotency.slice(0, 128)
+              : undefined;
 
         try {
           const job = await options.broadcastService.createJob({
@@ -268,6 +299,7 @@ export function registerAdminBroadcastRoutes(
             disableNotification: Boolean(body.disableNotification),
             pinMessage: Boolean(body.pinMessage),
             scheduledAt,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
           });
           return reply.code(201).send({ job });
         } catch (err: unknown) {

@@ -5,8 +5,10 @@ import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { Button } from '@/shared/components/ui/Button.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 import { EmptyState } from '@/shared/components/ui/EmptyState.js';
 import { Pagination } from '@/shared/components/ui/Pagination.js';
@@ -50,6 +52,7 @@ export const ForAppDepositsTab: React.FC<ForAppDepositsTabProps> = ({
     data: depositsData,
     isLoading,
     isFetching,
+    isError,
     refetch,
   } = useQuery({
     queryKey: queryKeys.forappDeposits({
@@ -99,9 +102,9 @@ export const ForAppDepositsTab: React.FC<ForAppDepositsTabProps> = ({
       triggerHaptic('success');
       onNotify(t('admin.paymentGateways.depositMatchedNotify'), 'success');
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       triggerHaptic('error');
-      onNotify(err.message || t('common.error'), 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     },
     onSettled: () => setActiveDepositId(null),
   });
@@ -116,9 +119,9 @@ export const ForAppDepositsTab: React.FC<ForAppDepositsTabProps> = ({
       triggerHaptic('light');
       onNotify(t('admin.paymentGateways.depositDismissedNotify'), 'success');
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       triggerHaptic('error');
-      onNotify(err.message || t('common.error'), 'error');
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     },
     onSettled: () => setActiveDepositId(null),
   });
@@ -178,7 +181,7 @@ export const ForAppDepositsTab: React.FC<ForAppDepositsTabProps> = ({
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t('admin.paymentGateways.depositsSearchPlaceholder')}
             aria-label={t('admin.paymentGateways.depositsSearchPlaceholder')}
-            className="w-full h-10 ps-9 pe-9 rounded-ctl border border-line bg-surface-2 text-xs text-ink placeholder:text-ink-muted rs-focus"
+            className="w-full h-10 ps-9 pe-9 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink placeholder:text-ink-muted rs-focus"
           />
           {searchInput && (
             <button
@@ -211,6 +214,23 @@ export const ForAppDepositsTab: React.FC<ForAppDepositsTabProps> = ({
         <div className="py-10 flex items-center justify-center">
           <Loader2 className="w-5 h-5 animate-spin text-brand-fg" />
         </div>
+      ) : isError && !depositsData ? (
+        <AlertBanner
+          tone="danger"
+          action={
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => void refetch()}
+            >
+              {t('common.retry')}
+            </Button>
+          }
+        >
+          {t('common.networkError')}
+        </AlertBanner>
       ) : !depositsData || depositsData.items.length === 0 ? (
         <EmptyState
           icon={<Inbox className="w-6 h-6" />}

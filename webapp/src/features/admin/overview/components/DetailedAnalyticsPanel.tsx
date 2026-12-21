@@ -44,51 +44,49 @@ function getDailyMetricValue(
 }
 
 interface PaymentMethodMeta {
-  labelFa: string;
-  labelEn: string;
+  label: string;
   icon: React.ReactNode;
   tone: TileTone;
   kind: 'topup' | 'purchase';
 }
 
-function getPaymentMethodMeta(method: string, kind?: 'topup' | 'purchase'): PaymentMethodMeta {
+function getPaymentMethodMeta(
+  method: string,
+  t: ReturnType<typeof useLanguage>['t'],
+  kind?: 'topup' | 'purchase'
+): PaymentMethodMeta {
   switch (method) {
     case 'forapp_card':
       return {
-        labelFa: 'کارت‌به‌کارت خودکار',
-        labelEn: 'Auto Card (ForApp)',
+        label: t('admin.analytics.methodForappCard'),
         icon: <Zap />,
         tone: 'ok',
         kind: 'topup',
       };
     case 'manual_receipt':
       return {
-        labelFa: 'رسید کارت‌به‌کارت دستی',
-        labelEn: 'Manual Receipt',
+        label: t('admin.analytics.methodManualReceipt'),
         icon: <Receipt />,
         tone: 'warn',
         kind: 'topup',
       };
     case 'nowpayments':
       return {
-        labelFa: 'درگاه رمزارز (NOWPayments)',
-        labelEn: 'Crypto (NOWPayments)',
+        label: t('admin.analytics.methodNowPayments'),
         icon: <Coins />,
         tone: 'accent',
         kind: 'topup',
       };
     case 'wallet_purchase':
       return {
-        labelFa: 'خرید از کیف پول',
-        labelEn: 'Wallet Purchase',
+        label: t('admin.analytics.methodWalletPurchase'),
         icon: <Wallet />,
         tone: 'brand',
         kind: 'purchase',
       };
     default:
       return {
-        labelFa: method,
-        labelEn: method,
+        label: method,
         icon: <CreditCard />,
         tone: 'neutral',
         kind: kind ?? 'topup',
@@ -99,9 +97,8 @@ function getPaymentMethodMeta(method: string, kind?: 'topup' | 'purchase'): Paym
 export const DetailedAnalyticsPanel: React.FC = () => {
   const { locale, t } = useLanguage();
   const { formatMoney, formatNumber, formatShortDate, formatCompactNumber } = useFormatters();
-  const isFa = locale === 'fa';
   const currency = t('common.currency');
-  const pctSign = isFa ? '٪' : '%';
+  const pctSign = t('admin.analytics.label');
 
   const [range, setRange] = useState<RangeOpt>('30d');
   const [metric, setMetric] = useState<MetricOpt>('revenue');
@@ -135,16 +132,16 @@ export const DetailedAnalyticsPanel: React.FC = () => {
   const formatMetricValue = (v: number) => (isCurrencyMetric ? formatMoney(v) : formatNumber(v));
 
   const rangeOptions: SegmentedOption<RangeOpt>[] = [
-    { id: '7d', label: isFa ? '۷ روز' : '7D' },
-    { id: '30d', label: isFa ? '۳۰ روز' : '30D' },
-    { id: '90d', label: isFa ? '۹۰ روز' : '90D' },
+    { id: '7d', label: t('admin.analytics.n7d') },
+    { id: '30d', label: t('admin.analytics.n30d') },
+    { id: '90d', label: t('admin.analytics.n90d') },
   ];
 
   const metricOptions: SegmentedOption<MetricOpt>[] = [
-    { id: 'revenue', label: isFa ? 'درآمد فروش' : 'Sales', tone: 'brand' },
-    { id: 'topups', label: isFa ? 'شارژ کیف پول' : 'Top-ups', tone: 'ok' },
-    { id: 'purchases', label: isFa ? 'تعداد خرید' : 'Orders', tone: 'default' },
-    { id: 'newUsers', label: isFa ? 'کاربر جدید' : 'New Users', tone: 'default' },
+    { id: 'revenue', label: t('admin.analytics.sales'), tone: 'brand' },
+    { id: 'topups', label: t('admin.analytics.topUps'), tone: 'ok' },
+    { id: 'purchases', label: t('admin.analytics.orders'), tone: 'default' },
+    { id: 'newUsers', label: t('admin.analytics.newUsers'), tone: 'default' },
   ];
 
   const chartGradientColors: Record<MetricOpt, { top: string; bottom: string; solid: string }> = {
@@ -168,16 +165,16 @@ export const DetailedAnalyticsPanel: React.FC = () => {
 
   const funnelSteps: Array<{ label: string; value: number; tone: TileTone }> = funnel
     ? [
-        { label: isFa ? 'استارت ربات' : 'Bot Starts', value: funnel.botStarts, tone: 'brand' },
-        { label: isFa ? 'ورود وب‌اپ' : 'WebApp Opens', value: funnel.webappOpens, tone: 'info' },
-        { label: isFa ? 'بازدید فروشگاه' : 'Shop Views', value: funnel.shopEnters, tone: 'accent' },
+        { label: t('admin.analytics.botStarts'), value: funnel.botStarts, tone: 'brand' },
+        { label: t('admin.analytics.webappOpens'), value: funnel.webappOpens, tone: 'info' },
+        { label: t('admin.analytics.shopViews'), value: funnel.shopEnters, tone: 'accent' },
         {
-          label: isFa ? 'شروع تسویه' : 'Checkout Starts',
+          label: t('admin.analytics.checkoutStarts'),
           value: funnel.checkoutStarts,
           tone: 'warn',
         },
         {
-          label: isFa ? 'خرید موفق' : 'Confirmed Purchases',
+          label: t('admin.analytics.confirmedPurchases'),
           value: funnel.purchaseConfirms,
           tone: 'ok',
         },
@@ -188,16 +185,16 @@ export const DetailedAnalyticsPanel: React.FC = () => {
     data?.funnelTrackingSince && series[0]?.date && data.funnelTrackingSince > series[0].date
   );
 
-  const topPackages = data?.topPackages.slice(0, 6) ?? [];
+  const topPackages = data?.topPackages?.slice(0, 6) ?? [];
   const maxPkgRevenue = Math.max(1, ...topPackages.map((p) => p.revenue));
 
   const paymentMethods = data?.paymentBreakdown ?? [];
   const topupMethods = paymentMethods.filter((pm) => {
-    const meta = getPaymentMethodMeta(pm.method, pm.kind);
+    const meta = getPaymentMethodMeta(pm.method, t, pm.kind);
     return meta.kind === 'topup';
   });
   const purchaseMethods = paymentMethods.filter((pm) => {
-    const meta = getPaymentMethodMeta(pm.method, pm.kind);
+    const meta = getPaymentMethodMeta(pm.method, t, pm.kind);
     return meta.kind === 'purchase';
   });
   const totalTopupAmount = topupMethods.reduce((s, pm) => s + pm.amount, 0);
@@ -234,12 +231,10 @@ export const DetailedAnalyticsPanel: React.FC = () => {
             </IconTile>
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-ink m-0 truncate">
-                {isFa ? 'تحلیل روند فروش و رفتار کاربران' : 'Sales, Users & Funnel Trends'}
+                {t('admin.analytics.salesUsersFunnelTrends')}
               </h3>
               <p className="text-[11px] text-ink-muted m-0">
-                {isFa
-                  ? 'نمودار روزانه تعاملی (روی هر ستون لمس کنید)'
-                  : 'Interactive daily breakdown (tap any bar)'}
+                {t('admin.analytics.interactiveDailyBreakdownTapAny')}
               </p>
             </div>
           </div>
@@ -252,7 +247,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
               setActiveDayIdx(null);
             }}
             fullWidth={false}
-            ariaLabel={isFa ? 'بازه زمانی' : 'Time range'}
+            ariaLabel={t('admin.analytics.timeRange')}
           />
         </div>
 
@@ -264,7 +259,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
             setMetric(next);
             setActiveDayIdx(null);
           }}
-          ariaLabel={isFa ? 'شاخص نمودار' : 'Chart metric'}
+          ariaLabel={t('admin.analytics.chartMetric')}
         />
 
         {isError ? (
@@ -273,11 +268,11 @@ export const DetailedAnalyticsPanel: React.FC = () => {
             action={
               <Button size="xs" variant="secondary" onClick={() => void refetch()}>
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                <span>{t('admin.analytics.retry')}</span>
               </Button>
             }
           >
-            {isFa ? 'دریافت گزارش تحلیلی با خطا مواجه شد.' : 'Failed to load analytics report.'}
+            {t('admin.analytics.failedToLoadAnalyticsReport')}
           </AlertBanner>
         ) : isLoading && !data ? (
           <div className="space-y-3 pt-1">
@@ -309,11 +304,11 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-ink-soft tnum">
                   <span>
-                    {isFa ? 'خرید:' : 'Orders:'} <b>{formatNumber(activeDay.purchases)}</b>
+                    {t('admin.analytics.orders2')} <b>{formatNumber(activeDay.purchases)}</b>
                   </span>
                   <span>·</span>
                   <span>
-                    {isFa ? 'کاربر جدید:' : 'New:'} <b>{formatNumber(activeDay.newUsers)}</b>
+                    {t('admin.analytics.new')} <b>{formatNumber(activeDay.newUsers)}</b>
                   </span>
                   <button
                     type="button"
@@ -336,14 +331,14 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-ink-muted tnum">
                   <span>
-                    {isFa ? 'میانگین روزانه:' : 'Daily avg:'}{' '}
+                    {t('admin.analytics.dailyAvg')}{' '}
                     <b className="text-ink-soft">
                       <bdi dir="ltr">{formatMetricValue(metricStats.avg)}</bdi>
                     </b>
                   </span>
                   {metricStats.rawMax > 0 && metricStats.peakDate ? (
                     <Badge variant="neutral" size="xs">
-                      {isFa ? 'اوج:' : 'Peak:'} {formatShortDate(metricStats.peakDate)}
+                      {t('admin.analytics.peak')} {formatShortDate(metricStats.peakDate)}
                     </Badge>
                   ) : null}
                 </div>
@@ -356,7 +351,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 viewBox={`0 0 ${svgW} ${svgH}`}
                 className="w-full h-36 overflow-visible"
                 role="img"
-                aria-label={isFa ? 'نمودار روند روزانه' : 'Daily trend chart'}
+                aria-label={t('admin.analytics.dailyTrendChart')}
               >
                 <defs>
                   <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -410,10 +405,23 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                   return (
                     <g
                       key={d.date}
-                      className="cursor-pointer"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${formatShortDate(d.date)}: ${formatNumber(v)}`}
+                      className="cursor-pointer outline-none"
                       onClick={() => setActiveDayIdx(isActive ? null : idx)}
-                      onMouseEnter={() => setActiveDayIdx(idx)}
-                      onMouseLeave={() => setActiveDayIdx(null)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveDayIdx(isActive ? null : idx);
+                        }
+                      }}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === 'mouse') setActiveDayIdx(idx);
+                      }}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType === 'mouse') setActiveDayIdx(null);
+                      }}
                     >
                       {/* Invisible full-height touch target */}
                       <rect
@@ -496,21 +504,19 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                   <Filter />
                 </IconTile>
                 <span className="text-xs font-semibold text-ink truncate">
-                  {isFa ? 'قیف تبدیل کاربران' : 'Conversion Funnel'}
+                  {t('admin.analytics.conversionFunnel')}
                 </span>
               </div>
               <Badge variant={trialConvPct > 0 ? 'success' : 'neutral'} size="xs">
-                {isFa
-                  ? `تبدیل تست: ${formatNumber(trialConvPct)}${pctSign}`
-                  : `Trial → Paid: ${formatNumber(trialConvPct)}${pctSign}`}
+                {t('admin.analytics.trialPaid', { v0: formatNumber(trialConvPct), v1: pctSign })}
               </Badge>
             </div>
 
             {showTrackingSinceHint && data.funnelTrackingSince ? (
               <div className="text-[10.5px] text-ink-muted bg-surface-2 border border-line/70 rounded-ctl px-2.5 py-1.5 leading-relaxed">
-                {isFa
-                  ? `ثبت رویدادهای وب‌اپ و فروشگاه از ${formatShortDate(data.funnelTrackingSince)} فعال شده است.`
-                  : `WebApp & shop event tracking active since ${formatShortDate(data.funnelTrackingSince)}.`}
+                {t('admin.analytics.webappShopEventTrackingActive', {
+                  v0: formatShortDate(data.funnelTrackingSince),
+                })}
               </div>
             ) : null}
 
@@ -537,7 +543,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 <div className="p-2 rounded-ctl bg-surface-2 border border-line/60 text-center">
                   <div className="flex items-center justify-center gap-1 text-[10px] text-ink-muted">
                     <Sparkles className="w-3 h-3 text-info-fg" />
-                    <span>{isFa ? 'تست' : 'Trials'}</span>
+                    <span>{t('admin.analytics.trials')}</span>
                   </div>
                   <div className="text-xs font-bold text-ink tnum mt-0.5">
                     {formatNumber(funnel.trialClaims)}
@@ -546,7 +552,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 <div className="p-2 rounded-ctl bg-surface-2 border border-line/60 text-center">
                   <div className="flex items-center justify-center gap-1 text-[10px] text-ink-muted">
                     <Gift className="w-3 h-3 text-accent-fg" />
-                    <span>{isFa ? 'گردونه' : 'Wheel'}</span>
+                    <span>{t('admin.analytics.wheel')}</span>
                   </div>
                   <div className="text-xs font-bold text-ink tnum mt-0.5">
                     {formatNumber(funnel.wheelSpins)}
@@ -555,7 +561,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                 <div className="p-2 rounded-ctl bg-surface-2 border border-line/60 text-center">
                   <div className="flex items-center justify-center gap-1 text-[10px] text-ink-muted">
                     <Users className="w-3 h-3 text-ok-fg" />
-                    <span>{isFa ? 'معرفی' : 'Referrals'}</span>
+                    <span>{t('admin.analytics.referrals')}</span>
                   </div>
                   <div className="text-xs font-bold text-ink tnum mt-0.5">
                     {formatNumber(funnel.referralSignups)}
@@ -575,7 +581,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                     <Package />
                   </IconTile>
                   <span className="text-xs font-semibold text-ink truncate">
-                    {isFa ? 'پرفروش‌ترین بسته‌ها' : 'Top Packages'}
+                    {t('admin.analytics.topPackages')}
                   </span>
                 </div>
                 {topPackages.length > 0 && (
@@ -588,7 +594,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
               {topPackages.length === 0 ? (
                 <EmptyState
                   icon={<Package className="w-5 h-5" />}
-                  title={isFa ? 'فروشی در این بازه ثبت نشده' : 'No sales in this range'}
+                  title={t('admin.analytics.noSalesInThisRange')}
                   className="p-4 sm:p-5 border-dashed shadow-none bg-surface-2/60"
                 />
               ) : (
@@ -609,9 +615,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0 tnum">
                             <Badge variant="neutral" size="xs">
-                              {isFa
-                                ? `${formatNumber(pkg.count)} فروش`
-                                : `${formatNumber(pkg.count)}×`}
+                              {t('admin.analytics.label2', { v0: formatNumber(pkg.count) })}
                             </Badge>
                             <span className="font-semibold text-ink">
                               <bdi dir="ltr">{formatMoney(pkg.revenue)}</bdi>
@@ -637,7 +641,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                     <CreditCard />
                   </IconTile>
                   <span className="text-xs font-semibold text-ink truncate">
-                    {isFa ? 'تفکیک روش‌های پرداخت' : 'Payment Breakdown'}
+                    {t('admin.analytics.paymentBreakdown')}
                   </span>
                 </div>
               </div>
@@ -645,7 +649,7 @@ export const DetailedAnalyticsPanel: React.FC = () => {
               {paymentMethods.length === 0 ? (
                 <EmptyState
                   icon={<CreditCard className="w-5 h-5" />}
-                  title={isFa ? 'تراکنشی در این بازه ثبت نشده' : 'No payments in this range'}
+                  title={t('admin.analytics.noPaymentsInThisRange')}
                   className="p-4 sm:p-5 border-dashed shadow-none bg-surface-2/60"
                 />
               ) : (
@@ -654,10 +658,10 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                   {topupMethods.length > 0 && (
                     <div className="space-y-2">
                       <div className="text-[10.5px] font-semibold text-ink-muted">
-                        {isFa ? 'ورودی شارژ کیف پول' : 'Wallet Top-up Inflows'}
+                        {t('admin.analytics.walletTopUpInflows')}
                       </div>
                       {topupMethods.map((pm) => {
-                        const meta = getPaymentMethodMeta(pm.method, pm.kind);
+                        const meta = getPaymentMethodMeta(pm.method, t, pm.kind);
                         const share =
                           totalTopupAmount > 0
                             ? Math.round((pm.amount / totalTopupAmount) * 100)
@@ -674,12 +678,14 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                                 </IconTile>
                                 <div className="min-w-0">
                                   <div className="font-semibold text-ink truncate">
-                                    {isFa ? meta.labelFa : meta.labelEn}
+                                    {meta.label}
                                   </div>
                                   <div className="text-[10.5px] text-ink-muted tnum">
-                                    {isFa
-                                      ? `${formatNumber(pm.count)} تراکنش · ${formatNumber(share)}${pctSign}`
-                                      : `${formatNumber(pm.count)} tx · ${formatNumber(share)}${pctSign}`}
+                                    {t('admin.analytics.tx', {
+                                      v0: formatNumber(pm.count),
+                                      v1: formatNumber(share),
+                                      v2: pctSign,
+                                    })}
                                   </div>
                                 </div>
                               </div>
@@ -701,10 +707,10 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                   {purchaseMethods.length > 0 && (
                     <div className="space-y-2 pt-1 border-t border-line/70">
                       <div className="text-[10.5px] font-semibold text-ink-muted">
-                        {isFa ? 'مصرف خرید سرویس از کیف پول' : 'Service Purchases from Wallet'}
+                        {t('admin.analytics.servicePurchasesFromWallet')}
                       </div>
                       {purchaseMethods.map((pm) => {
-                        const meta = getPaymentMethodMeta(pm.method, pm.kind);
+                        const meta = getPaymentMethodMeta(pm.method, t, pm.kind);
                         return (
                           <div
                             key={pm.method}
@@ -715,13 +721,11 @@ export const DetailedAnalyticsPanel: React.FC = () => {
                                 {meta.icon}
                               </IconTile>
                               <div className="min-w-0">
-                                <div className="font-semibold text-ink truncate">
-                                  {isFa ? meta.labelFa : meta.labelEn}
-                                </div>
+                                <div className="font-semibold text-ink truncate">{meta.label}</div>
                                 <div className="text-[10.5px] text-ink-muted tnum">
-                                  {isFa
-                                    ? `${formatNumber(pm.count)} سفارش موفق`
-                                    : `${formatNumber(pm.count)} completed orders`}
+                                  {t('admin.analytics.completedOrders', {
+                                    v0: formatNumber(pm.count),
+                                  })}
                                 </div>
                               </div>
                             </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Trash2,
@@ -17,7 +17,7 @@ import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api } from '@/shared/lib/api.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { parseSafeCurrencyInput } from '@/shared/lib/formatters.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import type {
@@ -60,10 +60,8 @@ function formatUserLabel(user: {
 }
 
 function parseOverrideAmount(raw: string): number | undefined {
-  const cleaned = normalizeInputDigits(raw).replace(/[^\d]/g, '').trim();
-  if (!cleaned) return undefined;
-  const n = Number(cleaned);
-  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  const parsed = parseSafeCurrencyInput(raw);
+  return parsed !== null ? parsed : undefined;
 }
 
 export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
@@ -78,7 +76,7 @@ export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
   const { formatMoney, formatNumber, formatIsoDate } = useFormatters();
   const { triggerHaptic } = useHaptic();
 
-  const candidates = deposit.candidates ?? [];
+  const candidates = useMemo(() => deposit.candidates ?? [], [deposit.candidates]);
   const hasCandidates = deposit.status === 'unmatched' && candidates.length > 0;
 
   const [selectedCandidateOrderId, setSelectedCandidateOrderId] = useState<string>(
@@ -94,6 +92,16 @@ export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
   const [showOverrideAmount, setShowOverrideAmount] = useState(false);
   const [overrideAmountRaw, setOverrideAmountRaw] = useState('');
   const [confirmDismiss, setConfirmDismiss] = useState(false);
+  const [pendingMatchConfirm, setPendingMatchConfirm] = useState<{
+    label: string;
+    payload: {
+      id: string;
+      target?: string;
+      targetTelegramId?: number;
+      relatedOrderId?: string;
+      overrideAmountToman?: number;
+    };
+  } | null>(null);
 
   useEffect(() => {
     if (candidates.length > 0 && !candidates.some((c) => c.orderId === selectedCandidateOrderId)) {
@@ -175,40 +183,62 @@ export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
   };
 
   const currency = t('common.currency');
+  const overrideRawTrimmed = overrideAmountRaw.trim();
   const overrideAmountToman = showOverrideAmount
-    ? parseOverrideAmount(overrideAmountRaw)
+    ? parseOverrideAmount(overrideRawTrimmed)
     : undefined;
+  const isOverrideInvalid =
+    showOverrideAmount && overrideRawTrimmed.length > 0 && overrideAmountToman === undefined;
+  const creditAmountPreview = overrideAmountToman ?? deposit.amountToman;
   const searchResults = userSearchRes?.users ?? [];
 
   const handleQuickMatch = (cand: AdminForAppDepositCandidateDto) => {
-    triggerHaptic('medium');
-    onMatch({
-      id: deposit.id,
-      targetTelegramId: cand.telegramId,
-      relatedOrderId: cand.orderId,
-      ...(overrideAmountToman ? { overrideAmountToman } : {}),
+    if (isOverrideInvalid) return;
+    triggerHaptic('selection');
+    setPendingMatchConfirm({
+      label: formatUserLabel(cand),
+      payload: {
+        id: deposit.id,
+        targetTelegramId: cand.telegramId,
+        relatedOrderId: cand.orderId,
+        ...(overrideAmountToman ? { overrideAmountToman } : {}),
+      },
     });
   };
 
   const handleManualMatchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isOverrideInvalid) return;
     if (pickedUser) {
-      triggerHaptic('medium');
-      onMatch({
-        id: deposit.id,
-        targetTelegramId: pickedUser.telegramId,
-        ...(overrideAmountToman ? { overrideAmountToman } : {}),
+      triggerHaptic('selection');
+      setPendingMatchConfirm({
+        label: pickedUser.label,
+        payload: {
+          id: deposit.id,
+          targetTelegramId: pickedUser.telegramId,
+          ...(overrideAmountToman ? { overrideAmountToman } : {}),
+        },
       });
       return;
     }
     const trimmed = manualQuery.trim();
     if (!trimmed) return;
-    triggerHaptic('medium');
-    onMatch({
-      id: deposit.id,
-      target: trimmed,
-      ...(overrideAmountToman ? { overrideAmountToman } : {}),
+    triggerHaptic('selection');
+    setPendingMatchConfirm({
+      label: trimmed,
+      payload: {
+        id: deposit.id,
+        target: trimmed,
+        ...(overrideAmountToman ? { overrideAmountToman } : {}),
+      },
     });
+  };
+
+  const confirmPendingMatch = () => {
+    if (!pendingMatchConfirm || isMatching) return;
+    triggerHaptic('medium');
+    onMatch(pendingMatchConfirm.payload);
+    setPendingMatchConfirm(null);
   };
 
   return (
@@ -409,11 +439,11 @@ export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
               size="sm"
               variant="primary"
               className="flex-1"
-              disabled={isMatching || selectedCandidate.hasApprovedReceipt}
+              disabled={isMatching || isOverrideInvalid || selectedCandidate.hasApprovedReceipt}
               loading={isMatching}
               onClick={() => handleQuickMatch(selectedCandidate)}
+              icon={<CheckCircle2 className="w-4 h-4 shrink-0" />}
             >
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span className="truncate">
                 {t('admin.paymentGateways.quickMatchBtn').replace(
                   '{user}',
@@ -462,16 +492,16 @@ export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
                   setManualQuery(e.target.value);
                 }}
                 placeholder={t('admin.paymentGateways.userSearchPlaceholder')}
-                className="flex-1 h-9 px-2.5 rounded-ctl border border-line bg-surface text-xs text-ink rs-focus"
+                className="flex-1 h-10 sm:h-9 px-2.5 rounded-ctl border border-line bg-surface text-base sm:text-xs text-ink rs-focus"
               />
               <Button
                 type="submit"
                 size="sm"
                 variant="primary"
-                disabled={(!pickedUser && !manualQuery.trim()) || isMatching}
+                disabled={(!pickedUser && !manualQuery.trim()) || isMatching || isOverrideInvalid}
                 loading={isMatching}
+                icon={<CheckCircle2 className="w-3.5 h-3.5" />}
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{t('admin.paymentGateways.depositMatchBtn')}</span>
               </Button>
             </div>
@@ -543,10 +573,50 @@ export const ForAppDepositCard: React.FC<ForAppDepositCardProps> = ({
                 onChange={(e) => setOverrideAmountRaw(e.target.value)}
                 placeholder={String(deposit.amountToman ?? '')}
                 aria-label={t('admin.paymentGateways.overrideAmountToggle')}
-                className="w-32 h-7 px-2 rounded-ctl border border-line bg-surface-2 text-[11px] font-mono text-ink rs-focus"
+                aria-invalid={isOverrideInvalid ? 'true' : undefined}
+                className={`w-36 h-9 sm:h-8 px-2.5 rounded-ctl border bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus ${
+                  isOverrideInvalid ? 'border-danger' : 'border-line'
+                }`}
               />
             )}
           </div>
+
+          {pendingMatchConfirm && (
+            <div className="w-full rounded-ctl border border-warn/35 bg-warn-soft/55 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-warn-fg leading-relaxed min-w-0">
+                <span className="font-semibold">{pendingMatchConfirm.label}</span>
+                {creditAmountPreview !== null && (
+                  <>
+                    {' — '}
+                    <bdi dir="ltr" className="font-bold tnum">
+                      {formatMoney(creditAmountPreview)}
+                    </bdi>{' '}
+                    {currency}
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={isMatching}
+                  onClick={() => setPendingMatchConfirm(null)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="success"
+                  loading={isMatching}
+                  onClick={confirmPendingMatch}
+                >
+                  {t('common.confirm')}
+                </Button>
+              </div>
+            </div>
+          )}
 
           {confirmDismiss ? (
             <div className="flex items-center gap-1.5">

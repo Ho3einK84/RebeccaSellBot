@@ -42,7 +42,7 @@ export const HeaderUtilityActions: React.FC<HeaderUtilityActionsProps> = ({
         aria-label={t('common.themeToggle')}
         title={isDark ? t('common.themeLight') : t('common.themeDark')}
         onClick={toggleTheme}
-        className="!px-2"
+        className="rs-touch-hit !px-2.5"
       >
         {isDark ? (
           <Sun key="sun" className="h-3.5 w-3.5 text-warn-fg anim-pop" />
@@ -58,7 +58,7 @@ export const HeaderUtilityActions: React.FC<HeaderUtilityActionsProps> = ({
             aria-label={t('common.language')}
             title={t('common.switchLang')}
             onClick={() => void handleToggleLanguage()}
-            className="!px-2.5 text-[11px] font-semibold"
+            className="rs-touch-hit !px-2.5 text-[11px] font-semibold"
           >
             <Globe className="hidden sm:inline h-3.5 w-3.5 opacity-75 shrink-0" />
             <span>{locale === 'fa' ? 'EN' : 'FA'}</span>
@@ -76,7 +76,7 @@ export const HeaderUtilityActions: React.FC<HeaderUtilityActionsProps> = ({
               if (!isRefreshing) onRefresh();
             }}
             disabled={isRefreshing}
-            className="!px-2"
+            className="rs-touch-hit !px-2.5"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-brand-fg' : ''}`}

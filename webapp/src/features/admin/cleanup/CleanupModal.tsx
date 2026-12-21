@@ -1,3 +1,4 @@
+import '../registerAdminLocale.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Sparkles,
@@ -24,13 +25,15 @@ import { Input, Select } from '@/shared/components/ui/Input.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 import { Switch } from '@/shared/components/ui/Switch.js';
+import { Checkbox } from '@/shared/components/ui/Checkbox.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { EmptyState } from '@/shared/components/ui/EmptyState.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { parseSafeIntegerInput } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { OrphansSection } from './OrphansSection.js';
 
@@ -43,24 +46,31 @@ interface CleanupModalProps {
 type CleanupSubTab = 'expired' | 'orphans' | 'manual_review' | 'prune';
 type CandidateStatusKey = 'expired' | 'limited' | 'disabled' | 'on_hold';
 
-const CANDIDATE_STATUS_OPTIONS: Array<{ id: CandidateStatusKey; fa: string; en: string }> = [
-  { id: 'expired', fa: 'منقضی', en: 'Expired' },
-  { id: 'limited', fa: 'اتمام حجم', en: 'Limited' },
-  { id: 'disabled', fa: 'غیرفعال', en: 'Disabled' },
-  { id: 'on_hold', fa: 'در انتظار اتصال', en: 'On Hold' },
+const CANDIDATE_STATUS_OPTIONS = [
+  { id: 'expired' as CandidateStatusKey, labelKey: 'admin.cleanup.statusExpired' as const },
+  { id: 'limited' as CandidateStatusKey, labelKey: 'admin.cleanup.statusLimited' as const },
+  { id: 'disabled' as CandidateStatusKey, labelKey: 'admin.cleanup.statusDisabled' as const },
+  { id: 'on_hold' as CandidateStatusKey, labelKey: 'admin.cleanup.statusOnHold' as const },
 ];
 
-function localizePanelStatus(status: string | null | undefined, isFa: boolean): string {
-  const map: Record<string, { fa: string; en: string }> = {
-    expired: { fa: 'منقضی', en: 'Expired' },
-    limited: { fa: 'اتمام حجم', en: 'Limited' },
-    disabled: { fa: 'غیرفعال', en: 'Disabled' },
-    on_hold: { fa: 'در انتظار اتصال', en: 'On Hold' },
-    active: { fa: 'فعال', en: 'Active' },
-  };
-  if (!status) return isFa ? 'نامشخص' : 'Unknown';
-  const found = map[status];
-  return found ? (isFa ? found.fa : found.en) : status;
+function localizePanelStatus(
+  status: string | null | undefined,
+  t: ReturnType<typeof useLanguage>['t']
+): string {
+  switch (status) {
+    case 'expired':
+      return t('admin.cleanup.statusExpired');
+    case 'limited':
+      return t('admin.cleanup.statusLimited');
+    case 'disabled':
+      return t('admin.cleanup.statusDisabled');
+    case 'on_hold':
+      return t('admin.cleanup.statusOnHold');
+    case 'active':
+      return t('admin.cleanup.statusActive');
+    default:
+      return status ? status : t('admin.cleanup.statusUnknown');
+  }
 }
 
 function panelStatusVariant(status: string | null | undefined): BadgeVariant {
@@ -71,61 +81,49 @@ function panelStatusVariant(status: string | null | undefined): BadgeVariant {
   return 'warning';
 }
 
-function localizeIntentType(type: string, isFa: boolean): string {
-  if (type === 'new_config') return isFa ? 'خرید سرویس جدید' : 'New Config';
-  if (type === 'renew_config') return isFa ? 'تمدید سرویس' : 'Renewal';
+function localizeIntentType(type: string, t: ReturnType<typeof useLanguage>['t']): string {
+  if (type === 'new_config') return t('admin.cleanup.intentNewConfig');
+  if (type === 'renew_config') return t('admin.cleanup.intentRenewal');
   return type;
 }
 
-function localizePruneTable(key: string, isFa: boolean): string {
-  const map: Record<string, { fa: string; en: string }> = {
-    config_mutation_leases: {
-      fa: 'قفل‌های منقضی تغییرات کانفیگ',
-      en: 'Expired config mutation leases',
-    },
-    grammy_sessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
-    purchase_checkouts: { fa: 'سفارش‌های تسویه ناتمام', en: 'Expired purchase checkouts' },
-    scheduled_message_deletions: {
-      fa: 'صف حذف زمان‌بندی پیام‌ها',
-      en: 'Scheduled message deletions',
-    },
-    forapp_deposits: { fa: 'واریزهای منقضی ForApp', en: 'Expired ForApp deposits' },
-    broadcast_jobs: { fa: 'ارسال‌های همگانی قدیمی', en: 'Old broadcast jobs' },
-    bulk_gift_jobs: { fa: 'کمپین‌های هدیه گروهی قدیمی', en: 'Old bulk gift jobs' },
-    payment_orders: { fa: 'سفارش‌های پرداخت ناتمام', en: 'Abandoned payment orders' },
-    notification_deliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
-    audit_logs: { fa: 'لاگ‌های ممیزی قدیمی', en: 'Old audit logs' },
-    inventory_reservations: {
-      fa: 'رزروهای منقضی موجودی بسته‌ها',
-      en: 'Old inventory reservations',
-    },
-    pending_username_grants: { fa: 'اعطاهای کاربری مصرف/منقضی‌شده', en: 'Old username grants' },
-    channel_posts: { fa: 'پست‌های قدیمی کانال‌ها', en: 'Old channel posts' },
-    config_reconciliation_issues: {
-      fa: 'موارد حل‌شده تطبیق سرویس‌ها',
-      en: 'Resolved reconciliation issues',
-    },
-    analytics_daily_events: { fa: 'آمار روزانه قدیمی', en: 'Old daily analytics' },
-    notificationDeliveries: { fa: 'لاگ تحویل اعلان‌ها', en: 'Notification deliveries' },
-    botSessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
-    sessions: { fa: 'نشست‌های قدیمی ربات', en: 'Stale bot sessions' },
-    webappSessions: { fa: 'نشست‌های وب‌اپ', en: 'WebApp sessions' },
-    checkoutSessions: { fa: 'سفارش‌های ناتمام', en: 'Expired checkouts' },
-    purchaseIntents: { fa: 'اینتنت‌های خرید منقضی', en: 'Expired purchase intents' },
-    auditLogs: { fa: 'لاگ‌های ممیزی قدیمی', en: 'Old audit logs' },
-    funnelEvents: { fa: 'رویدادهای قیف قدیمی', en: 'Old funnel events' },
-    forappDeposits: { fa: 'واریزهای منقضی ForApp', en: 'Expired ForApp deposits' },
-    nowpaymentsOrders: { fa: 'سفارش‌های منقضی NOWPayments', en: 'Expired NOWPayments orders' },
-  };
-  const found = map[key];
-  return found ? (isFa ? found.fa : found.en) : key;
+const PRUNE_TABLE_KEYS = {
+  config_mutation_leases: 'admin.cleanup.pruneConfigMutationLeases',
+  grammy_sessions: 'admin.cleanup.pruneBotSessions',
+  purchase_checkouts: 'admin.cleanup.prunePurchaseCheckouts',
+  scheduled_message_deletions: 'admin.cleanup.pruneScheduledDeletions',
+  forapp_deposits: 'admin.cleanup.pruneForappDeposits',
+  broadcast_jobs: 'admin.cleanup.pruneBroadcastJobs',
+  bulk_gift_jobs: 'admin.cleanup.pruneBulkGiftJobs',
+  payment_orders: 'admin.cleanup.prunePaymentOrders',
+  notification_deliveries: 'admin.cleanup.pruneNotificationDeliveries',
+  audit_logs: 'admin.cleanup.pruneAuditLogs',
+  inventory_reservations: 'admin.cleanup.pruneInventoryReservations',
+  pending_username_grants: 'admin.cleanup.prunePendingUsernameGrants',
+  channel_posts: 'admin.cleanup.pruneChannelPosts',
+  config_reconciliation_issues: 'admin.cleanup.pruneReconciliationIssues',
+  analytics_daily_events: 'admin.cleanup.pruneDailyAnalytics',
+  notificationDeliveries: 'admin.cleanup.pruneNotificationDeliveries',
+  botSessions: 'admin.cleanup.pruneBotSessions',
+  sessions: 'admin.cleanup.pruneBotSessions',
+  webappSessions: 'admin.cleanup.pruneWebappSessions',
+  checkoutSessions: 'admin.cleanup.pruneCheckoutSessions',
+  purchaseIntents: 'admin.cleanup.prunePurchaseIntents',
+  auditLogs: 'admin.cleanup.pruneAuditLogs',
+  funnelEvents: 'admin.cleanup.pruneFunnelEvents',
+  forappDeposits: 'admin.cleanup.pruneForappDeposits',
+  nowpaymentsOrders: 'admin.cleanup.pruneNowpaymentsOrders',
+} as const;
+
+function localizePruneTable(key: string, t: ReturnType<typeof useLanguage>['t']): string {
+  const labelKey = PRUNE_TABLE_KEYS[key as keyof typeof PRUNE_TABLE_KEYS];
+  return labelKey ? t(labelKey) : key;
 }
 
 export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onNotify }) => {
-  const { locale, t } = useLanguage();
+  const { t } = useLanguage();
   const { formatMoney, formatNumber, formatBytes, formatIsoDate } = useFormatters();
   const queryClient = useQueryClient();
-  const isFa = locale === 'fa';
   const currency = t('common.currency');
 
   const [tab, setTab] = useState<CleanupSubTab>('expired');
@@ -170,8 +168,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
   }, [isOpen]);
 
   const { data: panelsData } = useQuery({
-    queryKey: queryKeys.panels,
-    queryFn: () => api.getAdminPanels(),
+    queryKey: queryKeys.panelsLite,
+    queryFn: () => api.getAdminPanels({ includeHealth: false }),
     enabled: isOpen,
     staleTime: 60_000,
   });
@@ -180,8 +178,9 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
   const panelNameById = useMemo(() => new Map(panels.map((p) => [p.id, p.name])), [panels]);
 
   const parsedMinDays = useMemo(() => {
-    const n = Number(normalizeInputDigits(minDaysExpired.trim()));
-    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+    const trimmed = minDaysExpired.trim();
+    if (!trimmed) return 0;
+    return parseSafeIntegerInput(trimmed, { min: 0, max: 3650 }) ?? 0;
   }, [minDaysExpired]);
 
   const expiredParams = useMemo(
@@ -198,6 +197,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
     data: previewData,
     isLoading: previewLoading,
     isFetching: previewFetching,
+    isError: previewError,
     refetch: refetchPreview,
   } = useQuery({
     queryKey: queryKeys.cleanupExpired(expiredParams),
@@ -215,6 +215,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
   const {
     data: manualReviewData,
     isLoading: manualReviewLoading,
+    isError: manualReviewError,
     refetch: refetchManualReview,
   } = useQuery({
     queryKey: queryKeys.cleanupManualReview,
@@ -251,9 +252,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
     setAutoExcludeVip(s.expired_cleanup_exclude_vip !== 'false');
   }, [previewData?.settings, settingsDirty]);
 
-  const parsedGraceDays = Number(normalizeInputDigits(graceDays.trim()));
-  const graceDaysValid =
-    Number.isInteger(parsedGraceDays) && parsedGraceDays >= 1 && parsedGraceDays <= 365;
+  const parsedGraceDays = parseSafeIntegerInput(graceDays, { min: 1, max: 365 });
+  const graceDaysValid = parsedGraceDays !== null;
 
   const executeExpiredMutation = useMutation({
     mutationFn: () =>
@@ -265,9 +265,11 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       setSelectedIds(new Set());
       setConfirmExecuteExpired(false);
       onNotify(
-        isFa
-          ? `حذف شد: ${formatNumber(res.deleted)} | رد شد: ${formatNumber(res.skipped)} | خطا: ${formatNumber(res.failed)}`
-          : `Deleted: ${res.deleted} | Skipped: ${res.skipped} | Failed: ${res.failed}`,
+        t('admin.cleanup.deletedSkippedFailed', {
+          v0: formatNumber(res.deleted),
+          v1: formatNumber(res.skipped),
+          v2: formatNumber(res.failed),
+        }),
         res.failed > 0 ? 'error' : 'success'
       );
       void refetchPreview();
@@ -275,34 +277,23 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.panels });
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'پاکسازی ناموفق بود.' : 'Cleanup failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error'),
   });
 
   const saveSettingsMutation = useMutation({
     mutationFn: () =>
       api.updateCleanupSettings({
         expired_cleanup_enabled: autoEnabled ? 'true' : 'false',
-        expired_cleanup_grace_days: String(parsedGraceDays),
+        expired_cleanup_grace_days: String(parsedGraceDays ?? 14),
         expired_cleanup_include_limited: autoIncludeLimited ? 'true' : 'false',
         expired_cleanup_exclude_vip: autoExcludeVip ? 'true' : 'false',
       }),
     onSuccess: () => {
       setSettingsDirty(false);
-      onNotify(
-        isFa ? 'تنظیمات پاکسازی خودکار ذخیره شد.' : 'Auto-cleanup settings saved.',
-        'success'
-      );
+      onNotify(t('admin.cleanup.autoCleanupSettingsSaved'), 'success');
       void refetchPreview();
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ذخیره تنظیمات ناموفق بود.' : 'Save failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error'),
   });
 
   const resolveManualMutation = useMutation({
@@ -310,17 +301,13 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       api.resolveCleanupManualReview(payload.intentId, { resolution: payload.resolution }),
     onSuccess: () => {
       setConfirmManualAction(null);
-      onNotify(isFa ? 'سفارش بررسی دستی حل‌وفصل شد.' : 'Manual review order resolved.', 'success');
+      onNotify(t('admin.cleanup.manualReviewOrderResolved'), 'success');
       void refetchManualReview();
       void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'analytics'] });
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'حل‌وفصل سفارش ناموفق بود.' : 'Resolve failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error'),
   });
 
   const pruneMutation = useMutation({
@@ -329,17 +316,11 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       setConfirmPrune(false);
       setPruneResult({ summary: res.summary, totalDeleted: res.totalDeleted });
       onNotify(
-        isFa
-          ? `پاکسازی انجام شد (${formatNumber(res.totalDeleted)} رکورد حذف شد).`
-          : `Data pruning finished (${res.totalDeleted} rows removed).`,
+        t('admin.cleanup.dataPruningFinishedRowsRemoved', { v0: formatNumber(res.totalDeleted) }),
         'success'
       );
     },
-    onError: (err) =>
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'پاکسازی دیتابیس ناموفق بود.' : 'Prune failed',
-        'error'
-      ),
+    onError: (err) => onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error'),
   });
 
   const toggleStatus = (st: CandidateStatusKey) => {
@@ -368,12 +349,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
           <Sparkles />
         </IconTile>
       }
-      title={isFa ? 'مرکز پاکسازی و نگهداری' : 'Cleanup & Maintenance Center'}
-      subtitle={
-        isFa
-          ? 'پاکسازی هوشمند منقضی‌ها، مدیریت پیشرفته Orphan، بررسی دستی و نگهداری دیتابیس'
-          : 'Live-verified expired cleanup, advanced orphan repair, manual review & DB maintenance'
-      }
+      title={t('admin.cleanup.cleanupMaintenanceCenter')}
+      subtitle={t('admin.cleanup.liveVerifiedExpiredCleanupAdvanced')}
       footer={
         <div className="flex items-center justify-end">
           <Button type="button" variant="secondary" size="sm" onClick={onClose}>
@@ -386,31 +363,31 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
         <SegmentedControl
           value={tab}
           onChange={setTab}
-          ariaLabel={isFa ? 'بخش‌های مرکز پاکسازی' : 'Cleanup sections'}
+          ariaLabel={t('admin.cleanup.cleanupSections')}
           options={[
             {
               id: 'expired',
-              label: isFa ? 'منقضی‌ها' : 'Expired',
+              label: t('admin.cleanup.expired'),
               icon: Trash2,
               tone: 'warn',
             },
             {
               id: 'orphans',
-              label: isFa ? 'Orphanها' : 'Orphans',
+              label: t('admin.cleanup.orphans'),
               icon: Puzzle,
               count: openOrphansCount > 0 ? formatNumber(openOrphansCount) : null,
               tone: openOrphansCount > 0 ? 'warn' : 'brand',
             },
             {
               id: 'manual_review',
-              label: isFa ? 'بررسی دستی' : 'Manual Review',
+              label: t('admin.cleanup.manualReview'),
               icon: AlertTriangle,
               count: manualIntents.length > 0 ? formatNumber(manualIntents.length) : null,
               tone: manualIntents.length > 0 ? 'danger' : 'default',
             },
             {
               id: 'prune',
-              label: isFa ? 'پاکسازی DB' : 'DB Prune',
+              label: t('admin.cleanup.dbPrune'),
               icon: Database,
               tone: 'default',
             },
@@ -424,7 +401,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
               {/* Localized status filter chips */}
               <div className="space-y-1.5">
                 <span className="text-[11px] font-medium text-ink-muted block">
-                  {isFa ? 'وضعیت سرویس‌های هدف' : 'Target Service Statuses'}
+                  {t('admin.cleanup.targetServiceStatuses')}
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {CANDIDATE_STATUS_OPTIONS.map((opt) => {
@@ -441,7 +418,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                             : 'bg-surface-2 border-line text-ink-soft hover:text-ink'
                         }`}
                       >
-                        {isFa ? opt.fa : opt.en}
+                        {t(opt.labelKey)}
                       </button>
                     );
                   })}
@@ -451,7 +428,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'حداقل روز پس از انقضا' : 'Min days expired'}
+                    {t('admin.cleanup.minDaysExpired')}
                   </label>
                   <Input
                     type="text"
@@ -464,10 +441,10 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                 </div>
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'فیلتر پنل' : 'Panel'}
+                    {t('admin.cleanup.panel')}
                   </label>
                   <Select compact value={panelId} onChange={(e) => setPanelId(e.target.value)}>
-                    <option value="">{isFa ? 'همه پنل‌ها' : 'All panels'}</option>
+                    <option value="">{t('admin.cleanup.allPanels')}</option>
                     {panels.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -479,24 +456,22 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
-                  <span className="text-xs text-ink">
-                    {isFa ? 'محافظت از گروه‌های VIP' : 'Exclude VIP groups'}
-                  </span>
+                  <span className="text-xs text-ink">{t('admin.cleanup.excludeVipGroups')}</span>
                   <Switch
                     checked={excludeVip}
                     onChange={setExcludeVip}
-                    ariaLabel={isFa ? 'محافظت از گروه‌های VIP' : 'Exclude VIP groups'}
+                    ariaLabel={t('admin.cleanup.excludeVipGroups')}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2 rounded-ctl border border-ok/25 bg-ok-soft px-3 py-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ok-fg">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>{isFa ? 'تأیید زنده روی پنل' : 'Verify live panel'}</span>
+                    <span>{t('admin.cleanup.verifyLivePanel')}</span>
                   </span>
                   <Switch
                     checked={verifyLivePanel}
                     onChange={setVerifyLivePanel}
-                    ariaLabel={isFa ? 'تأیید زنده روی پنل قبل از حذف' : 'Verify live panel'}
+                    ariaLabel={t('admin.cleanup.verifyLivePanel2')}
                   />
                 </div>
               </div>
@@ -521,33 +496,31 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                         size="xs"
                         loading={executeExpiredMutation.isPending}
                         onClick={() => executeExpiredMutation.mutate()}
+                        icon={<Trash2 className="w-3.5 h-3.5" />}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{isFa ? 'تأیید حذف نهایی' : 'Confirm Delete'}</span>
+                        <span>{t('admin.cleanup.confirmDelete')}</span>
                       </Button>
                     </div>
                   }
                 >
-                  {isFa
-                    ? `${formatNumber(selectedIds.size)} سرویس انتخاب‌شده از پنل و دیتابیس حذف شوند؟ این عملیات قابل بازگشت نیست.`
-                    : `Permanently delete ${selectedIds.size} selected config(s) from panel and database?`}
+                  {t('admin.cleanup.permanentlyDeleteSelectedConfigS', {
+                    v0: formatNumber(selectedIds.size),
+                  })}
                 </AlertBanner>
               )}
 
               <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-line">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge variant="neutral" size="xs" className="tnum">
-                    {isFa
-                      ? `${formatNumber(candidates.length)} کاندیدا`
-                      : `${candidates.length} candidates`}
+                    {t('admin.cleanup.candidates', { v0: formatNumber(candidates.length) })}
                   </Badge>
                   {(previewData?.totalBytesFreed ?? 0) > 0 && (
                     <Badge variant="info" size="xs" className="tnum">
                       <HardDrive className="w-3 h-3" />
                       <span>
-                        {isFa
-                          ? `حجم ثبت‌شده: ${formatBytes(previewData?.totalBytesFreed ?? 0)}`
-                          : `Tracked traffic: ${formatBytes(previewData?.totalBytesFreed ?? 0)}`}
+                        {t('admin.cleanup.trackedTraffic', {
+                          v0: formatBytes(previewData?.totalBytesFreed ?? 0),
+                        })}
                       </span>
                     </Badge>
                   )}
@@ -560,9 +533,9 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                     size="xs"
                     loading={previewFetching}
                     onClick={() => void refetchPreview()}
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>{isFa ? 'بروزرسانی لیست' : 'Refresh'}</span>
+                    <span>{t('admin.cleanup.refresh')}</span>
                   </Button>
                   {!confirmExecuteExpired && (
                     <Button
@@ -574,9 +547,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>
-                        {isFa
-                          ? `حذف انتخاب‌شده‌ها (${formatNumber(selectedIds.size)})`
-                          : `Delete Selected (${selectedIds.size})`}
+                        {t('admin.cleanup.deleteSelected', { v0: formatNumber(selectedIds.size) })}
                       </span>
                     </Button>
                   )}
@@ -589,9 +560,10 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
               {candidates.length > 0 && (
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs text-ink-muted tnum">
-                    {isFa
-                      ? `${formatNumber(selectedIds.size)} از ${formatNumber(candidates.length)} انتخاب شده`
-                      : `${selectedIds.size} of ${candidates.length} selected`}
+                    {t('admin.cleanup.ofSelected', {
+                      v0: formatNumber(selectedIds.size),
+                      v1: formatNumber(candidates.length),
+                    })}
                   </span>
                   <button
                     type="button"
@@ -599,28 +571,37 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                     className="text-xs font-medium text-brand-fg hover:underline cursor-pointer"
                   >
                     {selectedIds.size === candidates.length
-                      ? isFa
-                        ? 'لغو انتخاب همه'
-                        : 'Deselect all'
-                      : isFa
-                        ? 'انتخاب همه'
-                        : 'Select all'}
+                      ? t('admin.cleanup.deselectAll')
+                      : t('admin.cleanup.selectAll')}
                   </button>
                 </div>
               )}
 
               {previewLoading ? (
                 <SkeletonList count={3} />
+              ) : previewError && !previewData ? (
+                <AlertBanner
+                  tone="danger"
+                  action={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      icon={<RefreshCw className="w-3.5 h-3.5" />}
+                      onClick={() => void refetchPreview()}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  }
+                >
+                  {t('common.networkError')}
+                </AlertBanner>
               ) : candidates.length === 0 ? (
                 <EmptyState
                   icon={<Sparkles />}
                   tone="ok"
-                  title={isFa ? 'سرویس منقضی مطابق این فیلتر یافت نشد' : 'No matching configs'}
-                  description={
-                    isFa
-                      ? 'فیلترها را تغییر دهید یا حداقل روز انقضا را کمتر کنید.'
-                      : 'Adjust status filters or lower minimum days expired.'
-                  }
+                  title={t('admin.cleanup.noMatchingConfigs')}
+                  description={t('admin.cleanup.adjustStatusFiltersOrLower')}
                 />
               ) : (
                 <div className="space-y-1.5">
@@ -637,9 +618,8 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            className="rs-checkbox shrink-0"
+                          <Checkbox
+                            className="shrink-0"
                             checked={checked}
                             onChange={() => {
                               setSelectedIds((prev) => {
@@ -671,9 +651,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                                 <>
                                   <span>·</span>
                                   <span>
-                                    {isFa
-                                      ? `${formatNumber(c.daysExpired)} روز گذشته`
-                                      : `${c.daysExpired}d ago`}
+                                    {t('admin.cleanup.dAgo', { v0: formatNumber(c.daysExpired) })}
                                   </span>
                                 </>
                               )}
@@ -686,7 +664,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           dot
                           className="shrink-0"
                         >
-                          {localizePanelStatus(c.panelStatus, isFa)}
+                          {localizePanelStatus(c.panelStatus, t)}
                         </Badge>
                       </label>
                     );
@@ -708,22 +686,20 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                   </IconTile>
                   <div className="min-w-0">
                     <span className="text-xs font-semibold text-ink block truncate">
-                      {isFa ? 'پاکسازی خودکار زمان‌بندی‌شده' : 'Scheduled Auto-Cleanup'}
+                      {t('admin.cleanup.scheduledAutoCleanup')}
                     </span>
                     <span className="text-[11px] text-ink-muted block truncate">
                       {autoEnabled
-                        ? isFa
-                          ? `فعال · مهلت ${formatNumber(parsedGraceDays || 14)} روز`
-                          : `Active · ${parsedGraceDays || 14}d grace`
-                        : isFa
-                          ? 'غیرفعال (برای تنظیم کلیک کنید)'
-                          : 'Disabled (tap to configure)'}
+                        ? t('admin.cleanup.activeDGrace', {
+                            v0: formatNumber(parsedGraceDays || 14),
+                          })
+                        : t('admin.cleanup.disabledTapToConfigure')}
                     </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <Badge variant={autoEnabled ? 'success' : 'neutral'} size="xs" dot>
-                    {autoEnabled ? (isFa ? 'فعال' : 'On') : isFa ? 'خاموش' : 'Off'}
+                    {autoEnabled ? t('admin.cleanup.on') : t('admin.cleanup.off')}
                   </Badge>
                   {autoSettingsOpen ? (
                     <ChevronUp className="w-4 h-4 text-ink-muted" />
@@ -737,7 +713,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                 <div className="space-y-3 pt-2.5 border-t border-line">
                   <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
                     <span className="text-xs font-medium text-ink">
-                      {isFa ? 'فعال‌سازی پاکسازی خودکار' : 'Enable scheduled auto-cleanup'}
+                      {t('admin.cleanup.enableScheduledAutoCleanup')}
                     </span>
                     <Switch
                       checked={autoEnabled}
@@ -745,14 +721,14 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                         setAutoEnabled(checked);
                         setSettingsDirty(true);
                       }}
-                      ariaLabel={isFa ? 'فعال‌سازی پاکسازی خودکار' : 'Enable auto-cleanup'}
+                      ariaLabel={t('admin.cleanup.enableAutoCleanup')}
                     />
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
                       <span className="text-xs text-ink">
-                        {isFa ? 'شامل سرویس‌های اتمام حجم' : 'Include data-limited'}
+                        {t('admin.cleanup.includeDataLimited')}
                       </span>
                       <Switch
                         checked={autoIncludeLimited}
@@ -760,12 +736,12 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           setAutoIncludeLimited(checked);
                           setSettingsDirty(true);
                         }}
-                        ariaLabel={isFa ? 'شامل سرویس‌های اتمام حجم' : 'Include data-limited'}
+                        ariaLabel={t('admin.cleanup.includeDataLimited')}
                       />
                     </div>
                     <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
                       <span className="text-xs text-ink">
-                        {isFa ? 'محافظت از گروه‌های VIP' : 'Exclude VIP groups'}
+                        {t('admin.cleanup.excludeVipGroups')}
                       </span>
                       <Switch
                         checked={autoExcludeVip}
@@ -773,7 +749,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           setAutoExcludeVip(checked);
                           setSettingsDirty(true);
                         }}
-                        ariaLabel={isFa ? 'محافظت از VIP در پاکسازی خودکار' : 'Exclude VIP'}
+                        ariaLabel={t('admin.cleanup.excludeVip')}
                       />
                     </div>
                   </div>
@@ -781,7 +757,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
                     <div className="sm:col-span-2 space-y-1">
                       <label className="text-[11px] text-ink-muted block">
-                        {isFa ? 'دوره مهلت قبل از حذف (۱ تا ۳۶۵ روز)' : 'Grace period (1–365 days)'}
+                        {t('admin.cleanup.gracePeriod1365Days')}
                       </label>
                       <Input
                         type="text"
@@ -802,16 +778,14 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                       disabled={!graceDaysValid || saveSettingsMutation.isPending}
                       loading={saveSettingsMutation.isPending}
                       onClick={() => saveSettingsMutation.mutate()}
+                      icon={<Save className="w-3.5 h-3.5" />}
                     >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{isFa ? 'ذخیره تنظیمات' : 'Save Settings'}</span>
+                      <span>{t('admin.cleanup.saveSettings')}</span>
                     </Button>
                   </div>
                   {!graceDaysValid && (
                     <p className="text-[11px] text-danger-fg m-0">
-                      {isFa
-                        ? 'دوره مهلت باید عدد صحیح بین ۱ تا ۳۶۵ روز باشد.'
-                        : 'Grace days must be an integer between 1 and 365.'}
+                      {t('admin.cleanup.graceDaysMustBeAn')}
                     </p>
                   )}
                 </div>
@@ -835,18 +809,29 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
           <div className="space-y-2.5">
             {manualReviewLoading ? (
               <SkeletonList count={2} />
+            ) : manualReviewError && !manualReviewData ? (
+              <AlertBanner
+                tone="danger"
+                action={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={() => void refetchManualReview()}
+                  >
+                    {t('common.retry')}
+                  </Button>
+                }
+              >
+                {t('common.networkError')}
+              </AlertBanner>
             ) : manualIntents.length === 0 ? (
               <EmptyState
                 icon={<CheckCircle2 />}
                 tone="ok"
-                title={
-                  isFa ? 'هیچ سفارش نیازمند بررسی دستی وجود ندارد' : 'No orders need manual review'
-                }
-                description={
-                  isFa
-                    ? 'همه سفارش‌ها به‌طور خودکار تکمیل یا تسویه شده‌اند.'
-                    : 'All purchase intents have settled cleanly.'
-                }
+                title={t('admin.cleanup.noOrdersNeedManualReview')}
+                description={t('admin.cleanup.allPurchaseIntentsHaveSettled')}
               />
             ) : (
               manualIntents.map((intent) => {
@@ -866,7 +851,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           </span>
                         </div>
                         <div className="text-[11px] text-ink-muted flex items-center gap-1.5 flex-wrap tnum">
-                          <span>{localizeIntentType(intent.type, isFa)}</span>
+                          <span>{localizeIntentType(intent.type, t)}</span>
                           {intent.configUsername && (
                             <>
                               <span>·</span>
@@ -877,16 +862,14 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           )}
                           <span>·</span>
                           <span>
-                            {isFa
-                              ? `${formatNumber(intent.retryCount)} تلاش`
-                              : `${intent.retryCount} retries`}
+                            {t('admin.cleanup.retries', { v0: formatNumber(intent.retryCount) })}
                           </span>
                           <span>·</span>
                           <span>{formatIsoDate(intent.createdAt)}</span>
                         </div>
                       </div>
                       <Badge variant="error" size="xs" dot>
-                        {isFa ? 'نیازمند بررسی دستی' : 'Manual Review'}
+                        {t('admin.cleanup.manualReview2')}
                       </Badge>
                     </div>
 
@@ -920,18 +903,14 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                                 })
                               }
                             >
-                              <span>{isFa ? 'تأیید اجرا' : 'Confirm'}</span>
+                              <span>{t('admin.cleanup.confirm')}</span>
                             </Button>
                           </div>
                         }
                       >
                         {pendingConfirm === 'complete'
-                          ? isFa
-                            ? 'تکمیل سفارش پس از بررسی وجود سرویس روی پنل تأیید شود؟'
-                            : 'Verify config on panel and mark this order completed?'
-                          : isFa
-                            ? 'مبلغ رزروشده به کیف پول کاربر برگردانده و سفارش لغو شود؟'
-                            : 'Release reserved funds back to the user wallet?'}
+                          ? t('admin.cleanup.verifyConfigOnPanelAnd')
+                          : t('admin.cleanup.releaseReservedFundsBackTo')}
                       </AlertBanner>
                     ) : (
                       <div className="flex items-center justify-end gap-2 flex-wrap pt-2 border-t border-line/70">
@@ -948,7 +927,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           }
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>{isFa ? 'بازگشت وجه و آزادسازی' : 'Refund & Release'}</span>
+                          <span>{t('admin.cleanup.refundRelease')}</span>
                         </Button>
                         <Button
                           type="button"
@@ -960,7 +939,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                           }
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{isFa ? 'تکمیل سفارش' : 'Mark Completed'}</span>
+                          <span>{t('admin.cleanup.markCompleted')}</span>
                         </Button>
                       </div>
                     )}
@@ -975,9 +954,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
         {tab === 'prune' && (
           <Card plain padding="md" className="space-y-3.5">
             <AlertBanner tone="info">
-              {isFa
-                ? 'رکوردهای منقضی و قدیمی جداول عملیاتی (لاگ‌های تحویل اعلان، نشست‌های قدیمی، سفارش‌های منقضی و...) مطابق سیاست نگهداری پاکسازی می‌شوند. داده‌های مالی، کاربران و سرویس‌های فعال دست‌نخورده باقی می‌مانند.'
-                : 'Prunes expired operational records (notification logs, stale sessions, expired checkouts) per retention policy. Users, financial ledgers, and active services are untouched.'}
+              {t('admin.cleanup.prunesExpiredOperationalRecordsNotification')}
             </AlertBanner>
 
             {confirmPrune ? (
@@ -1000,14 +977,14 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                       size="xs"
                       loading={pruneMutation.isPending}
                       onClick={() => pruneMutation.mutate()}
+                      icon={<Database className="w-3.5 h-3.5" />}
                     >
-                      <Database className="w-3.5 h-3.5" />
-                      <span>{isFa ? 'تأیید و اجرا' : 'Confirm Prune'}</span>
+                      <span>{t('admin.cleanup.confirmPrune')}</span>
                     </Button>
                   </div>
                 }
               >
-                {isFa ? 'پاکسازی دستی دیتابیس همین حالا اجرا شود؟' : 'Run database pruning now?'}
+                {t('admin.cleanup.runDatabasePruningNow')}
               </AlertBanner>
             ) : (
               <div>
@@ -1019,7 +996,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
                   onClick={() => setConfirmPrune(true)}
                 >
                   <Database className="w-4 h-4" />
-                  <span>{isFa ? 'اجرای پاکسازی دستی دیتابیس' : 'Run Data Pruning Now'}</span>
+                  <span>{t('admin.cleanup.runDataPruningNow')}</span>
                 </Button>
               </div>
             )}
@@ -1028,20 +1005,16 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
               <div className="rounded-tile border border-line bg-surface-2 p-3 space-y-2">
                 <div className="flex items-center justify-between border-b border-line pb-2">
                   <span className="text-xs font-semibold text-ink">
-                    {isFa ? 'نتیجه پاکسازی' : 'Pruning Result'}
+                    {t('admin.cleanup.pruningResult')}
                   </span>
                   <Badge variant={pruneResult.totalDeleted > 0 ? 'success' : 'neutral'} size="xs">
-                    {isFa
-                      ? `مجموع: ${formatNumber(pruneResult.totalDeleted)} رکورد`
-                      : `Total: ${formatNumber(pruneResult.totalDeleted)} rows`}
+                    {t('admin.cleanup.totalRows', { v0: formatNumber(pruneResult.totalDeleted) })}
                   </Badge>
                 </div>
                 <div className="space-y-1.5">
                   {Object.entries(pruneResult.summary).map(([table, count]) => (
                     <div key={table} className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-ink-soft truncate">
-                        {localizePruneTable(table, isFa)}
-                      </span>
+                      <span className="text-ink-soft truncate">{localizePruneTable(table, t)}</span>
                       <span className="font-semibold tnum text-ink shrink-0">
                         {formatNumber(count)}
                       </span>

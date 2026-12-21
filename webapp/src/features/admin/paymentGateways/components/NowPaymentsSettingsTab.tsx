@@ -17,7 +17,7 @@ import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { parseSafeIntegerInput } from '@/shared/lib/formatters.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
@@ -37,10 +37,8 @@ interface NowPaymentsSettingsTabProps {
 }
 
 function parseIntField(raw: string): number | undefined {
-  const cleaned = normalizeInputDigits(raw).replace(/[^\d]/g, '').trim();
-  if (!cleaned) return undefined;
-  const num = Number(cleaned);
-  return Number.isSafeInteger(num) ? num : undefined;
+  const parsed = parseSafeIntegerInput(raw, { min: 0 });
+  return parsed !== null ? parsed : undefined;
 }
 
 export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
@@ -64,6 +62,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
   const [cashback, setCashback] = useState(String(config.cashbackPercent));
   const [expiry, setExpiry] = useState(String(config.orderExpiryMinutes));
   const [isDirty, setIsDirty] = useState(false);
+  const [confirmClearSecret, setConfirmClearSecret] = useState<'apiKey' | 'ipnSecret' | null>(null);
   const [lastTestResult, setLastTestResult] = useState<TestNowPaymentsResponse | null>(null);
 
   const hydratedRef = useRef(false);
@@ -81,20 +80,12 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
   }, [config, isDirty]);
 
   const saveMutation = useMutation({
-    mutationFn: (override?: { apiKey?: null; ipnSecret?: null }) =>
+    mutationFn: () =>
       api.updateAdminNowPaymentsConfig({
         enabled,
         sandbox,
-        ...(override?.apiKey === null
-          ? { apiKey: null }
-          : apiKey.trim()
-            ? { apiKey: apiKey.trim() }
-            : {}),
-        ...(override?.ipnSecret === null
-          ? { ipnSecret: null }
-          : ipnSecret.trim()
-            ? { ipnSecret: ipnSecret.trim() }
-            : {}),
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(ipnSecret.trim() ? { ipnSecret: ipnSecret.trim() } : {}),
         rateMode,
         manualUsdRateToman: parseIntField(manualRate),
         minAmountToman: parseIntField(minAmount),
@@ -106,6 +97,26 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
       setApiKey('');
       setIpnSecret('');
       setIsDirty(false);
+      queryClient.setQueryData<AdminPaymentGatewaysResponse>(queryKeys.paymentGateways, (prev) =>
+        prev ? { ...prev, nowpayments: res.nowpayments } : prev
+      );
+      triggerHaptic('success');
+      onNotify(t('admin.paymentGateways.savedNotify'), 'success');
+    },
+    onError: (err: Error) => {
+      triggerHaptic('error');
+      onNotify(err.message || t('common.error'), 'error');
+    },
+  });
+
+  // Isolated secret deletion mutation — never persists unrelated dirty draft fields
+  const clearSecretMutation = useMutation({
+    mutationFn: (field: 'apiKey' | 'ipnSecret') =>
+      api.updateAdminNowPaymentsConfig(field === 'apiKey' ? { apiKey: null } : { ipnSecret: null }),
+    onSuccess: (res, field) => {
+      setConfirmClearSecret(null);
+      if (field === 'apiKey') setApiKey('');
+      else setIpnSecret('');
       queryClient.setQueryData<AdminPaymentGatewaysResponse>(queryKeys.paymentGateways, (prev) =>
         prev ? { ...prev, nowpayments: res.nowpayments } : prev
       );
@@ -175,7 +186,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
       className="space-y-3.5"
       onSubmit={(e) => {
         e.preventDefault();
-        saveMutation.mutate(undefined);
+        saveMutation.mutate();
       }}
     >
       {/* Enable & Sandbox Card */}
@@ -328,17 +339,43 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                   ? `${t('admin.paymentGateways.configured')}${config.apiKeyMasked ? ` (${config.apiKeyMasked})` : ''}`
                   : t('admin.paymentGateways.notConfigured')}
               </Badge>
-              {config.apiKeyConfigured && (
-                <button
-                  type="button"
-                  disabled={saveMutation.isPending}
-                  onClick={() => saveMutation.mutate({ apiKey: null })}
-                  title={t('admin.paymentGateways.clearSecretBtn')}
-                  className="inline-flex items-center justify-center w-6 h-6 rounded-ctl text-ink-muted hover:text-danger-fg hover:bg-danger-soft/50 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
+              {config.apiKeyConfigured &&
+                (confirmClearSecret === 'apiKey' ? (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={clearSecretMutation.isPending}
+                      onClick={() => setConfirmClearSecret(null)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="danger"
+                      loading={clearSecretMutation.isPending}
+                      onClick={() => clearSecretMutation.mutate('apiKey')}
+                    >
+                      {t('common.confirm')}
+                    </Button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saveMutation.isPending || clearSecretMutation.isPending}
+                    onClick={() => {
+                      triggerHaptic('warning');
+                      setConfirmClearSecret('apiKey');
+                    }}
+                    title={t('admin.paymentGateways.clearSecretBtn')}
+                    aria-label={t('admin.paymentGateways.clearSecretBtn')}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-ctl text-ink-muted hover:text-danger-fg hover:bg-danger-soft/50 cursor-pointer rs-focus"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ))}
             </div>
           </div>
           <input
@@ -355,7 +392,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
               setIsDirty(true);
             }}
             placeholder={t('admin.paymentGateways.npApiKeyPlaceholder')}
-            className="w-full h-11 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+            className="w-full h-11 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
           />
         </div>
 
@@ -370,17 +407,43 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                   ? `${t('admin.paymentGateways.configured')}${config.ipnSecretMasked ? ` (${config.ipnSecretMasked})` : ''}`
                   : t('admin.paymentGateways.notConfigured')}
               </Badge>
-              {config.ipnSecretConfigured && (
-                <button
-                  type="button"
-                  disabled={saveMutation.isPending}
-                  onClick={() => saveMutation.mutate({ ipnSecret: null })}
-                  title={t('admin.paymentGateways.clearSecretBtn')}
-                  className="inline-flex items-center justify-center w-6 h-6 rounded-ctl text-ink-muted hover:text-danger-fg hover:bg-danger-soft/50 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
+              {config.ipnSecretConfigured &&
+                (confirmClearSecret === 'ipnSecret' ? (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={clearSecretMutation.isPending}
+                      onClick={() => setConfirmClearSecret(null)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="danger"
+                      loading={clearSecretMutation.isPending}
+                      onClick={() => clearSecretMutation.mutate('ipnSecret')}
+                    >
+                      {t('common.confirm')}
+                    </Button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saveMutation.isPending || clearSecretMutation.isPending}
+                    onClick={() => {
+                      triggerHaptic('warning');
+                      setConfirmClearSecret('ipnSecret');
+                    }}
+                    title={t('admin.paymentGateways.clearSecretBtn')}
+                    aria-label={t('admin.paymentGateways.clearSecretBtn')}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-ctl text-ink-muted hover:text-danger-fg hover:bg-danger-soft/50 cursor-pointer rs-focus"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ))}
             </div>
           </div>
           <input
@@ -397,7 +460,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
               setIsDirty(true);
             }}
             placeholder={t('admin.paymentGateways.npIpnSecretPlaceholder')}
-            className="w-full h-11 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+            className="w-full h-11 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
           />
         </div>
       </Card>
@@ -450,7 +513,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                 setManualRate(e.target.value);
                 setIsDirty(true);
               }}
-              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
             />
           </label>
 
@@ -467,7 +530,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                 setCashback(e.target.value);
                 setIsDirty(true);
               }}
-              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
             />
           </label>
 
@@ -484,7 +547,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                 setMinAmount(e.target.value);
                 setIsDirty(true);
               }}
-              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
             />
           </label>
 
@@ -501,7 +564,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                 setMaxAmount(e.target.value);
                 setIsDirty(true);
               }}
-              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
             />
           </label>
 
@@ -518,7 +581,7 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
                 setExpiry(e.target.value);
                 setIsDirty(true);
               }}
-              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-xs font-mono text-ink rs-focus"
+              className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
             />
           </label>
         </div>
@@ -530,8 +593,8 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
             className="flex-1"
             loading={saveMutation.isPending}
             disabled={saveMutation.isPending}
+            icon={<Save className="w-4 h-4" />}
           >
-            <Save className="w-4 h-4" />
             <span>
               {saveMutation.isPending
                 ? t('admin.paymentGateways.saving')
@@ -543,8 +606,8 @@ export const NowPaymentsSettingsTab: React.FC<NowPaymentsSettingsTabProps> = ({
             variant="secondary"
             loading={testMutation.isPending}
             onClick={() => testMutation.mutate()}
+            icon={<ShieldCheck className="w-4 h-4 text-ok-fg" />}
           >
-            <ShieldCheck className="w-4 h-4 text-ok-fg" />
             <span>
               {testMutation.isPending
                 ? t('admin.paymentGateways.npTesting')

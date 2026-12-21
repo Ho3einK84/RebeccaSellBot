@@ -51,7 +51,6 @@ import {
 
 import type { GlassTempo } from './engine'
 import { GLASS_REVEAL, GlassLayer, GlassReveal, GlassSwap, followGlass, type GlassMaterial } from './glass-layer'
-import { GlassPopupAnchor, GlassPopupContext } from './glass-popup'
 
 export type GlassButtonGroupSize = 'sm' | 'md' | 'lg'
 export type GlassButtonGroupOrientation = 'horizontal' | 'vertical'
@@ -168,8 +167,6 @@ export function GlassButtonGroup({
   ...rest
 }: GlassButtonGroupProps) {
   const vertical = orientation === 'vertical'
-  // Under a GlassDropdownMenu the group is the menu's anchor: the list swells out of its body.
-  const popup = useContext(GlassPopupContext)
   // A group of groups is only a row (or a stack) with space between them: each inner group
   // is its own body of glass, so some actions sit together and some apart.
   if (Children.toArray(children).some((child) => isValidElement(child) && child.type === GlassButtonGroup)) {
@@ -189,12 +186,11 @@ export function GlassButtonGroup({
       loop={loop}
       data-glass-host=""
       data-glass-tempo={tempo}
-      data-glass-fill={popup && material === 'tinted' ? '' : undefined}
       className={`inline-flex shrink-0 ${vertical ? 'flex-col items-stretch' : 'items-center'} ${corners} ${bodies[size].pad} font-semibold whitespace-nowrap select-none ${fallback[material]} ${white} ${className}`}
       {...rest}
     >
       {/* The glass layer must be the host's first child. */}
-      {popup ? <GlassPopupAnchor popup={popup} /> : <GlassLayer material={material} tint={tint} optics={vertical ? STACKED : undefined} />}
+      <GlassLayer material={material} tint={tint} optics={vertical ? STACKED : undefined} />
       <GroupContext.Provider value={{ size, vertical }}>{children}</GroupContext.Provider>
     </Frame>
   )

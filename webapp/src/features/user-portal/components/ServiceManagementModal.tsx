@@ -42,6 +42,7 @@ import {
   ServiceTrafficBar,
   ServiceExpiryView,
   formatServiceCreatedDate,
+  getServiceStatusInfo,
 } from './ServiceStatusTraffic.js';
 import { AutoRenewModal } from './AutoRenewModal.js';
 import { SmartConnectButtons } from './SmartConnectButtons.js';
@@ -60,16 +61,16 @@ interface ServiceManagementModalProps {
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
-function localizeResetStrategy(strategy: string, isFa: boolean): string {
+function localizeResetStrategy(strategy: string, t: ReturnType<typeof useLanguage>['t']): string {
   switch (strategy.toLowerCase()) {
     case 'day':
-      return isFa ? 'روزانه' : 'Daily';
+      return t('user.services.resetDaily');
     case 'week':
-      return isFa ? 'هفتگی' : 'Weekly';
+      return t('user.services.resetWeekly');
     case 'month':
-      return isFa ? 'ماهانه' : 'Monthly';
+      return t('user.services.resetMonthly');
     case 'year':
-      return isFa ? 'سالانه' : 'Yearly';
+      return t('user.services.resetYearly');
     default:
       return strategy;
   }
@@ -145,8 +146,6 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
 
   const isSubCopied = isCopied(`modal-sub-${config.id}`);
   const isDisabled = config.panelStatus === 'disabled';
-  const hasSubModalOpen =
-    confirmAction !== null || isAutoRenewModalOpen || isTransferModalOpen || isDeleteModalOpen;
 
   const invalidateConfigQueries = async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.user.configs });
@@ -331,7 +330,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   return (
     <>
       <Modal
-        isOpen={isOpen && !hasSubModalOpen}
+        isOpen={isOpen}
         onClose={onClose}
         maxWidth="lg"
         title={
@@ -448,7 +447,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   usageData.dataLimitResetStrategy !== 'no_reset' ? (
                     <Badge variant="neutral" size="xs">
                       {t('user.services.resetCycleLabel')}{' '}
-                      {localizeResetStrategy(usageData.dataLimitResetStrategy, locale === 'fa')}
+                      {localizeResetStrategy(usageData.dataLimitResetStrategy, t)}
                     </Badge>
                   ) : null}
                   {usageData.nextPlans && usageData.nextPlans.length > 0 ? (
@@ -793,8 +792,8 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                     onClick={() => void handleSaveLabel(labelInput)}
                     disabled={isSavingLabel || labelUnchanged}
                     loading={isSavingLabel}
+                    icon={<Save className="w-3.5 h-3.5 shrink-0" />}
                   >
-                    <Save className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('user.services.personalLabelSave')}</span>
                   </Button>
                 </div>
@@ -865,7 +864,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                 </span>
               </div>
               <span className="text-[11px] opacity-80">
-                {isDisabled ? t('user.services.statusDisabled') : t('user.services.statusActive')}
+                {getServiceStatusInfo(config.panelStatus, t).label}
               </span>
             </button>
 
@@ -981,6 +980,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       <Modal
         isOpen={confirmAction === 'disable' || confirmAction === 'enable'}
         onClose={() => setConfirmAction(null)}
+        busy={isTogglingStatus}
         maxWidth="sm"
         title={
           confirmAction === 'enable'
@@ -1027,6 +1027,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       <Modal
         isOpen={confirmAction === 'revoke'}
         onClose={() => setConfirmAction(null)}
+        busy={isRevoking}
         maxWidth="sm"
         title={t('user.services.revokeTitle')}
         icon={

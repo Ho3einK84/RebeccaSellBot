@@ -125,6 +125,7 @@ export class BroadcastService {
     disableNotification?: boolean;
     pinMessage?: boolean;
     scheduledAt?: Date | null;
+    idempotencyKey?: string | null;
   }): Promise<BroadcastJob> {
     const parseMode: BroadcastParseMode =
       params.parseMode === 'Markdown' || params.parseMode === 'plain' ? params.parseMode : 'HTML';
@@ -152,26 +153,72 @@ export class BroadcastService {
         : null;
 
     const db = getDb();
-    const jobId = crypto.randomUUID();
+    const trimmedKey =
+      typeof params.idempotencyKey === 'string' && params.idempotencyKey.trim()
+        ? params.idempotencyKey.trim().slice(0, 128)
+        : null;
+    const jobId = trimmedKey
+      ? (() => {
+          const hex = crypto
+            .createHash('sha256')
+            .update(`broadcast:${params.actorTelegramId}:${trimmedKey}`)
+            .digest('hex');
+          return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+        })()
+      : crypto.randomUUID();
     return db
       .transaction(async (tx) => {
-        await tx.insert(broadcastJobs).values({
-          id: jobId,
-          actorTelegramId: params.actorTelegramId,
-          audience: params.audience,
-          groupId: cleanGroupId,
-          panelId: cleanPanelId,
-          localeFilter: cleanLocale,
-          parseMode,
-          mediaType: mediaFileId ? mediaType : 'none',
-          mediaFileId,
-          buttonsJson,
-          disableNotification: Boolean(params.disableNotification),
-          pinMessage: Boolean(params.pinMessage),
-          scheduledAt,
-          message: params.message,
-          status: 'queued',
-        });
+        if (trimmedKey) {
+          const [inserted] = await tx
+            .insert(broadcastJobs)
+            .values({
+              id: jobId,
+              actorTelegramId: params.actorTelegramId,
+              audience: params.audience,
+              groupId: cleanGroupId,
+              panelId: cleanPanelId,
+              localeFilter: cleanLocale,
+              parseMode,
+              mediaType: mediaFileId ? mediaType : 'none',
+              mediaFileId,
+              buttonsJson,
+              disableNotification: Boolean(params.disableNotification),
+              pinMessage: Boolean(params.pinMessage),
+              scheduledAt,
+              message: params.message,
+              status: 'queued',
+            })
+            .onConflictDoNothing({ target: broadcastJobs.id })
+            .returning();
+
+          if (!inserted) {
+            const [existing] = await tx
+              .select()
+              .from(broadcastJobs)
+              .where(eq(broadcastJobs.id, jobId))
+              .limit(1);
+            if (existing) return existing;
+            throw new Error('BROADCAST_CREATE_FAILED');
+          }
+        } else {
+          await tx.insert(broadcastJobs).values({
+            id: jobId,
+            actorTelegramId: params.actorTelegramId,
+            audience: params.audience,
+            groupId: cleanGroupId,
+            panelId: cleanPanelId,
+            localeFilter: cleanLocale,
+            parseMode,
+            mediaType: mediaFileId ? mediaType : 'none',
+            mediaFileId,
+            buttonsJson,
+            disableNotification: Boolean(params.disableNotification),
+            pinMessage: Boolean(params.pinMessage),
+            scheduledAt,
+            message: params.message,
+            status: 'queued',
+          });
+        }
 
         const combinedCondition = buildCombinedAudienceSql(params.audience, {
           groupId: cleanGroupId,

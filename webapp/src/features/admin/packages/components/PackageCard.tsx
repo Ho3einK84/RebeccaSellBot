@@ -30,6 +30,8 @@ interface PackageCardProps {
   index: number;
   totalCount: number;
   reorderEnabled: boolean;
+  lowStockThreshold?: number;
+  atLimit?: boolean;
   categoriesById: ReadonlyMap<string, AdminCategoryDto>;
   targetsById: ReadonlyMap<string, AdminTargetPanelDto>;
   isToggling: boolean;
@@ -46,6 +48,8 @@ export const PackageCard: React.FC<PackageCardProps> = ({
   index,
   totalCount,
   reorderEnabled,
+  lowStockThreshold = 5,
+  atLimit = false,
   categoriesById,
   targetsById,
   isToggling,
@@ -161,7 +165,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
                 variant={
                   pkg.stockRemaining <= 0
                     ? 'error'
-                    : pkg.stockRemaining <= 5
+                    : pkg.stockRemaining <= lowStockThreshold
                       ? 'warning'
                       : 'success'
                 }
@@ -313,6 +317,7 @@ export const PackageCard: React.FC<PackageCardProps> = ({
           <Button
             variant="ghost"
             size="xs"
+            disabled={atLimit}
             onClick={() => onClone(pkg)}
             title={t('admin.packages.actions.clone')}
             aria-label={t('admin.packages.actions.clone')}

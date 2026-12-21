@@ -20,6 +20,7 @@ import { useToast } from '@/shared/components/ui/Toast.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { StatusScreen } from '@/shared/components/ui/StatusScreen.js';
 import { Skeleton, SkeletonCard, SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { AppShell } from '@/shared/components/layout/AppShell.js';
 import { DesktopNav } from '@/shared/components/layout/DesktopNav.js';
@@ -131,8 +132,8 @@ const SectionErrorCard: React.FC<{
         onClick={onRetry}
         disabled={isRetrying}
         loading={isRetrying}
+        icon={<RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />}
       >
-        <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
         <span>{t('common.retry')}</span>
       </Button>
     </Card>
@@ -349,7 +350,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         if (prev.length >= 2 && prev[prev.length - 2] === tab) {
           return prev.slice(0, -1);
         }
-        return [...prev, tab];
+        const next = [...prev, tab];
+        return next.length > 10 ? next.slice(next.length - 10) : next;
       });
     }
     setVisitedTabs((prev) => {
@@ -366,8 +368,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     switchTab('services');
   };
 
+  const isBlockingGate =
+    is401 || isBanned || isMaintenance || isForcedJoinRequired || isRegistrationBlocked;
   const canNavigateBack =
-    tabHistory.length > 1 || activeTab !== 'dashboard' || Boolean(isAdminView && onSwitchToAdmin);
+    !isBlockingGate &&
+    (tabHistory.length > 1 || activeTab !== 'dashboard' || Boolean(isAdminView && onSwitchToAdmin));
 
   const handleBack = () => {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -399,7 +404,22 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     }
   };
 
-  useTelegramBackButton(handleBack, canNavigateBack);
+  useTelegramBackButton(handleBack, canNavigateBack, 'tab');
+
+  // Honor deep-link section focus hints (`tab_wheel` / `tab_trial`) once initial data loads
+  useEffect(() => {
+    if (!bootstrapReady || isBlockingGate) return;
+    const targetId = initialDeepLink.focusWheel
+      ? 'lucky-wheel-section'
+      : initialDeepLink.openTrial
+        ? 'free-trial-section'
+        : null;
+    if (!targetId || typeof document === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [bootstrapReady, isBlockingGate, initialDeepLink.focusWheel, initialDeepLink.openTrial]);
 
   const profile = profileData?.user ?? null;
   const settings = profileData?.settings ?? null;
@@ -456,22 +476,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   // Dedicated 401 Session Expired Screen
   if (is401) {
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
-        <Card
-          padding="lg"
-          className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 text-center"
-        >
-          <IconTile tone="warn" size="lg">
-            <LogOut />
-          </IconTile>
-          <div className="flex flex-col gap-1.5">
-            <h2 className="m-0 text-base font-semibold sm:text-lg leading-[1.4]">
-              {t('user.sessionExpiredTitle')}
-            </h2>
-            <p className="m-0 text-xs leading-relaxed text-ink-muted">
-              {t('user.sessionExpiredDesc')}
-            </p>
-          </div>
+      <StatusScreen
+        tone="warn"
+        icon={<LogOut />}
+        title={t('user.sessionExpiredTitle')}
+        description={t('user.sessionExpiredDesc')}
+        actions={
           <div className="w-full flex flex-col gap-2 pt-2 border-t border-line">
             <Button variant="primary" size="md" block onClick={() => window.location.reload()}>
               <RefreshCw className="w-4 h-4" />
@@ -488,8 +498,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               </Button>
             )}
           </div>
-        </Card>
-      </div>
+        }
+      />
     );
   }
 
@@ -497,22 +507,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   if (isBanned) {
     const support = resolveSupportFromError(bannedError);
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
-        <Card
-          padding="lg"
-          className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-danger/30 text-center"
-        >
-          <IconTile tone="danger" size="lg">
-            <ShieldAlert />
-          </IconTile>
-          <div className="flex flex-col gap-1.5">
-            <h2 className="m-0 text-base font-semibold text-danger-fg sm:text-lg leading-[1.4]">
-              {t('user.accountBannedTitle')}
-            </h2>
-            <p className="m-0 text-xs leading-relaxed text-ink-muted">
-              {t('user.accountBannedDesc')}
-            </p>
-          </div>
+      <StatusScreen
+        tone="danger"
+        icon={<ShieldAlert />}
+        title={<span className="text-danger-fg">{t('user.accountBannedTitle')}</span>}
+        description={t('user.accountBannedDesc')}
+        actions={
           <div className="w-full flex flex-col gap-2 pt-2 border-t border-line">
             {support.url && (
               <a
@@ -538,8 +538,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <span>{t('user.backToBot')}</span>
             </Button>
           </div>
-        </Card>
-      </div>
+        }
+      />
     );
   }
 
@@ -563,22 +563,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         : t('auth.registrationClosedMessage'));
 
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
-        <Card
-          padding="lg"
-          className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-warn/35 text-center"
-        >
-          <IconTile tone="warn" size="lg">
-            {isInviteOnly ? <Ticket /> : <Lock />}
-          </IconTile>
-          <div className="flex flex-col gap-1.5">
-            <h2 className="m-0 text-base font-semibold text-ink sm:text-lg leading-[1.4]">
-              {blockTitle}
-            </h2>
-            <p className="m-0 text-xs leading-relaxed text-ink-muted whitespace-pre-line">
-              {blockMessage}
-            </p>
-          </div>
+      <StatusScreen
+        tone="warn"
+        icon={isInviteOnly ? <Ticket /> : <Lock />}
+        title={blockTitle}
+        description={<span className="whitespace-pre-line">{blockMessage}</span>}
+        actions={
           <div className="w-full flex flex-col gap-2 pt-2 border-t border-line">
             {support.url && (
               <a
@@ -604,8 +594,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <span>{t('user.backToBot')}</span>
             </Button>
           </div>
-        </Card>
-      </div>
+        }
+      />
     );
   }
 
@@ -613,22 +603,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   if (isMaintenance) {
     const support = resolveSupportFromError(maintenanceError);
     return (
-      <div className="safe-top safe-bottom relative flex min-h-[var(--rs-vh)] w-full flex-col items-center justify-center bg-canvas p-4 text-ink">
-        <Card
-          padding="lg"
-          className="anim-rise relative z-10 flex w-full max-w-sm flex-col items-center gap-4 border-warn/35 text-center"
-        >
-          <IconTile tone="warn" size="lg">
-            <Wrench />
-          </IconTile>
-          <div className="flex flex-col gap-1.5">
-            <h2 className="m-0 text-base font-semibold text-ink sm:text-lg leading-[1.4]">
-              {t('user.maintenanceTitle')}
-            </h2>
-            <p className="m-0 text-xs leading-relaxed text-ink-muted">
-              {t('user.maintenanceDesc')}
-            </p>
-          </div>
+      <StatusScreen
+        tone="warn"
+        icon={<Wrench />}
+        title={t('user.maintenanceTitle')}
+        description={t('user.maintenanceDesc')}
+        actions={
           <div className="w-full flex flex-col gap-2 pt-2 border-t border-line">
             <Button variant="primary" size="md" block onClick={() => window.location.reload()}>
               <RefreshCw className="w-4 h-4 shrink-0" />
@@ -650,8 +630,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <span>{t('user.backToBot')}</span>
             </Button>
           </div>
-        </Card>
-      </div>
+        }
+      />
     );
   }
 
@@ -699,7 +679,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           onRefresh={handleRefresh}
           isAdminView={isAdminView}
           onSwitchToAdmin={onSwitchToAdmin}
-          balance={activeTab === 'dashboard' ? undefined : profile?.availableBalance}
+          balance={
+            activeTab === 'dashboard' || activeTab === 'wallet'
+              ? undefined
+              : profile?.availableBalance
+          }
           currency={settings?.currency}
           onOpenWallet={() => switchTab('wallet')}
           isRefreshing={isRefreshing}
@@ -854,6 +838,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                     pendingReceipt={pendingReceipt}
                     activePaymentOrder={activePaymentOrder}
                     deficitContext={walletDeficit}
+                    isActive={activeTab === 'wallet'}
                     onClearDeficit={() => setWalletDeficit(null)}
                     onNotify={(msg, type) => notify(msg, type ?? 'success')}
                   />

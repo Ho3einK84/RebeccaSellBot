@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture
 
-> **Last synced with version:** `v0.8.0`
+> **Last synced with version:** `v0.9.0`
 
 Unified User & Admin **Telegram Mini App** built with **Fastify 5** + **React 19** / **Tailwind CSS v4** / **@ui-sdk/react** Liquid Glass / **TanStack Query**, providing feature parity with the Telegram bot.
 
@@ -24,8 +24,8 @@ Mini App Launch (initData + optional start_param / query)
 ```
 
 - **Subpath-Agnostic Build, Compression & Security Headers (`vite.config.ts`, `basePath.ts`, `server.ts`):** Builds with `base: './'` so one `dist/webapp` works at `/` or `/bot<12hex>`. Fastify serves Brotli/Gzip responses via `@fastify/compress`, enforces CSP (`frame-ancestors`), `Referrer-Policy`, `Permissions-Policy`, conditional HSTS, and `Cache-Control: no-store` on `/api/*`, caches `index.html` with `<meta name="rsbot-base-path" content="..." />`, redirects bare `${basePath}` (`301`) to `${basePath}/` preserving query strings, isolates session cookies per subpath, and normalizes subpath paths inside `userGuard`.
-- **Lean Code-Split WebView Bundle & Instant Transitions:** Lazy-loaded tabs/modals, `requestIdleCallback`-deferred `vendor-glass` chunk loading (shipping `0 B` of WebGL2 to non-WebGL2 or `prefers-reduced-motion` clients), visited-tab state caching (`content-visibility: hidden` + `inert`), below-the-fold list virtualization (`content-visibility: auto`), pure-CSS `overscroll-behavior: contain` stacked modals, and RTL-aware horizontal scroll fade hints.
-- **Defensive & Aggregated Client (`api.ts`, `UserPortal.tsx`, `ModulesTab.tsx`):** Single-round-trip `GET /api/user/bootstrap` (hydrating profile/configs/transactions) and `GET /api/admin/modules/summary` (replacing 9 parallel queries), 20s timeouts, single-flight `401` recovery (`onSessionExpired`), and explicit `ApiClientError(202)` handling for pending settlement states.
+- **Lean Code-Split WebView Bundle & Instant Transitions:** Lazy-loaded tabs/modals, split `core-{fa,en}` vs lazy `admin-{fa,en}` locale chunks (keeping ~92 KB of Admin copy out of customer downloads), `requestIdleCallback`-deferred `vendor-glass` chunk loading (shipping `0 B` of WebGL2 to non-WebGL2 or `prefers-reduced-motion` clients and pruning unused sweep/gather/popup/wave modules), visited-tab state caching (`content-visibility: hidden` + `inert`), below-the-fold list virtualization (`content-visibility: auto`), hardened Portal modals with focus trap, `#root` `inert`, `busy` dismissal locks, and pure-CSS `overscroll-behavior: contain` scroll isolation, WCAG AA calibrated tokens, and RTL-aware horizontal scroll fade hints.
+- **Defensive & Aggregated Client (`api.ts`, `UserPortal.tsx`, `ModulesTab.tsx`):** Parallelized single-round-trip `GET /api/user/bootstrap` (hydrating profile/configs/transactions) and lightweight `GET /api/admin/modules/summary` (replacing 9 parallel queries without external exchange-rate stalls), `?includeHealth=0` panel pickers, 20s timeouts, single-flight `401` recovery (`onSessionExpired`), non-408 4xx retry suppression, atomic BulkGift/Broadcast idempotency, and explicit `ApiClientError(202)` handling for pending settlement states.
 
 ---
 

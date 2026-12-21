@@ -21,6 +21,7 @@ import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 import { Switch } from '@/shared/components/ui/Switch.js';
 import { SkeletonList } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { ApiClientError, api } from '@/shared/lib/api.js';
@@ -48,10 +49,9 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
   onRenewed,
   onNotify,
 }) => {
-  const { t, locale } = useLanguage();
+  const { t } = useLanguage();
   const { formatMoney, formatNumber, formatId, sanitizeDisplayName } = useFormatters();
   const queryClient = useQueryClient();
-  const isFa = locale === 'fa';
   const currency = t('common.currency');
 
   const [mode, setMode] = useState<RenewMode>('package');
@@ -244,9 +244,11 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
     },
     onSuccess: (res) => {
       onNotify(
-        isFa
-          ? `سرویس ${res.configUsername} با مبلغ ${formatMoney(res.amount)} ${currency} از کیف پول کاربر تمدید شد.`
-          : `Renewed ${res.configUsername} for ${formatMoney(res.amount)} ${currency} from user's wallet.`,
+        t('admin.renewConfig.renewedForFromUserS', {
+          v0: res.configUsername,
+          v1: formatMoney(res.amount),
+          v2: currency,
+        }),
         'success'
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.userDossier(user.telegramId) });
@@ -258,9 +260,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
     },
     onError: (err: unknown) => {
       if (err instanceof ApiClientError && err.code === 'PURCHASE_OUTCOME_PENDING') {
-        const pendingMsg = isFa
-          ? 'درخواست تمدید در حال بررسی نهایی با پنل است و مبلغ موقتاً رزرو مانده است. لطفاً چند لحظه بعد وضعیت سرویس را بررسی کنید.'
-          : 'Renewal outcome is pending panel verification; funds stay reserved. Please check service status shortly.';
+        const pendingMsg = t('admin.renewConfig.renewalOutcomeIsPendingPanel');
         onNotify(pendingMsg, 'error');
         void queryClient.invalidateQueries({ queryKey: queryKeys.userDossier(user.telegramId) });
         onRenewed();
@@ -270,32 +270,17 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
       const code = err instanceof ApiClientError ? err.code : undefined;
       let msg: string;
       if (code === 'USER_BANNED') {
-        msg = isFa
-          ? 'کاربر مسدود است و امکان تمدید از کیف پول وجود ندارد.'
-          : 'User is banned and cannot be billed for renewal.';
+        msg = t('admin.renewConfig.userIsBannedAndCannot');
       } else if (code === 'PURCHASE_IN_PROGRESS') {
-        msg = isFa
-          ? 'یک خرید یا تمدید دیگر برای این کاربر در حال انجام است. لطفاً چند لحظه بعد دوباره تلاش کنید.'
-          : 'Another purchase or renewal is already in progress for this user. Please retry shortly.';
+        msg = t('admin.renewConfig.anotherPurchaseOrRenewalIs');
       } else if (code === 'PANEL_DOWN') {
-        msg = isFa
-          ? 'پنل VPN در دسترس نیست. لطفاً چند لحظه بعد دوباره تلاش کنید.'
-          : 'VPN panel is currently unavailable. Please retry shortly.';
+        msg = t('admin.renewConfig.vpnPanelIsCurrentlyUnavailable');
       } else if (code === 'INVENTORY_UNAVAILABLE') {
-        msg = isFa
-          ? 'ظرفیت یا موجودی این بسته تکمیل شده است.'
-          : 'Selected package is currently out of stock or reached its limit.';
+        msg = t('admin.renewConfig.selectedPackageIsCurrentlyOut');
       } else if (code === 'INSUFFICIENT_BALANCE') {
-        msg = isFa
-          ? 'موجودی کیف پول کاربر برای تمدید کافی نیست.'
-          : 'User has insufficient wallet balance for renewal.';
+        msg = t('admin.renewConfig.userHasInsufficientWalletBalance');
       } else {
-        msg =
-          err instanceof Error
-            ? err.message
-            : isFa
-              ? 'تمدید سرویس ناموفق بود.'
-              : 'Service renewal failed.';
+        msg = mapApiErrorToMessage(err, t, 'admin.renewConfig.serviceRenewalFailed');
       }
       setError(msg);
       setConfirmStep(false);
@@ -319,7 +304,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="md"
-      title={isFa ? 'تمدید سرویس (از کیف پول کاربر)' : 'Renew Service (User Wallet)'}
+      title={t('admin.renewConfig.renewServiceUserWallet')}
       subtitle={
         <bdi dir="ltr" className="font-mono text-brand-fg font-medium">
           {config.configUsername}
@@ -350,9 +335,9 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               className="flex-1"
               loading={renewMutation.isPending}
               onClick={() => renewMutation.mutate()}
+              icon={<Check className="w-3.5 h-3.5" />}
             >
-              <Check className="w-3.5 h-3.5" />
-              <span>{isFa ? 'تأیید و کسر از کاربر' : 'Confirm & Charge User'}</span>
+              <span>{t('admin.renewConfig.confirmChargeUser')}</span>
             </Button>
           </div>
         ) : (
@@ -378,7 +363,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               }}
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{isFa ? 'ادامه و تأیید' : 'Review & Confirm'}</span>
+              <span>{t('admin.renewConfig.reviewConfirm')}</span>
             </Button>
           </div>
         )
@@ -391,7 +376,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
             <div className="flex items-center gap-1.5 text-xs font-semibold text-brand-fg min-w-0">
               <Wallet className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">
-                {isFa ? `کیف پول کاربر: ${displayName}` : `User Wallet: ${displayName}`}
+                {t('admin.renewConfig.userWallet', { v0: displayName })}
               </span>
               <bdi dir="ltr" className="text-[11px] opacity-80 font-mono shrink-0">
                 #{formatId(user.telegramId)}
@@ -410,7 +395,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
           <div className="flex items-center justify-between gap-2 text-xs pt-1 border-t border-brand/15">
             <div className="space-y-0.5">
               <span className="text-[11px] text-ink-muted block">
-                {isFa ? 'موجودی قابل استفاده کاربر' : 'Available User Balance'}
+                {t('admin.renewConfig.availableUserBalance')}
               </span>
               <span className="font-bold tnum text-sm text-ink">
                 <bdi dir="ltr">{formatMoney(data?.wallet.availableBalance ?? user.balance)}</bdi>{' '}
@@ -418,7 +403,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               </span>
               {(data?.wallet.creditLimit ?? 0) > 0 && (
                 <span className="block text-[10.5px] text-ink-soft tnum">
-                  {isFa ? 'قدرت خرید با اعتبار:' : 'Purchasing power:'}{' '}
+                  {t('admin.renewConfig.purchasingPower')}{' '}
                   <bdi dir="ltr">{formatMoney(data!.wallet.purchasingPower)}</bdi> {currency}
                 </span>
               )}
@@ -435,7 +420,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                 }}
               >
                 <Wallet className="w-3 h-3" />
-                <span>{isFa ? 'شارژ کاربر' : 'Top Up User'}</span>
+                <span>{t('admin.renewConfig.topUpUser')}</span>
               </Button>
             )}
           </div>
@@ -452,15 +437,13 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               </Button>
             }
           >
-            {isFa ? 'خطا در دریافت گزینه‌های تمدید سرویس.' : 'Failed to load renewal options.'}
+            {t('admin.renewConfig.failedToLoadRenewalOptions')}
           </AlertBanner>
         )}
 
         {isUserBanned && (
           <AlertBanner tone="danger" icon={<AlertTriangle />}>
-            {isFa
-              ? 'این کاربر مسدود است؛ برای تمدید سرویس از کیف پول ابتدا رفع مسدودی کنید.'
-              : 'This user is banned; unban the user before renewing from their wallet.'}
+            {t('admin.renewConfig.thisUserIsBannedUnban')}
           </AlertBanner>
         )}
 
@@ -476,8 +459,8 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                   setConfirmStep(false);
                 }}
                 options={[
-                  { id: 'package', label: isFa ? 'بسته آماده' : 'Package', icon: Package },
-                  { id: 'custom', label: isFa ? 'حجم دلخواه' : 'Custom Volume', icon: Sliders },
+                  { id: 'package', label: t('admin.renewConfig.package'), icon: Package },
+                  { id: 'custom', label: t('admin.renewConfig.customVolume'), icon: Sliders },
                 ]}
               />
             )}
@@ -486,9 +469,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               <div className="space-y-2 max-h-[260px] overflow-y-auto pe-0.5">
                 {data.packages.length === 0 ? (
                   <p className="text-xs text-center py-6 text-ink-muted m-0">
-                    {isFa
-                      ? 'بستهٔ سازگاری برای این سرویس یافت نشد.'
-                      : 'No compatible packages found for this service.'}
+                    {t('admin.renewConfig.noCompatiblePackagesFoundFor')}
                   </p>
                 ) : (
                   data.packages.map((pkg) => {
@@ -515,32 +496,30 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                               <span className="font-semibold text-xs text-ink">{pkg.name}</span>
                               {!pkg.available && (
                                 <Badge variant="error" size="xs">
-                                  {isFa ? 'ناموجود' : 'Out of stock'}
+                                  {t('admin.renewConfig.outOfStock')}
                                 </Badge>
                               )}
                               {pkg.shortfall > 0 && pkg.available && (
                                 <Badge variant="warning" size="xs">
-                                  {isFa
-                                    ? `کمبود ${formatMoney(pkg.shortfall)}`
-                                    : `Short ${formatMoney(pkg.shortfall)}`}
+                                  {t('admin.renewConfig.short', { v0: formatMoney(pkg.shortfall) })}
                                 </Badge>
                               )}
                             </div>
                             <div className="text-[11px] text-ink-muted tnum flex items-center gap-1.5 flex-wrap">
                               <span>
-                                {formatNumber(pkg.gbAmount)} {isFa ? 'گیگ' : 'GB'}
+                                {formatNumber(pkg.gbAmount)} {t('admin.renewConfig.gb')}
                               </span>
                               <span>·</span>
                               <span>
-                                {formatNumber(pkg.durationDays)} {isFa ? 'روز' : 'd'}
+                                {formatNumber(pkg.durationDays)} {t('admin.renewConfig.d')}
                               </span>
                               {pkg.rolloverEnabled && pkg.projectedTotalGb !== null && (
                                 <>
                                   <span>·</span>
                                   <span className="text-brand-fg">
-                                    {isFa
-                                      ? `مجموع: ${formatNumber(pkg.projectedTotalGb)} گیگ`
-                                      : `Total: ${pkg.projectedTotalGb} GB`}
+                                    {t('admin.renewConfig.totalGb', {
+                                      v0: formatNumber(pkg.projectedTotalGb),
+                                    })}
                                   </span>
                                 </>
                               )}
@@ -572,9 +551,10 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               <div className="space-y-3">
                 <div className="space-y-1.5">
                   <label htmlFor={customGbInputId} className="text-xs font-medium text-ink block">
-                    {isFa
-                      ? `حجم (گیگابایت — بین ${formatNumber(data.customVolume.minGb)} تا ${formatNumber(data.customVolume.maxGb)})`
-                      : `Volume (GB — ${data.customVolume.minGb} to ${data.customVolume.maxGb})`}
+                    {t('admin.renewConfig.volumeGbTo', {
+                      v0: formatNumber(data.customVolume.minGb),
+                      v1: formatNumber(data.customVolume.maxGb),
+                    })}
                   </label>
                   <Input
                     id={customGbInputId}
@@ -589,9 +569,10 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                   />
                   {!customValid && (
                     <p className="text-[11px] text-danger-fg m-0 tnum">
-                      {isFa
-                        ? `لطفاً عدد صحیح بین ${formatNumber(data.customVolume.minGb)} تا ${formatNumber(data.customVolume.maxGb)} گیگابایت وارد کنید.`
-                        : `Enter a whole number between ${data.customVolume.minGb} and ${data.customVolume.maxGb} GB.`}
+                      {t('admin.renewConfig.enterAWholeNumberBetween', {
+                        v0: formatNumber(data.customVolume.minGb),
+                        v1: formatNumber(data.customVolume.maxGb),
+                      })}
                     </p>
                   )}
                   {gbPresets.length > 0 && (
@@ -610,7 +591,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                               : 'bg-surface-2 border-line text-ink-soft hover:text-ink'
                           }`}
                         >
-                          {formatNumber(preset)} {isFa ? 'گیگ' : 'GB'}
+                          {formatNumber(preset)} {t('admin.renewConfig.gb')}
                         </button>
                       ))}
                     </div>
@@ -620,9 +601,13 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                 <Card subCard padding="sm" className="space-y-1.5 text-xs tnum">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-ink-muted">
-                      {isFa
-                        ? `مدت: ${formatNumber(data.customVolume.defaultDays)} روز · هر گیگ ${formatMoney(activeCustomQuote?.pricePerGb ?? data.customVolume.pricePerGb)} ${currency}`
-                        : `Duration: ${data.customVolume.defaultDays}d · ${formatMoney(activeCustomQuote?.pricePerGb ?? data.customVolume.pricePerGb)}/GB`}
+                      {t('admin.renewConfig.customDurationAndRate', {
+                        days: formatNumber(data.customVolume.defaultDays),
+                        price: formatMoney(
+                          activeCustomQuote?.pricePerGb ?? data.customVolume.pricePerGb
+                        ),
+                        currency,
+                      })}
                     </span>
                     <div className="text-end shrink-0">
                       {activeCustomQuote && activeCustomQuote.discountAmount > 0 && (
@@ -635,7 +620,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                       ) : isQuoteSyncing ? (
                         <span className="inline-flex items-center gap-1 text-ink-muted">
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-fg" />
-                          <span>{isFa ? 'محاسبه...' : 'Calculating...'}</span>
+                          <span>{t('admin.renewConfig.calculating')}</span>
                         </span>
                       ) : (
                         <span className="font-bold text-ok-fg">
@@ -646,9 +631,7 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                   </div>
                   {isQuoteError && (
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-line/70 text-[11px] text-danger-fg">
-                      <span>
-                        {isFa ? 'خطا در دریافت قیمت دقیق از سرور.' : 'Failed to fetch exact quote.'}
-                      </span>
+                      <span>{t('admin.renewConfig.failedToFetchExactQuote')}</span>
                       <Button
                         type="button"
                         size="xs"
@@ -667,13 +650,13 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                         {activeCustomQuote.rolloverEnabled &&
                         activeCustomQuote.projectedTotalGb !== null ? (
                           <span>
-                            {isFa
-                              ? `مجموع پس از تمدید: ${formatNumber(activeCustomQuote.projectedTotalGb)} گیگ`
-                              : `Projected total: ${activeCustomQuote.projectedTotalGb} GB`}
+                            {t('admin.renewConfig.projectedTotalGb', {
+                              v0: formatNumber(activeCustomQuote.projectedTotalGb),
+                            })}
                             {activeCustomQuote.projectedTotalDays !== null
-                              ? isFa
-                                ? ` · ${formatNumber(activeCustomQuote.projectedTotalDays)} روز`
-                                : ` · ${activeCustomQuote.projectedTotalDays}d`
+                              ? t('admin.renewConfig.d2', {
+                                  v0: formatNumber(activeCustomQuote.projectedTotalDays),
+                                })
                               : ''}
                           </span>
                         ) : (
@@ -705,14 +688,15 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
                         onOpenBalanceModal(user);
                       }}
                     >
-                      {isFa ? 'شارژ کاربر' : 'Top Up User'}
+                      {t('admin.renewConfig.topUpUser')}
                     </Button>
                   ) : undefined
                 }
               >
-                {isFa
-                  ? `موجودی کاربر ${formatMoney(shortfall)} ${currency} کم است. ابتدا کیف پول کاربر را شارژ کنید.`
-                  : `User is short by ${formatMoney(shortfall)} ${currency}. Top up the user's balance first.`}
+                {t('admin.renewConfig.userIsShortByTop', {
+                  v0: formatMoney(shortfall),
+                  v1: currency,
+                })}
               </AlertBanner>
             )}
 
@@ -720,23 +704,24 @@ export const AdminRenewConfigModal: React.FC<AdminRenewConfigModalProps> = ({
               <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
                 <span className="inline-flex items-center gap-1.5 text-xs text-ink">
                   <Bell className="w-3.5 h-3.5 text-brand-fg shrink-0" />
-                  <span>
-                    {isFa ? 'ارسال اطلاع‌رسانی تمدید به کاربر' : 'Notify user via Telegram'}
-                  </span>
+                  <span>{t('admin.renewConfig.notifyUserViaTelegram')}</span>
                 </span>
                 <Switch
                   checked={notifyUser}
                   onChange={setNotifyUser}
-                  ariaLabel={isFa ? 'ارسال اطلاع‌رسانی تمدید به کاربر' : 'Notify user via Telegram'}
+                  ariaLabel={t('admin.renewConfig.notifyUserViaTelegram')}
                 />
               </div>
             )}
 
             {confirmStep && (
               <AlertBanner tone="info">
-                {isFa
-                  ? `مبلغ ${formatMoney(activeAmount)} ${currency} از کیف پول کاربر ${displayName} کسر شده و سرویس ${config.configUsername} تمدید می‌شود. آیا مطمئن هستید؟`
-                  : `${formatMoney(activeAmount)} ${currency} will be deducted from ${displayName}'s wallet to renew ${config.configUsername}. Proceed?`}
+                {t('admin.renewConfig.willBeDeductedFromS', {
+                  v0: formatMoney(activeAmount),
+                  v1: currency,
+                  v2: displayName,
+                  v3: config.configUsername,
+                })}
               </AlertBanner>
             )}
           </>

@@ -37,7 +37,9 @@ import { EmptyState } from '@/shared/components/ui/EmptyState.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
+import { countTelegramVisibleChars, createIdempotencyKey } from '@/shared/lib/idempotency.js';
 import type { RichInlineButtonDto } from '@/shared/types/admin.js';
 
 interface BroadcastModalProps {
@@ -47,22 +49,34 @@ interface BroadcastModalProps {
 }
 
 const AUDIENCE_OPTIONS = [
-  { value: 'all', fa: 'همه کاربران فعال', en: 'All non-banned users' },
-  { value: 'active_subscription', fa: 'دارای سرویس فعال', en: 'Active subscription' },
-  { value: 'expiring_soon', fa: 'در حال انقضا (۷۲ ساعت آینده)', en: 'Expiring soon (72h)' },
-  { value: 'no_active_subscription', fa: 'بدون سرویس فعال', en: 'No active subscription' },
-  { value: 'no_subscription', fa: 'هرگز خرید نکرده', en: 'Never purchased' },
-  { value: 'trial_unconverted', fa: 'تست گرفته بدون خرید', en: 'Trial without purchase' },
-  { value: 'has_balance', fa: 'دارای موجودی کیف پول', en: 'Positive wallet balance' },
-  { value: 'no_purchase_30d', fa: 'بدون خرید در ۳۰ روز اخیر', en: 'No purchase in 30d' },
+  { value: 'all', labelKey: 'admin.broadcast.audienceAll' },
+  { value: 'active_subscription', labelKey: 'admin.broadcast.audienceActiveSub' },
+  { value: 'expiring_soon', labelKey: 'admin.broadcast.audienceExpiringSoon' },
+  { value: 'no_active_subscription', labelKey: 'admin.broadcast.audienceNoActiveSub' },
+  { value: 'no_subscription', labelKey: 'admin.broadcast.audienceNeverPurchased' },
+  { value: 'trial_unconverted', labelKey: 'admin.broadcast.audienceTrialUnconverted' },
+  { value: 'has_balance', labelKey: 'admin.broadcast.audienceHasBalance' },
+  { value: 'no_purchase_30d', labelKey: 'admin.broadcast.audienceNoPurchase30d' },
 ] as const;
 
-const BUTTON_KIND_OPTIONS: Array<{ value: RichInlineButtonDto['kind']; fa: string; en: string }> = [
-  { value: 'url', fa: 'لینک (URL)', en: 'URL Link' },
-  { value: 'shop', fa: 'فروشگاه', en: 'Open Shop' },
-  { value: 'trial', fa: 'دریافت تست', en: 'Claim Trial' },
-  { value: 'wallet', fa: 'کیف پول', en: 'Open Wallet' },
-  { value: 'webapp', fa: 'وب‌اپ مینی‌اپ', en: 'Open WebApp' },
+const BUTTON_KIND_OPTIONS = [
+  { value: 'url' as RichInlineButtonDto['kind'], labelKey: 'admin.broadcast.btnKindUrl' as const },
+  {
+    value: 'shop' as RichInlineButtonDto['kind'],
+    labelKey: 'admin.broadcast.btnKindShop' as const,
+  },
+  {
+    value: 'trial' as RichInlineButtonDto['kind'],
+    labelKey: 'admin.broadcast.btnKindTrial' as const,
+  },
+  {
+    value: 'wallet' as RichInlineButtonDto['kind'],
+    labelKey: 'admin.broadcast.btnKindWallet' as const,
+  },
+  {
+    value: 'webapp' as RichInlineButtonDto['kind'],
+    labelKey: 'admin.broadcast.btnKindWebapp' as const,
+  },
 ];
 
 const SAFE_BUTTON_URL_RE = /^(https?:\/\/|tg:\/\/)\S+$/i;
@@ -82,29 +96,34 @@ function jobProgressTone(status: string): TileTone {
   return 'brand';
 }
 
-function localizeJobStatus(status: string, isFa: boolean): string {
-  const map: Record<string, { fa: string; en: string }> = {
-    queued: { fa: 'در صف ارسال', en: 'Queued' },
-    running: { fa: 'در حال ارسال', en: 'Running' },
-    completed: { fa: 'تکمیل شده', en: 'Completed' },
-    cancel_requested: { fa: 'در حال لغو', en: 'Cancelling' },
-    cancelled: { fa: 'لغو شده', en: 'Cancelled' },
-    failed: { fa: 'ناموفق', en: 'Failed' },
-  };
-  const found = map[status];
-  return found ? (isFa ? found.fa : found.en) : status;
+function localizeJobStatus(status: string, t: ReturnType<typeof useLanguage>['t']): string {
+  switch (status) {
+    case 'queued':
+      return t('admin.broadcast.jobStatusQueued');
+    case 'running':
+      return t('admin.broadcast.jobStatusRunning');
+    case 'completed':
+      return t('admin.broadcast.jobStatusCompleted');
+    case 'cancel_requested':
+      return t('admin.broadcast.jobStatusCancelling');
+    case 'cancelled':
+      return t('admin.broadcast.jobStatusCancelled');
+    case 'failed':
+      return t('admin.broadcast.jobStatusFailed');
+    default:
+      return status;
+  }
 }
 
-function localizeAudience(audience: string, isFa: boolean): string {
+function localizeAudience(audience: string, t: ReturnType<typeof useLanguage>['t']): string {
   const found = AUDIENCE_OPTIONS.find((opt) => opt.value === audience);
-  return found ? (isFa ? found.fa : found.en) : audience;
+  return found ? t(found.labelKey) : audience;
 }
 
 export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose, onNotify }) => {
-  const { locale, t } = useLanguage();
+  const { t } = useLanguage();
   const { formatNumber, formatIsoDate } = useFormatters();
   const queryClient = useQueryClient();
-  const isFa = locale === 'fa';
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [tab, setTab] = useState<'compose' | 'jobs'>('compose');
@@ -122,18 +141,23 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
   const [scheduledLocal, setScheduledLocal] = useState<string>('');
   const [audienceCount, setAudienceCount] = useState<number | null>(null);
   const [previewLoading, setPreviewLoading] = useState<boolean>(false);
+  const [previewError, setPreviewError] = useState<boolean>(false);
+  const [previewAttempt, setPreviewAttempt] = useState<number>(0);
   const [confirmLaunch, setConfirmLaunch] = useState<boolean>(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string>(createIdempotencyKey('bc'));
 
   useEffect(() => {
     if (!isOpen) {
       setConfirmLaunch(false);
       setConfirmCancelId(null);
+      idempotencyKeyRef.current = createIdempotencyKey('bc');
     }
   }, [isOpen]);
 
   useEffect(() => {
     setConfirmLaunch(false);
+    idempotencyKeyRef.current = createIdempotencyKey('bc');
   }, [audience, groupId, panelId, localeFilter, message, mediaType, mediaFileId, scheduledLocal]);
 
   const { data: groupsData } = useQuery({
@@ -144,8 +168,8 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
   });
 
   const { data: panelsData } = useQuery({
-    queryKey: queryKeys.panels,
-    queryFn: () => api.getAdminPanels(),
+    queryKey: queryKeys.panelsLite,
+    queryFn: () => api.getAdminPanels({ includeHealth: false }),
     enabled: isOpen,
     staleTime: 60_000,
   });
@@ -154,6 +178,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
     data: jobsData,
     isLoading: jobsLoading,
     isFetching: jobsFetching,
+    isError: jobsError,
     refetch: refetchJobs,
   } = useQuery({
     queryKey: queryKeys.broadcasts,
@@ -172,6 +197,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
     if (!isOpen || tab !== 'compose') return;
     let cancelled = false;
     setPreviewLoading(true);
+    setPreviewError(false);
     const timer = window.setTimeout(() => {
       api
         .previewAdminBroadcastAudience({
@@ -181,10 +207,16 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
           localeFilter: localeFilter || null,
         })
         .then((res) => {
-          if (!cancelled) setAudienceCount(res.count);
+          if (!cancelled) {
+            setAudienceCount(res.count);
+            setPreviewError(false);
+          }
         })
         .catch(() => {
-          if (!cancelled) setAudienceCount(null);
+          if (!cancelled) {
+            setAudienceCount(null);
+            setPreviewError(true);
+          }
         })
         .finally(() => {
           if (!cancelled) setPreviewLoading(false);
@@ -194,11 +226,11 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isOpen, tab, audience, groupId, panelId, localeFilter]);
+  }, [isOpen, tab, audience, groupId, panelId, localeFilter, previewAttempt]);
 
   const maxChars = mediaType === 'none' ? 4000 : 1024;
   const trimmedMessage = message.trim();
-  const charCount = [...trimmedMessage].length;
+  const charCount = countTelegramVisibleChars(trimmedMessage, parseMode);
   const isOverCharLimit = charCount > maxChars;
   const missingMediaId = mediaType !== 'none' && !mediaFileId.trim();
 
@@ -206,17 +238,15 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
     for (const row of buttons) {
       for (const btn of row) {
         if (!btn.text.trim()) {
-          return isFa ? 'عنوان همه دکمه‌ها باید پر شود.' : 'All button labels must be filled.';
+          return t('admin.broadcast.allButtonLabelsMustBe');
         }
         if (btn.kind === 'url' && !SAFE_BUTTON_URL_RE.test((btn.url ?? '').trim())) {
-          return isFa
-            ? 'لینک دکمه باید با https:// یا tg:// شروع شود.'
-            : 'Button URL must start with https:// or tg://.';
+          return t('admin.broadcast.buttonUrlMustStartWith');
         }
       }
     }
     return null;
-  }, [buttons, isFa]);
+  }, [buttons, t]);
 
   const scheduleValidation = useMemo(() => {
     if (!scheduledLocal.trim()) return { valid: true as const, iso: null as string | null };
@@ -224,23 +254,28 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
     if (Number.isNaN(parsed.getTime())) {
       return {
         valid: false as const,
-        error: isFa ? 'تاریخ زمان‌بندی نامعتبر است.' : 'Invalid schedule date.',
+        error: t('admin.broadcast.invalidScheduleDate'),
       };
     }
-    if (parsed.getTime() < Date.now() - 60_000) {
+    if (parsed.getTime() <= Date.now()) {
       return {
         valid: false as const,
-        error: isFa ? 'زمان‌بندی باید در آینده باشد.' : 'Scheduled time must be in the future.',
+        error: t('admin.broadcast.scheduledTimeMustBeIn'),
       };
     }
     return { valid: true as const, iso: parsed.toISOString() };
-  }, [scheduledLocal, isFa]);
+  }, [scheduledLocal, t]);
 
   const canSendTest =
     Boolean(trimmedMessage) && !isOverCharLimit && !missingMediaId && !buttonValidationError;
 
   const canLaunch =
-    canSendTest && scheduleValidation.valid && (audienceCount === null || audienceCount > 0);
+    canSendTest &&
+    scheduleValidation.valid &&
+    !previewLoading &&
+    !previewError &&
+    audienceCount !== null &&
+    audienceCount > 0;
 
   const sanitizedButtons = useMemo(
     () =>
@@ -264,13 +299,10 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
         buttons: sanitizedButtons,
       }),
     onSuccess: () => {
-      onNotify(isFa ? 'پیش‌نمایش برای شما ارسال شد.' : 'Test message sent to your DM.', 'success');
+      onNotify(t('admin.broadcast.testMessageSentToYour'), 'success');
     },
     onError: (err) => {
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ارسال تست ناموفق بود.' : 'Test failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     },
   });
 
@@ -290,13 +322,12 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
         disableNotification,
         pinMessage,
         scheduledAt,
+        idempotencyKey: idempotencyKeyRef.current,
       });
     },
     onSuccess: () => {
-      onNotify(
-        isFa ? 'پیام گروهی در صف ارسال ثبت شد.' : 'Broadcast job queued successfully.',
-        'success'
-      );
+      onNotify(t('admin.broadcast.broadcastJobQueuedSuccessfully'), 'success');
+      idempotencyKeyRef.current = createIdempotencyKey('bc');
       setMessage('');
       setMediaType('none');
       setMediaFileId('');
@@ -309,10 +340,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
       void queryClient.invalidateQueries({ queryKey: queryKeys.broadcasts });
     },
     onError: (err) => {
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'ثبت پیام همگانی ناموفق بود.' : 'Create failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     },
   });
 
@@ -320,14 +348,11 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
     mutationFn: (id: string) => api.cancelAdminBroadcast(id),
     onSuccess: () => {
       setConfirmCancelId(null);
-      onNotify(isFa ? 'درخواست لغو ثبت شد.' : 'Cancel requested.', 'success');
+      onNotify(t('admin.broadcast.cancelRequested'), 'success');
       void queryClient.invalidateQueries({ queryKey: queryKeys.broadcasts });
     },
     onError: (err) => {
-      onNotify(
-        err instanceof Error ? err.message : isFa ? 'لغو ارسال ناموفق بود.' : 'Cancel failed',
-        'error'
-      );
+      onNotify(mapApiErrorToMessage(err, t, 'common.error'), 'error');
     },
   });
 
@@ -353,10 +378,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
   };
 
   const addButtonRow = () => {
-    setButtons((prev) => [
-      ...prev,
-      [{ text: isFa ? 'مشاهده فروشگاه' : 'Open Shop', kind: 'shop' }],
-    ]);
+    setButtons((prev) => [...prev, [{ text: t('admin.broadcast.openShop'), kind: 'shop' }]]);
   };
 
   const updateButton = (rowIdx: number, colIdx: number, patch: Partial<RichInlineButtonDto>) => {
@@ -382,23 +404,23 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
       {
         id: 'b',
         icon: Bold,
-        label: isFa ? 'ضخیم' : 'Bold',
+        label: t('admin.broadcast.bold'),
         open: '<b>',
         close: '</b>',
-        placeholder: isFa ? 'متن ضخیم' : 'bold text',
+        placeholder: t('admin.broadcast.boldText'),
       },
       {
         id: 'i',
         icon: Italic,
-        label: isFa ? 'کج' : 'Italic',
+        label: t('admin.broadcast.italic'),
         open: '<i>',
         close: '</i>',
-        placeholder: isFa ? 'متن کج' : 'italic text',
+        placeholder: t('admin.broadcast.italicText'),
       },
       {
         id: 'code',
         icon: Code,
-        label: isFa ? 'کد' : 'Code',
+        label: t('admin.broadcast.code'),
         open: '<code>',
         close: '</code>',
         placeholder: 'code',
@@ -406,37 +428,37 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
       {
         id: 'quote',
         icon: Quote,
-        label: isFa ? 'نقل‌قول' : 'Quote',
+        label: t('admin.broadcast.quote'),
         open: '<blockquote>',
         close: '</blockquote>',
-        placeholder: isFa ? 'متن نقل‌قول' : 'quoted text',
+        placeholder: t('admin.broadcast.quotedText'),
       },
       {
         id: 'expand',
         icon: ChevronsUpDown,
-        label: isFa ? 'بازشونده' : 'Expandable',
+        label: t('admin.broadcast.expandable'),
         open: '<blockquote expandable>',
         close: '</blockquote>',
-        placeholder: isFa ? 'جزئیات بیشتر...' : 'more details...',
+        placeholder: t('admin.broadcast.moreDetails'),
       },
       {
         id: 'spoiler',
         icon: EyeOff,
-        label: isFa ? 'اسپویلر' : 'Spoiler',
+        label: t('admin.broadcast.spoiler'),
         open: '<tg-spoiler>',
         close: '</tg-spoiler>',
-        placeholder: isFa ? 'متن مخفی' : 'spoiler',
+        placeholder: t('admin.broadcast.spoiler2'),
       },
       {
         id: 'link',
         icon: Link2,
-        label: isFa ? 'لینک' : 'Link',
+        label: t('admin.broadcast.link'),
         open: '<a href="https://example.com">',
         close: '</a>',
-        placeholder: isFa ? 'عنوان لینک' : 'link label',
+        placeholder: t('admin.broadcast.linkLabel'),
       },
     ],
-    [isFa]
+    [t]
   );
 
   const modalFooter =
@@ -460,20 +482,20 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   variant="primary"
                   loading={createMutation.isPending}
                   onClick={() => createMutation.mutate()}
+                  icon={<Check className="w-3.5 h-3.5" />}
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'بله، ثبت شود' : 'Confirm'}</span>
+                  <span>{t('admin.broadcast.confirm')}</span>
                 </Button>
               </div>
             }
           >
             {scheduledLocal
-              ? isFa
-                ? `پیام برای ${formatNumber(audienceCount ?? 0)} کاربر زمان‌بندی شود؟`
-                : `Schedule this broadcast for ${formatNumber(audienceCount ?? 0)} users?`
-              : isFa
-                ? `ارسال همگانی به ${formatNumber(audienceCount ?? 0)} کاربر بلافاصله شروع شود؟`
-                : `Start sending immediately to ${formatNumber(audienceCount ?? 0)} users?`}
+              ? t('admin.broadcast.scheduleThisBroadcastForUsers', {
+                  v0: formatNumber(audienceCount ?? 0),
+                })
+              : t('admin.broadcast.startSendingImmediatelyToUsers', {
+                  v0: formatNumber(audienceCount ?? 0),
+                })}
           </AlertBanner>
         )}
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -484,9 +506,9 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
             disabled={!canSendTest || testMutation.isPending}
             loading={testMutation.isPending}
             onClick={() => testMutation.mutate()}
+            icon={<TestTube2 className="w-4 h-4" />}
           >
-            <TestTube2 className="w-4 h-4" />
-            <span>{isFa ? 'تست به خودم' : 'Send Test'}</span>
+            <span>{t('admin.broadcast.sendTest')}</span>
           </Button>
           <div className="flex items-center gap-2 ms-auto">
             <Button type="button" variant="secondary" size="sm" onClick={onClose}>
@@ -503,12 +525,8 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                 <Send className="w-4 h-4" />
                 <span>
                   {scheduledLocal
-                    ? isFa
-                      ? 'ثبت زمان‌بندی'
-                      : 'Schedule'
-                    : isFa
-                      ? 'شروع ارسال همگانی'
-                      : 'Queue Broadcast'}
+                    ? t('admin.broadcast.schedule')
+                    : t('admin.broadcast.queueBroadcast')}
                 </span>
               </Button>
             )}
@@ -523,9 +541,9 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
           size="sm"
           loading={jobsFetching}
           onClick={() => void refetchJobs()}
+          icon={<RefreshCw className="w-3.5 h-3.5" />}
         >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>{isFa ? 'بروزرسانی صف' : 'Refresh Queue'}</span>
+          <span>{t('admin.broadcast.refreshQueue')}</span>
         </Button>
         <Button type="button" variant="secondary" size="sm" onClick={onClose}>
           {t('common.close')}
@@ -543,29 +561,25 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
           <Radio />
         </IconTile>
       }
-      title={isFa ? 'ارسال همگانی پیشرفته' : 'Advanced Broadcast'}
-      subtitle={
-        isFa
-          ? 'HTML غنی، رسانه، دکمه شیشه‌ای، زمان‌بندی و فیلتر ترکیبی'
-          : 'Rich HTML, media, inline buttons, scheduling & audience filters'
-      }
+      title={t('admin.broadcast.advancedBroadcast')}
+      subtitle={t('admin.broadcast.richHtmlMediaInlineButtons')}
       footer={modalFooter}
     >
       <div className="space-y-4">
         <SegmentedControl
           value={tab}
           onChange={setTab}
-          ariaLabel={isFa ? 'بخش‌های ارسال همگانی' : 'Broadcast sections'}
+          ariaLabel={t('admin.broadcast.broadcastSections')}
           options={[
             {
               id: 'compose',
-              label: isFa ? 'نگارش پیام جدید' : 'Compose',
+              label: t('admin.broadcast.compose'),
               icon: Send,
               tone: 'brand',
             },
             {
               id: 'jobs',
-              label: isFa ? 'صف و تاریخچه' : 'Queue & History',
+              label: t('admin.broadcast.queueHistory'),
               icon: ListChecks,
               count: formatNumber(jobs.length),
               tone: 'default',
@@ -580,32 +594,46 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
                   <Users className="w-3.5 h-3.5 text-brand-fg" />
-                  <span>{isFa ? 'مخاطبین هدف' : 'Target Audience'}</span>
+                  <span>{t('admin.broadcast.targetAudience')}</span>
                 </div>
-                <Badge
-                  variant={audienceCount === 0 ? 'warning' : 'info'}
-                  size="sm"
-                  dot={!previewLoading}
-                >
-                  {previewLoading
-                    ? isFa
-                      ? 'در حال محاسبه...'
-                      : 'Counting...'
-                    : isFa
-                      ? `مخاطب تخمینی: ${formatNumber(audienceCount ?? 0)} نفر`
-                      : `Estimated: ${formatNumber(audienceCount ?? 0)} users`}
-                </Badge>
+                {previewError ? (
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="error" size="sm">
+                      {t('common.networkError')}
+                    </Badge>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => setPreviewAttempt((n) => n + 1)}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                ) : (
+                  <Badge
+                    variant={audienceCount === 0 ? 'warning' : 'info'}
+                    size="sm"
+                    dot={!previewLoading}
+                  >
+                    {previewLoading
+                      ? t('admin.broadcast.counting')
+                      : t('admin.broadcast.estimatedUsers', {
+                          v0: formatNumber(audienceCount ?? 0),
+                        })}
+                  </Badge>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'دسته مخاطبین' : 'Audience Segment'}
+                    {t('admin.broadcast.audienceSegment')}
                   </label>
                   <Select compact value={audience} onChange={(e) => setAudience(e.target.value)}>
                     {AUDIENCE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
-                        {isFa ? opt.fa : opt.en}
+                        {t(opt.labelKey)}
                       </option>
                     ))}
                   </Select>
@@ -613,10 +641,10 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
 
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'گروه کاربری (اختیاری)' : 'User Group (optional)'}
+                    {t('admin.broadcast.userGroupOptional')}
                   </label>
                   <Select compact value={groupId} onChange={(e) => setGroupId(e.target.value)}>
-                    <option value="">{isFa ? 'همه گروه‌ها' : 'All groups'}</option>
+                    <option value="">{t('admin.broadcast.allGroups')}</option>
                     {(groupsData?.groups ?? []).map((g) => (
                       <option key={g.id} value={g.id}>
                         {g.name}
@@ -627,10 +655,10 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
 
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'پنل سرویس (اختیاری)' : 'Panel Filter (optional)'}
+                    {t('admin.broadcast.panelFilterOptional')}
                   </label>
                   <Select compact value={panelId} onChange={(e) => setPanelId(e.target.value)}>
-                    <option value="">{isFa ? 'همه پنل‌ها' : 'All panels'}</option>
+                    <option value="">{t('admin.broadcast.allPanels')}</option>
                     {(panelsData?.panels ?? []).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -641,14 +669,14 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
 
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'زبان کاربر' : 'Language'}
+                    {t('admin.broadcast.language')}
                   </label>
                   <Select
                     compact
                     value={localeFilter}
                     onChange={(e) => setLocaleFilter(e.target.value)}
                   >
-                    <option value="">{isFa ? 'همه زبان‌ها' : 'All languages'}</option>
+                    <option value="">{t('admin.broadcast.allLanguages')}</option>
                     <option value="fa">فارسی (FA)</option>
                     <option value="en">English (EN)</option>
                   </Select>
@@ -660,7 +688,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
             <Card padding="md" className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label className="text-xs font-semibold text-ink">
-                  {isFa ? 'متن پیام' : 'Message Body'}
+                  {t('admin.broadcast.messageBody')}
                 </label>
                 <div className="flex items-center gap-2">
                   <span
@@ -680,7 +708,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                   >
                     <option value="HTML">HTML</option>
                     <option value="Markdown">Markdown</option>
-                    <option value="plain">{isFa ? 'متن ساده' : 'Plain'}</option>
+                    <option value="plain">{t('admin.broadcast.plain')}</option>
                   </Select>
                 </div>
               </div>
@@ -709,20 +737,18 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                 rows={5}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
-                placeholder={
-                  isFa ? 'متن پیام همگانی را بنویسید...' : 'Write your broadcast message...'
-                }
+                placeholder={t('admin.broadcast.writeYourBroadcastMessage')}
               />
 
               {isOverCharLimit && (
                 <AlertBanner tone="danger">
                   {mediaType !== 'none'
-                    ? isFa
-                      ? `کپشن رسانه نمی‌تواند بیشتر از ${formatNumber(maxChars)} کاراکتر باشد.`
-                      : `Media captions cannot exceed ${maxChars} characters.`
-                    : isFa
-                      ? `طول پیام نمی‌تواند بیشتر از ${formatNumber(maxChars)} کاراکتر باشد.`
-                      : `Message cannot exceed ${maxChars} characters.`}
+                    ? t('admin.broadcast.mediaCaptionsCannotExceedCharacters', {
+                        v0: formatNumber(maxChars),
+                      })
+                    : t('admin.broadcast.messageCannotExceedCharacters', {
+                        v0: formatNumber(maxChars),
+                      })}
                 </AlertBanner>
               )}
 
@@ -730,22 +756,22 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                 <div className="space-y-1">
                   <label className="text-[11px] text-ink-muted block">
-                    {isFa ? 'رسانه (اختیاری)' : 'Media (optional)'}
+                    {t('admin.broadcast.mediaOptional')}
                   </label>
                   <Select
                     compact
                     value={mediaType}
                     onChange={(e) => setMediaType(e.target.value as 'none' | 'photo' | 'video')}
                   >
-                    <option value="none">{isFa ? 'فقط متن' : 'Text only'}</option>
-                    <option value="photo">{isFa ? 'عکس (file_id / URL)' : 'Photo'}</option>
-                    <option value="video">{isFa ? 'ویدیو (file_id / URL)' : 'Video'}</option>
+                    <option value="none">{t('admin.broadcast.textOnly')}</option>
+                    <option value="photo">{t('admin.broadcast.photo')}</option>
+                    <option value="video">{t('admin.broadcast.video')}</option>
                   </Select>
                 </div>
                 {mediaType !== 'none' && (
                   <div className="sm:col-span-2 space-y-1">
                     <label className="text-[11px] text-ink-muted block">
-                      {isFa ? 'شناسه فایل تلگرام یا لینک مستقیم' : 'Telegram file_id or HTTPS URL'}
+                      {t('admin.broadcast.telegramFileIdOrHttps')}
                     </label>
                     <Input
                       dir="ltr"
@@ -758,9 +784,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
               </div>
               {missingMediaId && (
                 <p className="text-[11px] text-warn-fg m-0">
-                  {isFa
-                    ? 'برای ارسال عکس یا ویدیو، شناسه فایل یا لینک مستقیم رسانه را وارد کنید.'
-                    : 'Enter a Telegram file_id or direct HTTPS URL for the selected media.'}
+                  {t('admin.broadcast.enterATelegramFileId')}
                 </p>
               )}
             </Card>
@@ -769,11 +793,11 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
             <Card padding="md" className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-ink">
-                  {isFa ? 'دکمه‌های شیشه‌ای (اختیاری)' : 'Inline Buttons (optional)'}
+                  {t('admin.broadcast.inlineButtonsOptional')}
                 </span>
                 <Button type="button" variant="secondary" size="xs" onClick={addButtonRow}>
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{isFa ? 'افزودن ردیف دکمه' : 'Add Button Row'}</span>
+                  <span>{t('admin.broadcast.addButtonRow')}</span>
                 </Button>
               </div>
               {buttons.map((row, rIdx) => (
@@ -787,7 +811,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                         <Input
                           value={btn.text}
                           onChange={(e) => updateButton(rIdx, cIdx, { text: e.target.value })}
-                          placeholder={isFa ? 'عنوان دکمه' : 'Button label'}
+                          placeholder={t('admin.broadcast.buttonLabel')}
                         />
                       </div>
                       <div className="sm:col-span-3">
@@ -802,7 +826,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                         >
                           {BUTTON_KIND_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
-                              {isFa ? opt.fa : opt.en}
+                              {t(opt.labelKey)}
                             </option>
                           ))}
                         </Select>
@@ -817,7 +841,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                           />
                         ) : (
                           <span className="text-[11px] text-ink-muted px-2 block">
-                            {isFa ? 'اکشن داخلی ربات' : 'Native bot action'}
+                            {t('admin.broadcast.nativeBotAction')}
                           </span>
                         )}
                       </div>
@@ -827,7 +851,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                           variant="ghost"
                           size="xs"
                           onClick={() => removeButton(rIdx, cIdx)}
-                          aria-label={isFa ? 'حذف دکمه' : 'Remove button'}
+                          aria-label={t('admin.broadcast.removeButton')}
                         >
                           <Trash2 className="w-3.5 h-3.5 text-danger-fg" />
                         </Button>
@@ -846,22 +870,22 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
                   <span className="text-xs font-medium text-ink">
-                    {isFa ? 'ارسال بی‌صدا (بدون نوتیفیکیشن)' : 'Silent notification'}
+                    {t('admin.broadcast.silentNotification')}
                   </span>
                   <Switch
                     checked={disableNotification}
                     onChange={setDisableNotification}
-                    ariaLabel={isFa ? 'ارسال بی‌صدا' : 'Silent notification'}
+                    ariaLabel={t('admin.broadcast.silentNotification2')}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2">
                   <span className="text-xs font-medium text-ink">
-                    {isFa ? 'پین خودکار پیام' : 'Pin message'}
+                    {t('admin.broadcast.pinMessage')}
                   </span>
                   <Switch
                     checked={pinMessage}
                     onChange={setPinMessage}
-                    ariaLabel={isFa ? 'پین خودکار پیام' : 'Pin message'}
+                    ariaLabel={t('admin.broadcast.pinMessage')}
                   />
                 </div>
               </div>
@@ -869,7 +893,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
               <div className="space-y-1">
                 <label className="text-[11px] text-ink-muted flex items-center gap-1">
                   <Clock className="w-3 h-3" />
-                  <span>{isFa ? 'زمان‌بندی ارسال (اختیاری)' : 'Schedule (optional)'}</span>
+                  <span>{t('admin.broadcast.scheduleOptional')}</span>
                 </label>
                 <Input
                   type="datetime-local"
@@ -887,16 +911,29 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
           <div className="space-y-2.5">
             {jobsLoading ? (
               <SkeletonList count={3} />
+            ) : jobsError && !jobsData ? (
+              <AlertBanner
+                tone="danger"
+                action={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={() => void refetchJobs()}
+                  >
+                    {t('common.retry')}
+                  </Button>
+                }
+              >
+                {t('common.networkError')}
+              </AlertBanner>
             ) : jobs.length === 0 ? (
               <EmptyState
                 icon={<Radio />}
                 tone="neutral"
-                title={isFa ? 'هنوز ارسال همگانی ثبت نشده است' : 'No broadcast jobs yet'}
-                description={
-                  isFa
-                    ? 'از تب نگارش پیام می‌توانید اولین ارسال همگانی را ثبت کنید.'
-                    : 'Switch to Compose to launch or schedule your first broadcast.'
-                }
+                title={t('admin.broadcast.noBroadcastJobsYet')}
+                description={t('admin.broadcast.switchToComposeToLaunch')}
               />
             ) : (
               jobs.map((job) => {
@@ -914,21 +951,21 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                     <div className="flex items-start justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                         <Badge variant={jobStatusVariant(job.status)} size="xs" dot>
-                          {localizeJobStatus(job.status, isFa)}
+                          {localizeJobStatus(job.status, t)}
                         </Badge>
                         <span className="text-xs font-semibold text-ink">
-                          {localizeAudience(job.audience, isFa)}
+                          {localizeAudience(job.audience, t)}
                         </span>
                         {job.mediaType === 'photo' && (
                           <Badge variant="neutral" size="xs">
                             <ImageIcon className="w-3 h-3" />
-                            <span>{isFa ? 'عکس' : 'Photo'}</span>
+                            <span>{t('admin.broadcast.photo2')}</span>
                           </Badge>
                         )}
                         {job.mediaType === 'video' && (
                           <Badge variant="neutral" size="xs">
                             <Film className="w-3 h-3" />
-                            <span>{isFa ? 'ویدیو' : 'Video'}</span>
+                            <span>{t('admin.broadcast.video2')}</span>
                           </Badge>
                         )}
                       </div>
@@ -951,9 +988,9 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                               size="xs"
                               loading={cancelMutation.isPending}
                               onClick={() => cancelMutation.mutate(job.id)}
+                              icon={<XCircle className="w-3.5 h-3.5" />}
                             >
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>{isFa ? 'تأیید لغو' : 'Confirm Cancel'}</span>
+                              <span>{t('admin.broadcast.confirmCancel')}</span>
                             </Button>
                           </div>
                         ) : (
@@ -965,7 +1002,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                             onClick={() => setConfirmCancelId(job.id)}
                           >
                             <XCircle className="w-3.5 h-3.5" />
-                            <span>{isFa ? 'لغو ارسال' : 'Cancel'}</span>
+                            <span>{t('admin.broadcast.cancel')}</span>
                           </Button>
                         ))}
                     </div>
@@ -979,23 +1016,23 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                         value={pct}
                         tone={jobProgressTone(job.status)}
                         size="md"
-                        label={localizeJobStatus(job.status, isFa)}
+                        label={localizeJobStatus(job.status, t)}
                       />
                       <div className="grid grid-cols-3 gap-1.5 text-[11px] tnum">
                         <div className="rounded-ctl bg-surface-2 border border-line px-2 py-1 flex items-center justify-between">
-                          <span className="text-ink-muted">{isFa ? 'کل' : 'Total'}</span>
+                          <span className="text-ink-muted">{t('admin.broadcast.total')}</span>
                           <span className="font-semibold text-ink">
                             {formatNumber(job.recipientCount)}
                           </span>
                         </div>
                         <div className="rounded-ctl bg-ok-soft border border-ok/20 px-2 py-1 flex items-center justify-between">
-                          <span className="text-ok-fg">{isFa ? 'موفق' : 'Sent'}</span>
+                          <span className="text-ok-fg">{t('admin.broadcast.sent')}</span>
                           <span className="font-semibold text-ok-fg">
                             {formatNumber(job.sentCount)}
                           </span>
                         </div>
                         <div className="rounded-ctl bg-danger-soft border border-danger/20 px-2 py-1 flex items-center justify-between">
-                          <span className="text-danger-fg">{isFa ? 'خطا' : 'Failed'}</span>
+                          <span className="text-danger-fg">{t('admin.broadcast.failed')}</span>
                           <span className="font-semibold text-danger-fg">
                             {formatNumber(job.failedCount)}
                           </span>
@@ -1003,9 +1040,11 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted tnum pt-0.5 flex-wrap">
                         <span>
-                          {isFa
-                            ? `${formatNumber(done)} از ${formatNumber(job.recipientCount)} (${formatNumber(pct)}٪)`
-                            : `${formatNumber(done)} of ${formatNumber(job.recipientCount)} (${pct}%)`}
+                          {t('admin.broadcast.of', {
+                            v0: formatNumber(done),
+                            v1: formatNumber(job.recipientCount),
+                            v2: formatNumber(pct),
+                          })}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3 h-3 shrink-0" />

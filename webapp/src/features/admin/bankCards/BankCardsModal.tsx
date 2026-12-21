@@ -72,7 +72,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
   const [dailyCap, setDailyCap] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.bankCards,
     queryFn: () => api.getAdminBankCards(),
     enabled: isOpen,
@@ -271,8 +271,8 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               className="flex-1"
               loading={createMutation.isPending || updateMutation.isPending}
               disabled={isBusy}
+              icon={<Save className="w-3.5 h-3.5" />}
             >
-              <Save className="w-3.5 h-3.5" />
               <span>{t('admin.bankCards.saveBtn')}</span>
             </Button>
           </div>
@@ -316,7 +316,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               value={cardNumber}
               onChange={(e) => setCardNumber(e.target.value)}
               placeholder={t('admin.bankCards.cardNumberPlaceholder')}
-              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink font-mono text-sm outline-none rs-focus"
+              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink font-mono text-base sm:text-sm outline-none rs-focus"
               required
             />
             {showLuhnWarning && (
@@ -336,7 +336,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               value={cardHolder}
               onChange={(e) => setCardHolder(e.target.value)}
               placeholder={t('admin.bankCards.cardHolderPlaceholder')}
-              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
               required
               maxLength={120}
             />
@@ -351,7 +351,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               value={bankName}
               onChange={(e) => setBankName(e.target.value)}
               placeholder={t('admin.bankCards.bankNamePlaceholder')}
-              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
               maxLength={60}
             />
           </div>
@@ -366,7 +366,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               value={dailyCap}
               onChange={(e) => setDailyCap(e.target.value)}
               placeholder={t('admin.bankCards.dailyCapPlaceholder')}
-              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+              className="w-full h-11 px-3.5 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
             />
             <div className="flex flex-wrap gap-1.5 pt-1">
               <button
@@ -392,6 +392,18 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
       ) : (
         <div className="space-y-4 text-start">
           {/* Status / Rotation Banner */}
+          {isError && !data && (
+            <AlertBanner
+              tone="danger"
+              action={
+                <Button type="button" size="xs" variant="secondary" onClick={() => void refetch()}>
+                  {t('common.retry')}
+                </Button>
+              }
+            >
+              {t('common.networkError')}
+            </AlertBanner>
+          )}
           {data?.rotationActive && (
             <AlertBanner tone="info">
               <span className="inline-flex items-center gap-1.5">
@@ -444,8 +456,8 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
                     loading={importMutation.isPending}
                     disabled={isBusy}
                     block
+                    icon={<Download className="w-3.5 h-3.5" />}
                   >
-                    <Download className="w-3.5 h-3.5" />
                     <span>{t('admin.bankCards.importLegacy')}</span>
                   </Button>
                 </div>
@@ -493,6 +505,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
 
                       <Switch
                         checked={card.enabled}
+                        disabled={isBusy}
                         onChange={(next) => toggleMutation.mutate({ id: card.id, enabled: next })}
                         ariaLabel={card.cardHolder || card.cardNumber}
                       />
@@ -571,16 +584,27 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
                         </Button>
 
                         {confirmDeleteId === card.id ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="danger"
-                            onClick={() => deleteMutation.mutate(card.id)}
-                            loading={deleteMutation.isPending}
-                            disabled={isBusy}
-                          >
-                            <span>{t('admin.bankCards.deleteConfirm')}</span>
-                          </Button>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={isBusy}
+                            >
+                              {t('common.cancel')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="danger"
+                              onClick={() => deleteMutation.mutate(card.id)}
+                              loading={deleteMutation.isPending}
+                              disabled={isBusy}
+                            >
+                              <span>{t('admin.bankCards.deleteConfirm')}</span>
+                            </Button>
+                          </div>
                         ) : (
                           <Button
                             type="button"
@@ -613,6 +637,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
             </div>
             <Switch
               checked={Boolean(data?.uniqueTopupAmountEnabled)}
+              disabled={settingsMutation.isPending}
               onChange={(next) => settingsMutation.mutate({ uniqueTopupAmountEnabled: next })}
               ariaLabel={t('admin.bankCards.uniqueAmountLabel')}
             />

@@ -8,6 +8,7 @@ import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { Skeleton } from '@/shared/components/ui/Skeleton.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
@@ -37,13 +38,12 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
   onSaved,
   onNotify,
 }) => {
-  const { locale } = useLanguage();
+  const { t } = useLanguage();
   const { formatNumber } = useFormatters();
-  const isFa = locale === 'fa';
 
   const { data: panelsData, isLoading: loadingPanels } = useQuery({
-    queryKey: queryKeys.panels,
-    queryFn: () => api.getAdminPanels(),
+    queryKey: queryKeys.panelsLite,
+    queryFn: () => api.getAdminPanels({ includeHealth: false }),
     enabled: isOpen,
     staleTime: 60_000,
   });
@@ -79,6 +79,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     setServiceDirty(false);
     setResetStrategyDirty(false);
     if (mode === 'create') {
+      setPanelId('');
+      setServiceId('');
       setConfigUsername('');
       setGbStr('30');
       setDaysStr('30');
@@ -148,38 +150,26 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     const trimmedUsername = configUsername.trim();
 
     if (Number.isNaN(parsedGb) || (parsedGb !== null && parsedGb < 0)) {
-      setError(
-        isFa
-          ? 'مقدار حجم ترافیک نامعتبر است (عدد نامنفی وارد کنید).'
-          : 'Invalid traffic limit (must be >= 0).'
-      );
+      setError(t('admin.configEditor.invalidTrafficLimitMustBe'));
       return;
     }
-    if (Number.isNaN(parsedDays)) {
-      setError(isFa ? 'تعداد روز نامعتبر است.' : 'Invalid duration days.');
+    if (Number.isNaN(parsedDays) || (parsedDays !== null && !Number.isSafeInteger(parsedDays))) {
+      setError(t('admin.configEditor.durationDaysMustBeAn'));
       return;
     }
     if (mode === 'create' && parsedDays !== null && parsedDays < 0) {
-      setError(isFa ? 'مدت سرویس نمی‌تواند منفی باشد.' : 'Duration cannot be negative.');
+      setError(t('admin.configEditor.durationCannotBeNegative'));
       return;
     }
     if (mode === 'create' && status === 'on_hold' && (!parsedDays || parsedDays <= 0)) {
-      setError(
-        isFa
-          ? 'سرویس «شروع با اولین اتصال» نیاز به مدت روز بیشتر از صفر دارد.'
-          : 'On-Hold services require duration days > 0.'
-      );
+      setError(t('admin.configEditor.onHoldServicesRequireDuration'));
       return;
     }
     if (
       Number.isNaN(parsedIp) ||
       (parsedIp !== null && (!Number.isSafeInteger(parsedIp) || parsedIp < 0 || parsedIp > 1000))
     ) {
-      setError(
-        isFa
-          ? 'محدودیت IP باید عدد صحیح بین ۰ تا ۱۰۰۰ باشد.'
-          : 'IP limit must be an integer between 0 and 1000.'
-      );
+      setError(t('admin.configEditor.ipLimitMustBeAn'));
       return;
     }
     if (
@@ -187,11 +177,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       (parsedSpeed !== null &&
         (!Number.isSafeInteger(parsedSpeed) || parsedSpeed < 0 || parsedSpeed > 10_000_000))
     ) {
-      setError(
-        isFa
-          ? 'محدودیت سرعت باید عدد صحیح بر حسب Kbps باشد (۰ = نامحدود).'
-          : 'Speed limit must be an integer in Kbps (0 = unlimited).'
-      );
+      setError(t('admin.configEditor.speedLimitMustBeAn'));
       return;
     }
     if (
@@ -201,11 +187,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       trimmedUsername !== existingConfig.configUsername &&
       !/^[A-Za-z0-9._@-]{3,32}$/u.test(trimmedUsername)
     ) {
-      setError(
-        isFa
-          ? 'نام کاربری جدید باید بین ۳ تا ۳۲ کاراکتر لاتین مجاز باشد.'
-          : 'New username must be 3–32 characters (letters, digits, . _ @ -).'
-      );
+      setError(t('admin.configEditor.newUsernameMustBe3'));
       return;
     }
 
@@ -214,7 +196,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
     try {
       if (mode === 'create') {
         if (!panelId) {
-          setError(isFa ? 'هیچ پنل فعالی انتخاب نشده است.' : 'No enabled panel selected.');
+          setError(t('admin.configEditor.noEnabledPanelSelected'));
           setSaving(false);
           return;
         }
@@ -230,10 +212,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           status: status === 'on_hold' ? 'on_hold' : 'active',
           note: note.trim() || undefined,
         });
-        onNotify(
-          isFa ? 'سرویس جدید روی پنل Rebecca ساخته شد' : 'Service created on Rebecca panel',
-          'success'
-        );
+        onNotify(t('admin.configEditor.serviceCreatedOnRebeccaPanel'), 'success');
       } else if (existingConfig) {
         const parsedServiceId = serviceId ? Number(serviceId) : undefined;
         const updatePayload: Parameters<typeof api.adminUpdateUserConfig>[2] = {
@@ -258,17 +237,12 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           ...(note.trim() ? { note: note.trim() } : {}),
         };
         await api.adminUpdateUserConfig(telegramId, existingConfig.configUsername, updatePayload);
-        onNotify(
-          isFa ? 'تغییرات سرویس روی پنل اعمال شد' : 'Service updated on Rebecca panel',
-          'success'
-        );
+        onNotify(t('admin.configEditor.serviceUpdatedOnRebeccaPanel'), 'success');
       }
       onSaved();
       onClose();
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : isFa ? 'عملیات ناموفق بود' : 'Operation failed'
-      );
+      setError(mapApiErrorToMessage(err, t, 'admin.configEditor.operationFailed'));
     } finally {
       setSaving(false);
     }
@@ -281,12 +255,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       maxWidth="md"
       title={
         mode === 'create'
-          ? isFa
-            ? 'ساخت سرویس جدید روی پنل'
-            : 'Create Panel Service'
-          : isFa
-            ? `ویرایش سرویس — ${existingConfig?.configUsername ?? ''}`
-            : `Edit Service — ${existingConfig?.configUsername ?? ''}`
+          ? t('admin.configEditor.createPanelService')
+          : t('admin.configEditor.editService', { v0: existingConfig?.configUsername ?? '' })
       }
       icon={
         <IconTile tone="brand" size="sm">
@@ -296,7 +266,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
       footer={
         <div className="flex items-center gap-2">
           <Button type="button" variant="secondary" className="flex-1" onClick={onClose}>
-            {isFa ? 'انصراف' : 'Cancel'}
+            {t('admin.configEditor.cancel')}
           </Button>
           <Button
             type="submit"
@@ -305,16 +275,10 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
             className="flex-1"
             loading={saving}
             disabled={saving || (mode === 'create' && (loadingPanels || panels.length === 0))}
+            icon={<Check className="w-3.5 h-3.5" />}
           >
-            <Check className="w-3.5 h-3.5" />
             <span>
-              {mode === 'create'
-                ? isFa
-                  ? 'ساخت سرویس'
-                  : 'Create'
-                : isFa
-                  ? 'ذخیره تغییرات'
-                  : 'Save'}
+              {mode === 'create' ? t('admin.configEditor.create') : t('admin.configEditor.save')}
             </span>
           </Button>
         </div>
@@ -334,13 +298,13 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
               </div>
             ) : panels.length === 0 ? (
               <AlertBanner tone="warn">
-                {isFa ? 'هیچ پنل فعالی برای ساخت سرویس یافت نشد.' : 'No enabled panels available.'}
+                {t('admin.configEditor.noEnabledPanelsAvailable')}
               </AlertBanner>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-ink block">
-                    {isFa ? 'پنل Rebecca' : 'Rebecca Panel'}
+                    {t('admin.configEditor.rebeccaPanel')}
                   </label>
                   <Select
                     value={panelId}
@@ -362,7 +326,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
 
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-ink block">
-                    {isFa ? 'سرویس پنل' : 'Panel Service'}
+                    {t('admin.configEditor.panelService')}
                   </label>
                   <Select value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
                     {(selectedPanel?.services ?? []).map((s) => (
@@ -377,11 +341,11 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
 
             <div className="space-y-1">
               <label className="text-xs font-semibold text-ink block">
-                {isFa ? 'نام کاربری دلخواه (خالی = خودکار)' : 'Custom Username (empty = auto)'}
+                {t('admin.configEditor.customUsernameEmptyAuto')}
               </label>
               <Input
                 dir="ltr"
-                placeholder={isFa ? 'خودکار' : 'auto'}
+                placeholder={t('admin.configEditor.auto')}
                 value={configUsername}
                 onChange={(e) => setConfigUsername(e.target.value)}
               />
@@ -393,7 +357,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs font-semibold text-ink block">
-                {isFa ? 'نام کاربری (تغییر نام ایمن)' : 'Username (safe rename)'}
+                {t('admin.configEditor.usernameSafeRename')}
               </label>
               <Input
                 dir="ltr"
@@ -406,7 +370,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
             {selectedPanel && selectedPanel.services.length > 0 && (
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-ink block">
-                  {isFa ? 'سرویس پنل' : 'Panel Service'}
+                  {t('admin.configEditor.panelService')}
                 </label>
                 <Select
                   value={serviceId}
@@ -429,7 +393,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'حجم (گیگابایت · ۰ = نامحدود)' : 'Traffic Limit (GB · 0 = unlimited)'}
+              {t('admin.configEditor.trafficLimitGb0Unlimited')}
             </label>
             <Input
               dir="ltr"
@@ -452,12 +416,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
                   className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-line bg-surface-2 text-ink-soft hover:border-brand/40 hover:text-brand-fg cursor-pointer transition-colors tnum"
                 >
                   {v === 0
-                    ? isFa
-                      ? 'نامحدود'
-                      : 'Unlimited'
-                    : isFa
-                      ? `${formatNumber(v)} گیگ`
-                      : `${v} GB`}
+                    ? t('admin.configEditor.unlimited')
+                    : t('admin.configEditor.gb', { v0: formatNumber(v) })}
                 </button>
               ))}
             </div>
@@ -466,12 +426,8 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-ink block">
               {mode === 'create'
-                ? isFa
-                  ? 'مدت (روز · ۰ = نامحدود)'
-                  : 'Duration (days · 0 = unlimited)'
-                : isFa
-                  ? 'افزودن یا کاهش روز (+/-)'
-                  : 'Extend / Adjust Days (+/-)'}
+                ? t('admin.configEditor.durationDays0Unlimited')
+                : t('admin.configEditor.extendAdjustDays')}
             </label>
             <Input
               dir="ltr"
@@ -488,16 +444,10 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
                   className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-line bg-surface-2 text-ink-soft hover:border-brand/40 hover:text-brand-fg cursor-pointer transition-colors tnum"
                 >
                   {v === 0
-                    ? isFa
-                      ? 'نامحدود'
-                      : 'Unlimited'
+                    ? t('admin.configEditor.unlimited')
                     : mode === 'edit'
-                      ? isFa
-                        ? `+${formatNumber(v)} روز`
-                        : `+${v}d`
-                      : isFa
-                        ? `${formatNumber(v)} روز`
-                        : `${v}d`}
+                      ? t('admin.configEditor.d', { v0: formatNumber(v) })
+                      : t('admin.configEditor.d2', { v0: formatNumber(v) })}
                 </button>
               ))}
             </div>
@@ -507,12 +457,12 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'محدودیت IP (۰ = نامحدود)' : 'IP Limit (0 = unlimited)'}
+              {t('admin.configEditor.ipLimit0Unlimited')}
             </label>
             <Input
               dir="ltr"
               inputMode="numeric"
-              placeholder={mode === 'edit' ? (isFa ? 'بدون تغییر' : 'unchanged') : '0'}
+              placeholder={mode === 'edit' ? t('admin.configEditor.unchanged') : '0'}
               value={ipLimitStr}
               onChange={(e) => setIpLimitStr(e.target.value)}
             />
@@ -520,7 +470,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
 
           <div className="space-y-1">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'وضعیت سرویس' : 'Status'}
+              {t('admin.configEditor.status')}
             </label>
             <Select
               value={status}
@@ -529,9 +479,11 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
                 setStatusDirty(true);
               }}
             >
-              <option value="active">{isFa ? 'فعال' : 'Active'}</option>
-              <option value="on_hold">{isFa ? 'شروع با اولین اتصال' : 'On-Hold'}</option>
-              {mode === 'edit' && <option value="disabled">{isFa ? 'غیرفعال' : 'Disabled'}</option>}
+              <option value="active">{t('admin.configEditor.active')}</option>
+              <option value="on_hold">{t('admin.configEditor.onHold')}</option>
+              {mode === 'edit' && (
+                <option value="disabled">{t('admin.configEditor.disabled')}</option>
+              )}
             </Select>
           </div>
         </div>
@@ -539,12 +491,12 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'محدودیت سرعت (Kbps · ۰ = نامحدود)' : 'Speed Limit (Kbps · 0 = unlimited)'}
+              {t('admin.configEditor.speedLimitKbps0Unlimited')}
             </label>
             <Input
               dir="ltr"
               inputMode="numeric"
-              placeholder={mode === 'edit' ? (isFa ? 'بدون تغییر' : 'unchanged') : '0'}
+              placeholder={mode === 'edit' ? t('admin.configEditor.unchanged') : '0'}
               value={speedLimitStr}
               onChange={(e) => setSpeedLimitStr(e.target.value)}
             />
@@ -552,7 +504,7 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
 
           <div className="space-y-1">
             <label className="text-xs font-semibold text-ink block">
-              {isFa ? 'ریست دوره‌ای حجم' : 'Data Reset Strategy'}
+              {t('admin.configEditor.dataResetStrategy')}
             </label>
             <Select
               value={resetStrategy}
@@ -561,18 +513,18 @@ export const ConfigCreateEditModal: React.FC<ConfigCreateEditModalProps> = ({
                 setResetStrategyDirty(true);
               }}
             >
-              <option value="no_reset">{isFa ? 'بدون ریست' : 'No reset'}</option>
-              <option value="day">{isFa ? 'روزانه' : 'Daily'}</option>
-              <option value="week">{isFa ? 'هفتگی' : 'Weekly'}</option>
-              <option value="month">{isFa ? 'ماهانه' : 'Monthly'}</option>
-              <option value="year">{isFa ? 'سالانه' : 'Yearly'}</option>
+              <option value="no_reset">{t('admin.configEditor.noReset')}</option>
+              <option value="day">{t('admin.configEditor.daily')}</option>
+              <option value="week">{t('admin.configEditor.weekly')}</option>
+              <option value="month">{t('admin.configEditor.monthly')}</option>
+              <option value="year">{t('admin.configEditor.yearly')}</option>
             </Select>
           </div>
         </div>
 
         <div className="space-y-1">
           <label className="text-xs font-semibold text-ink block">
-            {isFa ? 'یادداشت پنل (اختیاری)' : 'Panel Note (optional)'}
+            {t('admin.configEditor.panelNoteOptional')}
           </label>
           <Input value={note} onChange={(e) => setNote(e.target.value)} />
         </div>

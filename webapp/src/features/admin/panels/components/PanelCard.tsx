@@ -143,8 +143,8 @@ export const PanelCard: React.FC<PanelCardProps> = ({
             disabled={!isEnabled}
             onClick={() => onTest(panel.id)}
             title={t('admin.panels.testBtn')}
+            icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
-            <RefreshCw className="w-3.5 h-3.5" />
             <span>{t('admin.panels.testBtn')}</span>
           </Button>
         </div>
@@ -400,7 +400,7 @@ export const PanelCard: React.FC<PanelCardProps> = ({
 
       {/* Bottom Action Bar */}
       <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-line flex-wrap">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Button
             type="button"
             size="xs"
@@ -408,8 +408,8 @@ export const PanelCard: React.FC<PanelCardProps> = ({
             loading={isToggling}
             onClick={() => onToggle(panel.id, !isEnabled)}
             title={isEnabled ? t('admin.panels.disableBtn') : t('admin.panels.enableBtn')}
+            icon={<Power className="w-3 h-3" />}
           >
-            <Power className="w-3 h-3" />
             <span>{isEnabled ? t('admin.panels.disableBtn') : t('admin.panels.enableBtn')}</span>
           </Button>
 
@@ -434,8 +434,8 @@ export const PanelCard: React.FC<PanelCardProps> = ({
               loading={isSettingDefault}
               onClick={() => onSetDefault(panel.id)}
               title={t('admin.panels.makeDefaultBtn')}
+              icon={<Star className="w-3 h-3" />}
             >
-              <Star className="w-3 h-3" />
               <span>{t('admin.panels.makeDefaultBtn')}</span>
             </Button>
           )}

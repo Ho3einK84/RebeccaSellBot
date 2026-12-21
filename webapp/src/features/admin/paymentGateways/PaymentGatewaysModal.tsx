@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Zap, Coins, Inbox, Loader2 } from 'lucide-react';
+import { Zap, Coins, Inbox, Loader2, RefreshCw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
+import { Button } from '@/shared/components/ui/Button.js';
+import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 import { ForAppSettingsTab } from './components/ForAppSettingsTab.js';
 import { ForAppDepositsTab } from './components/ForAppDepositsTab.js';
@@ -38,7 +41,12 @@ export const PaymentGatewaysModal: React.FC<PaymentGatewaysModalProps> = ({
     }
   }, [isOpen, initialTab]);
 
-  const { data: gwData, isLoading: isLoadingGateways } = useQuery({
+  const {
+    data: gwData,
+    isLoading: isLoadingGateways,
+    isError: isGatewaysError,
+    refetch: refetchGateways,
+  } = useQuery({
     queryKey: queryKeys.paymentGateways,
     queryFn: () => api.getAdminPaymentGateways(),
     enabled: isOpen,
@@ -52,7 +60,11 @@ export const PaymentGatewaysModal: React.FC<PaymentGatewaysModalProps> = ({
       onClose={onClose}
       title={t('admin.paymentGateways.title')}
       subtitle={t('admin.paymentGateways.subtitle')}
-      icon={<Zap className="w-5 h-5 text-brand-fg" />}
+      icon={
+        <IconTile tone="brand" size="sm">
+          <Zap />
+        </IconTile>
+      }
       maxWidth="2xl"
     >
       <div className="space-y-4">
@@ -87,6 +99,23 @@ export const PaymentGatewaysModal: React.FC<PaymentGatewaysModalProps> = ({
           <div className="py-10 flex items-center justify-center">
             <Loader2 className="w-6 h-6 animate-spin text-brand-fg" />
           </div>
+        ) : isGatewaysError && !gwData && tab !== 'deposits' ? (
+          <AlertBanner
+            tone="danger"
+            action={
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                onClick={() => void refetchGateways()}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{t('common.retry')}</span>
+              </Button>
+            }
+          >
+            {t('common.networkError')}
+          </AlertBanner>
         ) : null}
 
         {tab === 'forapp' && gwData && (

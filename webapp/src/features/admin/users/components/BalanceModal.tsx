@@ -1,8 +1,8 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useId } from 'react';
 import { Wallet, Check, Plus, Minus, Settings2 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { parseSafeCurrencyInput } from '@/shared/lib/formatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -30,6 +30,7 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
   const [operation, setOperation] = useState<BalanceOperation>('add');
   const [amountStr, setAmountStr] = useState<string>('');
   const [reason, setReason] = useState<string>('');
+  const fieldPrefix = useId();
 
   useEffect(() => {
     setOperation('add');
@@ -37,11 +38,10 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
     setReason('');
   }, [user?.telegramId]);
 
-  const numAmount = Number(amountStr);
-  const isValidAmount =
-    amountStr.trim() !== '' &&
-    Number.isSafeInteger(numAmount) &&
-    (operation === 'set' ? numAmount >= 0 : numAmount > 0);
+  const parsedAmount = parseSafeCurrencyInput(amountStr, { allowZero: operation === 'set' });
+  const numAmount = parsedAmount ?? 0;
+  const isValidAmount = parsedAmount !== null;
+  const isAmountInvalid = amountStr.trim().length > 0 && !isValidAmount;
 
   const previewNewBalance = useMemo(() => {
     if (!user) return 0;
@@ -121,8 +121,8 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
             className="flex-1"
             disabled={loading || !isValidAmount || !reason.trim()}
             loading={loading}
+            icon={<Check className="w-3.5 h-3.5" />}
           >
-            <Check className="w-3.5 h-3.5" />
             <span>
               {loading ? t('admin.modals.balanceSubmitting') : t('admin.modals.balanceSubmit')}
             </span>
@@ -148,21 +148,20 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
         />
 
         <div className="space-y-2">
-          <label className="text-xs font-semibold block text-ink">
+          <label htmlFor={`${fieldPrefix}-amount`} className="text-xs font-semibold block text-ink">
             {t('admin.modals.balanceAmountLabel')}
           </label>
           <Input
+            id={`${fieldPrefix}-amount`}
             type="text"
             inputMode="numeric"
             dir="ltr"
             required
+            aria-invalid={isAmountInvalid ? 'true' : undefined}
             className="tnum"
             placeholder={t('admin.modals.balanceAmountPlaceholder')}
             value={amountStr}
-            onChange={(e) => {
-              const normalized = normalizeInputDigits(e.target.value).replace(/[^0-9]/g, '');
-              setAmountStr(normalized);
-            }}
+            onChange={(e) => setAmountStr(e.target.value)}
           />
 
           <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 pt-0.5">
@@ -212,10 +211,11 @@ export const BalanceModal: React.FC<BalanceModalProps> = ({
         )}
 
         <div className="space-y-2">
-          <label className="text-xs font-semibold block text-ink">
+          <label htmlFor={`${fieldPrefix}-reason`} className="text-xs font-semibold block text-ink">
             {t('admin.modals.balanceReasonLabel')}
           </label>
           <Input
+            id={`${fieldPrefix}-reason`}
             type="text"
             required
             placeholder={t('admin.modals.balanceReasonPlaceholder')}

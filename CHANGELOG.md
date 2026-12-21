@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+Comprehensive **Telegram Mini App UI/UX, financial safety, accessibility (WCAG AA), responsive RTL, bundle performance, and WebApp API reliability upgrade** — zero database schema migrations and full backward compatibility with `v0.8.0`.
+
+### Added
+
+- **Hardened Core UI Primitives & Accessibility (`webapp/src/shared/components/ui/`):**
+  - Hardened `Modal.tsx` with keyboard focus trap, safe container initial focus (avoiding mobile soft-keyboard auto-pop), focus restoration, ref-counted `#root` `inert`, backdrop wheel/touch scroll-lock (without mutating `document.body.style.overflow`), `busy` close/Escape/BackButton locking, and 44px touch close targets.
+  - Added reusable `Field`, `Checkbox`, `ConfirmModal` (unifying `UserConfirmModal`, `DeletePanelModal`, `VoidReceiptModal`, `BatchApproveModal`, and `RejectReceiptModal`), `StatusScreen` (unifying `AuthErrorScreen`, `AuthLoadingScreen`, `ForcedJoinFullScreen`, `ErrorBoundary`, and all 4 `UserPortal` full-screen gates), `ListRow`, `QrFrame` (unifying all 4 QR views), `ReceiptDropzone`, and `BankCardHero` primitives, `Button` `icon` prop (migrated across all 85 loading buttons), accessible `AlertBanner` live regions, roving-tabindex RTL `SegmentedControl`, and `rs-touch-hit` coarse-pointer 44px targets.
+  - Added standalone local visual/DOM regression audit script `scripts/audit-webapp-ui.mjs` (excluded from CI) verifying zero horizontal overflow, RTL/LTR parity, and WebGL2 glass stability across `360–1280px`.
+  - Added `useSubmitGuard` synchronous double-submit lock, `createIdempotencyKey` / `countTelegramVisibleChars`, and shared `mapApiErrorToMessage` error localizer.
+  - Added dedicated `tests/webapp/v090UiHardeningAndApiFixes.test.ts` regression suite covering financial parsing, RTL/BiDi, accessibility, locale splitting, and backend API hardening.
+
+### Fixed
+
+- **P0 Financial Input & Chunk-Reload Safety (`main.tsx`, `App.tsx`, `formatters.ts`, `WalletTransferModal.tsx`, `ForAppDepositCard.tsx`, `BalanceModal.tsx`):**
+  - Fixed synchronous `sessionStorage.removeItem('rsbot_chunk_reloaded')` in `main.tsx` that defeated chunk-reload loop protection; deferred clearing until post-hydration stabilization in `App.tsx`.
+  - Replaced raw `.replace(/[^\d]/g, '')` currency parsing with `parseSafeCurrencyInput` / `parseSafeIntegerInput` so pasted decimal values like `"50,000.00"` or `"۵۰٬۰۰۰٫۰۰"` parse as `50000` (not `5000000` / 100×) and non-zero fractions or negatives are rejected.
+- **Unconfirmed Irreversible Actions & Silent Error States:**
+  - Added 2-step confirmation guards and double-submit locks across Wallet Transfer, Delete Config Without Refund, Order Cancel, ForApp Deposit Match, NOWPayments API/IPN Secret Clear, Channel Publish, and Config Disable.
+  - Surfaced ForApp `topupError` fallback alerts, NOWPayments `partially_paid`/`expired` recovery with support CTA, Checkout price-change & retry recovery, localized `USER_BANNED` & `REGISTRATION_*` screens with support CTA, and explicit `isError` + Retry states across Admin tabs, `ReceiptSettingsModal`, and all 11 Admin module modals.
+  - Fixed Lucky Wheel `diff === 0` 1-second infinite polling leak, stale Auto-Renew quotes, hidden-tab timer churn in `WalletTab`, `DetailedAnalyticsPanel` missing optional chaining on `topPackages`, dirty-form overwrites on refetch (`ReceiptSettingsModal`, `CustomTariffsSection`, `PackageFormModal`, `UserGroupAssignModal`), and `ForAppDepositCard` memoization ESLint warning.
+- **Mobile, RTL/BiDi, WCAG AA Contrast & Telegram SDK Reliability:**
+  - Fixed `.safe-bottom-pad` on `BottomNav` (preserving 12px bottom breathing room at 0px safe area), `PanelCard` 360px action-row wrapping, `UserTable` `lg:` breakpoint (preventing 768px horizontal overflow), `UserMobileCard` `<bdi dir="ltr">` `@username` truncation, `ServiceTrafficBar` Persian BiDi `<bdi>` isolation, `DashboardTab` active badge single-line pill, and `ShopTab` above-the-fold density on 360px viewports.
+  - Enforced `>=16px` mobile font sizes across raw inputs to prevent iOS Safari auto-zoom, calibrated WCAG AA button contrast tokens (`--rs-ok-ink`, `--rs-warn-ink`), and aligned light canvas background (`#f1f3f8`).
+  - Fixed `useVisualViewport` Android `adjustResize` keyboard detection + delta-gated CSS writes, `useTelegramBackButton` modal-over-tab priority, `useTelegramContactVerification` timeout & single-flight guards, and `SmartConnectButtons` WebView handoff fallback.
+- **WebApp Backend API Integrity & Latency (`src/webapp/server/`, `src/domain/services/`):**
+  - Parallelized independent DB/rate lookups in `GET /api/user/profile` and `GET /api/user/bootstrap` (with 1.5s USD rate timeout fallback), switched `GET /api/admin/modules/summary` to lightweight gateway checks (eliminating external exchange-rate stalls) while exposing `broadcasts.inProgressCount` and `cleanup.openOrphansCount`, and added `?includeHealth=0` to `GET /api/admin/panels` for dropdown pickers.
+  - Fixed `GET /api/admin/stats` returning `503 STATS_UNAVAILABLE` instead of `200 { stats: null }` on DB failure, `adminGuardWithCheck` evaluating all valid cookie/Bearer tokens, `userGuard` exempting `/api/user/locale` from global forced-join lockout, `authRoutes` including support links on registration-blocked 403s, atomic `POST /api/admin/promos` conflict rejection (`409`), BulkGift & Broadcast DB-level idempotency (`referenceId`/`idempotencyKey`), ForApp out-of-range page re-querying, `receipts/batch-action` partial outcome counts (`skippedCount`, `failedIds`), `gift_gb` bonus inclusion in Telegram checkout artifacts, and stricter route validations (`customVolumeEnabled` on `/api/user/quote`, past `scheduledAt`, unknown `cardNumber`, zero `add`/`deduct` balance, negative `minDaysExpired`).
+
+### Changed
+
+- **Split Customer & Admin Locale Bundles + Trimmed Liquid Glass Runtime (`webapp/src/shared/i18n/`, `webapp/src/shared/components/liquid-glass/`, `webapp/vite.config.ts`):**
+  - Split `fa`/`en` translation dictionaries into `core-{fa,en}.ts` and lazy `admin-{fa,en}.ts` chunks (cutting initial customer `locale-fa` transfer from `133.5 kB` to `41.3 kB`, `-69%`) and migrated all remaining hardcoded UI `isFa ?` conditionals and raw `err.message` leaks across User Portal and Admin modals to dictionary-backed keys and `mapApiErrorToMessage`.
+  - Removed 5,555 LOC of unused dead `liquid-glass` runtime modules (`glass-popup.tsx`, `glass-sweep.ts`, `glass-wave-model.ts`, `glass-wave-renderer.ts`, `glass-gather.ts`) and their dead build chunks, fixed `webglcontextlost` observer/listener cleanup in `engine.ts`, localized `GlassToaster` close label, and replaced `background-attachment: fixed` with a dedicated `.rs-canvas-ambient-layer` sibling for smooth Liquid Glass scrolling.
+
 ## [0.8.0] - 2026-12-18
 
 Comprehensive **production stabilization, database bloat & write-amplification reduction, Mini App speed & security hardening, and native Admin Promo/Gift Codes & Seasonal Discounts** release — preserving full backward compatibility with the `v0.7.5` 37-table PostgreSQL 19 schema (zero destructive migrations).

@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 
 export type ThemeMode = 'dark' | 'light';
 
@@ -19,7 +27,7 @@ const THEME_CHROME_COLORS = {
     surface: '#131620',
   },
   light: {
-    canvas: '#eef1f7',
+    canvas: '#f1f3f8',
     surface: '#ffffff',
   },
 } as const;
@@ -82,33 +90,56 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   }, [theme]);
 
-  // Listen to Telegram themeChanged events when user has no manual override
+  // Listen to Telegram themeChanged and OS color-scheme changes when user has no manual override
   useEffect(() => {
-    const tg = window.Telegram?.WebApp;
-    if (!tg?.onEvent) return;
-
-    const handleTelegramThemeChange = () => {
+    const hasManualOverride = () => {
       try {
         const manual = localStorage.getItem(STORAGE_KEY);
-        if (!manual) {
-          const newScheme = tg.colorScheme;
-          if (newScheme === 'dark' || newScheme === 'light') {
-            applyDocumentTheme(newScheme);
-            setThemeState(newScheme);
-          }
-        }
+        return manual === 'dark' || manual === 'light';
       } catch {
-        // ignore storage errors
+        return false;
       }
     };
 
-    tg.onEvent('themeChanged', handleTelegramThemeChange);
+    const tg = window.Telegram?.WebApp;
+    const handleTelegramThemeChange = () => {
+      if (hasManualOverride()) return;
+      const newScheme = tg?.colorScheme;
+      if (newScheme === 'dark' || newScheme === 'light') {
+        applyDocumentTheme(newScheme);
+        setThemeState(newScheme);
+      }
+    };
+
+    if (tg?.onEvent) {
+      tg.onEvent('themeChanged', handleTelegramThemeChange);
+    }
+
+    const mq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null;
+    const handleSystemThemeChange = (e: MediaQueryListEvent) => {
+      if (hasManualOverride() || tg?.colorScheme === 'dark' || tg?.colorScheme === 'light') return;
+      const next: ThemeMode = e.matches ? 'light' : 'dark';
+      applyDocumentTheme(next);
+      setThemeState(next);
+    };
+    mq?.addEventListener?.('change', handleSystemThemeChange);
+
     return () => {
-      tg.offEvent?.('themeChanged', handleTelegramThemeChange);
+      tg?.offEvent?.('themeChanged', handleTelegramThemeChange);
+      mq?.removeEventListener?.('change', handleSystemThemeChange);
     };
   }, []);
 
-  const setTheme = (mode: ThemeMode) => {
+  const themeRef = React.useRef<ThemeMode>(theme);
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
+  const setTheme = useCallback((mode: ThemeMode) => {
+    themeRef.current = mode;
     applyDocumentTheme(mode);
     setThemeState(mode);
     try {
@@ -117,25 +148,24 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       // ignore storage errors
     }
     window.Telegram?.WebApp?.HapticFeedback?.selectionChanged();
-  };
+  }, []);
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
+  const toggleTheme = useCallback(() => {
+    const next: ThemeMode = themeRef.current === 'dark' ? 'light' : 'dark';
     setTheme(next);
-  };
+  }, [setTheme]);
 
-  return (
-    <ThemeContext.Provider
-      value={{
-        theme,
-        isDark: theme === 'dark',
-        toggleTheme,
-        setTheme,
-      }}
-    >
-      {children}
-    </ThemeContext.Provider>
+  const value = useMemo<ThemeContextType>(
+    () => ({
+      theme,
+      isDark: theme === 'dark',
+      toggleTheme,
+      setTheme,
+    }),
+    [theme, toggleTheme, setTheme]
   );
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 };
 
 export const useTheme = (): ThemeContextType => {

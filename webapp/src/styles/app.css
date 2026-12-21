@@ -57,10 +57,9 @@
 
   /* Apple Continuous Squircle Geometry Scale */
   --radius-ctl: 0.8125rem;
-  --radius-tile: 1.0625rem;
-  --radius-item: 0.9375rem;
-  --radius-card: 1.5rem;
-  --radius-sheet: 1.875rem;
+  --radius-tile: 1rem;
+  --radius-card: 1.375rem;
+  --radius-sheet: 1.75rem;
 }
 
 @theme inline {
@@ -68,6 +67,7 @@
   --color-surface: var(--rs-surface);
   --color-surface-2: var(--rs-surface-2);
   --color-surface-3: var(--rs-surface-3);
+  --color-scrim: var(--rs-scrim);
 
   --color-ink: var(--rs-ink);
   --color-ink-soft: var(--rs-ink-soft);
@@ -89,6 +89,7 @@
   --color-ok: var(--rs-ok);
   --color-ok-fg: var(--rs-ok-fg);
   --color-ok-soft: var(--rs-ok-soft);
+  --color-ok-ink: var(--rs-ok-ink);
 
   --color-warn: var(--rs-warn);
   --color-warn-fg: var(--rs-warn-fg);
@@ -98,6 +99,7 @@
   --color-danger: var(--rs-danger);
   --color-danger-fg: var(--rs-danger-fg);
   --color-danger-soft: var(--rs-danger-soft);
+  --color-danger-ink: var(--rs-danger-ink);
 
   --color-info: var(--rs-info);
   --color-info-fg: var(--rs-info-fg);
@@ -106,6 +108,10 @@
   --color-obsidian: var(--rs-obsidian);
   --color-obsidian-line: var(--rs-obsidian-line);
   --color-obsidian-ink: var(--rs-obsidian-ink);
+  --color-obsidian-ok: var(--rs-obsidian-ok);
+  --color-obsidian-warn: var(--rs-obsidian-warn);
+  --color-obsidian-danger: var(--rs-obsidian-danger);
+  --color-obsidian-info: var(--rs-obsidian-info);
 }
 
 :root {
@@ -130,17 +136,13 @@
     rgba(241, 245, 252, 0.28) 100%
   );
   --rs-glass-modal: rgba(248, 250, 253, 0.965);
-  --rs-glass-border: rgba(255, 255, 255, 0.82);
-  --rs-glass-ring: rgba(17, 19, 24, 0.065);
+  --rs-scrim: rgba(15, 23, 42, 0.38);
   --rs-glass-specular:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.95), inset 0 -0.5px 0 rgba(17, 19, 24, 0.04);
   --rs-glass-dock-shadow:
     0 12px 32px -10px rgba(15, 23, 42, 0.18), 0 4px 12px -4px rgba(15, 23, 42, 0.08),
     0 0 0 1px rgba(17, 19, 24, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.96),
     inset 0 -1px 0 rgba(255, 255, 255, 0.45);
-  --rs-glass-lens-shadow:
-    0 2px 10px -2px rgba(0, 122, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    inset 0 -0.5px 0 rgba(0, 122, 255, 0.1);
   /* Opaque resting pill fills matched pixel-for-pixel by WebGL2 GlassLens (prevents post-settle border flash) */
   --rs-nav-pill: #e8f1ff;
   --rs-seg-pill: #ffffff;
@@ -152,28 +154,30 @@
   --rs-line: rgba(17, 19, 24, 0.07);
   --rs-line-strong: rgba(17, 19, 24, 0.13);
 
-  --rs-brand: #007aff;
-  --rs-brand-hover: #0066d6;
-  --rs-brand-fg: #0062d1;
-  --rs-brand-soft: rgba(0, 122, 255, 0.11);
+  --rs-brand: #0066dc;
+  --rs-brand-hover: #0055ba;
+  --rs-brand-fg: #0058c2;
+  --rs-brand-soft: rgba(0, 102, 220, 0.11);
   --rs-brand-ink: #ffffff;
 
   --rs-accent: #5856d6;
   --rs-accent-fg: #4b49c6;
   --rs-accent-soft: rgba(88, 86, 214, 0.11);
 
-  --rs-ok: #1ea952;
-  --rs-ok-fg: #15803d;
-  --rs-ok-soft: rgba(30, 169, 82, 0.12);
+  --rs-ok: #15803d;
+  --rs-ok-fg: #146c35;
+  --rs-ok-soft: rgba(21, 128, 61, 0.12);
+  --rs-ok-ink: #ffffff;
 
   --rs-warn: #f59e0b;
-  --rs-warn-fg: #a15507;
-  --rs-warn-soft: rgba(245, 158, 11, 0.13);
-  --rs-warn-ink: #ffffff;
+  --rs-warn-fg: #92400e;
+  --rs-warn-soft: rgba(245, 158, 11, 0.14);
+  --rs-warn-ink: #111318;
 
-  --rs-danger: #ff3b30;
-  --rs-danger-fg: #d7261c;
-  --rs-danger-soft: rgba(255, 59, 48, 0.11);
+  --rs-danger: #dc2626;
+  --rs-danger-fg: #b91c1c;
+  --rs-danger-soft: rgba(220, 38, 38, 0.11);
+  --rs-danger-ink: #ffffff;
 
   --rs-info: #0284c7;
   --rs-info-fg: #0369a1;
@@ -182,19 +186,22 @@
   --rs-obsidian: #15171e;
   --rs-obsidian-line: rgba(255, 255, 255, 0.13);
   --rs-obsidian-ink: #f5f5f7;
+  --rs-obsidian-ok: #4ade80;
+  --rs-obsidian-warn: #fcd34d;
+  --rs-obsidian-danger: #fda4af;
+  --rs-obsidian-info: #7dd3fc;
+
+  /* Z-index layer scale */
+  --z-base: 10;
+  --z-nav: 40;
+  --z-modal: 1000;
+  --z-toast: 1200;
 
   /* Luminous Apple Liquid Glass Atmospheric Backdrop (Light) */
   --rs-canvas-ambient:
     radial-gradient(960px 460px at 50% -140px, rgba(0, 122, 255, 0.095), transparent 68%),
     radial-gradient(640px 380px at 92% 4%, rgba(88, 86, 214, 0.065), transparent 62%),
     radial-gradient(560px 340px at 8% 18%, rgba(30, 169, 82, 0.045), transparent 65%);
-
-  /* Compat aliases */
-  --bg-primary: var(--rs-canvas);
-  --bg-secondary: var(--rs-surface);
-  --text-primary: var(--rs-ink);
-  --text-secondary: var(--rs-ink-soft);
-  --border-color: var(--rs-line);
 
   --nav-h: 5.25rem;
   --rs-safe-top: max(
@@ -225,7 +232,6 @@
   --shadow-popover:
     0 28px 60px -14px rgba(17, 19, 24, 0.2), 0 6px 18px -4px rgba(17, 19, 24, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --shadow-nav: var(--rs-glass-dock-shadow);
   --shadow-brand:
     0 2px 4px rgba(0, 122, 255, 0.22), 0 10px 22px -6px rgba(0, 122, 255, 0.42),
     inset 0 1px 0 rgba(255, 255, 255, 0.36);
@@ -257,17 +263,13 @@
     rgba(255, 255, 255, 0.05) 100%
   );
   --rs-glass-modal: rgba(17, 20, 29, 0.965);
-  --rs-glass-border: rgba(255, 255, 255, 0.14);
-  --rs-glass-ring: rgba(255, 255, 255, 0.085);
+  --rs-scrim: rgba(0, 0, 0, 0.68);
   --rs-glass-specular:
     inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -0.5px 0 rgba(255, 255, 255, 0.045);
   --rs-glass-dock-shadow:
     0 18px 42px -10px rgba(0, 0, 0, 0.74), 0 6px 16px -4px rgba(0, 0, 0, 0.46),
     0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.26),
     inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
-  --rs-glass-lens-shadow:
-    0 2px 10px -2px rgba(10, 132, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    inset 0 -0.5px 0 rgba(10, 132, 255, 0.2);
   /* Opaque resting pill fills matched pixel-for-pixel by WebGL2 GlassLens (prevents post-settle border flash) */
   --rs-nav-pill: #1f2b3f;
   --rs-seg-pill: #283044;
@@ -292,6 +294,7 @@
   --rs-ok: #30d158;
   --rs-ok-fg: #3ee06c;
   --rs-ok-soft: rgba(48, 209, 88, 0.16);
+  --rs-ok-ink: #05200d;
 
   --rs-warn: #ff9f0a;
   --rs-warn-fg: #ffb84d;
@@ -301,6 +304,7 @@
   --rs-danger: #ff453a;
   --rs-danger-fg: #ff6961;
   --rs-danger-soft: rgba(255, 69, 58, 0.16);
+  --rs-danger-ink: #ffffff;
 
   --rs-info: #64d2ff;
   --rs-info-fg: #7ad8ff;
@@ -309,18 +313,16 @@
   --rs-obsidian: #15171e;
   --rs-obsidian-line: rgba(255, 255, 255, 0.13);
   --rs-obsidian-ink: #f5f5f7;
+  --rs-obsidian-ok: #4ade80;
+  --rs-obsidian-warn: #fcd34d;
+  --rs-obsidian-danger: #fda4af;
+  --rs-obsidian-info: #7dd3fc;
 
   /* Luminous Apple Liquid Glass Atmospheric Backdrop (Dark) */
   --rs-canvas-ambient:
     radial-gradient(920px 440px at 50% -150px, rgba(10, 132, 255, 0.16), transparent 68%),
     radial-gradient(640px 340px at 92% -10px, rgba(94, 92, 230, 0.1), transparent 64%),
     radial-gradient(540px 320px at 8% 20%, rgba(48, 209, 88, 0.055), transparent 66%);
-
-  --bg-primary: var(--rs-canvas);
-  --bg-secondary: var(--rs-surface);
-  --text-primary: var(--rs-ink);
-  --text-secondary: var(--rs-ink-soft);
-  --border-color: var(--rs-line);
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --shadow-card:
@@ -335,7 +337,6 @@
   --shadow-popover:
     0 30px 64px -14px rgba(0, 0, 0, 0.86), 0 6px 18px -4px rgba(0, 0, 0, 0.52),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  --shadow-nav: var(--rs-glass-dock-shadow);
   --shadow-brand:
     0 2px 4px rgba(0, 0, 0, 0.38), 0 10px 24px -6px rgba(10, 132, 255, 0.52),
     inset 0 1px 0 rgba(255, 255, 255, 0.3);
@@ -350,6 +351,10 @@
 /* ==========================================================================
    Base Document, RTL & Typography Hygiene
    ========================================================================== */
+html {
+  scroll-padding-bottom: calc(var(--nav-h) + var(--rs-safe-bottom));
+}
+
 html,
 body {
   font-family: var(--font-sans);
@@ -409,9 +414,17 @@ body {
    ========================================================================== */
 .rs-canvas-bg {
   background-color: var(--rs-canvas);
+}
+
+/* Dedicated fixed ambient glow sibling (never uses background-attachment: fixed
+   so WebGL2 GlassLayer retains its rigid scroll snapshot cache with zero jank). */
+.rs-canvas-ambient-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
   background-image: var(--rs-canvas-ambient);
   background-repeat: no-repeat;
-  background-attachment: fixed;
 }
 
 .rs-backdrop-blur {
@@ -470,25 +483,6 @@ body {
   transform: translateZ(0);
 }
 
-/* Liquid Glass Active Lens Pill (BottomNav / DesktopNav active state) */
-.rs-glass-lens {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.42) 0%,
-    rgba(255, 255, 255, 0.08) 100%
-  );
-  box-shadow: var(--rs-glass-lens-shadow);
-}
-
-.dark .rs-glass-lens,
-[data-theme='dark'] .rs-glass-lens {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.03) 100%
-  );
-}
-
 /* Liquid Glass Modal / Sheet Surface — high-clarity frosted sheet */
 .rs-glass-modal {
   background-color: var(--rs-glass-modal);
@@ -527,14 +521,6 @@ body {
   box-shadow:
     0 0 0 3px var(--rs-brand-soft),
     var(--shadow-xs);
-}
-
-.rs-card-surface {
-  background-color: var(--rs-surface-glass);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  backdrop-filter: blur(18px) saturate(165%);
-  border: 1px solid var(--rs-line);
-  box-shadow: var(--shadow-card);
 }
 
 .rs-card-interactive {
@@ -914,6 +900,24 @@ body {
   padding-bottom: var(--rs-safe-bottom);
 }
 
+/* Floating dock bottom inset: always preserves 12px breathing room above safe area */
+.safe-bottom-pad {
+  padding-bottom: calc(0.75rem + var(--rs-safe-bottom));
+}
+
+/* Invisible touch-target expansion to >=44px on coarse touch pointers */
+.rs-touch-hit {
+  position: relative;
+}
+
+@media (pointer: coarse) {
+  .rs-touch-hit::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+}
+
 .rs-modal-safe-bottom {
   padding-bottom: var(--rs-safe-bottom);
 }
@@ -1140,8 +1144,15 @@ html[data-kb-open='true'] .rs-modal-overlay {
   .anim-bar-grow,
   .anim-breathe,
   .anim-stagger > *,
-  .rs-skeleton {
+  .rs-skeleton,
+  .animate-pulse,
+  .animate-bounce {
     animation: none !important;
+  }
+
+  .press,
+  .rs-card-interactive {
+    transition-duration: 0.01ms !important;
   }
 
   .press:active:not(:disabled),

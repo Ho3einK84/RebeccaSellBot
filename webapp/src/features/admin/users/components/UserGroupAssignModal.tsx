@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Tags, Check, Loader2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { normalizeInputDigits, parseSafeIntegerInput } from '@/shared/lib/formatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
@@ -44,8 +44,15 @@ export const UserGroupAssignModal: React.FC<UserGroupAssignModalProps> = ({
     enabled: isOpen,
   });
 
+  const hydratedUserIdRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (!isOpen || !user) return;
+    if (!isOpen || !user) {
+      hydratedUserIdRef.current = null;
+      return;
+    }
+    if (hydratedUserIdRef.current === user.telegramId) return;
+    hydratedUserIdRef.current = user.telegramId;
     setSelectedGroupId(user.group?.isAssigned && user.group.id ? user.group.id : '__none__');
     setDurationChoice('permanent');
     setCustomDays('');
@@ -70,9 +77,8 @@ export const UserGroupAssignModal: React.FC<UserGroupAssignModalProps> = ({
 
     if (groupId !== null && durationChoice !== 'permanent') {
       if (durationChoice === 'custom') {
-        const cleaned = normalizeInputDigits(customDays).replace(/[^0-9]/g, '');
-        const parsed = Number(cleaned);
-        if (!cleaned || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > 3650) {
+        const parsed = parseSafeIntegerInput(customDays, { min: 1, max: 3650 });
+        if (parsed === null) {
           setError(t('admin.users.durationCustomInvalid'));
           return;
         }
@@ -99,6 +105,7 @@ export const UserGroupAssignModal: React.FC<UserGroupAssignModalProps> = ({
       onClose={onClose}
       maxWidth="md"
       closeOnBackdrop={!loading}
+      busy={loading}
       title={t('admin.users.assignGroupTitle')}
       subtitle={
         <div className="flex items-center gap-1.5 flex-wrap tnum text-brand-fg">
@@ -131,8 +138,8 @@ export const UserGroupAssignModal: React.FC<UserGroupAssignModalProps> = ({
             className="flex-1"
             loading={loading}
             disabled={loading || isLoading}
+            icon={<Check className="w-3.5 h-3.5 shrink-0" />}
           >
-            <Check className="w-3.5 h-3.5 shrink-0" />
             <span>{t('admin.users.assignGroupSave')}</span>
           </Button>
         </div>

@@ -28,6 +28,7 @@ import { Switch } from '@/shared/components/ui/Switch.js';
 import { ProgressBar } from '@/shared/components/ui/ProgressBar.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
@@ -138,7 +139,7 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
     try {
       await onUpdateService(panel.id, service.serviceId, { enabled: service.enabled === false });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -160,7 +161,7 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
       });
       setEditingServiceId(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -185,7 +186,7 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
       setNewServiceId('');
       setNewServiceName('');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -194,7 +195,7 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
     try {
       await onDeleteService(panel.id, serviceId);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -203,7 +204,7 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
     try {
       await onSetDefaultService(panel.id, serviceId);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -212,7 +213,7 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
     try {
       await onSetCustomTarget(panel.id, serviceId);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('admin.notifications.saveFailed'));
+      setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
     }
   };
 
@@ -262,13 +263,11 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
                   try {
                     await onSyncServices(panel.id);
                   } catch (err: unknown) {
-                    setError(
-                      err instanceof Error ? err.message : t('admin.notifications.saveFailed')
-                    );
+                    setError(mapApiErrorToMessage(err, t, 'admin.notifications.saveFailed'));
                   }
                 }}
+                icon={<RefreshCw className="w-3.5 h-3.5" />}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
                 <span>{t('admin.panels.syncServicesBtn')}</span>
               </Button>
             )}
@@ -776,8 +775,8 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
                           variant="primary"
                           loading={loading}
                           onClick={() => void handleSaveServiceLimits(service.serviceId)}
+                          icon={<Save className="w-3.5 h-3.5" />}
                         >
-                          <Save className="w-3.5 h-3.5" />
                           <span>{t('admin.panels.serviceSaveLimitsBtn')}</span>
                         </Button>
                       </div>
@@ -844,8 +843,8 @@ export const ManageServicesModal: React.FC<ManageServicesModalProps> = ({
               size="sm"
               loading={loading}
               className="w-full sm:w-auto"
+              icon={<Plus className="w-3.5 h-3.5" />}
             >
-              <Plus className="w-3.5 h-3.5" />
               <span>{t('admin.panels.addServiceBtn')}</span>
             </Button>
           </div>

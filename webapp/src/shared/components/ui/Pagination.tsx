@@ -29,13 +29,13 @@ export const Pagination: React.FC<PaginationProps> = ({
 
   const prevIcon = <ChevronLeft className="w-4 h-4 rtl:rotate-180 shrink-0" />;
   const nextIcon = <ChevronRight className="w-4 h-4 rtl:rotate-180 shrink-0" />;
-  const resolvedPrev = prevLabel ?? t('admin.users.paginationPrev');
-  const resolvedNext = nextLabel ?? t('admin.users.paginationNext');
+  const resolvedPrev = prevLabel ?? t('common.paginationPrev');
+  const resolvedNext = nextLabel ?? t('common.paginationNext');
   const resolvedPage =
     pageLabel ??
-    t('admin.users.paginationPage', {
+    t('common.paginationPage', {
       page: formatNumber(page),
-      totalPages: formatNumber(totalPages),
+      total: formatNumber(totalPages),
     });
 
   return (

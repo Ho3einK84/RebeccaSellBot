@@ -1,3 +1,4 @@
+import '../registerAdminLocale.js';
 import React, { useState } from 'react';
 import {
   Flame,
@@ -78,7 +79,7 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
   const [active, setActive] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.discounts,
     queryFn: () => api.getAdminDiscounts(),
     enabled: isOpen,
@@ -300,7 +301,18 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
       }
     >
       <div className="space-y-4">
-        {editing ? (
+        {isError && !data ? (
+          <AlertBanner
+            tone="danger"
+            action={
+              <Button type="button" size="xs" variant="secondary" onClick={() => void refetch()}>
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            {t('common.networkError')}
+          </AlertBanner>
+        ) : editing ? (
           /* Create / Edit Campaign Form */
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -527,8 +539,8 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
                 variant="primary"
                 size="sm"
                 loading={createMutation.isPending || updateMutation.isPending}
+                icon={<Save className="w-3.5 h-3.5" />}
               >
-                <Save className="w-3.5 h-3.5" />
                 <span>
                   {editing === 'new'
                     ? t('admin.discounts.createBtn')

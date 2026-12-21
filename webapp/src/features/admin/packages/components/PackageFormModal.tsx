@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Package, Wand2 } from 'lucide-react';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Input, Select } from '@/shared/components/ui/Input.js';
@@ -75,9 +75,16 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
 
   const [values, setValues] = useState<PackageFormValues>(DEFAULT_VALUES);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
+  const hydratedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      hydratedKeyRef.current = null;
+      return;
+    }
+    const key = `${mode}:${initialPackage?.id ?? '__new__'}`;
+    if (hydratedKeyRef.current === key) return;
+    hydratedKeyRef.current = key;
     setIssues([]);
     if (mode === 'edit' && initialPackage) {
       setValues({

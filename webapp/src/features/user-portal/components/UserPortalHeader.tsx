@@ -53,6 +53,8 @@ export const UserPortalHeader: React.FC<UserPortalHeaderProps> = ({
     }
   };
 
+  const hasBalanceOrAdminSwitch = balance !== undefined || Boolean(isAdminView && onSwitchToAdmin);
+
   return (
     <TopBar
       icon={
@@ -92,6 +94,25 @@ export const UserPortalHeader: React.FC<UserPortalHeaderProps> = ({
           ) : (
             <span className="text-[11px] text-ink-muted truncate">{t('user.userPortalBadge')}</span>
           )}
+          {!hasBalanceOrAdminSwitch ? (
+            <>
+              <span className="opacity-40 text-ink-muted">·</span>
+              <button
+                type="button"
+                onClick={() => void handleCopyId()}
+                className="rs-touch-hit inline-flex items-center gap-1 tnum text-[11px] font-medium text-ink-soft hover:text-ink cursor-pointer shrink-0 rs-focus rounded"
+                title={t('common.copy')}
+                aria-label={t('common.copy')}
+              >
+                <bdi dir="ltr">#{formatId(user.id)}</bdi>
+                {isCopied('portal-header-id') ? (
+                  <Check className="h-3 w-3 text-ok-fg shrink-0" />
+                ) : (
+                  <Copy className="h-2.5 w-2.5 opacity-60 shrink-0" />
+                )}
+              </button>
+            </>
+          ) : null}
           {groupLabel ? (
             <span className="sm:hidden inline-flex items-center gap-1 text-[10.5px] font-medium text-warn-fg truncate">
               <span className="opacity-40 text-ink-muted">·</span>
@@ -102,73 +123,75 @@ export const UserPortalHeader: React.FC<UserPortalHeaderProps> = ({
       }
       actions={<HeaderUtilityActions onRefresh={onRefresh} isRefreshing={isRefreshing} />}
       footer={
-        <>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => void handleCopyId()}
-              className="press rs-focus inline-flex h-8 items-center gap-1 rounded-full border border-line bg-surface-2/80 px-2.5 tnum text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer shrink-0 transition-colors"
-              title={t('common.copy')}
-              aria-label={t('common.copy')}
-            >
-              <bdi dir="ltr" className="tnum text-ink">
-                #{formatId(user.id)}
-              </bdi>
-              {isCopied('portal-header-id') ? (
-                <Check className="h-3 w-3 text-ok-fg shrink-0" />
-              ) : (
-                <Copy className="h-3 w-3 opacity-60 shrink-0" />
-              )}
-            </button>
-
-            {balance !== undefined ? (
+        hasBalanceOrAdminSwitch ? (
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  onOpenWallet?.();
-                }}
-                className="press rs-focus inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 px-3 text-[11px] font-medium text-ink hover:border-line-strong hover:bg-surface-3 cursor-pointer shrink-0 transition-colors"
-                title={t('user.dashboard.walletBalance')}
+                onClick={() => void handleCopyId()}
+                className="press rs-focus inline-flex h-8 items-center gap-1 rounded-full border border-line bg-surface-2/80 px-2.5 tnum text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer shrink-0 transition-colors"
+                title={t('common.copy')}
+                aria-label={t('common.copy')}
               >
-                <Wallet
-                  className={`h-3 w-3 shrink-0 ${isNegativeBalance ? 'text-danger-fg' : 'text-ok-fg'}`}
-                />
-                <bdi
-                  dir="ltr"
-                  className={`tnum font-semibold ${isNegativeBalance ? 'text-danger-fg' : 'text-ok-fg'}`}
-                >
-                  {formatToman(balance)}
+                <bdi dir="ltr" className="tnum text-ink">
+                  #{formatId(user.id)}
                 </bdi>
-                <span className="text-ink-muted">{displayCurrency}</span>
-              </button>
-            ) : null}
-          </div>
-
-          {isAdminView && onSwitchToAdmin ? (
-            <div className="ms-auto flex items-center shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  onSwitchToAdmin();
-                }}
-                title={t('user.backToAdmin')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-3 text-[11px] font-medium text-brand-fg hover:bg-brand/20 rs-focus press cursor-pointer shrink-0 transition-colors"
-              >
-                <Shield className="w-3.5 h-3.5 shrink-0" />
-                {balance !== undefined ? (
-                  <>
-                    <span className="sm:hidden">{t('user.backToAdminShort')}</span>
-                    <span className="hidden sm:inline">{t('user.backToAdmin')}</span>
-                  </>
+                {isCopied('portal-header-id') ? (
+                  <Check className="h-3 w-3 text-ok-fg shrink-0" />
                 ) : (
-                  <span>{t('user.backToAdmin')}</span>
+                  <Copy className="h-3 w-3 opacity-60 shrink-0" />
                 )}
               </button>
+
+              {balance !== undefined ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    onOpenWallet?.();
+                  }}
+                  className="press rs-focus inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 px-3 text-[11px] font-medium text-ink hover:border-line-strong hover:bg-surface-3 cursor-pointer shrink-0 transition-colors"
+                  title={t('user.dashboard.walletBalance')}
+                >
+                  <Wallet
+                    className={`h-3 w-3 shrink-0 ${isNegativeBalance ? 'text-danger-fg' : 'text-ok-fg'}`}
+                  />
+                  <bdi
+                    dir="ltr"
+                    className={`tnum font-semibold ${isNegativeBalance ? 'text-danger-fg' : 'text-ok-fg'}`}
+                  >
+                    {formatToman(balance)}
+                  </bdi>
+                  <span className="text-ink-muted">{displayCurrency}</span>
+                </button>
+              ) : null}
             </div>
-          ) : null}
-        </>
+
+            {isAdminView && onSwitchToAdmin ? (
+              <div className="ms-auto flex items-center shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    onSwitchToAdmin();
+                  }}
+                  title={t('user.backToAdmin')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-3 text-[11px] font-medium text-brand-fg hover:bg-brand/20 rs-focus press cursor-pointer shrink-0 transition-colors"
+                >
+                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                  {balance !== undefined ? (
+                    <>
+                      <span className="sm:hidden">{t('user.backToAdminShort')}</span>
+                      <span className="hidden sm:inline">{t('user.backToAdmin')}</span>
+                    </>
+                  ) : (
+                    <span>{t('user.backToAdmin')}</span>
+                  )}
+                </button>
+              </div>
+            ) : null}
+          </>
+        ) : undefined
       }
     />
   );

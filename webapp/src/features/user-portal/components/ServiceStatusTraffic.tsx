@@ -7,8 +7,57 @@ import { Badge, type BadgeVariant } from '@/shared/components/ui/Badge.js';
 import { ProgressBar } from '@/shared/components/ui/ProgressBar.js';
 import type { TileTone } from '@/shared/components/ui/IconTile.js';
 import type { NestedTranslationKey } from '@/shared/i18n/types.js';
+import type { UserConfigRecord } from '@/shared/types/userPortal.js';
 
 export { normalizeDataLimit };
+
+/**
+ * Shared check for whether a user config is currently usable (active & not expired, or on_hold).
+ */
+export function isConfigTrulyActive(
+  cfg: UserConfigRecord,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  if (cfg.panelStatus === 'on_hold') return true;
+  if (cfg.panelStatus !== 'active') return false;
+  if (typeof cfg.panelExpire === 'number' && cfg.panelExpire > 0 && cfg.panelExpire <= nowSec) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Unified urgency rule shared by DashboardTab and ServicesTab:
+ * flags expired/limited services, active services expiring within 3 days,
+ * or active services at >= 85% traffic — never flagging manually disabled configs.
+ */
+export function isConfigUrgent(
+  cfg: UserConfigRecord,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  if (cfg.panelStatus === 'expired' || cfg.panelStatus === 'limited') {
+    return true;
+  }
+  if (cfg.panelStatus !== 'active') {
+    return false;
+  }
+  if (
+    typeof cfg.panelExpire === 'number' &&
+    cfg.panelExpire > 0 &&
+    cfg.panelExpire - nowSec <= 3 * 86_400
+  ) {
+    return true;
+  }
+  if (
+    typeof cfg.panelDataLimit === 'number' &&
+    cfg.panelDataLimit > 0 &&
+    typeof cfg.panelUsedTraffic === 'number' &&
+    cfg.panelUsedTraffic / cfg.panelDataLimit >= 0.85
+  ) {
+    return true;
+  }
+  return false;
+}
 
 type TranslateFn = (key: NestedTranslationKey) => string;
 
@@ -350,13 +399,16 @@ export const ServiceTrafficBar: React.FC<{
         className={`flex items-center ${hideLabel ? 'justify-end' : 'justify-between'} gap-2 text-[11px] text-ink-muted`}
       >
         {!hideLabel ? <span className="shrink-0">{t('user.services.trafficUsed')}</span> : null}
-        {/* LRM marks isolate the slash so "used / total" keeps its reading order in RTL */}
-        <span className="tnum shrink-0 font-semibold text-ink-soft">
-          {info.isUnlimited
-            ? `${info.formattedUsed} ‎/‎ ${info.formattedLimit}`
-            : info.isUnknownLimit
-              ? `${info.formattedUsed} / —`
-              : `${info.formattedUsed} ‎/‎ ${info.formattedLimit} ${percentLabel}`}
+        {/* Isolated <bdi> operands prevent BiDi inversion of Persian traffic strings */}
+        <span className="tnum shrink-0 font-semibold text-ink-soft inline-flex items-center gap-1 flex-wrap justify-end">
+          <bdi>{info.formattedUsed}</bdi>
+          <span className="text-ink-muted font-normal" aria-hidden="true">
+            {locale === 'fa' ? 'از' : '/'}
+          </span>
+          <bdi>{info.isUnknownLimit ? '—' : info.formattedLimit}</bdi>
+          {!info.isUnlimited && !info.isUnknownLimit && percentLabel ? (
+            <bdi className="text-ink-muted font-medium">{percentLabel}</bdi>
+          ) : null}
         </span>
       </div>
 

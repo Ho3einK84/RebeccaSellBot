@@ -43,6 +43,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     <div
       className={`relative flex min-h-[var(--rs-vh)] w-full flex-col rs-canvas-bg bg-canvas text-ink safe-top ${className}`}
     >
+      <div aria-hidden="true" className="rs-canvas-ambient-layer" />
       <div
         className={`relative z-10 mx-auto flex w-full flex-1 flex-col gap-4 px-3.5 pt-3 sm:px-5 sm:pt-5 ${maxWidthClass} ${
           bottomNav ? 'nav-inset' : 'pb-8'

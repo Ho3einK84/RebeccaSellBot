@@ -29,7 +29,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
     return <SkeletonStatsGrid count={4} />;
   }
 
-  if (error && !stats) {
+  if (error || !stats) {
     return (
       <EmptyState
         icon={<Clock className="h-5 w-5" />}
@@ -44,8 +44,6 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ onSwitchTab }) => {
       />
     );
   }
-
-  if (!stats) return null;
 
   const quickActions: Array<{
     tab: TabType;

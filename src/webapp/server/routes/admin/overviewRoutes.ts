@@ -24,8 +24,12 @@ export function registerAdminOverviewRoutes(
   }>('/api/admin/stats', async (request, reply) => {
     const forceRefresh = request.query?.refresh === '1' || request.query?.refresh === 'true';
     const dbStartedAt = performance.now();
+    let statsFailed = false;
     const [stats, cachedPanelHealth, fleetSnapshot] = await Promise.all([
-      services.walletService.getDashboardStats().catch(() => null),
+      services.walletService.getDashboardStats().catch(() => {
+        statsFailed = true;
+        return null;
+      }),
       getCachedPanelHealth(services.panelRegistry, {
         timeoutMs: 2_500,
         useCache: !forceRefresh,
@@ -34,6 +38,12 @@ export function registerAdminOverviewRoutes(
         ? services.inventoryService.getFleetCapacitySnapshot().catch(() => null)
         : Promise.resolve(null),
     ]);
+    if (statsFailed || stats === null) {
+      return reply.code(503).send({
+        error: 'Failed to load dashboard statistics',
+        code: 'STATS_UNAVAILABLE',
+      });
+    }
     const dbLatencyMs = Math.max(0, Math.round(performance.now() - dbStartedAt));
     const panelHealth = cachedPanelHealth
       ? {

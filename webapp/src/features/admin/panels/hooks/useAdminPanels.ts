@@ -14,7 +14,7 @@ import type {
 export function useAdminPanels() {
   const queryClient = useQueryClient();
   const { triggerHaptic } = useHaptic();
-  const [testingPanelId, setTestingPanelId] = useState<string | null>(null);
+  const [testingPanelIds, setTestingPanelIds] = useState<Set<string>>(() => new Set());
 
   const query = useQuery({
     queryKey: queryKeys.panels,
@@ -30,7 +30,11 @@ export function useAdminPanels() {
 
   const testMutation = useMutation({
     mutationFn: (panelId: string) => {
-      setTestingPanelId(panelId);
+      setTestingPanelIds((prev) => {
+        const next = new Set(prev);
+        next.add(panelId);
+        return next;
+      });
       triggerHaptic('light');
       return api.testAdminPanel(panelId);
     },
@@ -65,8 +69,13 @@ export function useAdminPanels() {
     onError: () => {
       triggerHaptic('error');
     },
-    onSettled: () => {
-      setTestingPanelId(null);
+    onSettled: (_data, _error, panelId) => {
+      setTestingPanelIds((prev) => {
+        if (!prev.has(panelId)) return prev;
+        const next = new Set(prev);
+        next.delete(panelId);
+        return next;
+      });
     },
   });
 
@@ -287,7 +296,8 @@ export function useAdminPanels() {
     error: query.error,
     isRefetching: query.isRefetching,
     refetch: query.refetch,
-    testingPanelId,
+    testingPanelIds,
+    testingPanelId: testingPanelIds.size > 0 ? Array.from(testingPanelIds)[0]! : null,
     togglingPanelId: togglePanelMutation.isPending
       ? ((togglePanelMutation.variables as { panelId: string } | undefined)?.panelId ?? null)
       : null,

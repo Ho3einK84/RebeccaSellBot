@@ -23,7 +23,7 @@ import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
-import { normalizeInputDigits } from '@/shared/lib/formatters.js';
+import { parseSafeIntegerInput } from '@/shared/lib/formatters.js';
 import { openExternalLink } from '@/shared/lib/telegramNavigation.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -43,10 +43,8 @@ interface ForAppSettingsTabProps {
 }
 
 function parseIntField(raw: string): number | undefined {
-  const cleaned = normalizeInputDigits(raw).replace(/[^\d]/g, '').trim();
-  if (!cleaned) return undefined;
-  const num = Number(cleaned);
-  return Number.isSafeInteger(num) ? num : undefined;
+  const parsed = parseSafeIntegerInput(raw, { min: 1 });
+  return parsed !== null ? parsed : undefined;
 }
 
 export const ForAppSettingsTab: React.FC<ForAppSettingsTabProps> = ({
@@ -373,8 +371,8 @@ export const ForAppSettingsTab: React.FC<ForAppSettingsTabProps> = ({
                 variant="danger"
                 loading={rotateKeyMutation.isPending}
                 onClick={() => rotateKeyMutation.mutate()}
+                icon={<RefreshCw className="w-3.5 h-3.5" />}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
                 <span>{t('admin.paymentGateways.rotateKeyConfirmBtn')}</span>
               </Button>
               <Button
@@ -401,8 +399,8 @@ export const ForAppSettingsTab: React.FC<ForAppSettingsTabProps> = ({
                 rotateKeyMutation.mutate();
               }
             }}
+            icon={<RefreshCw className="w-3.5 h-3.5" />}
           >
-            <RefreshCw className="w-3.5 h-3.5" />
             <span>
               {rotateKeyMutation.isPending
                 ? t('admin.paymentGateways.rotatingKey')
@@ -459,7 +457,7 @@ export const ForAppSettingsTab: React.FC<ForAppSettingsTabProps> = ({
               setExpiry(e.target.value);
               setIsDirty(true);
             }}
-            className="w-full h-11 px-3 rounded-ctl border border-line bg-surface-2 text-sm font-mono text-ink rs-focus"
+            className="w-full h-11 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-sm font-mono text-ink rs-focus"
           />
         </div>
 
@@ -469,8 +467,8 @@ export const ForAppSettingsTab: React.FC<ForAppSettingsTabProps> = ({
           block
           loading={saveMutation.isPending}
           disabled={saveMutation.isPending}
+          icon={<Save className="w-4 h-4" />}
         >
-          <Save className="w-4 h-4" />
           <span>
             {saveMutation.isPending
               ? t('admin.paymentGateways.saving')

@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
-import { formatGlassLensLabel, useGlassRuntime } from '@/shared/components/ui/glassCapability.js';
+import {
+  detectReducedMotion,
+  formatGlassLensLabel,
+  useGlassRuntime,
+} from '@/shared/components/ui/glassCapability.js';
 import { LiquidGlassLens } from '@/shared/components/ui/GlassPrimitives.js';
 
 export type SegmentedTone = 'default' | 'brand' | 'ok' | 'warn' | 'danger';
@@ -88,6 +92,7 @@ export function SegmentedControl<T extends string>({
   const { triggerHaptic } = useHaptic();
   const { isRtl } = useLanguage();
   const { runtime } = useGlassRuntime();
+  const containerRole = role === 'tablist' ? 'tablist' : 'radiogroup';
   const itemRole = role === 'tablist' ? 'tab' : 'radio';
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -230,9 +235,10 @@ export function SegmentedControl<T extends string>({
       const delta = btnBox.left + btnBox.width / 2 - (scrollBox.left + scrollBox.width / 2);
 
       if ((delta < -4 && canLeft) || (delta > 4 && canRight)) {
+        const prefersReduced = detectReducedMotion();
         scrollEl.scrollBy({
           left: delta,
-          behavior: didInitialCenterRef.current ? 'smooth' : 'auto',
+          behavior: didInitialCenterRef.current && !prefersReduced ? 'smooth' : 'auto',
         });
       }
     }
@@ -272,7 +278,7 @@ export function SegmentedControl<T extends string>({
       >
         <div
           ref={trackRef}
-          role={role}
+          role={containerRole}
           aria-label={ariaLabel}
           data-glass-host=""
           className={`relative isolate p-1 rounded-full bg-surface-2/90 border border-line shadow-[var(--shadow-inset-track)] flex items-center gap-1 shrink-0 w-max ${
@@ -299,20 +305,49 @@ export function SegmentedControl<T extends string>({
             />
           ) : null}
 
-          {options.map((opt) => {
+          {options.map((opt, idx) => {
             const Icon = opt.icon;
             const active = opt.id === value;
             const tone = opt.tone ?? 'default';
+
+            const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+              if (options.length < 2) return;
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight') {
+                nextIdx = isRtl
+                  ? (idx - 1 + options.length) % options.length
+                  : (idx + 1) % options.length;
+              } else if (e.key === 'ArrowLeft') {
+                nextIdx = isRtl
+                  ? (idx + 1) % options.length
+                  : (idx - 1 + options.length) % options.length;
+              } else if (e.key === 'Home') {
+                nextIdx = 0;
+              } else if (e.key === 'End') {
+                nextIdx = options.length - 1;
+              }
+              if (nextIdx >= 0 && nextIdx !== idx) {
+                e.preventDefault();
+                const targetOpt = options[nextIdx]!;
+                triggerHaptic('selection');
+                onChange(targetOpt.id);
+                const buttons = trackRef.current?.querySelectorAll<HTMLButtonElement>(
+                  'button[role="tab"], button[role="radio"]'
+                );
+                buttons?.[nextIdx]?.focus();
+              }
+            };
 
             return (
               <button
                 key={opt.id}
                 type="button"
                 role={itemRole}
+                tabIndex={active ? 0 : -1}
                 data-seg-active={active ? 'true' : undefined}
                 aria-selected={role === 'tablist' ? active : undefined}
                 aria-checked={role === 'group' ? active : undefined}
-                aria-pressed={role === 'group' ? active : undefined}
+                onKeyDown={handleKeyDown}
                 onClick={() => {
                   if (!active) {
                     triggerHaptic('selection');
@@ -321,7 +356,7 @@ export function SegmentedControl<T extends string>({
                 }}
                 className={`relative ${
                   fullWidth ? 'flex-1 min-w-max' : 'shrink-0'
-                } h-8 px-3.5 rounded-full text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap select-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none rs-focus ${
+                } h-9 sm:h-8 px-3.5 rounded-full text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap select-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none rs-focus ${
                   active
                     ? `${activeTextToneClasses[tone]} [[data-glass-traveling]_&]:text-ink-soft`
                     : 'text-ink-soft hover:text-ink font-medium'
