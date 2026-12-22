@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
+Targeted **Mini App mobile keyboard & Liquid Glass UI bugfix + Telegram service button emoji & unified Panel Role/Quotas/Telemetry upgrade** — zero database migrations and full backward compatibility with `v0.9.0`.
+
+### Added
+
+- **Unified Panel Role, Quotas, Compatibility Diagnostics & Live Telemetry (`src/domain/services/PanelLimitsDiagnostics.ts`, `src/telegram/features/admin/panelLimitsView.ts`, `panelRoutes.ts`, `panelManagementRoutes.ts`):**
+  - Extracted panel role/package/service compatibility warning evaluation into a shared domain module (`evaluatePanelCompatibilityWarnings`) consumed identically by both WebApp `GET /api/admin/panels/:id/limits` and the Telegram admin panel screen.
+  - Upgraded Telegram's admin panel limits view (`a:p:lim:*`) to full feature parity with WebApp `PanelLimitsModal`: localized admin roles (including `full_access`, `reseller`, `readonly`) and status badges, expiry & traffic calculation basis, auto-scaled KB/MB/GB/TB byte formatting, sleek quota progress bars & remaining balances, localized compatibility warning cards, live Rebecca/Xray system & node telemetry (`/api/system`, `/api/nodes`, `/api/myaccount/nodes`), per-service traffic + user quotas, collapsible 12-flag user permissions matrix with per-user min/max data limits, live refresh/retry actions, and strict 4096-character Telegram HTML budget enforcement.
+  - Added regression test suite `tests/webapp/v091UiFixesAndPanelLimits.test.ts` covering visual viewport keyboard math, Liquid Glass color transitions, Telegram button emojis, compatibility diagnostics, and Telegram HTML budget safety.
+
+### Fixed
+
+- **WebApp Bottom-Sheet Keyboard Over-Shift on Android (`webapp/src/shared/hooks/useVisualViewport.ts`, `webapp/src/styles/app.css`):**
+  - Separated keyboard-open detection (`data-kb-open`) from overlay inset calculation (`computeVisualViewportMetrics`) so Android `adjustResize` WebViews—where `window.innerHeight` already shrinks above the soft keyboard—apply `0px` bottom overlay padding instead of double-shifting modals (e.g. Wallet Transfer) off the top of the screen, while preserving exact overlay padding (`--rs-kb-offset` + `--rs-vv-top`) on iOS WKWebView.
+- **WebApp Liquid Glass Horizontal Menu Text Color Lag (`webapp/src/shared/components/liquid-glass/glass-lens.tsx`, `SegmentedControl.tsx`, `BottomNav.tsx`, `DesktopNav.tsx`):**
+  - Removed stale `keepColor` restoration and the delayed 400ms post-settle color read in `GlassLens`; added synchronous `readSelectedColor` (bypassing CSS transitions and `data-glass-traveling` overrides) with immediate `view.dirty = true` invalidation and disabled redundant `transition-colors` while WebGL2 `GlassLens` is active so per-tone horizontal tabs (`brand`/`ok`/`warn`/`danger`) paint the newly selected text color on frame 1 instead of holding the previous tab's color for ~1 second.
+- **Telegram Service Management Button Emojis (`TranslationCatalog.fa.ts`, `TranslationCatalog.en.ts`, `configConversations.ts`):**
+  - Replaced non-emoji monochrome Unicode arrows (`↻`, `⇄`) on the Refresh and Transfer Service buttons (and transfer conversation headers) with standard emojis (`🔃 به‌روزرسانی` / `🔃 Refresh`, `🔀 انتقال سرویس` / `🔀 Transfer Service`).
+
 ## [0.9.0] - 2026-12-21
 
 Comprehensive **Telegram Mini App UI/UX, financial safety, accessibility (WCAG AA), responsive RTL, bundle performance, and WebApp API reliability upgrade** — zero database schema migrations and full backward compatibility with `v0.8.0`.

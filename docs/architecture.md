@@ -1,6 +1,6 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v0.9.0`
+> **Last synced with version:** `v0.9.1`
 
 Multi-panel Telegram commerce and subscription platform for **Rebecca Panel**. Combines a clean-chat Telegram bot (`grammY`), unified User/Admin Mini App (`Fastify 5` + `React 19`), 3-phase financial & inventory saga engine, and 13 background workers on **PostgreSQL 19** (`Drizzle ORM`).
 
