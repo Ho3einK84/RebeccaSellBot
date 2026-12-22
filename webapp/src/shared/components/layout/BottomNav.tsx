@@ -48,7 +48,8 @@ export function BottomNav<T extends string>({
   const { triggerHaptic } = useHaptic();
   const { runtime } = useGlassRuntime();
   const isDense = items.length >= 6;
-  const lensRtlActive = Boolean(runtime) && isRtl;
+  const lensActive = Boolean(runtime);
+  const lensRtlActive = lensActive && isRtl;
 
   return (
     <nav
@@ -96,7 +97,11 @@ export function BottomNav<T extends string>({
                   onSelect(item.id);
                 }
               }}
-              className={`relative my-1 flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 rounded-[22px] px-0.5 rs-focus cursor-pointer select-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none ${
+              className={`relative my-1 flex flex-col items-center justify-center gap-0.5 min-w-0 min-h-11 rounded-[22px] px-0.5 rs-focus cursor-pointer select-none ${
+                lensActive
+                  ? 'transition-none'
+                  : 'transition-colors duration-200 [[data-glass-moving]_&]:transition-none'
+              } ${
                 active
                   ? 'text-brand-fg [[data-glass-traveling]_&]:text-ink-soft/80'
                   : 'text-ink-soft/80 hover:text-ink'

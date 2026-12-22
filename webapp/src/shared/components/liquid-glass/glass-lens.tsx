@@ -211,6 +211,22 @@ export function GlassLens({ value, disabled = false }: GlassLensProps) {
     // Beneath the clear lens a label takes the selected colour too, so the colour changes at the
     // lens's edge. Not where the label would be lost on the track: there it keeps its own.
     const through = (own: string) => (reads(selectedColor) >= reads(own) ? selectedColor : own)
+    /**
+     * Reads an option's true resting selected colour synchronously, bypassing any in-flight
+     * CSS color transition and `data-glass-traveling` overrides so per-option toned tabs
+     * (e.g. brand/ok/warn/danger) switch colour immediately on frame 1 instead of holding
+     * the previous tab's colour until the lens settles.
+     */
+    const readSelectedColor = (el: HTMLElement): string => {
+      const hadTraveling = 'glassTraveling' in root.dataset
+      const prevTransition = el.style.transition
+      if (hadTraveling) delete root.dataset.glassTraveling
+      el.style.transition = 'none'
+      const nextColor = getComputedStyle(el).color
+      el.style.transition = prevTransition
+      if (hadTraveling) root.dataset.glassTraveling = ''
+      return nextColor
+    }
     const mx: Spring = { x: 0, v: 0 }
     const my: Spring = { x: 0, v: 0 }
     const mw: Spring = { x: 0, v: 0 }
@@ -257,11 +273,9 @@ export function GlassLens({ value, disabled = false }: GlassLensProps) {
       if (target) place(target)
       delete root.dataset.glassMoving
       delete root.dataset.glassTraveling
+      const el = root.querySelector<HTMLElement>('[data-glass-highlight]')?.parentElement
+      if (el) selectedColor = readSelectedColor(el)
       view.dirty = true
-      setTimeout(() => {
-        const el = root.querySelector('[data-glass-highlight]')?.parentElement
-        if (!active && el) selectedColor = getComputedStyle(el).color
-      }, 400)
     }
     let wasTraveling = false
     const start = () => {
@@ -429,7 +443,11 @@ export function GlassLens({ value, disabled = false }: GlassLensProps) {
       const t = engine.resolveColor(getComputedStyle(root).backgroundColor)
       track = [lerp(s[0], t[0], t[3]), lerp(s[1], t[1], t[3]), lerp(s[2], t[2], t[3])]
       const st = getComputedStyle(el)
-      if (!active) selectedColor = st.color
+      const nextSelectedColor = readSelectedColor(el)
+      if (nextSelectedColor !== selectedColor) {
+        selectedColor = nextSelectedColor
+        view.dirty = true
+      }
       // The corners the highlight shows: its own, or its option's when the option clips it.
       let r = cornerOf(hl, b.width, b.height)
       if (st.overflowX !== 'visible' || st.overflowY !== 'visible') r = Math.max(r, cornerOf(el, b.width, b.height))
@@ -438,7 +456,6 @@ export function GlassLens({ value, disabled = false }: GlassLensProps) {
       return { x: b.left - a.left + w / 2, y: b.top - a.top + h / 2, w, h, r: r >= Math.min(w, h) / 2 - 0.5 ? null : r }
     }
     const sync = (slide: boolean) => {
-      const keepColor = selectedColor
       const old = target
       const next = measure()
       const same =
@@ -449,7 +466,10 @@ export function GlassLens({ value, disabled = false }: GlassLensProps) {
         Math.abs(next.w - old.w) < 0.5 &&
         Math.abs(next.h - old.h) < 0.5 &&
         next.r === old.r
-      if (same) return
+      if (same) {
+        if (active && view.dirty) engine.wake()
+        return
+      }
       // Glass that appeared under the press is the selection's lens from here on: it settles.
       if (apart) {
         apart = leaving = false
@@ -462,7 +482,7 @@ export function GlassLens({ value, disabled = false }: GlassLensProps) {
         if (active && !pressed) stop()
         return
       }
-      selectedColor = keepColor
+      view.dirty = true
       start()
       target = next
       engine.wake()

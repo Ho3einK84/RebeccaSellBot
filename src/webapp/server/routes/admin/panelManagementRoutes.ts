@@ -6,6 +6,7 @@ import {
   RebeccaApiError,
   RebeccaOriginDownError,
 } from '../../../../domain/services/RebeccaService.js';
+import { evaluatePanelCompatibilityWarnings } from '../../../../domain/services/PanelLimitsDiagnostics.js';
 import { validateRebeccaBaseUrl } from '../../../../infra/rebeccaBaseUrl.js';
 import { withTimeout, type AdminRoutesServices } from './shared.js';
 
@@ -801,126 +802,27 @@ export function registerAdminPanelManagementRoutes(
         const rebeccaService = services.panelRegistry.getService(panel.id);
         const limits = await rebeccaService.getAdminLimitsSnapshot({ forceRefresh });
 
-        // Compute smart compatibility warnings against active packages bound to this panel
-        const warnings: Array<{
-          packageId: string;
-          packageName: string;
-          reason: string;
-        }> = [];
         const panelPackages = services.pricingService
           ? services.pricingService
               .getPackages(panel.id, undefined, false)
               .filter((p) => p.enabled !== false)
           : [];
-        const perms = limits.userPermissions;
-        const allowedServiceSet = new Set(limits.allowedServices);
-        const nowSec = Math.floor(Date.now() / 1000);
-        const adminExpired = limits.expire !== null && limits.expire <= nowSec;
-
-        if (panel.credentialMode === 'password') {
-          warnings.push({
-            packageId: '__panel__',
-            packageName: panel.name,
-            reason: 'legacy_password_auth',
-          });
-        }
-
-        if (limits.status !== 'active' || adminExpired) {
-          warnings.push({
-            packageId: '__panel__',
-            packageName: panel.name,
-            reason: adminExpired ? 'admin_expired' : `admin_status:${limits.status}`,
-          });
-        }
-        if (perms?.create === false) {
-          warnings.push({
-            packageId: '__panel__',
-            packageName: panel.name,
-            reason: 'create_not_allowed',
-          });
-        }
 
         // Inspect live remote service health (broken / no_hosts) best-effort so admins
         // are alerted before users hit provisioning failures on broken services.
-        if (typeof services.panelRegistry.listRemotePanelServices === 'function') {
-          const remoteServices = await services.panelRegistry
-            .listRemotePanelServices(panel.id, { forceRefresh })
-            .catch(() => []);
-          const configuredServiceIds = new Set(panel.services.map((s) => s.serviceId));
-          for (const remoteSvc of remoteServices) {
-            if (!configuredServiceIds.has(remoteSvc.id)) continue;
-            if (remoteSvc.broken) {
-              warnings.push({
-                packageId: '__panel__',
-                packageName: remoteSvc.name || `#${remoteSvc.id}`,
-                reason: `service_broken:${remoteSvc.id}`,
-              });
-            } else if (!remoteSvc.has_hosts) {
-              warnings.push({
-                packageId: '__panel__',
-                packageName: remoteSvc.name || `#${remoteSvc.id}`,
-                reason: `service_no_hosts:${remoteSvc.id}`,
-              });
-            }
-          }
-        }
+        const remoteServices =
+          typeof services.panelRegistry.listRemotePanelServices === 'function'
+            ? await services.panelRegistry
+                .listRemotePanelServices(panel.id, { forceRefresh })
+                .catch(() => [])
+            : [];
 
-        const defaultPanelServiceId =
-          panel.services.find((s) => s.isDefault)?.serviceId ?? panel.services[0]?.serviceId;
-        for (const pkg of panelPackages) {
-          const pkgBytes = pkg.gbAmount * 1024 * 1024 * 1024;
-          const effectiveServiceId = pkg.serviceId ?? defaultPanelServiceId;
-          if (
-            effectiveServiceId &&
-            allowedServiceSet.size > 0 &&
-            !allowedServiceSet.has(effectiveServiceId)
-          ) {
-            warnings.push({
-              packageId: pkg.id,
-              packageName: pkg.name,
-              reason: `service_not_allowed:${effectiveServiceId}`,
-            });
-          }
-          if (
-            perms?.max_data_limit_per_user &&
-            perms.max_data_limit_per_user > 0 &&
-            pkgBytes > perms.max_data_limit_per_user
-          ) {
-            const maxGb = Number((perms.max_data_limit_per_user / 1024 ** 3).toFixed(1));
-            warnings.push({
-              packageId: pkg.id,
-              packageName: pkg.name,
-              reason: `exceeds_max_per_user_gb:${maxGb}`,
-            });
-          }
-          if (
-            perms?.min_data_limit_per_user &&
-            perms.min_data_limit_per_user > 0 &&
-            pkgBytes > 0 &&
-            pkgBytes < perms.min_data_limit_per_user
-          ) {
-            const minGb = Number((perms.min_data_limit_per_user / 1024 ** 3).toFixed(1));
-            warnings.push({
-              packageId: pkg.id,
-              packageName: pkg.name,
-              reason: `below_min_per_user_gb:${minGb}`,
-            });
-          }
-          if (perms?.allow_unlimited_data === false && pkg.gbAmount <= 0) {
-            warnings.push({
-              packageId: pkg.id,
-              packageName: pkg.name,
-              reason: 'unlimited_data_not_allowed',
-            });
-          }
-          if (perms?.create_on_hold === false && pkg.startOnFirstUse === true) {
-            warnings.push({
-              packageId: pkg.id,
-              packageName: pkg.name,
-              reason: 'on_hold_not_allowed',
-            });
-          }
-        }
+        const warnings = evaluatePanelCompatibilityWarnings({
+          panel,
+          limits,
+          packages: panelPackages,
+          remoteServices,
+        });
 
         return reply.code(200).send({
           panelId: panel.id,

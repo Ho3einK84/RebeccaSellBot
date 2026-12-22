@@ -257,7 +257,8 @@ export function SegmentedControl<T extends string>({
 
   const activeOption = options.find((o) => o.id === value);
   const activeTone: SegmentedTone = activeOption?.tone ?? 'default';
-  const lensRtlActive = Boolean(runtime) && isRtl && !edges.overflowing;
+  const lensActive = Boolean(runtime) && !edges.overflowing;
+  const lensRtlActive = lensActive && isRtl;
 
   return (
     <div
@@ -356,7 +357,11 @@ export function SegmentedControl<T extends string>({
                 }}
                 className={`relative ${
                   fullWidth ? 'flex-1 min-w-max' : 'shrink-0'
-                } h-9 sm:h-8 px-3.5 rounded-full text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap select-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none rs-focus ${
+                } h-9 sm:h-8 px-3.5 rounded-full text-xs cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap select-none ${
+                  lensActive
+                    ? 'transition-none'
+                    : 'transition-colors duration-200 [[data-glass-moving]_&]:transition-none'
+                } rs-focus ${
                   active
                     ? `${activeTextToneClasses[tone]} [[data-glass-traveling]_&]:text-ink-soft`
                     : 'text-ink-soft hover:text-ink font-medium'

@@ -119,6 +119,7 @@
   --rs-vh: var(--tg-viewport-stable-height, 100dvh);
   --rs-vvh: var(--rs-vh);
   --rs-kb-offset: 0px;
+  --rs-vv-top: 0px;
   --rs-canvas: #f1f3f8;
   --rs-surface: #ffffff;
   --rs-surface-2: #f4f6fb;
@@ -931,7 +932,15 @@ html[data-kb-open='true'] .rs-modal-safe-bottom {
 }
 
 html[data-kb-open='true'] .rs-modal-overlay {
+  padding-top: var(--rs-vv-top, 0px);
   padding-bottom: var(--rs-kb-offset, 0px);
+}
+
+@media (min-width: 640px) {
+  html[data-kb-open='true'] .rs-modal-overlay {
+    padding-top: calc(1rem + var(--rs-vv-top, 0px));
+    padding-bottom: calc(1rem + var(--rs-kb-offset, 0px));
+  }
 }
 
 .nav-inset {

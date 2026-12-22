@@ -4,6 +4,7 @@ import {
   type RebeccaPanelServiceSummary,
   type RebeccaPanelSummary,
 } from '../../../domain/services/RebeccaPanelRegistry.js';
+import { evaluatePanelCompatibilityWarnings } from '../../../domain/services/PanelLimitsDiagnostics.js';
 import {
   MAX_INVENTORY_VALUE,
   type PanelCapacitySnapshot,
@@ -14,12 +15,10 @@ import type { MenuContext } from '../../types.js';
 import { callbackData } from '../../callbackData.js';
 import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
 import {
-  backToKeyboard,
   buildAdminEmptyState,
   buildAdminPromptScreen,
   buildAdminScreen,
   buildBreadcrumb,
-  buildRichHtmlScreen,
   buildStatusBadge,
   deleteConsumedInputMessage,
   guardAdminCallbacks,
@@ -30,7 +29,7 @@ import {
 } from '../../ui.js';
 import { logger } from '../../../infra/logger.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
-import { escapeTelegramHtml } from '../../richHtml.js';
+import { renderPanelLimitsHtml } from './panelLimitsView.js';
 import {
   appendAdminFooterNav,
   appendAdminPagination,
@@ -253,7 +252,7 @@ export function buildPanelDetailKeyboard(
     const isFa = resolveContextLocale(ctx) === 'fa';
     keyboard
       .text(
-        isFa ? '🛡️ سهمیه و محدودیت نقش پنل' : '🛡️ Role Limits & Quotas',
+        isFa ? '🛡️ سهمیه، نقش و تله‌متری پنل' : '🛡️ Role, Quotas & Telemetry',
         panelCallback('lim', panel.id)
       )
       .row();
@@ -1145,102 +1144,71 @@ export function registerAdminPanelRoutes(bot: Bot<MenuContext>): void {
       return;
     }
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
-    const isFa = resolveContextLocale(ctx) === 'fa';
+    const locale = resolveContextLocale(ctx);
+    const isFa = locale === 'fa';
     try {
-      const limits = await ctx.services.panelRegistry.getPanelAdminLimits(panelId, {
-        forceRefresh: true,
-      });
-      const gbUnit = isFa ? 'گیگابایت' : 'GB';
-      const formatUsedGb = (bytes: number | null) => {
-        if (bytes === null || bytes <= 0) return `${localizedNumber(0, ctx)} ${gbUnit}`;
-        const gb = Number((bytes / 1024 ** 3).toFixed(1));
-        return `${localizedNumber(gb, ctx)} ${gbUnit}`;
-      };
-      const formatLimitGb = (bytes: number | null) => {
-        if (bytes === null || bytes <= 0) return isFa ? 'نامحدود' : 'Unlimited';
-        const gb = Number((bytes / 1024 ** 3).toFixed(1));
-        return `${localizedNumber(gb, ctx)} ${gbUnit}`;
-      };
-      const ofSep = isFa ? ' از ' : ' / ';
-      const unlimitedText = isFa ? 'نامحدود' : 'Unlimited';
-      const roleLabel =
-        limits.role === 'sudo' || limits.role === 'owner'
-          ? isFa
-            ? 'دسترسی کامل'
-            : 'Full Access'
-          : limits.role === 'reseller'
-            ? isFa
-              ? 'فروشنده'
-              : 'Reseller'
-            : limits.role;
+      const [limits, telemetry, remoteServices] = await Promise.all([
+        ctx.services.panelRegistry.getPanelAdminLimits(panelId, { forceRefresh: true }),
+        typeof ctx.services.panelRegistry.getPanelTelemetry === 'function'
+          ? ctx.services.panelRegistry
+              .getPanelTelemetry(panelId, { forceRefresh: true })
+              .catch(() => null)
+          : Promise.resolve(null),
+        typeof ctx.services.panelRegistry.listRemotePanelServices === 'function'
+          ? ctx.services.panelRegistry
+              .listRemotePanelServices(panelId, { forceRefresh: true })
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
 
-      const MAX_SERVICES_INLINE = 18;
-      const visibleServices = limits.serviceLimits.slice(0, MAX_SERVICES_INLINE);
-      const hiddenServices = limits.serviceLimits.length - visibleServices.length;
-      const svcLines = visibleServices.map((sl) => {
-        const svcTitle = escapeTelegramHtml(sl.serviceName ?? `#${sl.serviceId}`);
-        const trafficText = `${formatUsedGb(sl.usedTraffic)}${ofSep}${formatLimitGb(sl.dataLimit)}`;
-        return `• <b>${svcTitle}</b> (<code>#${sl.serviceId}</code>): ${trafficText}`;
+      const panelPackages = ctx.services.pricingService
+        ? ctx.services.pricingService
+            .getPackages(panel.id, undefined, false)
+            .filter((p) => p.enabled !== false)
+        : [];
+      const warnings = evaluatePanelCompatibilityWarnings({
+        panel,
+        limits,
+        packages: panelPackages,
+        remoteServices,
       });
-      if (hiddenServices > 0) {
-        svcLines.push(
-          `<i>${escapeTelegramHtml(
-            isFa
-              ? `+ ${localizedNumber(hiddenServices, ctx)} سرویس دیگر`
-              : `+ ${localizedNumber(hiddenServices, ctx)} more services`
-          )}</i>`
-        );
-      }
 
-      const htmlScreen = buildRichHtmlScreen({
-        emoji: '🛡️',
-        title: isFa ? 'محدودیت نقش پنل Rebecca' : 'Rebecca Panel Role & Quotas',
-        subtitle: panel.name,
-        sections: [
-          {
-            fields: [
-              {
-                label: isFa ? 'ادمین پنل' : 'Admin',
-                value: `<code>${escapeTelegramHtml(limits.username)}</code> (${escapeTelegramHtml(roleLabel)})`,
-                rawHtmlValue: true,
-              },
-              {
-                label: isFa ? 'ترافیک مصرفی' : 'Traffic',
-                value: `${formatUsedGb(limits.usedTraffic)}${ofSep}${formatLimitGb(limits.dataLimit)}`,
-              },
-              {
-                label: isFa ? 'کاربران' : 'Users',
-                value: `${localizedNumber(limits.currentUsersCount, ctx)}${ofSep}${limits.usersLimit !== null ? localizedNumber(limits.usersLimit, ctx) : unlimitedText}`,
-              },
-            ],
-          },
-          ...(svcLines.length > 0
-            ? [
-                {
-                  emoji: '🗂️',
-                  title: isFa ? 'سهمیه تفکیکی سرویس‌ها' : 'Service Limits',
-                  expandable: true,
-                  bodyHtml: svcLines.join('\n'),
-                },
-              ]
-            : []),
-        ],
+      const htmlScreen = renderPanelLimitsHtml({
+        panelName: panel.name,
+        breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+        locale,
+        limits,
+        telemetry,
+        warnings,
       });
       const kb = new InlineKeyboard()
-        .text(isFa ? '🔄 بروزرسانی' : '🔄 Refresh', panelCallback('lim', panelId))
-        .row()
-        .text(t(ctx, 'menu_back'), panelCallback('v', panelId));
+        .text(isFa ? '🔄 به‌روزرسانی زنده' : '🔄 Refresh Live', panelCallback('lim', panelId))
+        .row();
+      appendAdminFooterNav(kb, ctx, {
+        backCallback: panelCallback('v', panelId),
+        showHome: true,
+      });
       await renderPanelScreen(ctx, htmlScreen, kb, 'HTML');
     } catch (err) {
       logger.warn({ err, panelId }, 'Failed to render Rebecca panel limits screen');
+      const retryKb = new InlineKeyboard()
+        .text(isFa ? '🔄 تلاش مجدد' : '🔄 Retry', panelCallback('lim', panelId))
+        .row();
+      appendAdminFooterNav(retryKb, ctx, {
+        backCallback: panelCallback('v', panelId),
+        showHome: true,
+      });
       await renderPanelScreen(
         ctx,
         buildAdminEmptyState(
           '⚠️',
           escapeTelegramMarkdown(panel.name),
-          isFa ? 'دریافت محدودیت‌های نقش از پنل ناموفق بود.' : 'Failed to fetch panel role limits.'
+          isFa ? 'دریافت محدودیت‌های پنل ناموفق بود.' : 'Failed to load panel role limits.',
+          {
+            breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels')),
+          }
         ),
-        backToKeyboard(ctx, panelCallback('v', panelId)),
+        retryKb,
         'Markdown'
       );
     }

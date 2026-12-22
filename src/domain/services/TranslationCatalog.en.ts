@@ -312,7 +312,7 @@ export const EN_TEXTS: Record<string, string> = {
   subscription_enable_button: '▶️ Enable',
   subscription_disable_button: '⏸ Disable',
   subscription_revoke_button: '🔑 New Link',
-  subscription_refresh_button: '↻ Refresh',
+  subscription_refresh_button: '🔃 Refresh',
   subscription_qr_button: '📷 QR Code',
   subscription_expiry_never: '♾️ Never expires',
   subscription_expiry_remaining: '{date} ({days} days remaining)',
@@ -1114,7 +1114,7 @@ export const EN_TEXTS: Record<string, string> = {
   config_refund_pending:
     '⏳ The deletion result is not final yet; your request was saved and will settle automatically.',
   config_refund_failed: '❌ Delete and refund failed. Your wallet balance was not changed.',
-  subscription_transfer_button: '⇄ Transfer Service',
+  subscription_transfer_button: '🔀 Transfer Service',
   transfer_config_missing: '⚠️ Service not found. Select it again from My Services.',
   transfer_title: 'Transfer Service',
   transfer_subtitle: 'Specify the recipient for this service',

@@ -59,7 +59,8 @@ export function DesktopNav<T extends string>({
     return () => ro.disconnect();
   }, [measure, itemsKey, locale]);
 
-  const lensRtlActive = Boolean(runtime) && isRtl && !isOverflowing;
+  const lensActive = Boolean(runtime) && !isOverflowing;
+  const lensRtlActive = lensActive && isRtl;
 
   return (
     <div className="hidden md:flex md:flex-col min-w-0 max-w-full">
@@ -117,7 +118,11 @@ export function DesktopNav<T extends string>({
                     onSelect(item.id);
                   }
                 }}
-                className={`group relative inline-flex h-10 shrink-0 items-center gap-2 px-4 text-[13px] whitespace-nowrap rounded-full rs-focus cursor-pointer select-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none ${
+                className={`group relative inline-flex h-10 shrink-0 items-center gap-2 px-4 text-[13px] whitespace-nowrap rounded-full rs-focus cursor-pointer select-none ${
+                  lensActive
+                    ? 'transition-none'
+                    : 'transition-colors duration-200 [[data-glass-moving]_&]:transition-none'
+                } ${
                   active
                     ? 'font-semibold text-brand-fg [[data-glass-traveling]_&]:text-ink-soft'
                     : 'font-medium text-ink-soft hover:text-ink'
@@ -132,7 +137,9 @@ export function DesktopNav<T extends string>({
                 ) : null}
 
                 <Icon
-                  className={`relative z-20 w-4 h-4 shrink-0 transition-colors duration-200 ${
+                  className={`relative z-20 w-4 h-4 shrink-0 ${
+                    lensActive ? 'transition-none' : 'transition-colors duration-200'
+                  } ${
                     active
                       ? 'text-brand-fg [[data-glass-traveling]_&]:text-ink-soft'
                       : 'text-ink-muted group-hover:text-ink-soft'

@@ -67,7 +67,12 @@ export async function transferConfigConversation(
     await promptInConversation(
       conversation,
       ctx,
-      buildUserPromptScreen('⇄', t(ctx, 'transfer_title'), promptBody, t(ctx, 'transfer_subtitle')),
+      buildUserPromptScreen(
+        '🔀',
+        t(ctx, 'transfer_title'),
+        promptBody,
+        t(ctx, 'transfer_subtitle')
+      ),
       { parse_mode: 'Markdown' }
     );
     const targetInput = await waitForTextInput(conversation);
@@ -103,7 +108,7 @@ export async function transferConfigConversation(
     conversation,
     ctx,
     buildUserScreen({
-      emoji: '⇄',
+      emoji: '🔀',
       title: t(ctx, 'transfer_review_title'),
       subtitle: t(ctx, 'transfer_review_subtitle'),
       sections: [
