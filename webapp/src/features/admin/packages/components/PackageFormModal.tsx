@@ -47,7 +47,14 @@ const DEFAULT_VALUES: PackageFormValues = {
   name: '',
   gbAmount: '50',
   durationDays: '30',
+  durationHours: '',
   price: '',
+  firstPurchasePrice: '',
+  forPurchase: true,
+  forRenewal: true,
+  checkoutNote: '',
+  priceCurrency: 'IRT',
+  currencyPrice: '',
   categoryId: '',
   panelId: '',
   serviceId: '',
@@ -95,7 +102,19 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
         name: initialPackage.name,
         gbAmount: String(initialPackage.gbAmount),
         durationDays: String(initialPackage.durationDays),
+        durationHours:
+          initialPackage.durationHours != null ? String(initialPackage.durationHours) : '',
         price: String(initialPackage.price),
+        firstPurchasePrice:
+          initialPackage.firstPurchasePrice != null
+            ? String(initialPackage.firstPurchasePrice)
+            : '',
+        forPurchase: initialPackage.forPurchase !== false,
+        forRenewal: initialPackage.forRenewal !== false,
+        checkoutNote: initialPackage.checkoutNote ?? '',
+        priceCurrency: initialPackage.priceCurrency === 'USDT' ? 'USDT' : 'IRT',
+        currencyPrice:
+          initialPackage.currencyPrice != null ? String(initialPackage.currencyPrice) : '',
         categoryId: initialPackage.categoryId ?? '',
         panelId: initialPackage.panelId ?? '',
         serviceId: initialPackage.serviceId !== undefined ? String(initialPackage.serviceId) : '',
@@ -200,7 +219,16 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
           name: parsed.name,
           gbAmount: parsed.gbAmount,
           durationDays: parsed.durationDays,
+          ...(parsed.durationHours != null ? { durationHours: parsed.durationHours } : {}),
           price: parsed.price,
+          ...(parsed.firstPurchasePrice != null
+            ? { firstPurchasePrice: parsed.firstPurchasePrice }
+            : {}),
+          ...(parsed.forPurchase !== undefined ? { forPurchase: parsed.forPurchase } : {}),
+          ...(parsed.forRenewal !== undefined ? { forRenewal: parsed.forRenewal } : {}),
+          ...(parsed.checkoutNote != null ? { checkoutNote: parsed.checkoutNote } : {}),
+          ...(parsed.priceCurrency ? { priceCurrency: parsed.priceCurrency } : {}),
+          ...(parsed.currencyPrice != null ? { currencyPrice: parsed.currencyPrice } : {}),
           enabled: parsed.enabled,
           categoryId: parsed.categoryId ?? null,
           panelId: parsed.panelId ?? null,
@@ -234,7 +262,42 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
       if (parsed.durationDays !== initialPackage.durationDays) {
         patch.durationDays = parsed.durationDays;
       }
+      const prevHours = initialPackage.durationHours ?? null;
+      if (parsed.durationHours !== undefined && parsed.durationHours !== prevHours) {
+        patch.durationHours = parsed.durationHours;
+      }
       if (parsed.price !== initialPackage.price) patch.price = parsed.price;
+      const prevFirstPurchase = initialPackage.firstPurchasePrice ?? null;
+      if (
+        parsed.firstPurchasePrice !== undefined &&
+        parsed.firstPurchasePrice !== prevFirstPurchase
+      ) {
+        patch.firstPurchasePrice = parsed.firstPurchasePrice;
+      }
+      if (
+        parsed.forPurchase !== undefined &&
+        parsed.forPurchase !== (initialPackage.forPurchase !== false)
+      ) {
+        patch.forPurchase = parsed.forPurchase;
+      }
+      if (
+        parsed.forRenewal !== undefined &&
+        parsed.forRenewal !== (initialPackage.forRenewal !== false)
+      ) {
+        patch.forRenewal = parsed.forRenewal;
+      }
+      const prevNote = initialPackage.checkoutNote ?? null;
+      if (parsed.checkoutNote !== undefined && parsed.checkoutNote !== prevNote) {
+        patch.checkoutNote = parsed.checkoutNote;
+      }
+      const prevCurrency = initialPackage.priceCurrency === 'USDT' ? 'USDT' : 'IRT';
+      if (parsed.priceCurrency && parsed.priceCurrency !== prevCurrency) {
+        patch.priceCurrency = parsed.priceCurrency;
+      }
+      const prevCurrencyPrice = initialPackage.currencyPrice ?? null;
+      if (parsed.currencyPrice !== undefined && parsed.currencyPrice !== prevCurrencyPrice) {
+        patch.currencyPrice = parsed.currencyPrice;
+      }
       if (parsed.enabled !== initialPackage.enabled) patch.enabled = parsed.enabled;
 
       const prevCat = initialPackage.categoryId ?? undefined;
@@ -792,6 +855,188 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
                   {fieldError('maxPurchasesPerUser')}
                 </p>
               )}
+            </div>
+          </div>
+        </div>
+
+        {/* Pricing, Visibility, Hourly Mode & Checkout Note */}
+        <div className="p-3 rounded-tile bg-surface-2 border border-line space-y-3">
+          <div className="text-xs font-semibold text-ink">
+            {t('admin.packages.form.advancedPricingTitle')}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="pkg-price-currency-select"
+                className="block text-[11px] font-medium text-ink-soft mb-1"
+              >
+                {t('admin.packages.form.priceCurrencyLabel')}
+              </label>
+              <Select
+                id="pkg-price-currency-select"
+                value={values.priceCurrency ?? 'IRT'}
+                onChange={(e) =>
+                  setValues((prev) => ({
+                    ...prev,
+                    priceCurrency: e.target.value === 'USDT' ? 'USDT' : 'IRT',
+                  }))
+                }
+              >
+                <option value="IRT">{t('admin.packages.form.priceCurrencyIrt')}</option>
+                <option value="USDT">{t('admin.packages.form.priceCurrencyUsdt')}</option>
+              </Select>
+            </div>
+
+            {values.priceCurrency === 'USDT' ? (
+              <div>
+                <label
+                  htmlFor="pkg-currency-price-input"
+                  className="block text-[11px] font-medium text-ink-soft mb-1"
+                >
+                  {t('admin.packages.form.currencyPriceLabel')}
+                </label>
+                <Input
+                  id="pkg-currency-price-input"
+                  dir="ltr"
+                  inputMode="decimal"
+                  className="tnum"
+                  value={values.currencyPrice ?? ''}
+                  placeholder={t('admin.packages.form.currencyPricePlaceholder')}
+                  onChange={(e) =>
+                    setValues((prev) => ({ ...prev, currencyPrice: e.target.value }))
+                  }
+                />
+                <p className="text-[11px] text-ink-muted mt-1 m-0">
+                  {t('admin.packages.form.currencyPriceHint')}
+                </p>
+                {fieldError('currencyPrice') && (
+                  <p className="text-xs text-danger-fg mt-1 m-0">{fieldError('currencyPrice')}</p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="pkg-first-purchase-input"
+                  className="block text-[11px] font-medium text-ink-soft mb-1"
+                >
+                  {t('admin.packages.form.firstPurchasePriceLabel')}
+                </label>
+                <Input
+                  id="pkg-first-purchase-input"
+                  dir="ltr"
+                  inputMode="numeric"
+                  className="tnum"
+                  value={values.firstPurchasePrice ?? ''}
+                  placeholder={t('admin.packages.form.firstPurchasePricePlaceholder')}
+                  onChange={(e) =>
+                    setValues((prev) => ({ ...prev, firstPurchasePrice: e.target.value }))
+                  }
+                />
+                <p className="text-[11px] text-ink-muted mt-1 m-0">
+                  {t('admin.packages.form.firstPurchasePriceHint')}
+                </p>
+                {fieldError('firstPurchasePrice') && (
+                  <p className="text-xs text-danger-fg mt-1 m-0">
+                    {fieldError('firstPurchasePrice')}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="pkg-duration-hours-input"
+                className="block text-[11px] font-medium text-ink-soft mb-1"
+              >
+                {t('admin.packages.form.durationHoursLabel')}
+              </label>
+              <Input
+                id="pkg-duration-hours-input"
+                dir="ltr"
+                inputMode="numeric"
+                className="tnum"
+                value={values.durationHours ?? ''}
+                placeholder={t('admin.packages.form.durationHoursPlaceholder')}
+                onChange={(e) => setValues((prev) => ({ ...prev, durationHours: e.target.value }))}
+              />
+              <p className="text-[11px] text-ink-muted mt-1 m-0">
+                {t('admin.packages.form.durationHoursHint')}
+              </p>
+              {fieldError('durationHours') && (
+                <p className="text-xs text-danger-fg mt-1 m-0">{fieldError('durationHours')}</p>
+              )}
+            </div>
+
+            {values.priceCurrency === 'USDT' && (
+              <div>
+                <label
+                  htmlFor="pkg-first-purchase-usdt-input"
+                  className="block text-[11px] font-medium text-ink-soft mb-1"
+                >
+                  {t('admin.packages.form.firstPurchasePriceLabel')}
+                </label>
+                <Input
+                  id="pkg-first-purchase-usdt-input"
+                  dir="ltr"
+                  inputMode="numeric"
+                  className="tnum"
+                  value={values.firstPurchasePrice ?? ''}
+                  placeholder={t('admin.packages.form.firstPurchasePricePlaceholder')}
+                  onChange={(e) =>
+                    setValues((prev) => ({ ...prev, firstPurchasePrice: e.target.value }))
+                  }
+                />
+                {fieldError('firstPurchasePrice') && (
+                  <p className="text-xs text-danger-fg mt-1 m-0">
+                    {fieldError('firstPurchasePrice')}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label
+              htmlFor="pkg-checkout-note-input"
+              className="block text-[11px] font-medium text-ink-soft mb-1"
+            >
+              {t('admin.packages.form.checkoutNoteLabel')}
+            </label>
+            <Input
+              id="pkg-checkout-note-input"
+              value={values.checkoutNote ?? ''}
+              maxLength={300}
+              placeholder={t('admin.packages.form.checkoutNotePlaceholder')}
+              onChange={(e) => setValues((prev) => ({ ...prev, checkoutNote: e.target.value }))}
+            />
+            {fieldError('checkoutNote') && (
+              <p className="text-xs text-danger-fg mt-1 m-0">{fieldError('checkoutNote')}</p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-ctl bg-surface border border-line">
+              <span className="text-xs font-medium text-ink">
+                {t('admin.packages.form.forPurchaseLabel')}
+              </span>
+              <Switch
+                checked={values.forPurchase !== false}
+                onChange={(checked) => setValues((prev) => ({ ...prev, forPurchase: checked }))}
+                ariaLabel={t('admin.packages.form.forPurchaseLabel')}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-ctl bg-surface border border-line">
+              <span className="text-xs font-medium text-ink">
+                {t('admin.packages.form.forRenewalLabel')}
+              </span>
+              <Switch
+                checked={values.forRenewal !== false}
+                onChange={(checked) => setValues((prev) => ({ ...prev, forRenewal: checked }))}
+                ariaLabel={t('admin.packages.form.forRenewalLabel')}
+              />
             </div>
           </div>
         </div>

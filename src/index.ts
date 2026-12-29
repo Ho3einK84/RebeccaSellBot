@@ -4,6 +4,7 @@ import { initLogger, logger } from './infra/logger.js';
 import { initDatabase, closeDatabase, getPool } from './infra/db.js';
 import { metrics } from './infra/metrics.js';
 import { autoMigrate } from './infra/migrate.js';
+import { ExchangeRateClient } from './infra/ExchangeRateClient.js';
 import { RebeccaPanelRegistry } from './domain/services/RebeccaPanelRegistry.js';
 import { PurchaseCheckoutService } from './domain/services/PurchaseCheckoutService.js';
 import { TranslationService } from './domain/services/TranslationService.js';
@@ -461,7 +462,8 @@ async function main() {
   configService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
   );
-  const pricingService = new PricingService(translationService);
+  const exchangeRateClient = new ExchangeRateClient();
+  const pricingService = new PricingService(translationService, exchangeRateClient);
   const purchaseCheckoutService = new PurchaseCheckoutService(panelRegistry, inventoryService);
   const trialService = new TrialService(panelRegistry, translationService, inventoryService);
   trialService.registerInvalidationHook((telegramId) =>
@@ -514,6 +516,7 @@ async function main() {
     paymentService,
     walletService,
     userGroupService,
+    exchangeRateClient,
     credentialSecret: config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN,
     resolvePublicBaseUrl: () => {
       if (config.EXTERNAL_APP_MODE === 'rebecca' && config.WEBAPP_URL) {

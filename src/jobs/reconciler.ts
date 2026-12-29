@@ -1061,15 +1061,18 @@ export function determineRenewalOutcome(
 
   if (matchesTarget) return 'applied';
 
-  const trafficDroppedAfterReset =
-    typeof intent.previousUsedTraffic === 'number' &&
-    intent.previousUsedTraffic > 0 &&
-    typeof remote.used_traffic === 'number' &&
-    Number.isFinite(remote.used_traffic) &&
-    remote.used_traffic < intent.previousUsedTraffic;
+  const isAddonIntent = intent.type === 'extra_gb' || intent.type === 'extra_days';
+  if (!isAddonIntent) {
+    const trafficDroppedAfterReset =
+      typeof intent.previousUsedTraffic === 'number' &&
+      intent.previousUsedTraffic > 0 &&
+      typeof remote.used_traffic === 'number' &&
+      Number.isFinite(remote.used_traffic) &&
+      remote.used_traffic < intent.previousUsedTraffic;
 
-  if (hasPartialRenewalMarker(intent.errorMessage) || trafficDroppedAfterReset) {
-    return 'partial_renewal';
+    if (hasPartialRenewalMarker(intent.errorMessage) || trafficDroppedAfterReset) {
+      return 'partial_renewal';
+    }
   }
 
   if (matchesPrevious) {

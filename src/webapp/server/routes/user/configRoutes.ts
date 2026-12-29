@@ -932,7 +932,12 @@ export function registerUserConfigRoutes(
       const now = new Date();
       const rawCompatible = (
         options.pricingService?.getPackages(config.panelId, config.serviceId, false) ?? []
-      ).filter((p) => p.enabled !== false);
+      ).filter((p) => p.enabled !== false && p.forRenewal !== false);
+      const needsUsdRate = rawCompatible.some((p) => p.priceCurrency === 'USDT');
+      const liveUsdRate =
+        needsUsdRate && typeof options.pricingService?.getLiveUsdRate === 'function'
+          ? await options.pricingService.getLiveUsdRate().catch(() => null)
+          : null;
       const availabilityMap = options.inventoryService
         ? await options.inventoryService
             .getPackagesAvailabilityMap(rawCompatible, { telegramId, now })
@@ -945,13 +950,22 @@ export function registerUserConfigRoutes(
       const compatiblePackages = rawCompatible.map((p) => {
         const priced =
           typeof options.pricingService?.resolvePackagePrice === 'function'
-            ? options.pricingService.resolvePackagePrice(p, activeDiscounts, now, userPolicy)
+            ? options.pricingService.resolvePackagePrice(p, activeDiscounts, now, userPolicy, {
+                isRenewal: true,
+                liveUsdRate,
+              })
             : (() => {
-                const resolved = resolvePackagePolicyPricing(p, activeDiscounts, userPolicy, now);
+                const resolved = resolvePackagePolicyPricing(p, activeDiscounts, userPolicy, now, {
+                  isRenewal: true,
+                  liveUsdRate,
+                });
                 return {
                   originalPrice: resolved.originalPrice,
                   effectivePrice: resolved.effectivePrice,
-                  discountAmount: Math.max(0, p.price - resolved.effectivePrice),
+                  discountAmount: Math.max(0, resolved.originalPrice - resolved.effectivePrice),
+                  appliedUsdtRate: resolved.appliedUsdtRate,
+                  currencyUnavailable: resolved.currencyUnavailable,
+                  currencyUnavailableReason: resolved.currencyUnavailableReason,
                   groupDiscountPercent: resolved.groupDiscountPercent,
                   groupDiscountAmount: resolved.groupDiscountAmount,
                   catalogDiscountAmount: resolved.catalogDiscount.discountAmount,
@@ -961,7 +975,8 @@ export function registerUserConfigRoutes(
               })();
         const avail = availabilityMap?.get(p.id);
         const renewalRemaining = avail ? avail.renewalRemaining : null;
-        const renewalAvailable = avail?.renewalAvailable ?? true;
+        const currencyBlocked = Boolean(priced.currencyUnavailable);
+        const renewalAvailable = !currencyBlocked && (avail?.renewalAvailable ?? true);
         const renewalLowStock =
           renewalAvailable &&
           renewalRemaining !== null &&
@@ -972,10 +987,15 @@ export function registerUserConfigRoutes(
           name: localizePackageName(p.id, p.name, locale, options.translationService),
           gbAmount: p.gbAmount,
           durationDays: p.durationDays,
+          durationHours: p.durationHours ?? null,
           price: priced.effectivePrice,
           originalPrice: priced.originalPrice,
           effectivePrice: priced.effectivePrice,
           discountAmount: priced.discountAmount,
+          priceCurrency: p.priceCurrency ?? 'IRT',
+          currencyPrice: p.currencyPrice ?? null,
+          appliedUsdtRate: priced.appliedUsdtRate ?? null,
+          checkoutNote: p.checkoutNote ?? null,
           groupDiscountPercent: priced.groupDiscountPercent ?? 0,
           groupDiscountAmount: priced.groupDiscountAmount ?? 0,
           catalogDiscountAmount: priced.catalogDiscountAmount ?? 0,
@@ -992,7 +1012,9 @@ export function registerUserConfigRoutes(
           remainingStock: renewalRemaining,
           lowStock: renewalLowStock,
           available: renewalAvailable,
-          unavailableReason: avail?.renewalUnavailableReason ?? null,
+          unavailableReason: currencyBlocked
+            ? (priced.currencyUnavailableReason ?? 'currency_rate_unavailable')
+            : (avail?.renewalUnavailableReason ?? null),
           userLimitReached: avail?.userLimitReached ?? false,
           maxPurchasesPerUser: avail?.maxPurchasesPerUser ?? null,
         };
@@ -1032,6 +1054,108 @@ export function registerUserConfigRoutes(
         defaultRolloverEnabled: defaultRollover,
         customVolumeEnabled: cvEnabled,
         canUseNextPlan,
+      });
+    }
+  );
+
+  // GET /api/user/configs/:id/addon-options — Extra GB & Extra Days add-on availability & rates
+  userScope.get<{
+    Params: { id: string };
+  }>(
+    '/api/user/configs/:id/addon-options',
+    {
+      config: {
+        rateLimit: limits.standard,
+      },
+    },
+    async (request, reply) => {
+      const telegramId = request.userSession?.telegramId;
+      if (!telegramId) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
+      if (!options.configService || !options.pricingService) {
+        return reply.code(503).send({ error: 'Service unavailable', code: 'SERVICE_UNAVAILABLE' });
+      }
+      const config = await options.configService.getOwnedConfigById(telegramId, request.params.id);
+      if (!config) {
+        const anyConfig = await options.configService.getConfigById?.(request.params.id);
+        if (anyConfig) {
+          return reply.code(403).send({ error: 'Forbidden', code: 'OWNER_MISMATCH' });
+        }
+        return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+      }
+
+      const userPolicy = await safeGetEffectiveUserPolicy(options.userGroupService, telegramId);
+      const addonCfg =
+        typeof options.pricingService.getAddonConfig === 'function'
+          ? options.pricingService.getAddonConfig()
+          : {
+              extraGb: { enabled: false, pricePerGb: 5_000, minGb: 1, maxGb: 500 },
+              extraDays: { enabled: false, pricePerDay: 2_000, minDays: 1, maxDays: 365 },
+            };
+      const status = config.panelStatus ?? 'active';
+      const normalizedLimit = normalizeDataLimit(config.panelDataLimit) ?? null;
+      const canBuyExtraGb =
+        addonCfg.extraGb.enabled &&
+        status !== 'disabled' &&
+        status !== 'expired' &&
+        status !== 'deleted' &&
+        normalizedLimit !== null &&
+        normalizedLimit > 0;
+      const canBuyExtraDays =
+        addonCfg.extraDays.enabled &&
+        status !== 'disabled' &&
+        status !== 'deleted' &&
+        (status === 'on_hold' ||
+          (typeof config.panelExpire === 'number' && config.panelExpire > 0));
+
+      const effectiveGbUnit = applyGroupDiscount(
+        addonCfg.extraGb.pricePerGb,
+        userPolicy.discountPercent
+      ).finalAmount;
+      const effectiveDayUnit = applyGroupDiscount(
+        addonCfg.extraDays.pricePerDay,
+        userPolicy.discountPercent
+      ).finalAmount;
+
+      return reply.code(200).send({
+        configId: config.id,
+        configUsername: config.configUsername,
+        panelStatus: status,
+        groupDiscountPercent: userPolicy.discountPercent,
+        extraGb: {
+          enabled: addonCfg.extraGb.enabled,
+          eligible: canBuyExtraGb,
+          reason: !addonCfg.extraGb.enabled
+            ? 'disabled'
+            : status === 'disabled'
+              ? 'config_disabled'
+              : status === 'expired'
+                ? 'config_expired'
+                : normalizedLimit === null || normalizedLimit <= 0
+                  ? 'config_unlimited'
+                  : null,
+          pricePerGb: addonCfg.extraGb.pricePerGb,
+          effectivePricePerGb: effectiveGbUnit,
+          minGb: addonCfg.extraGb.minGb,
+          maxGb: addonCfg.extraGb.maxGb,
+        },
+        extraDays: {
+          enabled: addonCfg.extraDays.enabled,
+          eligible: canBuyExtraDays,
+          reason: !addonCfg.extraDays.enabled
+            ? 'disabled'
+            : status === 'disabled'
+              ? 'config_disabled'
+              : status !== 'on_hold' &&
+                  !(typeof config.panelExpire === 'number' && config.panelExpire > 0)
+                ? 'config_never_expires'
+                : null,
+          pricePerDay: addonCfg.extraDays.pricePerDay,
+          effectivePricePerDay: effectiveDayUnit,
+          minDays: addonCfg.extraDays.minDays,
+          maxDays: addonCfg.extraDays.maxDays,
+        },
       });
     }
   );

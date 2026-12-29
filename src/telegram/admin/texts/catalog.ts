@@ -295,7 +295,7 @@ const USER_SHOP_OFFERS_PREFIXES = [
   'wheel_',
 ] as const;
 
-const USER_SHOP_OFFERS_EXACT = new Set(['unlimited']);
+const USER_SHOP_OFFERS_EXACT = new Set(['unlimited', 'currency_rate_unavailable']);
 
 const USER_WALLET_PREFIXES = [
   'wallet_',
@@ -323,6 +323,7 @@ const USER_SERVICES_PREFIXES = [
   'transfer_',
   'refund_reason_',
   'bulk_gift_',
+  'addon_',
 ] as const;
 
 const USER_SERVICES_EXACT = new Set(['subscriptions_loading', 'traffic_unavailable']);

@@ -2,8 +2,10 @@ import {
   resolvePackagePolicyPricing,
   type GroupPricingPolicyInput,
   type PackageOption,
+  type PackagePricingContext,
   type PricingService,
 } from './PricingService.js';
+import type { LiveUsdRateResult } from '../../infra/ExchangeRateClient.js';
 import { resolveBestCatalogDiscount, type CatalogDiscountRule } from './CatalogDiscountService.js';
 import type { TranslationService } from './TranslationService.js';
 import { customVolumeEnabled } from './FeatureSettings.js';
@@ -19,6 +21,12 @@ export interface ResolvePurchasePackageParams {
   userPolicy?: Partial<GroupPricingPolicyInput> | null;
   activeDiscounts?: readonly CatalogDiscountRule[];
   now?: Date;
+  /** Whether the target operation is a renewal (`forRenewal` check & disables `firstPurchasePrice`). */
+  isRenewal?: boolean;
+  /** Whether the buyer has zero prior completed non-refunded paid purchases. */
+  isFirstPurchase?: boolean;
+  /** Live USDT/Toman rate for `priceCurrency === 'USDT'` packages (fail-closed when absent/stale). */
+  liveUsdRate?: LiveUsdRateResult | null;
 }
 
 export type ResolvePurchasePackageResult =
@@ -29,6 +37,8 @@ export type ResolvePurchasePackageResult =
       quotedAmount: number;
       originalPrice?: number;
       discountAmount?: number;
+      firstPurchaseApplied?: boolean;
+      appliedUsdtRate?: number;
       groupDiscountPercent?: number;
       groupDiscountAmount?: number;
       catalogDiscountAmount?: number;
@@ -38,7 +48,7 @@ export type ResolvePurchasePackageResult =
     }
   | {
       success: false;
-      status: 400 | 404 | 500;
+      status: 400 | 404 | 500 | 503;
       code: string;
       error: string;
     };
@@ -237,10 +247,28 @@ export function resolvePurchasePackage(
       error: 'Package not found or disabled',
     };
   }
+  if (params.isRenewal ? resolvedPkg.forRenewal === false : resolvedPkg.forPurchase === false) {
+    return {
+      success: false,
+      status: 400,
+      code: params.isRenewal ? 'PACKAGE_NOT_FOR_RENEWAL' : 'PACKAGE_NOT_FOR_PURCHASE',
+      error: params.isRenewal
+        ? 'This package is not available for renewals'
+        : 'This package is only available for renewals',
+    };
+  }
+
+  const pricingContext: PackagePricingContext = {
+    isFirstPurchase: Boolean(params.isFirstPurchase) && !params.isRenewal,
+    isRenewal: Boolean(params.isRenewal),
+    liveUsdRate: params.liveUsdRate,
+  };
 
   let effectivePrice: number;
-  let originalPrice = resolvedPkg.price;
+  let originalPrice: number;
   let discountAmount: number;
+  let firstPurchaseApplied: boolean;
+  let appliedUsdtRate: number | undefined;
   let groupDiscountPercent: number;
   let groupDiscountAmount: number;
   let catalogDiscountAmount: number;
@@ -253,11 +281,22 @@ export function resolvePurchasePackage(
       resolvedPkg,
       activeDiscounts ?? [],
       now,
-      userPolicy
+      userPolicy,
+      pricingContext
     );
+    if (priced.currencyUnavailable) {
+      return {
+        success: false,
+        status: 503,
+        code: 'CURRENCY_RATE_UNAVAILABLE',
+        error: 'Live currency exchange rate is currently unavailable',
+      };
+    }
     effectivePrice = priced.effectivePrice;
     originalPrice = priced.originalPrice;
     discountAmount = priced.discountAmount;
+    firstPurchaseApplied = Boolean(priced.firstPurchaseApplied);
+    appliedUsdtRate = priced.appliedUsdtRate;
     groupDiscountPercent = priced.groupDiscountPercent ?? 0;
     groupDiscountAmount = priced.groupDiscountAmount ?? 0;
     catalogDiscountAmount = priced.catalogDiscountAmount ?? 0;
@@ -269,8 +308,20 @@ export function resolvePurchasePackage(
       resolvedPkg,
       activeDiscounts ?? [],
       userPolicy,
-      now
+      now,
+      pricingContext
     );
+    if (resolved.currencyUnavailable) {
+      return {
+        success: false,
+        status: 503,
+        code: 'CURRENCY_RATE_UNAVAILABLE',
+        error: 'Live currency exchange rate is currently unavailable',
+      };
+    }
+    originalPrice = resolved.originalPrice;
+    firstPurchaseApplied = resolved.firstPurchaseApplied;
+    appliedUsdtRate = resolved.appliedUsdtRate;
     groupDiscountPercent = resolved.groupDiscountPercent;
     groupDiscountAmount = resolved.groupDiscountAmount;
     effectivePrice = resolved.effectivePrice;
@@ -278,7 +329,7 @@ export function resolvePurchasePackage(
     activeDiscountId = resolved.catalogDiscount.activeDiscountId;
     activeDiscountTitle = resolved.catalogDiscount.activeDiscountTitle;
     discountExpiresAt = resolved.catalogDiscount.discountExpiresAt;
-    discountAmount = Math.max(0, resolvedPkg.price - effectivePrice);
+    discountAmount = Math.max(0, originalPrice - effectivePrice);
   }
 
   const target =
@@ -296,6 +347,8 @@ export function resolvePurchasePackage(
     quotedAmount: effectivePrice,
     originalPrice,
     discountAmount,
+    ...(firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
+    ...(appliedUsdtRate !== undefined ? { appliedUsdtRate } : {}),
     groupDiscountPercent,
     groupDiscountAmount,
     catalogDiscountAmount,

@@ -3,14 +3,19 @@ import { MAX_INVENTORY_VALUE } from '../../../../domain/services/InventoryServic
 import {
   generatePackageId,
   hasDuplicatePackageName,
+  isValidPackageCurrency,
   isValidPackageResetStrategy,
+  MAX_CHECKOUT_NOTE_LENGTH,
+  MAX_CURRENCY_PRICE_USDT,
   MAX_DURATION_DAYS,
+  MAX_DURATION_HOURS,
   MAX_GB_AMOUNT,
   MAX_PACKAGE_COUNT,
   MAX_PACKAGE_IP_LIMIT,
   MAX_PACKAGE_NAME_LENGTH,
   MAX_PACKAGE_SPEED_LIMIT_KBPS,
   MAX_PRICE,
+  type PackagePriceCurrency,
 } from '../../../../domain/services/PricingService.js';
 import type { RebeccaDataLimitResetStrategy } from '../../../../domain/services/RebeccaService.js';
 import {
@@ -158,24 +163,114 @@ export function registerAdminPackageCrudRoutes(
         'INVALID_PACKAGE_GB',
         `gbAmount must be an integer between 1 and ${MAX_GB_AMOUNT}`
       );
-      const durationDays = parseSafeInt(
-        body.durationDays,
-        1,
-        MAX_DURATION_DAYS,
-        'INVALID_PACKAGE_DAYS',
-        `durationDays must be an integer between 1 and ${MAX_DURATION_DAYS}`
-      );
-      const price = parseSafeInt(
-        body.price,
-        1,
-        MAX_PRICE,
-        'INVALID_PACKAGE_PRICE',
-        'price must be a positive safe integer'
-      );
+      const durationHours =
+        body.durationHours !== undefined && body.durationHours !== null && body.durationHours !== ''
+          ? parseSafeInt(
+              body.durationHours,
+              1,
+              MAX_DURATION_HOURS,
+              'INVALID_PACKAGE_HOURS',
+              `durationHours must be an integer between 1 and ${MAX_DURATION_HOURS}`
+            )
+          : undefined;
+      const durationDays =
+        body.durationDays !== undefined && body.durationDays !== null && body.durationDays !== ''
+          ? parseSafeInt(
+              body.durationDays,
+              1,
+              MAX_DURATION_DAYS,
+              'INVALID_PACKAGE_DAYS',
+              `durationDays must be an integer between 1 and ${MAX_DURATION_DAYS}`
+            )
+          : durationHours !== undefined
+            ? Math.max(1, Math.ceil(durationHours / 24))
+            : parseSafeInt(
+                body.durationDays,
+                1,
+                MAX_DURATION_DAYS,
+                'INVALID_PACKAGE_DAYS',
+                `durationDays must be an integer between 1 and ${MAX_DURATION_DAYS}`
+              );
+
+      let priceCurrency: PackagePriceCurrency | undefined;
+      if (
+        body.priceCurrency !== undefined &&
+        body.priceCurrency !== null &&
+        body.priceCurrency !== ''
+      ) {
+        if (!isValidPackageCurrency(body.priceCurrency)) {
+          throw new RouteValidationError(
+            400,
+            'INVALID_PACKAGE_CURRENCY',
+            'priceCurrency must be "IRT" or "USDT"'
+          );
+        }
+        priceCurrency = body.priceCurrency;
+      }
+      const isUsdt = priceCurrency === 'USDT';
+      const currencyPrice = isUsdt
+        ? Math.round(
+            parseFiniteNumber(
+              body.currencyPrice,
+              0.0001,
+              MAX_CURRENCY_PRICE_USDT,
+              'INVALID_PACKAGE_CURRENCY_PRICE',
+              `currencyPrice must be a positive number up to ${MAX_CURRENCY_PRICE_USDT}`
+            ) * 10_000
+          ) / 10_000
+        : undefined;
+      const price = isUsdt
+        ? body.price !== undefined && body.price !== null && body.price !== ''
+          ? parseSafeInt(
+              body.price,
+              0,
+              MAX_PRICE,
+              'INVALID_PACKAGE_PRICE',
+              'price must be a non-negative safe integer'
+            )
+          : 0
+        : parseSafeInt(
+            body.price,
+            1,
+            MAX_PRICE,
+            'INVALID_PACKAGE_PRICE',
+            'price must be a positive safe integer'
+          );
+      const firstPurchasePrice =
+        body.firstPurchasePrice !== undefined &&
+        body.firstPurchasePrice !== null &&
+        body.firstPurchasePrice !== ''
+          ? parseSafeInt(
+              body.firstPurchasePrice,
+              1,
+              MAX_PRICE,
+              'INVALID_FIRST_PURCHASE_PRICE',
+              'firstPurchasePrice must be a positive safe integer'
+            )
+          : undefined;
       const enabled =
         body.enabled !== undefined
           ? parseBooleanField(body.enabled, 'INVALID_ENABLED_FLAG', 'enabled')
           : true;
+      const forPurchase =
+        body.forPurchase !== undefined
+          ? parseBooleanField(body.forPurchase, 'INVALID_FOR_PURCHASE_FLAG', 'forPurchase')
+          : undefined;
+      const forRenewal =
+        body.forRenewal !== undefined
+          ? parseBooleanField(body.forRenewal, 'INVALID_FOR_RENEWAL_FLAG', 'forRenewal')
+          : undefined;
+      const checkoutNote =
+        body.checkoutNote !== undefined &&
+        body.checkoutNote !== null &&
+        String(body.checkoutNote).trim().length > 0
+          ? parseTrimmedString(
+              body.checkoutNote,
+              MAX_CHECKOUT_NOTE_LENGTH,
+              'INVALID_CHECKOUT_NOTE',
+              `checkoutNote must be at most ${MAX_CHECKOUT_NOTE_LENGTH} characters`
+            )
+          : undefined;
       const startOnFirstUse =
         body.startOnFirstUse !== undefined
           ? parseBooleanField(
@@ -248,8 +343,15 @@ export function registerAdminPackageCrudRoutes(
         name,
         gbAmount,
         durationDays,
+        ...(durationHours !== undefined ? { durationHours } : {}),
         price,
+        ...(firstPurchasePrice !== undefined ? { firstPurchasePrice } : {}),
         enabled,
+        ...(forPurchase !== undefined ? { forPurchase } : {}),
+        ...(forRenewal !== undefined ? { forRenewal } : {}),
+        ...(checkoutNote !== undefined ? { checkoutNote } : {}),
+        ...(priceCurrency !== undefined ? { priceCurrency } : {}),
+        ...(currencyPrice !== undefined ? { currencyPrice } : {}),
         ...(target ? { panelId: target.panelId, serviceId: target.serviceId } : {}),
         ...(categoryId ? { categoryId } : {}),
         ...(startOnFirstUse !== undefined ? { startOnFirstUse } : {}),
@@ -366,6 +468,112 @@ export function registerAdminPackageCrudRoutes(
         updates.shop_low_stock_threshold = String(threshold);
       }
 
+      if ('currencyPriceRoundingStep' in body && body.currencyPriceRoundingStep !== undefined) {
+        const step = parseSafeInt(
+          body.currencyPriceRoundingStep,
+          100,
+          10_000,
+          'INVALID_CURRENCY_ROUNDING_STEP',
+          'currencyPriceRoundingStep must be 100, 1000, or 10000'
+        );
+        if (step !== 100 && step !== 1_000 && step !== 10_000) {
+          throw new RouteValidationError(
+            400,
+            'INVALID_CURRENCY_ROUNDING_STEP',
+            'currencyPriceRoundingStep must be 100, 1000, or 10000'
+          );
+        }
+        updates.currency_price_rounding_step = String(step);
+      }
+
+      if ('currencyRateMaxAgeMinutes' in body && body.currencyRateMaxAgeMinutes !== undefined) {
+        const mins = parseSafeInt(
+          body.currencyRateMaxAgeMinutes,
+          5,
+          1_440,
+          'INVALID_CURRENCY_MAX_AGE',
+          'currencyRateMaxAgeMinutes must be an integer between 5 and 1440'
+        );
+        updates.currency_rate_max_age_minutes = String(mins);
+      }
+
+      if ('addonExtraGbEnabled' in body && body.addonExtraGbEnabled !== undefined) {
+        const flag = parseBooleanField(
+          body.addonExtraGbEnabled,
+          'INVALID_ADDON_FLAG',
+          'addonExtraGbEnabled'
+        );
+        updates.addon_extra_gb_enabled = flag ? 'true' : 'false';
+      }
+      if ('addonExtraGbPricePerGb' in body && body.addonExtraGbPricePerGb !== undefined) {
+        const rate = parseSafeInt(
+          body.addonExtraGbPricePerGb,
+          1,
+          MAX_PRICE,
+          'INVALID_ADDON_PRICE',
+          'addonExtraGbPricePerGb must be a positive safe integer'
+        );
+        updates.addon_extra_gb_price_per_gb = String(rate);
+      }
+      if ('addonExtraGbMin' in body && body.addonExtraGbMin !== undefined) {
+        const min = parseSafeInt(
+          body.addonExtraGbMin,
+          1,
+          1_000,
+          'INVALID_ADDON_BOUNDS',
+          'addonExtraGbMin must be between 1 and 1000'
+        );
+        updates.addon_extra_gb_min = String(min);
+      }
+      if ('addonExtraGbMax' in body && body.addonExtraGbMax !== undefined) {
+        const max = parseSafeInt(
+          body.addonExtraGbMax,
+          1,
+          MAX_GB_AMOUNT,
+          'INVALID_ADDON_BOUNDS',
+          `addonExtraGbMax must be between 1 and ${MAX_GB_AMOUNT}`
+        );
+        updates.addon_extra_gb_max = String(max);
+      }
+      if ('addonExtraDaysEnabled' in body && body.addonExtraDaysEnabled !== undefined) {
+        const flag = parseBooleanField(
+          body.addonExtraDaysEnabled,
+          'INVALID_ADDON_FLAG',
+          'addonExtraDaysEnabled'
+        );
+        updates.addon_extra_days_enabled = flag ? 'true' : 'false';
+      }
+      if ('addonExtraDaysPricePerDay' in body && body.addonExtraDaysPricePerDay !== undefined) {
+        const rate = parseSafeInt(
+          body.addonExtraDaysPricePerDay,
+          1,
+          MAX_PRICE,
+          'INVALID_ADDON_PRICE',
+          'addonExtraDaysPricePerDay must be a positive safe integer'
+        );
+        updates.addon_extra_days_price_per_day = String(rate);
+      }
+      if ('addonExtraDaysMin' in body && body.addonExtraDaysMin !== undefined) {
+        const min = parseSafeInt(
+          body.addonExtraDaysMin,
+          1,
+          365,
+          'INVALID_ADDON_BOUNDS',
+          'addonExtraDaysMin must be between 1 and 365'
+        );
+        updates.addon_extra_days_min = String(min);
+      }
+      if ('addonExtraDaysMax' in body && body.addonExtraDaysMax !== undefined) {
+        const max = parseSafeInt(
+          body.addonExtraDaysMax,
+          1,
+          MAX_DURATION_DAYS,
+          'INVALID_ADDON_BOUNDS',
+          `addonExtraDaysMax must be between 1 and ${MAX_DURATION_DAYS}`
+        );
+        updates.addon_extra_days_max = String(max);
+      }
+
       if (Object.keys(updates).length === 0) {
         throw new RouteValidationError(
           400,
@@ -436,8 +644,15 @@ export function registerAdminPackageCrudRoutes(
           'name' in body ||
           'gbAmount' in body ||
           'durationDays' in body ||
+          'durationHours' in body ||
           'price' in body ||
+          'firstPurchasePrice' in body ||
           'enabled' in body ||
+          'forPurchase' in body ||
+          'forRenewal' in body ||
+          'checkoutNote' in body ||
+          'priceCurrency' in body ||
+          'currencyPrice' in body ||
           'panelId' in body ||
           'serviceId' in body ||
           'categoryId' in body ||
@@ -499,6 +714,21 @@ export function registerAdminPackageCrudRoutes(
               )
             : existing.gbAmount;
 
+        const nextDurationHours =
+          'durationHours' in body
+            ? body.durationHours === null ||
+              body.durationHours === undefined ||
+              body.durationHours === ''
+              ? undefined
+              : parseSafeInt(
+                  body.durationHours,
+                  1,
+                  MAX_DURATION_HOURS,
+                  'INVALID_PACKAGE_HOURS',
+                  `durationHours must be an integer between 1 and ${MAX_DURATION_HOURS}`
+                )
+            : existing.durationHours;
+
         const nextDurationDays =
           'durationDays' in body && body.durationDays !== undefined
             ? parseSafeInt(
@@ -508,23 +738,119 @@ export function registerAdminPackageCrudRoutes(
                 'INVALID_PACKAGE_DAYS',
                 `durationDays must be an integer between 1 and ${MAX_DURATION_DAYS}`
               )
-            : existing.durationDays;
+            : nextDurationHours !== undefined && existing.durationHours === undefined
+              ? Math.max(1, Math.ceil(nextDurationHours / 24))
+              : existing.durationDays;
+
+        let nextPriceCurrency = existing.priceCurrency;
+        if ('priceCurrency' in body) {
+          if (
+            body.priceCurrency === null ||
+            body.priceCurrency === undefined ||
+            body.priceCurrency === ''
+          ) {
+            nextPriceCurrency = undefined;
+          } else if (isValidPackageCurrency(body.priceCurrency)) {
+            nextPriceCurrency = body.priceCurrency;
+          } else {
+            throw new RouteValidationError(
+              400,
+              'INVALID_PACKAGE_CURRENCY',
+              'priceCurrency must be "IRT" or "USDT"'
+            );
+          }
+        }
+        const nextIsUsdt = nextPriceCurrency === 'USDT';
+        const nextCurrencyPrice = nextIsUsdt
+          ? 'currencyPrice' in body
+            ? Math.round(
+                parseFiniteNumber(
+                  body.currencyPrice,
+                  0.0001,
+                  MAX_CURRENCY_PRICE_USDT,
+                  'INVALID_PACKAGE_CURRENCY_PRICE',
+                  `currencyPrice must be a positive number up to ${MAX_CURRENCY_PRICE_USDT}`
+                ) * 10_000
+              ) / 10_000
+            : existing.currencyPrice !== undefined && existing.currencyPrice > 0
+              ? existing.currencyPrice
+              : (() => {
+                  throw new RouteValidationError(
+                    400,
+                    'INVALID_PACKAGE_CURRENCY_PRICE',
+                    'currencyPrice is required when priceCurrency is USDT'
+                  );
+                })()
+          : undefined;
 
         const nextPrice =
           'price' in body && body.price !== undefined
             ? parseSafeInt(
                 body.price,
-                1,
+                nextIsUsdt ? 0 : 1,
                 MAX_PRICE,
                 'INVALID_PACKAGE_PRICE',
-                'price must be a positive safe integer'
+                nextIsUsdt
+                  ? 'price must be a non-negative safe integer'
+                  : 'price must be a positive safe integer'
               )
-            : existing.price;
+            : !nextIsUsdt && existing.price <= 0
+              ? (() => {
+                  throw new RouteValidationError(
+                    400,
+                    'INVALID_PACKAGE_PRICE',
+                    'price must be a positive safe integer for IRT packages'
+                  );
+                })()
+              : existing.price;
+
+        const nextFirstPurchasePrice =
+          'firstPurchasePrice' in body
+            ? body.firstPurchasePrice === null ||
+              body.firstPurchasePrice === undefined ||
+              body.firstPurchasePrice === ''
+              ? undefined
+              : parseSafeInt(
+                  body.firstPurchasePrice,
+                  1,
+                  MAX_PRICE,
+                  'INVALID_FIRST_PURCHASE_PRICE',
+                  'firstPurchasePrice must be a positive safe integer'
+                )
+            : existing.firstPurchasePrice;
 
         const nextEnabled =
           'enabled' in body && body.enabled !== undefined
             ? parseBooleanField(body.enabled, 'INVALID_ENABLED_FLAG', 'enabled')
             : existing.enabled;
+
+        const nextForPurchase =
+          'forPurchase' in body
+            ? body.forPurchase === null || body.forPurchase === undefined
+              ? undefined
+              : parseBooleanField(body.forPurchase, 'INVALID_FOR_PURCHASE_FLAG', 'forPurchase')
+            : existing.forPurchase;
+
+        const nextForRenewal =
+          'forRenewal' in body
+            ? body.forRenewal === null || body.forRenewal === undefined
+              ? undefined
+              : parseBooleanField(body.forRenewal, 'INVALID_FOR_RENEWAL_FLAG', 'forRenewal')
+            : existing.forRenewal;
+
+        const nextCheckoutNote =
+          'checkoutNote' in body
+            ? body.checkoutNote === null ||
+              body.checkoutNote === undefined ||
+              String(body.checkoutNote).trim() === ''
+              ? undefined
+              : parseTrimmedString(
+                  body.checkoutNote,
+                  MAX_CHECKOUT_NOTE_LENGTH,
+                  'INVALID_CHECKOUT_NOTE',
+                  `checkoutNote must be at most ${MAX_CHECKOUT_NOTE_LENGTH} characters`
+                )
+            : existing.checkoutNote;
 
         const nextTarget = resolvePatchPackageTarget(
           deps.panelRegistry,
@@ -613,8 +939,17 @@ export function registerAdminPackageCrudRoutes(
           name: nextName,
           gbAmount: nextGbAmount,
           durationDays: nextDurationDays,
+          ...(nextDurationHours !== undefined ? { durationHours: nextDurationHours } : {}),
           price: nextPrice,
+          ...(nextFirstPurchasePrice !== undefined
+            ? { firstPurchasePrice: nextFirstPurchasePrice }
+            : {}),
           enabled: nextEnabled,
+          ...(nextForPurchase !== undefined ? { forPurchase: nextForPurchase } : {}),
+          ...(nextForRenewal !== undefined ? { forRenewal: nextForRenewal } : {}),
+          ...(nextCheckoutNote !== undefined ? { checkoutNote: nextCheckoutNote } : {}),
+          ...(nextPriceCurrency !== undefined ? { priceCurrency: nextPriceCurrency } : {}),
+          ...(nextCurrencyPrice !== undefined ? { currencyPrice: nextCurrencyPrice } : {}),
           ...(nextTarget ? { panelId: nextTarget.panelId, serviceId: nextTarget.serviceId } : {}),
           ...(nextCategoryId ? { categoryId: nextCategoryId } : {}),
           ...(nextStartOnFirstUse !== undefined ? { startOnFirstUse: nextStartOnFirstUse } : {}),

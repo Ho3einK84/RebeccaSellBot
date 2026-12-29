@@ -40,6 +40,8 @@ import {
   type ConfigStatusActor,
 } from '../../../domain/services/ConfigService.js';
 import {
+  addonExtraDaysEnabled,
+  addonExtraGbEnabled,
   customVolumeEnabled,
   renewalRolloverEnabled,
 } from '../../../domain/services/FeatureSettings.js';
@@ -55,11 +57,11 @@ import {
   RebeccaOriginDownError,
 } from '../../../domain/services/RebeccaService.js';
 import {
-  resolveBestCatalogDiscount,
   safeListActiveDiscounts,
   type CatalogDiscountRow,
   type ResolvedCatalogDiscount,
 } from '../../../domain/services/CatalogDiscountService.js';
+import type { LiveUsdRateResult } from '../../../infra/ExchangeRateClient.js';
 import {
   applyGroupDiscount,
   applyPendingPromoPrice,
@@ -130,16 +132,32 @@ export function buildRenewalSelectionKeyboard(
   activeDiscounts: readonly CatalogDiscountRow[] = [],
   userPolicy?: EffectiveUserGroupPolicy | null,
   availabilityMap?: Map<string, PackageAvailabilitySnapshot>,
-  isAdminActingForOther = false
+  isAdminActingForOther = false,
+  liveUsdRate?: LiveUsdRateResult | null
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
-  const packages = ctx.services!.pricingService.getPackages(panelId, serviceId);
+  const packages = ctx
+    .services!.pricingService.getPackages(panelId, serviceId)
+    .filter((pkg) => pkg.forRenewal !== false);
   const catalogToken = packageCatalogToken(packages);
   const allowPromo = (userPolicy?.allowPromoCodes ?? true) && !isAdminActingForOther;
   const pendingPromo = allowPromo ? ctx.session?.pendingPromo : undefined;
   for (const [index, pkg] of packages.entries()) {
     const avail = availabilityMap?.get(pkg.id);
-    const { catalogDiscount } = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
+    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
+      isRenewal: true,
+      liveUsdRate,
+    });
+    if (priced.currencyUnavailable) {
+      keyboard
+        .text(
+          `⚠️ ${localizedPackageName(ctx, pkg.id, pkg.name)}`,
+          callbackData('r', 'p', configId, index, catalogToken)
+        )
+        .row();
+      continue;
+    }
+    const { catalogDiscount } = priced;
     const effectivePrice = applyPendingPromoToPrice(catalogDiscount.effectivePrice, pendingPromo);
     let label = formatCompactDiscountedPackageLabel(ctx, pkg, {
       effectivePrice,
@@ -300,16 +318,23 @@ export async function renderRenewalSelection(
     ctx.services!.userGroupService,
     targetTelegramId
   );
-  const packages = ctx.services!.pricingService.getPackages(config.panelId, config.serviceId);
-  const availabilityMap =
+  const packages = ctx
+    .services!.pricingService.getPackages(config.panelId, config.serviceId)
+    .filter((pkg) => pkg.forRenewal !== false);
+  const needsUsdRate = packages.some((pkg) => pkg.priceCurrency === 'USDT');
+  const [availabilityMap, activeDiscounts, liveUsdRate] = await Promise.all([
     typeof ctx.services?.inventoryService?.getPackagesAvailabilityMap === 'function'
-      ? await ctx.services.inventoryService
+      ? ctx.services.inventoryService
           .getPackagesAvailabilityMap(packages, { telegramId: targetTelegramId })
           .catch(() => new Map<string, PackageAvailabilitySnapshot>())
-      : undefined;
-  const activeDiscounts = userPolicy.allowCatalogDiscounts
-    ? await safeListActiveDiscounts(ctx.services!.catalogDiscountService)
-    : [];
+      : Promise.resolve(undefined),
+    userPolicy.allowCatalogDiscounts
+      ? safeListActiveDiscounts(ctx.services!.catalogDiscountService)
+      : Promise.resolve([]),
+    needsUsdRate && typeof ctx.services!.pricingService.getLiveUsdRate === 'function'
+      ? ctx.services!.pricingService.getLiveUsdRate().catch(() => null)
+      : Promise.resolve(null),
+  ]);
   const isCustom = customVolumeEnabled(ctx.services!.translationService);
   const keyboard = buildRenewalSelectionKeyboard(
     ctx,
@@ -319,7 +344,8 @@ export async function renderRenewalSelection(
     activeDiscounts,
     userPolicy,
     availabilityMap,
-    isAdminActingForOther
+    isAdminActingForOther,
+    liveUsdRate
   );
   const hasChoices = packages.length > 0 || isCustom;
 
@@ -338,12 +364,12 @@ export async function renderRenewalSelection(
   let featuredDiscount: ResolvedCatalogDiscount | undefined;
   if (userPolicy.allowCatalogDiscounts) {
     for (const pkg of packages) {
-      const groupPrice = applyGroupDiscount(pkg.price, userPolicy.discountPercent).finalAmount;
-      const resolved = resolveBestCatalogDiscount(activeDiscounts, {
-        packageId: pkg.id,
-        categoryId: pkg.categoryId ?? null,
-        originalPrice: groupPrice,
+      const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
+        isRenewal: true,
+        liveUsdRate,
       });
+      if (priced.currencyUnavailable) continue;
+      const resolved = priced.catalogDiscount;
       if (
         resolved.discountAmount > 0 &&
         (!featuredDiscount || resolved.discountAmount > featuredDiscount.discountAmount)
@@ -461,7 +487,9 @@ export async function renderRenewalCheckoutForPackage(
 ): Promise<boolean> {
   const config = await ownedConfig(ctx, configId, false);
   if (!config || !ctx.services) return false;
-  const packages = ctx.services.pricingService.getPackages(config.panelId, config.serviceId);
+  const packages = ctx.services.pricingService
+    .getPackages(config.panelId, config.serviceId)
+    .filter((item) => item.forRenewal !== false);
   const pkg = packages.find((item) => item.id === packageId);
   if (!pkg) return false;
 
@@ -477,15 +505,30 @@ async function renderRenewalCheckoutForResolvedPackage(
 ): Promise<void> {
   const targetTelegramId = config.telegramId;
   const isAdminActingForOther = Boolean(ctx.from?.id && targetTelegramId !== ctx.from.id);
-  const userPolicy = await safeGetEffectiveUserPolicy(
-    ctx.services!.userGroupService,
-    targetTelegramId
-  );
+  const [userPolicy, liveUsdRate] = await Promise.all([
+    safeGetEffectiveUserPolicy(ctx.services!.userGroupService, targetTelegramId),
+    pkg.priceCurrency === 'USDT' &&
+    typeof ctx.services!.pricingService.getLiveUsdRate === 'function'
+      ? ctx.services!.pricingService.getLiveUsdRate().catch(() => null)
+      : Promise.resolve(null),
+  ]);
   const activeDiscounts = userPolicy.allowCatalogDiscounts
     ? await safeListActiveDiscounts(ctx.services!.catalogDiscountService)
     : [];
-  const { catalogDiscount, groupDiscountPercent, groupDiscountAmount } =
-    resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
+  const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
+    isRenewal: true,
+    liveUsdRate,
+  });
+  if (priced.currencyUnavailable) {
+    if (ctx.callbackQuery) {
+      await ctx.answerCallbackQuery({
+        text: t(ctx, 'currency_rate_unavailable'),
+        show_alert: true,
+      });
+    }
+    return;
+  }
+  const { catalogDiscount, groupDiscountPercent, groupDiscountAmount } = priced;
   const effectivePkg: PackageOption =
     catalogDiscount.effectivePrice !== pkg.price
       ? { ...pkg, price: catalogDiscount.effectivePrice }
@@ -639,7 +682,9 @@ async function renderRenewalCheckoutForResolvedPackage(
     .text(t(ctx, 'renew_confirm_button'), callbackData('renew', 'confirm', checkout.id))
     .row();
   if (canUseNextPlan) {
-    const packages = ctx.services!.pricingService.getPackages(config.panelId, config.serviceId);
+    const packages = ctx
+      .services!.pricingService.getPackages(config.panelId, config.serviceId)
+      .filter((item) => item.forRenewal !== false);
     const pkgIdx = packages.findIndex((item) => item.id === pkg.id);
     if (pkgIdx >= 0) {
       const catalogToken = packageCatalogToken(packages);
@@ -679,8 +724,10 @@ async function renderRenewalCheckoutForResolvedPackage(
       gbAmount: pkg.gbAmount,
       bonusGb,
       durationDays: pkg.durationDays,
+      durationHours: pkg.durationHours,
+      checkoutNote: pkg.checkoutNote,
       amount: price,
-      originalPrice: pkg.price,
+      originalPrice: priced.originalPrice,
       effectivePrice: effectivePkg.price,
       pricePerGb: pkg.gbAmount + bonusGb > 0 ? Math.round(price / (pkg.gbAmount + bonusGb)) : price,
       walletBalance: balance,
@@ -705,14 +752,25 @@ async function renderAutoRenewSelection(ctx: MenuContext, config: UserConfigReco
     ctx.services.userGroupService,
     config.telegramId
   );
-  const packages = ctx.services.pricingService.getPackages(config.panelId, config.serviceId);
+  const packages = ctx.services.pricingService
+    .getPackages(config.panelId, config.serviceId)
+    .filter((pkg) => pkg.forRenewal !== false);
+  const needsUsdRate = packages.some((pkg) => pkg.priceCurrency === 'USDT');
+  const liveUsdRate =
+    needsUsdRate && typeof ctx.services.pricingService.getLiveUsdRate === 'function'
+      ? await ctx.services.pricingService.getLiveUsdRate().catch(() => null)
+      : null;
   const catalogToken = packageCatalogToken(packages);
   const keyboard = new InlineKeyboard();
   for (const [index, pkg] of packages.entries()) {
-    const effectivePrice = applyGroupDiscount(pkg.price, userPolicy.discountPercent).finalAmount;
+    const priced = resolvePackagePolicyPricing(pkg, [], userPolicy, new Date(), {
+      isRenewal: true,
+      liveUsdRate,
+    });
+    if (priced.currencyUnavailable) continue;
     keyboard
       .text(
-        formatPackageButtonLabel(ctx, pkg, { effectivePrice }),
+        formatPackageButtonLabel(ctx, pkg, { effectivePrice: priced.effectivePrice }),
         callbackData('ar', 'p', config.id, index, catalogToken)
       )
       .row();
@@ -783,7 +841,9 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       const config = await ownedConfig(ctx, ctx.match[2]!);
       if (!config) return;
       const packageIndex = Number(ctx.match[3]);
-      const packages = ctx.services!.pricingService.getPackages(config.panelId, config.serviceId);
+      const packages = ctx
+        .services!.pricingService.getPackages(config.panelId, config.serviceId)
+        .filter((item) => item.forRenewal !== false);
       const pkg =
         ctx.match[4] === packageCatalogToken(packages) && Number.isSafeInteger(packageIndex)
           ? packages[packageIndex]
@@ -884,6 +944,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         configUsername: config.configUsername,
         gbAmount: checkout.gbAmount,
         durationDays: checkout.durationDays,
+        ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
         panelId: checkout.panelId,
         serviceId: checkout.serviceId,
         packageId: checkout.packageId,
@@ -1165,7 +1226,9 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       const config = await ownedConfig(ctx, ctx.match[1]!);
       if (!config) return;
       const packageIndex = Number(ctx.match[2]);
-      const packages = ctx.services!.pricingService.getPackages(config.panelId, config.serviceId);
+      const packages = ctx
+        .services!.pricingService.getPackages(config.panelId, config.serviceId)
+        .filter((item) => item.forRenewal !== false);
       const pkg =
         ctx.match[3] === packageCatalogToken(packages) && Number.isSafeInteger(packageIndex)
           ? packages[packageIndex]
@@ -1660,6 +1723,267 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
             ? t(ctx, 'config_action_panel_down')
             : t(ctx, 'config_action_failed');
       await ctx.answerCallbackQuery({ text: msg, show_alert: true }).catch(() => undefined);
+    }
+  });
+
+  // Add-ons: Extra GB & Extra Days without resetting current usage
+  bot.callbackQuery(new RegExp(`^addon:(gb|days):${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const addonAxis = ctx.match[1] as 'gb' | 'days';
+    const config = await ownedConfig(ctx, ctx.match[2]!);
+    if (!config || !ctx.services) return;
+    const kind: 'extra_gb' | 'extra_days' = addonAxis === 'gb' ? 'extra_gb' : 'extra_days';
+    const addonCfg = ctx.services.pricingService.getAddonConfig();
+    const userPolicy = await safeGetEffectiveUserPolicy(
+      ctx.services.userGroupService,
+      config.telegramId
+    );
+    const enabled = kind === 'extra_gb' ? addonCfg.extraGb.enabled : addonCfg.extraDays.enabled;
+    const minVal = kind === 'extra_gb' ? addonCfg.extraGb.minGb : addonCfg.extraDays.minDays;
+    const maxVal = kind === 'extra_gb' ? addonCfg.extraGb.maxGb : addonCfg.extraDays.maxDays;
+    const unitRate = applyGroupDiscount(
+      kind === 'extra_gb' ? addonCfg.extraGb.pricePerGb : addonCfg.extraDays.pricePerDay,
+      userPolicy.discountPercent
+    ).finalAmount;
+
+    const status = config.panelStatus ?? 'active';
+    const eligible =
+      enabled &&
+      status !== 'disabled' &&
+      status !== 'deleted' &&
+      (kind === 'extra_gb'
+        ? status !== 'expired' && Boolean(config.panelDataLimit && config.panelDataLimit > 0)
+        : status === 'on_hold' || Boolean(config.panelExpire && config.panelExpire > 0));
+    if (!eligible) {
+      await ctx.answerCallbackQuery({ text: t(ctx, 'addon_not_eligible'), show_alert: true });
+      return;
+    }
+
+    await ctx.answerCallbackQuery();
+    const rawPresets = kind === 'extra_gb' ? [5, 10, 20, 50, 100] : [7, 15, 30, 60, 90];
+    const presets = rawPresets.filter((v) => v >= minVal && v <= maxVal);
+    if (presets.length === 0) presets.push(minVal);
+    const unit = kind === 'extra_gb' ? t(ctx, 'traffic_unit_gb') : t(ctx, 'days_unit');
+    const currency = t(ctx, 'currency_toman');
+    const kb = new InlineKeyboard();
+    for (const qty of presets) {
+      const price = qty * unitRate;
+      kb.text(
+        `+${localizedNumber(qty, ctx)} ${unit} · ${localizedNumber(price, ctx)} ${currency}`,
+        callbackData('addon', 'pick', addonAxis, config.id, qty)
+      ).row();
+    }
+    kb.text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id));
+
+    await renderSubscriptionScreen(
+      ctx,
+      buildUserScreen({
+        emoji: kind === 'extra_gb' ? '➕' : '📅',
+        title: t(ctx, kind === 'extra_gb' ? 'addon_extra_gb_title' : 'addon_extra_days_title'),
+        subtitle: t(
+          ctx,
+          kind === 'extra_gb' ? 'addon_extra_gb_subtitle' : 'addon_extra_days_subtitle'
+        ),
+        primary: {
+          label: t(ctx, 'renewal_selection_service_label'),
+          value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+          inline: true,
+        },
+        sections: [
+          {
+            title: t(ctx, 'addon_unit_rate_label'),
+            fields: [
+              {
+                label: t(ctx, 'addon_unit_rate_label'),
+                value: `${localizedNumber(unitRate, ctx)} ${currency} / ${unit}`,
+              },
+            ],
+          },
+        ],
+      }),
+      kb
+    );
+  });
+
+  bot.callbackQuery(
+    new RegExp(`^addon:pick:(gb|days):${CONFIG_ID_CAPTURE}:(\\d{1,5})$`, 'u'),
+    async (ctx) => {
+      const addonAxis = ctx.match[1] as 'gb' | 'days';
+      const config = await ownedConfig(ctx, ctx.match[2]!);
+      if (!config || !ctx.services) return;
+      const qty = Number(ctx.match[3]);
+      const kind: 'extra_gb' | 'extra_days' = addonAxis === 'gb' ? 'extra_gb' : 'extra_days';
+      const userPolicy = await safeGetEffectiveUserPolicy(
+        ctx.services.userGroupService,
+        config.telegramId
+      );
+      let quote;
+      try {
+        quote = ctx.services.pricingService.getAddonQuote(kind, qty, userPolicy);
+      } catch {
+        await ctx.answerCallbackQuery({ text: t(ctx, 'addon_not_eligible'), show_alert: true });
+        return;
+      }
+      const balance = await ctx.services.walletService.getAvailableBalance(config.telegramId);
+      const shortfall = computePurchaseShortfall(quote.finalPrice, balance, userPolicy.creditLimit);
+      if (shortfall > 0) {
+        await ctx.answerCallbackQuery({ text: t(ctx, 'insufficient_balance'), show_alert: true });
+        await renderSubscriptionScreen(
+          ctx,
+          buildUnifiedInsufficientBalanceScreen(ctx, {
+            packagePrice: quote.finalPrice,
+            balance,
+            creditLimit: userPolicy.creditLimit,
+            includePromoHint: false,
+          }),
+          buildInsufficientBalanceKeyboard(ctx, {
+            backLabelKey: 'menu_back',
+            backCallback: callbackData('addon', addonAxis, config.id),
+          })
+        );
+        return;
+      }
+      const unit = kind === 'extra_gb' ? t(ctx, 'traffic_unit_gb') : t(ctx, 'days_unit');
+      const currency = t(ctx, 'currency_toman');
+      const checkout = await ctx.services.purchaseCheckoutService.create({
+        telegramId: config.telegramId,
+        kind,
+        configId: config.id,
+        panelId: config.panelId,
+        serviceId: config.serviceId,
+        pkg: {
+          id: kind === 'extra_gb' ? `addon_gb_${qty}` : `addon_days_${qty}`,
+          name: `+${qty} ${kind === 'extra_gb' ? 'GB' : 'Days'}`,
+          gbAmount: kind === 'extra_gb' ? qty : 0,
+          durationDays: kind === 'extra_days' ? qty : 0,
+          price: quote.finalPrice,
+          panelId: config.panelId,
+          serviceId: config.serviceId,
+        },
+        quotedAmount: quote.finalPrice,
+      });
+      await ctx.answerCallbackQuery();
+      await renderSubscriptionScreen(
+        ctx,
+        buildUserScreen({
+          emoji: kind === 'extra_gb' ? '➕' : '📅',
+          title: t(ctx, 'addon_confirm_title'),
+          subtitle: t(
+            ctx,
+            kind === 'extra_gb' ? 'addon_extra_gb_subtitle' : 'addon_extra_days_subtitle'
+          ),
+          primary: {
+            label: t(ctx, 'renewal_selection_service_label'),
+            value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+            inline: true,
+          },
+          sections: [
+            {
+              title: t(ctx, 'checkout_package_section'),
+              fields: [
+                {
+                  label: t(
+                    ctx,
+                    kind === 'extra_gb' ? 'checkout_traffic_label' : 'checkout_duration_label'
+                  ),
+                  value: `+${localizedNumber(qty, ctx)} ${unit}`,
+                },
+                {
+                  label: t(ctx, 'checkout_effective_price_label'),
+                  value: `*${localizedNumber(quote.finalPrice, ctx)}* ${currency}`,
+                },
+              ],
+            },
+          ],
+        }),
+        new InlineKeyboard()
+          .text(t(ctx, 'addon_confirm_button'), `addon:confirm:${checkout.id}`)
+          .row()
+          .text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id))
+      );
+    }
+  );
+
+  bot.callbackQuery(/^addon:confirm:(co_[A-Za-z0-9_-]{8,32})$/u, async (ctx) => {
+    if (!ctx.services) return;
+    let checkout;
+    try {
+      checkout = await ctx.services.purchaseCheckoutService.claim(ctx.match[1]!, ctx.from.id);
+    } catch (error) {
+      await ctx.answerCallbackQuery({
+        text: t(
+          ctx,
+          error instanceof PurchaseCheckoutUnavailableError
+            ? 'purchase_confirmation_expired'
+            : 'button_action_failed'
+        ),
+        show_alert: true,
+      });
+      return;
+    }
+    if (checkout.kind !== 'extra_gb' && checkout.kind !== 'extra_days') {
+      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      await ctx.answerCallbackQuery({ text: t(ctx, 'button_action_failed'), show_alert: true });
+      return;
+    }
+    const config = checkout.configId
+      ? await ctx.services.configService.getOwnedConfigById(ctx.from.id, checkout.configId)
+      : undefined;
+    if (!config || config.panelId !== checkout.panelId) {
+      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      await ctx.answerCallbackQuery({ text: t(ctx, 'config_not_owned'), show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') }).catch(() => undefined);
+    try {
+      await ctx.services.walletService.executePurchaseSaga({
+        telegramId: checkout.telegramId,
+        amount: checkout.amount,
+        maxAmount: checkout.quotedAmount,
+        type: checkout.kind,
+        configUsername: config.configUsername,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        panelId: checkout.panelId,
+        serviceId: checkout.serviceId,
+        packageId: checkout.packageId,
+        packageName: checkout.packageName,
+        checkoutId: checkout.id,
+        ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
+      });
+      await recordCheckoutCompleted(ctx.services.purchaseCheckoutService, checkout.id);
+      await renderSubscriptionScreen(
+        ctx,
+        buildUserScreen({
+          emoji: '✅',
+          title: t(ctx, 'addon_success_title'),
+          subtitle: t(
+            ctx,
+            checkout.kind === 'extra_gb'
+              ? 'addon_extra_gb_success_subtitle'
+              : 'addon_extra_days_success_subtitle'
+          ),
+          primary: {
+            label: t(ctx, 'renewal_selection_service_label'),
+            value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+            inline: true,
+          },
+        }),
+        new InlineKeyboard()
+          .text(t(ctx, 'subscription_view_detail'), callbackData('config', 'view', config.id))
+          .row()
+          .text(t(ctx, 'menu_back_main'), 'nav:main')
+      );
+    } catch (err) {
+      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      await renderSubscriptionScreen(
+        ctx,
+        buildUserEmptyState(
+          '⚠️',
+          t(ctx, 'addon_confirm_title'),
+          purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+        ),
+        new InlineKeyboard().text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id))
+      );
     }
   });
 
@@ -2203,6 +2527,28 @@ export function buildSubscriptionActionKeyboard(
       .row();
   }
 
+  // Optional Add-on Buttons (Extra GB / Extra Days without traffic reset)
+  const ts = ctx.services?.translationService;
+  const hasSettings = typeof ts?.getSetting === 'function';
+  const showExtraGb =
+    Boolean(hasSettings && ts && addonExtraGbEnabled(ts)) &&
+    status !== 'disabled' &&
+    status !== 'expired' &&
+    status !== 'deleted';
+  const showExtraDays =
+    Boolean(hasSettings && ts && addonExtraDaysEnabled(ts)) &&
+    status !== 'disabled' &&
+    status !== 'deleted';
+  if (showExtraGb || showExtraDays) {
+    if (showExtraGb) {
+      keyboard.text(t(ctx, 'addon_extra_gb_button'), callbackData('addon', 'gb', configId));
+    }
+    if (showExtraDays) {
+      keyboard.text(t(ctx, 'addon_extra_days_button'), callbackData('addon', 'days', configId));
+    }
+    keyboard.row();
+  }
+
   // Row 3: Service control & link actions
   // Never show a bogus [⏸ Disable] button on already expired/depleted configs.
   const canToggleStatus = status !== 'expired' && status !== 'depleted' && status !== 'limited';
@@ -2340,6 +2686,8 @@ export function buildRenewalCheckoutScreen(
     gbAmount: number;
     bonusGb?: number;
     durationDays: number;
+    durationHours?: number;
+    checkoutNote?: string;
     amount: number;
     originalPrice?: number;
     effectivePrice?: number;
@@ -2373,6 +2721,8 @@ export function buildRenewalCheckoutScreen(
       }),
     gbAmount: input.gbAmount,
     durationDays: input.durationDays,
+    durationHours: input.durationHours,
+    checkoutNote: input.checkoutNote,
     originalPrice: input.originalPrice ?? input.catalogDiscount?.originalPrice,
     effectivePrice,
     finalAmount: input.amount,

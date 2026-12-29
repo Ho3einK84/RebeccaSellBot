@@ -1,4 +1,18 @@
 import type { TranslationService } from './TranslationService.js';
+import type { ExchangeRateClient, LiveUsdRateResult } from '../../infra/ExchangeRateClient.js';
+import {
+  addonExtraDaysEnabled,
+  addonExtraDaysMax,
+  addonExtraDaysMin,
+  addonExtraDaysPricePerDay,
+  addonExtraGbEnabled,
+  addonExtraGbMax,
+  addonExtraGbMin,
+  addonExtraGbPricePerGb,
+  currencyPriceRoundingStep,
+  currencyRateMaxAgeMinutes,
+  type CurrencyRoundingStep,
+} from './FeatureSettings.js';
 import {
   resolveBestCatalogDiscount,
   safeListActiveDiscounts,
@@ -16,8 +30,13 @@ export const VALID_PACKAGE_RESET_STRATEGIES = [
   'month',
   'year',
 ] as const satisfies readonly RebeccaDataLimitResetStrategy[];
+export const VALID_PACKAGE_CURRENCIES = ['IRT', 'USDT'] as const;
+export type PackagePriceCurrency = (typeof VALID_PACKAGE_CURRENCIES)[number];
 export const MAX_PACKAGE_IP_LIMIT = 100;
 export const MAX_PACKAGE_SPEED_LIMIT_KBPS = 10_000_000;
+export const MAX_DURATION_HOURS = 720;
+export const MAX_CHECKOUT_NOTE_LENGTH = 400;
+export const MAX_CURRENCY_PRICE_USDT = 100_000;
 
 export function isValidPackageResetStrategy(
   value: unknown
@@ -26,6 +45,139 @@ export function isValidPackageResetStrategy(
     typeof value === 'string' &&
     (VALID_PACKAGE_RESET_STRATEGIES as readonly string[]).includes(value)
   );
+}
+
+export function isValidPackageCurrency(value: unknown): value is PackagePriceCurrency {
+  return value === 'IRT' || value === 'USDT';
+}
+
+/** Resolve exact validity duration in seconds (`durationHours * 3600` when hourly, else `durationDays * 86400`). */
+export function resolvePackageDurationSeconds(
+  pkg: Pick<PackageOption, 'durationDays' | 'durationHours'>
+): number {
+  if (
+    typeof pkg.durationHours === 'number' &&
+    Number.isSafeInteger(pkg.durationHours) &&
+    pkg.durationHours >= 1
+  ) {
+    return pkg.durationHours * 3_600;
+  }
+  return Math.max(1, Math.trunc(pkg.durationDays)) * 86_400;
+}
+
+/** Human-readable localized duration string supporting hourly and daily packages. */
+export function formatPackageDuration(
+  pkg: Pick<PackageOption, 'durationDays' | 'durationHours'>,
+  locale: 'fa' | 'en' = 'fa'
+): string {
+  const numLocale = locale === 'fa' ? 'fa-IR' : 'en-US';
+  if (
+    typeof pkg.durationHours === 'number' &&
+    Number.isSafeInteger(pkg.durationHours) &&
+    pkg.durationHours >= 1
+  ) {
+    const h = pkg.durationHours.toLocaleString(numLocale);
+    return locale === 'fa' ? `${h} ساعت` : `${h}h`;
+  }
+  const d = Math.max(1, Math.trunc(pkg.durationDays)).toLocaleString(numLocale);
+  return locale === 'fa' ? `${d} روز` : `${d}d`;
+}
+
+/** Round a positive raw Toman amount cleanly to the nearest configured step (minimum 1 step). */
+export function roundTomanByStep(rawToman: number, step: CurrencyRoundingStep = 1_000): number {
+  const safeStep = step === 100 || step === 1_000 || step === 10_000 ? step : 1_000;
+  if (!Number.isFinite(rawToman) || rawToman <= 0) return safeStep;
+  const rounded = Math.round(rawToman / safeStep) * safeStep;
+  return Math.max(safeStep, rounded);
+}
+
+export type DynamicCurrencyPriceResolution =
+  | {
+      available: true;
+      priceToman: number;
+      priceCurrency: PackagePriceCurrency;
+      currencyPrice?: number;
+      appliedUsdtRate?: number;
+    }
+  | {
+      available: false;
+      reason: 'currency_rate_unavailable' | 'currency_rate_stale';
+      priceCurrency: 'USDT';
+      currencyPrice: number;
+    };
+
+/**
+ * Fail-closed currency-to-Toman resolver for USDT-denominated packages.
+ * If `priceCurrency === 'USDT'` and live rate is missing, out of sanity bounds,
+ * or older than `maxAgeMs`, marks the package unavailable rather than guessing.
+ */
+export function resolveDynamicCurrencyTomanPrice(
+  pkg: Pick<PackageOption, 'price' | 'priceCurrency' | 'currencyPrice'>,
+  liveRate: LiveUsdRateResult | null | undefined,
+  options?: {
+    roundingStep?: CurrencyRoundingStep;
+    maxAgeMs?: number;
+    nowMs?: number;
+  }
+): DynamicCurrencyPriceResolution {
+  if (pkg.priceCurrency !== 'USDT') {
+    return {
+      available: true,
+      priceToman: pkg.price,
+      priceCurrency: 'IRT',
+    };
+  }
+  const usdtPrice = pkg.currencyPrice;
+  if (typeof usdtPrice !== 'number' || !Number.isFinite(usdtPrice) || usdtPrice <= 0) {
+    return {
+      available: false,
+      reason: 'currency_rate_unavailable',
+      priceCurrency: 'USDT',
+      currencyPrice: 0,
+    };
+  }
+  if (
+    !liveRate ||
+    !Number.isSafeInteger(liveRate.rateToman) ||
+    liveRate.rateToman < 10_000 ||
+    liveRate.rateToman > 5_000_000 ||
+    !(liveRate.fetchedAt instanceof Date) ||
+    Number.isNaN(liveRate.fetchedAt.getTime())
+  ) {
+    return {
+      available: false,
+      reason: 'currency_rate_unavailable',
+      priceCurrency: 'USDT',
+      currencyPrice: usdtPrice,
+    };
+  }
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeMs = options?.maxAgeMs ?? 60 * 60 * 1000;
+  if (nowMs - liveRate.fetchedAt.getTime() > maxAgeMs) {
+    return {
+      available: false,
+      reason: 'currency_rate_stale',
+      priceCurrency: 'USDT',
+      currencyPrice: usdtPrice,
+    };
+  }
+  const rawToman = usdtPrice * liveRate.rateToman;
+  if (!Number.isFinite(rawToman) || rawToman <= 0 || rawToman > Number.MAX_SAFE_INTEGER) {
+    return {
+      available: false,
+      reason: 'currency_rate_unavailable',
+      priceCurrency: 'USDT',
+      currencyPrice: usdtPrice,
+    };
+  }
+  const priceToman = roundTomanByStep(rawToman, options?.roundingStep ?? 1_000);
+  return {
+    available: true,
+    priceToman,
+    priceCurrency: 'USDT',
+    currencyPrice: usdtPrice,
+    appliedUsdtRate: liveRate.rateToman,
+  };
 }
 
 export type GroupPricingPolicyInput = Pick<
@@ -42,9 +194,23 @@ export interface PackageOption {
   name: string;
   gbAmount: number;
   durationDays: number;
-  price: number; // configured currency minor unit
-  /** Whether the package is active for user purchase in the shop. Defaults to true. */
+  /** Optional exact hourly duration (`1..720` hours) for short-term/hourly plans. */
+  durationHours?: number;
+  price: number; // configured currency minor unit (IRT Toman)
+  /** Optional promotional price in Toman for users with 0 prior completed non-refunded paid purchases (new purchase only). */
+  firstPurchasePrice?: number;
+  /** Whether the package is active at all. Defaults to true. */
   enabled?: boolean;
+  /** Whether the package is shown and purchasable for new subscriptions in the shop. Defaults to true. */
+  forPurchase?: boolean;
+  /** Whether the package is shown and selectable for renewing existing subscriptions. Defaults to true. */
+  forRenewal?: boolean;
+  /** Optional pre-invoice note shown to buyers on the checkout review screen. */
+  checkoutNote?: string;
+  /** Pricing currency: `'IRT'` (default fixed Toman) or `'USDT'` (live-rate Toman conversion, fail-closed). */
+  priceCurrency?: PackagePriceCurrency;
+  /** Package price in USDT when `priceCurrency === 'USDT'`. */
+  currencyPrice?: number;
   /** Creation target. Missing values preserve legacy packages via the runtime default target. */
   panelId?: string;
   serviceId?: number;
@@ -60,6 +226,44 @@ export interface PackageOption {
   speedLimitKbps?: number;
   /** Optional Rebecca automatic traffic reset cadence (`no_reset` | `day` | `week` | `month` | `year`). */
   dataLimitResetStrategy?: RebeccaDataLimitResetStrategy;
+}
+
+export interface AddonConfigSummary {
+  extraGb: {
+    enabled: boolean;
+    pricePerGb: number;
+    minGb: number;
+    maxGb: number;
+  };
+  extraDays: {
+    enabled: boolean;
+    pricePerDay: number;
+    minDays: number;
+    maxDays: number;
+  };
+}
+
+export interface AddonPriceQuote {
+  kind: 'extra_gb' | 'extra_days';
+  quantity: number;
+  unitPrice: number;
+  originalPrice: number;
+  finalPrice: number;
+  groupDiscountPercent: number;
+  groupDiscountAmount: number;
+}
+
+export interface PackagePricingContext {
+  /** True when evaluating for a user with zero prior completed non-refunded paid purchases. */
+  isFirstPurchase?: boolean;
+  /** True when evaluating for a renewal (`firstPurchasePrice` is never applied on renewals). */
+  isRenewal?: boolean;
+  /** Optional live USDT/Toman rate used for `priceCurrency === 'USDT'` packages. */
+  liveUsdRate?: LiveUsdRateResult | null;
+  /** Toman rounding step for USDT conversions (`100` | `1000` | `10000`). */
+  roundingStep?: CurrencyRoundingStep;
+  /** Maximum acceptable age (ms) for `liveUsdRate` before fail-closed rejection. */
+  maxRateAgeMs?: number;
 }
 
 export interface CustomPriceQuote {
@@ -79,6 +283,10 @@ export interface DiscountedPackageOption extends PackageOption {
   originalPrice: number;
   effectivePrice: number;
   discountAmount: number;
+  firstPurchaseApplied?: boolean;
+  appliedUsdtRate?: number;
+  currencyUnavailable?: boolean;
+  currencyUnavailableReason?: 'currency_rate_unavailable' | 'currency_rate_stale';
   groupDiscountPercent?: number;
   groupDiscountAmount?: number;
   catalogDiscountAmount?: number;
@@ -125,22 +333,66 @@ export function applyGroupDiscount(
 export interface PackagePolicyPricingResult {
   originalPrice: number;
   effectivePrice: number;
+  firstPurchaseApplied: boolean;
+  appliedUsdtRate?: number;
+  currencyUnavailable: boolean;
+  currencyUnavailableReason?: 'currency_rate_unavailable' | 'currency_rate_stale';
   groupDiscountPercent: number;
   groupDiscountAmount: number;
   catalogDiscount: ResolvedCatalogDiscount;
 }
 
 /**
- * Pure single source of truth for resolving package price under a user's group
- * discount policy and active catalog/flash discounts (respecting `allowCatalogDiscounts`).
+ * Pure single source of truth for resolving package price under live USDT conversion
+ * (fail-closed), optional first-purchase pricing (new purchases only), user-group
+ * discount policy, and active catalog/flash discounts.
  */
 export function resolvePackagePolicyPricing(
-  pkg: Pick<PackageOption, 'id' | 'price' | 'categoryId'>,
+  pkg: Pick<
+    PackageOption,
+    'id' | 'price' | 'categoryId' | 'firstPurchasePrice' | 'priceCurrency' | 'currencyPrice'
+  >,
   activeDiscounts: readonly CatalogDiscountRule[] = [],
   userPolicy?: Partial<GroupPricingPolicyInput> | null,
-  now = new Date()
+  now = new Date(),
+  context?: PackagePricingContext
 ): PackagePolicyPricingResult {
-  const groupDisc = applyGroupDiscount(pkg.price, userPolicy?.discountPercent);
+  const currencyRes = resolveDynamicCurrencyTomanPrice(pkg, context?.liveUsdRate, {
+    roundingStep: context?.roundingStep,
+    maxAgeMs: context?.maxRateAgeMs,
+    nowMs: now.getTime(),
+  });
+  if (!currencyRes.available) {
+    return {
+      originalPrice: pkg.price,
+      effectivePrice: pkg.price,
+      firstPurchaseApplied: false,
+      currencyUnavailable: true,
+      currencyUnavailableReason: currencyRes.reason,
+      groupDiscountPercent: 0,
+      groupDiscountAmount: 0,
+      catalogDiscount: {
+        originalPrice: pkg.price,
+        effectivePrice: pkg.price,
+        discountAmount: 0,
+        activeDiscountId: null,
+        activeDiscountTitle: null,
+        discountExpiresAt: null,
+      },
+    };
+  }
+
+  const baseMarketPrice = currencyRes.priceToman;
+  const applyFirstPurchase =
+    Boolean(context?.isFirstPurchase) &&
+    !context?.isRenewal &&
+    typeof pkg.firstPurchasePrice === 'number' &&
+    Number.isSafeInteger(pkg.firstPurchasePrice) &&
+    pkg.firstPurchasePrice > 0 &&
+    pkg.firstPurchasePrice < baseMarketPrice;
+  const startingPrice = applyFirstPurchase ? pkg.firstPurchasePrice! : baseMarketPrice;
+
+  const groupDisc = applyGroupDiscount(startingPrice, userPolicy?.discountPercent);
   const allowCatalog = userPolicy?.allowCatalogDiscounts ?? true;
   const catalogDiscount: ResolvedCatalogDiscount = allowCatalog
     ? resolveBestCatalogDiscount(
@@ -161,8 +413,13 @@ export function resolvePackagePolicyPricing(
         discountExpiresAt: null,
       };
   return {
-    originalPrice: pkg.price,
+    originalPrice: baseMarketPrice,
     effectivePrice: catalogDiscount.effectivePrice,
+    firstPurchaseApplied: applyFirstPurchase,
+    ...(currencyRes.appliedUsdtRate !== undefined
+      ? { appliedUsdtRate: currencyRes.appliedUsdtRate }
+      : {}),
+    currencyUnavailable: false,
     groupDiscountPercent: groupDisc.discountPercent,
     groupDiscountAmount: groupDisc.discountAmount,
     catalogDiscount,
@@ -370,7 +627,48 @@ export function hasDuplicatePackageName(
 }
 
 export class PricingService {
-  constructor(private readonly translationService: TranslationService) {}
+  private exchangeRateClient?: Pick<ExchangeRateClient, 'fetchUsdTomanRate'>;
+
+  constructor(
+    private readonly translationService: TranslationService,
+    exchangeRateClient?: Pick<ExchangeRateClient, 'fetchUsdTomanRate'>
+  ) {
+    this.exchangeRateClient = exchangeRateClient;
+  }
+
+  setExchangeRateClient(client: Pick<ExchangeRateClient, 'fetchUsdTomanRate'> | undefined): void {
+    this.exchangeRateClient = client;
+  }
+
+  getCurrencyRoundingStep(): CurrencyRoundingStep {
+    return currencyPriceRoundingStep(this.translationService);
+  }
+
+  getCurrencyRateMaxAgeMs(): number {
+    return currencyRateMaxAgeMinutes(this.translationService) * 60 * 1000;
+  }
+
+  /** Fetch live USDT/Toman rate when any package requires it; fails closed (`null`) if unavailable or stale. */
+  async getLiveUsdRate(options?: { forceRefresh?: boolean }): Promise<LiveUsdRateResult | null> {
+    if (!this.exchangeRateClient) return null;
+    try {
+      const rate = await this.exchangeRateClient.fetchUsdTomanRate({
+        forceRefresh: options?.forceRefresh,
+      });
+      if (!rate) return null;
+      const maxAgeMs = this.getCurrencyRateMaxAgeMs();
+      if (Date.now() - rate.fetchedAt.getTime() > maxAgeMs) {
+        return null;
+      }
+      return rate;
+    } catch {
+      return null;
+    }
+  }
+
+  hasCurrencyPricedPackages(): boolean {
+    return this.getPackages(undefined, undefined, true).some((p) => p.priceCurrency === 'USDT');
+  }
 
   getPackages(
     panelId?: string,
@@ -391,6 +689,85 @@ export class PricingService {
       filtered = filtered.filter((pkg) => pkg.categoryId === categoryId);
     }
     return filtered;
+  }
+
+  /** Return enabled packages visible for new purchases (`forPurchase !== false`). */
+  getPackagesForShop(
+    panelId?: string,
+    serviceId?: number,
+    categoryId?: string | null
+  ): PackageOption[] {
+    return this.getPackages(panelId, serviceId, false, categoryId).filter(
+      (pkg) => pkg.forPurchase !== false
+    );
+  }
+
+  /** Return enabled packages eligible for renewing existing configs (`forRenewal !== false`). */
+  getPackagesForRenewal(panelId?: string, serviceId?: number): PackageOption[] {
+    return this.getPackages(panelId, serviceId, false).filter((pkg) => pkg.forRenewal !== false);
+  }
+
+  /** Return current add-on (`extra_gb` and `extra_days`) tariff configuration. */
+  getAddonConfig(): AddonConfigSummary {
+    return {
+      extraGb: {
+        enabled: addonExtraGbEnabled(this.translationService),
+        pricePerGb: addonExtraGbPricePerGb(this.translationService),
+        minGb: addonExtraGbMin(this.translationService),
+        maxGb: addonExtraGbMax(this.translationService),
+      },
+      extraDays: {
+        enabled: addonExtraDaysEnabled(this.translationService),
+        pricePerDay: addonExtraDaysPricePerDay(this.translationService),
+        minDays: addonExtraDaysMin(this.translationService),
+        maxDays: addonExtraDaysMax(this.translationService),
+      },
+    };
+  }
+
+  /** Compute server-authoritative Toman quote for `extra_gb` or `extra_days` add-on. */
+  getAddonQuote(
+    kind: 'extra_gb' | 'extra_days',
+    quantity: number,
+    userPolicy?: Partial<GroupPricingPolicyInput> | null
+  ): AddonPriceQuote {
+    const cfg = this.getAddonConfig();
+    if (kind === 'extra_gb') {
+      if (!cfg.extraGb.enabled) throw new Error('ADDON_EXTRA_GB_DISABLED');
+      assertAmountRange(quantity, cfg.extraGb.minGb, cfg.extraGb.maxGb, 'INVALID_ADDON_GB_AMOUNT');
+      const unitPrice = cfg.extraGb.pricePerGb;
+      const originalPrice = checkedMultiply(quantity, unitPrice);
+      const groupDisc = applyGroupDiscount(originalPrice, userPolicy?.discountPercent);
+      return {
+        kind,
+        quantity,
+        unitPrice,
+        originalPrice,
+        finalPrice: groupDisc.finalAmount,
+        groupDiscountPercent: groupDisc.discountPercent,
+        groupDiscountAmount: groupDisc.discountAmount,
+      };
+    }
+
+    if (!cfg.extraDays.enabled) throw new Error('ADDON_EXTRA_DAYS_DISABLED');
+    assertAmountRange(
+      quantity,
+      cfg.extraDays.minDays,
+      cfg.extraDays.maxDays,
+      'INVALID_ADDON_DAYS_AMOUNT'
+    );
+    const unitPrice = cfg.extraDays.pricePerDay;
+    const originalPrice = checkedMultiply(quantity, unitPrice);
+    const groupDisc = applyGroupDiscount(originalPrice, userPolicy?.discountPercent);
+    return {
+      kind,
+      quantity,
+      unitPrice,
+      originalPrice,
+      finalPrice: groupDisc.finalAmount,
+      groupDiscountPercent: groupDisc.discountPercent,
+      groupDiscountAmount: groupDisc.discountAmount,
+    };
   }
 
   getPackageById(id: string | null | undefined): PackageOption | undefined {
@@ -527,24 +904,45 @@ export class PricingService {
   }
 
   /**
-   * Resolve group-policy and catalog-discount-aware pricing for a single package.
-   * Respects `userPolicy.allowCatalogDiscounts` to prevent double-discounting.
+   * Resolve group-policy, first-purchase, live USDT conversion, and catalog-discount-aware
+   * pricing for a single package. Respects `userPolicy.allowCatalogDiscounts`.
    */
   resolvePackagePrice(
     pkg: PackageOption,
     activeDiscounts: readonly CatalogDiscountRule[] = [],
     now = new Date(),
-    userPolicy?: Partial<GroupPricingPolicyInput> | null
+    userPolicy?: Partial<GroupPricingPolicyInput> | null,
+    context?: PackagePricingContext
   ): DiscountedPackageOption {
-    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, now);
+    const effectiveContext: PackagePricingContext = {
+      ...context,
+      roundingStep: context?.roundingStep ?? this.getCurrencyRoundingStep(),
+      maxRateAgeMs: context?.maxRateAgeMs ?? this.getCurrencyRateMaxAgeMs(),
+    };
+    const priced = resolvePackagePolicyPricing(
+      pkg,
+      activeDiscounts,
+      userPolicy,
+      now,
+      effectiveContext
+    );
     const resolved = priced.catalogDiscount;
-    const totalDiscountAmount = Math.max(0, pkg.price - resolved.effectivePrice);
+    const totalDiscountAmount = Math.max(0, priced.originalPrice - resolved.effectivePrice);
 
     return {
       ...pkg,
-      originalPrice: pkg.price,
+      price: priced.originalPrice,
+      originalPrice: priced.originalPrice,
       effectivePrice: resolved.effectivePrice,
       discountAmount: totalDiscountAmount,
+      ...(priced.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
+      ...(priced.appliedUsdtRate !== undefined ? { appliedUsdtRate: priced.appliedUsdtRate } : {}),
+      ...(priced.currencyUnavailable
+        ? {
+            currencyUnavailable: true,
+            currencyUnavailableReason: priced.currencyUnavailableReason,
+          }
+        : {}),
       ...(priced.groupDiscountAmount > 0
         ? {
             groupDiscountPercent: priced.groupDiscountPercent,
@@ -786,14 +1184,52 @@ function parsePackages(value: unknown): PackageOption[] | undefined {
       item.dataLimitResetStrategy === undefined || item.dataLimitResetStrategy === null
         ? undefined
         : item.dataLimitResetStrategy;
+    const durationHours =
+      item.durationHours === undefined || item.durationHours === null
+        ? undefined
+        : item.durationHours;
+    const firstPurchasePrice =
+      item.firstPurchasePrice === undefined || item.firstPurchasePrice === null
+        ? undefined
+        : item.firstPurchasePrice;
+    const checkoutNote =
+      typeof item.checkoutNote === 'string' && item.checkoutNote.trim().length > 0
+        ? item.checkoutNote.trim()
+        : undefined;
+    const priceCurrency =
+      item.priceCurrency === undefined || item.priceCurrency === null
+        ? undefined
+        : item.priceCurrency;
+    const currencyPrice =
+      item.currencyPrice === undefined || item.currencyPrice === null
+        ? undefined
+        : item.currencyPrice;
+    const isUsdt = priceCurrency === 'USDT';
+    const validPrice = isUsdt
+      ? nonNegativeSafeInteger(item.price)
+      : positiveSafeInteger(item.price, MAX_PRICE);
+    const validCurrencyPrice =
+      currencyPrice === undefined
+        ? !isUsdt
+        : typeof currencyPrice === 'number' &&
+          Number.isFinite(currencyPrice) &&
+          currencyPrice > 0 &&
+          currencyPrice <= MAX_CURRENCY_PRICE_USDT;
     if (
       !PACKAGE_ID_PATTERN.test(id) ||
       !name ||
       name.length > MAX_PACKAGE_NAME_LENGTH ||
       !positiveSafeInteger(item.gbAmount, MAX_GB_AMOUNT) ||
       !positiveSafeInteger(item.durationDays, MAX_DURATION_DAYS) ||
-      !positiveSafeInteger(item.price, MAX_PRICE) ||
+      (durationHours !== undefined && !positiveSafeInteger(durationHours, MAX_DURATION_HOURS)) ||
+      !validPrice ||
+      (firstPurchasePrice !== undefined && !positiveSafeInteger(firstPurchasePrice, MAX_PRICE)) ||
       (item.enabled !== undefined && typeof item.enabled !== 'boolean') ||
+      (item.forPurchase !== undefined && typeof item.forPurchase !== 'boolean') ||
+      (item.forRenewal !== undefined && typeof item.forRenewal !== 'boolean') ||
+      (checkoutNote !== undefined && checkoutNote.length > MAX_CHECKOUT_NOTE_LENGTH) ||
+      (priceCurrency !== undefined && !isValidPackageCurrency(priceCurrency)) ||
+      !validCurrencyPrice ||
       (item.startOnFirstUse !== undefined && typeof item.startOnFirstUse !== 'boolean') ||
       (item.rolloverQuota !== undefined && typeof item.rolloverQuota !== 'boolean') ||
       (ipLimit !== undefined && !integerInRange(ipLimit, 0, MAX_PACKAGE_IP_LIMIT)) ||
@@ -815,8 +1251,17 @@ function parsePackages(value: unknown): PackageOption[] | undefined {
       name,
       gbAmount: item.gbAmount,
       durationDays: item.durationDays,
-      price: item.price,
+      ...(durationHours !== undefined ? { durationHours } : {}),
+      price: item.price as number,
+      ...(firstPurchasePrice !== undefined ? { firstPurchasePrice } : {}),
       ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
+      ...(item.forPurchase !== undefined ? { forPurchase: item.forPurchase } : {}),
+      ...(item.forRenewal !== undefined ? { forRenewal: item.forRenewal } : {}),
+      ...(checkoutNote !== undefined ? { checkoutNote } : {}),
+      ...(priceCurrency !== undefined ? { priceCurrency } : {}),
+      ...(isUsdt && typeof currencyPrice === 'number'
+        ? { currencyPrice: Math.round(currencyPrice * 10_000) / 10_000 }
+        : {}),
       ...(panelId === undefined ? {} : { panelId }),
       ...(serviceId === undefined ? {} : { serviceId }),
       ...(categoryId === undefined ? {} : { categoryId }),

@@ -1010,9 +1010,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                                 </span>
                                 {isUnavailable ? (
                                   <Badge variant="error" size="xs" className="shrink-0">
-                                    {p.userLimitReached
-                                      ? t('user.shop.userLimitReachedBadge')
-                                      : t('user.shop.outOfStockBadge')}
+                                    {p.unavailableReason === 'currency_rate_unavailable' ||
+                                    p.unavailableReason === 'currency_rate_stale'
+                                      ? t('user.shop.currencyUnavailableBadge')
+                                      : p.userLimitReached
+                                        ? t('user.shop.userLimitReachedBadge')
+                                        : t('user.shop.outOfStockBadge')}
                                   </Badge>
                                 ) : (
                                   <>
@@ -1058,10 +1061,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                                   </span>
                                 </Badge>
                                 <Badge variant="neutral" size="xs">
-                                  {t('user.shop.daysUnit').replace(
-                                    '{days}',
-                                    formatNumber(p.durationDays)
-                                  )}
+                                  {p.durationHours && p.durationHours > 0
+                                    ? t('user.shop.hoursUnit').replace(
+                                        '{hours}',
+                                        formatNumber(p.durationHours)
+                                      )
+                                    : t('user.shop.daysUnit').replace(
+                                        '{days}',
+                                        formatNumber(p.durationDays)
+                                      )}
                                 </Badge>
                               </div>
                             </div>
@@ -1269,12 +1277,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
               <div className="flex items-center justify-between text-xs text-ink-muted pt-2 border-t border-line">
                 <span>
-                  {t('user.shop.daysUnit').replace('{days}', formatNumber(checkout.days))}
+                  {checkout.durationHours && checkout.durationHours > 0
+                    ? t('user.shop.hoursUnit').replace(
+                        '{hours}',
+                        formatNumber(checkout.durationHours)
+                      )
+                    : t('user.shop.daysUnit').replace('{days}', formatNumber(checkout.days))}
                 </span>
-                <span className="font-semibold text-sm text-brand-fg tnum">
-                  {formatToman(checkout.price)} {displayCurrency}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {checkout.firstPurchaseApplied && (
+                    <Badge variant="success" size="xs">
+                      {t('user.shop.firstPurchaseBadge')}
+                    </Badge>
+                  )}
+                  <span className="font-semibold text-sm text-brand-fg tnum">
+                    {formatToman(checkout.price)} {displayCurrency}
+                  </span>
+                </div>
               </div>
+
+              {checkout.checkoutNote && (
+                <div className="p-2.5 rounded-ctl bg-surface border border-line text-[11px] text-ink-soft leading-relaxed">
+                  <strong className="text-ink">{t('user.shop.checkoutNoteLabel')}: </strong>
+                  <span>{checkout.checkoutNote}</span>
+                </div>
+              )}
 
               {/* Price Breakdown when discounts or bonus GB apply */}
               {((checkout.discountAmount ?? 0) > 0 ||

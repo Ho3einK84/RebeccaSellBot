@@ -439,3 +439,130 @@ export function trialDailyLimit(settings: SettingReader, fallback = 0): number {
 export function customVolumeDailyLimit(settings: SettingReader, fallback = 0): number {
   return parseBoundedIntSetting(settings, 'custom_volume_daily_limit', fallback, 0, 100_000);
 }
+
+// ── v0.9.5 Add-ons (Extra GB / Extra Days without traffic reset) ─────────────
+
+export function addonExtraGbEnabled(settings: SettingReader): boolean {
+  const value = settings.getSetting('addon_extra_gb_enabled', 'false').trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+
+export function addonExtraGbPricePerGb(settings: SettingReader, fallback?: number): number {
+  const defaultRate =
+    fallback ?? parseBoundedIntSetting(settings, 'price_per_gb', 5_000, 1, Number.MAX_SAFE_INTEGER);
+  return parseBoundedIntSetting(
+    settings,
+    'addon_extra_gb_price_per_gb',
+    defaultRate,
+    1,
+    Number.MAX_SAFE_INTEGER
+  );
+}
+
+export function addonExtraGbMin(settings: SettingReader, fallback = 1): number {
+  return parseBoundedIntSetting(settings, 'addon_extra_gb_min', fallback, 1, 1_000);
+}
+
+export function addonExtraGbMax(settings: SettingReader, fallback = 500): number {
+  const min = addonExtraGbMin(settings);
+  const parsed = parseBoundedIntSetting(settings, 'addon_extra_gb_max', fallback, min, 10_000);
+  return Math.max(min, parsed);
+}
+
+export function addonExtraDaysEnabled(settings: SettingReader): boolean {
+  const value = settings.getSetting('addon_extra_days_enabled', 'false').trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+
+export function addonExtraDaysPricePerDay(settings: SettingReader, fallback = 2_000): number {
+  return parseBoundedIntSetting(
+    settings,
+    'addon_extra_days_price_per_day',
+    fallback,
+    1,
+    Number.MAX_SAFE_INTEGER
+  );
+}
+
+export function addonExtraDaysMin(settings: SettingReader, fallback = 1): number {
+  return parseBoundedIntSetting(settings, 'addon_extra_days_min', fallback, 1, 365);
+}
+
+export function addonExtraDaysMax(settings: SettingReader, fallback = 365): number {
+  const min = addonExtraDaysMin(settings);
+  const parsed = parseBoundedIntSetting(settings, 'addon_extra_days_max', fallback, min, 3_650);
+  return Math.max(min, parsed);
+}
+
+// ── v0.9.5 Currency-Denominated Package Pricing ──────────────────────────────
+
+export const VALID_CURRENCY_ROUNDING_STEPS = [100, 1_000, 10_000] as const;
+export type CurrencyRoundingStep = (typeof VALID_CURRENCY_ROUNDING_STEPS)[number];
+
+export function currencyPriceRoundingStep(
+  settings: SettingReader,
+  fallback: CurrencyRoundingStep = 1_000
+): CurrencyRoundingStep {
+  const raw = parseBoundedIntSetting(
+    settings,
+    'currency_price_rounding_step',
+    fallback,
+    100,
+    10_000
+  );
+  if (raw === 100 || raw === 1_000 || raw === 10_000) return raw;
+  return fallback;
+}
+
+export function currencyRateMaxAgeMinutes(settings: SettingReader, fallback = 60): number {
+  return parseBoundedIntSetting(settings, 'currency_rate_max_age_minutes', fallback, 5, 1_440);
+}
+
+// ── v0.9.5 Card Payment Anti-Fraud & Referral Anti-Fraud ─────────────────────
+
+export function cardPaymentMinAccountDays(settings: SettingReader, fallback = 0): number {
+  return parseBoundedIntSetting(settings, 'card_payment_min_account_days', fallback, 0, 3_650);
+}
+
+export function referralAntiFraudEnabled(settings: SettingReader): boolean {
+  const value = settings.getSetting('referral_antifraud_enabled', 'true').trim().toLowerCase();
+  return value !== 'false' && value !== '0';
+}
+
+export function referralBurstMaxSignups(settings: SettingReader, fallback = 5): number {
+  return parseBoundedIntSetting(settings, 'referral_burst_max_signups', fallback, 2, 100);
+}
+
+export function referralBurstWindowMinutes(settings: SettingReader, fallback = 60): number {
+  return parseBoundedIntSetting(settings, 'referral_burst_window_minutes', fallback, 5, 1_440);
+}
+
+export function referralIdleMinInvited(settings: SettingReader, fallback = 10): number {
+  return parseBoundedIntSetting(settings, 'referral_idle_min_invited', fallback, 3, 1_000);
+}
+
+// ── v0.9.5 Automated Daily Report ────────────────────────────────────────────
+
+export function dailyReportEnabled(settings: SettingReader): boolean {
+  const value = settings.getSetting('daily_report_enabled', 'false').trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+
+export function dailyReportTime(settings: SettingReader, fallback = '00:00'): string {
+  const raw = normalizeDigits(settings.getSetting('daily_report_time', fallback)).trim();
+  const match = /^(\d{1,2}):(\d{2})$/u.exec(raw);
+  if (!match) return fallback;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (
+    !Number.isSafeInteger(hh) ||
+    !Number.isSafeInteger(mm) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59
+  ) {
+    return fallback;
+  }
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}

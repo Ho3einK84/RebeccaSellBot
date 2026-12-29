@@ -414,10 +414,17 @@ export interface UserPackageItem {
   name: string;
   gbAmount: number;
   durationDays: number;
+  durationHours?: number | null;
   price: number;
   originalPrice?: number;
   effectivePrice?: number;
   discountAmount?: number;
+  firstPurchasePrice?: number | null;
+  firstPurchaseApplied?: boolean;
+  priceCurrency?: 'IRT' | 'USDT';
+  currencyPrice?: number | null;
+  appliedUsdtRate?: number | null;
+  checkoutNote?: string | null;
   groupDiscountPercent?: number;
   groupDiscountAmount?: number;
   catalogDiscountAmount?: number;
@@ -469,6 +476,31 @@ export interface UserRenewalOptionsResponse {
   defaultRolloverEnabled: boolean;
   customVolumeEnabled: boolean;
   canUseNextPlan?: boolean;
+}
+
+export interface UserAddonOptionsResponse {
+  configId: string;
+  configUsername: string;
+  panelStatus: string;
+  groupDiscountPercent: number;
+  extraGb: {
+    enabled: boolean;
+    eligible: boolean;
+    reason: string | null;
+    pricePerGb: number;
+    effectivePricePerGb: number;
+    minGb: number;
+    maxGb: number;
+  };
+  extraDays: {
+    enabled: boolean;
+    eligible: boolean;
+    reason: string | null;
+    pricePerDay: number;
+    effectivePricePerDay: number;
+    minDays: number;
+    maxDays: number;
+  };
 }
 
 export interface ActivateNextPlanResponse {
@@ -578,12 +610,15 @@ export interface WalletTransferResponse {
 }
 
 export interface CreateCheckoutPayload {
-  kind?: 'new_config' | 'renew_config';
+  kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
   configId?: string;
   packageId?: string;
   custom?: {
     gb: number;
     days: number;
+  };
+  addon?: {
+    quantity: number;
   };
   promoCode?: string;
   requestedUsername?: string;
@@ -592,7 +627,7 @@ export interface CreateCheckoutPayload {
 
 export interface UserCheckoutResponse {
   checkoutId: string;
-  kind?: 'new_config' | 'renew_config';
+  kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
   configId?: string;
   configUsername?: string;
   name: string;
@@ -600,6 +635,12 @@ export interface UserCheckoutResponse {
   bonusGb?: number;
   finalGb?: number;
   days: number;
+  durationHours?: number | null;
+  checkoutNote?: string | null;
+  firstPurchaseApplied?: boolean;
+  priceCurrency?: 'IRT' | 'USDT';
+  currencyPrice?: number | null;
+  appliedUsdtRate?: number | null;
   price: number;
   basePrice?: number;
   quotedAmount: number;
@@ -627,7 +668,7 @@ export interface UserCheckoutResponse {
 
 export interface UserConfirmCheckoutResponse {
   success: boolean;
-  kind?: 'new_config' | 'renew_config';
+  kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
   configUsername: string;
   subUrl?: string;
   handoffToken?: string | null;

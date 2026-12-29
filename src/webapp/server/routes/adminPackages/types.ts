@@ -69,6 +69,16 @@ export interface PackagePoliciesDto {
   refundWindowHours: number;
   showOutOfStockPackages: boolean;
   lowStockThreshold: number;
+  currencyPriceRoundingStep: 100 | 1_000 | 10_000;
+  currencyRateMaxAgeMinutes: number;
+  addonExtraGbEnabled: boolean;
+  addonExtraGbPricePerGb: number;
+  addonExtraGbMin: number;
+  addonExtraGbMax: number;
+  addonExtraDaysEnabled: boolean;
+  addonExtraDaysPricePerDay: number;
+  addonExtraDaysMin: number;
+  addonExtraDaysMax: number;
 }
 
 export interface CustomPricingSettingsDto {

@@ -22,7 +22,7 @@ export interface CheckoutState {
     configUsername: string;
     subUrl?: string;
     handoffToken?: string | null;
-    kind?: 'new_config' | 'renew_config';
+    kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
     startOnFirstUse?: boolean;
     queuedAsNextPlan?: boolean;
     availableBalanceAfter?: number;
@@ -46,7 +46,7 @@ export type CheckoutAction =
         configUsername: string;
         subUrl?: string;
         handoffToken?: string | null;
-        kind?: 'new_config' | 'renew_config';
+        kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
         startOnFirstUse?: boolean;
         queuedAsNextPlan?: boolean;
         availableBalanceAfter?: number;

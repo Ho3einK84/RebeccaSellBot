@@ -551,12 +551,17 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                     : 0;
                 const unitPrice = pkg.gbAmount > 0 ? Math.round(pkg.price / pkg.gbAmount) : null;
                 const isBestValue = !isUnavailable && pkg.id === bestValuePackageId;
-                const unavailableLabel = pkg.userLimitReached
-                  ? t('user.shop.userLimitReachedBadge')
-                  : pkg.unavailableReason === 'panel_capacity_full' ||
-                      pkg.unavailableReason === 'service_capacity_full'
-                    ? t('user.shop.capacityFullBadge')
-                    : t('user.shop.outOfStockBadge');
+                const unavailableLabel =
+                  pkg.unavailableReason === 'currency_rate_unavailable' ||
+                  pkg.unavailableReason === 'currency_rate_stale' ||
+                  pkg.unavailableReason === 'currency_price_invalid'
+                    ? t('user.shop.currencyUnavailableBadge')
+                    : pkg.userLimitReached
+                      ? t('user.shop.userLimitReachedBadge')
+                      : pkg.unavailableReason === 'panel_capacity_full' ||
+                          pkg.unavailableReason === 'service_capacity_full'
+                        ? t('user.shop.capacityFullBadge')
+                        : t('user.shop.outOfStockBadge');
 
                 return (
                   <Card
@@ -595,6 +600,12 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                                     </span>
                                   </Badge>
                                 )}
+                              {pkg.firstPurchaseApplied && (
+                                <Badge variant="success" size="xs">
+                                  <Sparkles className="w-3 h-3" />
+                                  <span>{t('user.shop.firstPurchaseBadge')}</span>
+                                </Badge>
+                              )}
                               {hasDiscount && discountPct > 0 && (
                                 <Badge variant="warning" size="xs" className="tnum">
                                   <Flame className="w-3 h-3" />
@@ -632,11 +643,27 @@ export const ShopTab: React.FC<ShopTabProps> = ({
                         </Badge>
 
                         <Badge variant="neutral" size="xs" className="tnum">
-                          {t('user.shop.daysUnit').replace(
-                            '{days}',
-                            formatNumber(pkg.durationDays)
-                          )}
+                          {pkg.durationHours && pkg.durationHours > 0
+                            ? t('user.shop.hoursUnit').replace(
+                                '{hours}',
+                                formatNumber(pkg.durationHours)
+                              )
+                            : t('user.shop.daysUnit').replace(
+                                '{days}',
+                                formatNumber(pkg.durationDays)
+                              )}
                         </Badge>
+
+                        {pkg.priceCurrency === 'USDT' && pkg.currencyPrice && (
+                          <Badge variant="info" size="xs" className="tnum">
+                            <bdi dir="ltr">
+                              {t('user.shop.usdtPriceBadge').replace(
+                                '{amount}',
+                                String(pkg.currencyPrice)
+                              )}
+                            </bdi>
+                          </Badge>
+                        )}
 
                         {pkg.startOnFirstUse && (
                           <Badge variant="info" size="xs">

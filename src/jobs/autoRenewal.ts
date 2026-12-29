@@ -293,6 +293,12 @@ export async function runAutoRenewalSweep(
   const activeCatalogDiscounts = policyDeps?.catalogDiscountService
     ? await safeListActiveDiscounts(policyDeps.catalogDiscountService, now)
     : [];
+  const liveUsdRate =
+    typeof pricingService.hasCurrencyPricedPackages === 'function' &&
+    pricingService.hasCurrencyPricedPackages() &&
+    typeof pricingService.getLiveUsdRate === 'function'
+      ? await pricingService.getLiveUsdRate()
+      : null;
   const thresholdGb = positiveFinite(
     translationService.getSettingNum('low_traffic_threshold_gb', 2)
   );
@@ -427,7 +433,9 @@ export async function runAutoRenewalSweep(
 
         const availablePackages =
           pricingService.getPackages?.(config.panelId, config.serviceId, false) ?? [];
-        let selectedPackage = availablePackages.find((pkg) => pkg.id === config.autoRenewPackageId);
+        let selectedPackage = availablePackages.find(
+          (pkg) => pkg.id === config.autoRenewPackageId && pkg.forRenewal !== false
+        );
 
         // Check fallback via getPackageById:
         // - Static packages: must be enabled and match panel/service.
@@ -479,6 +487,7 @@ export async function runAutoRenewalSweep(
             if (
               candidatePkg &&
               candidatePkg.enabled !== false &&
+              candidatePkg.forRenewal !== false &&
               (candidatePkg.panelId === undefined || candidatePkg.panelId === config.panelId) &&
               (candidatePkg.serviceId === undefined || candidatePkg.serviceId === config.serviceId)
             ) {
@@ -505,12 +514,19 @@ export async function runAutoRenewalSweep(
               userPolicy
             ).effectivePrice;
           } else if (typeof pricingService.resolvePackagePrice === 'function') {
-            effectivePrice = pricingService.resolvePackagePrice(
+            const priced = pricingService.resolvePackagePrice(
               selectedPackage,
               activeCatalogDiscounts,
               now,
-              userPolicy
-            ).effectivePrice;
+              userPolicy,
+              { isRenewal: true, liveUsdRate }
+            );
+            if (priced.currencyUnavailable) {
+              // Fail closed on temporary stale/missing USDT rate: defer without disabling auto-renew.
+              summary.skipped += 1;
+              continue;
+            }
+            effectivePrice = priced.effectivePrice;
           }
         }
 
@@ -711,6 +727,9 @@ export async function runAutoRenewalSweep(
             configUsername: config.configUsername,
             gbAmount: selectedPackage.gbAmount,
             durationDays: selectedPackage.durationDays,
+            ...(selectedPackage.durationHours !== undefined
+              ? { durationHours: selectedPackage.durationHours }
+              : {}),
             panelId: config.panelId,
             serviceId: config.serviceId,
             packageId: selectedPackage.id,

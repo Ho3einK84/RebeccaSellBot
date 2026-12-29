@@ -38,6 +38,12 @@ export interface UnifiedCheckoutViewModel {
   packageName: string;
   gbAmount: number;
   durationDays: number;
+  /** Optional exact hourly duration (1..720h) for hourly packages. */
+  durationHours?: number;
+  /** Optional pre-invoice note configured on the package. */
+  checkoutNote?: string;
+  /** True when the package's special `firstPurchasePrice` was applied. */
+  firstPurchaseApplied?: boolean;
   /** Final amount charged to the wallet after catalog discount & promo. */
   finalAmount: number;
   /** Price before catalog discount (optional; defaults to effectivePrice or finalAmount). */
@@ -232,12 +238,29 @@ export function buildUnifiedCheckoutScreen(
   }
   packageFields.push({
     label: t(ctx, 'checkout_duration_label'),
-    value: `${localizedNumber(input.durationDays, ctx)} ${daysUnit}`,
+    value:
+      typeof input.durationHours === 'number' && input.durationHours > 0
+        ? `${localizedNumber(input.durationHours, ctx)} ${t(ctx, 'hours_unit')}`
+        : `${localizedNumber(input.durationDays, ctx)} ${daysUnit}`,
   });
   packageFields.push({
     label: t(ctx, 'checkout_unit_price_label'),
     value: `${localizedNumber(computedUnitPrice, ctx)} ${currency}`,
   });
+
+  if (input.firstPurchaseApplied) {
+    packageFields.push({
+      value: t(ctx, 'checkout_first_purchase_badge'),
+    });
+  }
+
+  if (input.checkoutNote && input.checkoutNote.trim().length > 0) {
+    packageFields.push({
+      emoji: '📝',
+      label: t(ctx, 'checkout_note_label'),
+      value: escapeTelegramMarkdown(input.checkoutNote.trim()),
+    });
+  }
 
   if (!renewal && input.startOnFirstUse) {
     packageFields.push({

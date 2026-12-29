@@ -17,6 +17,9 @@ export const MAX_INVENTORY_LIMIT = 2_147_483_647;
 export const MAX_LOW_STOCK_THRESHOLD = 1_000;
 export const MAX_IP_LIMIT = 100;
 export const MAX_SPEED_LIMIT_KBPS = 10_000_000;
+export const MAX_DURATION_HOURS = 8_760;
+export const MAX_CHECKOUT_NOTE_LENGTH = 300;
+export const MAX_CURRENCY_PRICE = 100_000;
 export type PackageResetStrategyValue = '' | 'no_reset' | 'day' | 'week' | 'month' | 'year';
 
 export interface ValidationIssue {
@@ -39,7 +42,14 @@ export interface PackageFormValues {
   name: string;
   gbAmount: string;
   durationDays: string;
+  durationHours?: string;
   price: string;
+  firstPurchasePrice?: string;
+  forPurchase?: boolean;
+  forRenewal?: boolean;
+  checkoutNote?: string;
+  priceCurrency?: 'IRT' | 'USDT';
+  currencyPrice?: string;
   categoryId: string;
   panelId: string;
   serviceId: string;
@@ -58,7 +68,14 @@ export interface ParsedPackageInput {
   name: string;
   gbAmount: number;
   durationDays: number;
+  durationHours?: number | null;
   price: number;
+  firstPurchasePrice?: number | null;
+  forPurchase?: boolean;
+  forRenewal?: boolean;
+  checkoutNote?: string | null;
+  priceCurrency?: 'IRT' | 'USDT';
+  currencyPrice?: number | null;
   categoryId?: string;
   panelId?: string;
   serviceId?: number;
@@ -162,6 +179,16 @@ export interface PoliciesFormValues {
   refundWindowHours: string;
   showOutOfStockPackages?: boolean;
   lowStockThreshold?: string;
+  currencyPriceRoundingStep?: '100' | '1000' | '10000';
+  currencyRateMaxAgeMinutes?: string;
+  addonExtraGbEnabled?: boolean;
+  addonExtraGbPricePerGb?: string;
+  addonExtraGbMin?: string;
+  addonExtraGbMax?: string;
+  addonExtraDaysEnabled?: boolean;
+  addonExtraDaysPricePerDay?: string;
+  addonExtraDaysMin?: string;
+  addonExtraDaysMax?: string;
 }
 
 export interface ParsedPoliciesInput {
@@ -171,6 +198,16 @@ export interface ParsedPoliciesInput {
   refundWindowHours: number;
   showOutOfStockPackages?: boolean;
   lowStockThreshold?: number;
+  currencyPriceRoundingStep?: 100 | 1000 | 10000;
+  currencyRateMaxAgeMinutes?: number;
+  addonExtraGbEnabled?: boolean;
+  addonExtraGbPricePerGb?: number;
+  addonExtraGbMin?: number;
+  addonExtraGbMax?: number;
+  addonExtraDaysEnabled?: boolean;
+  addonExtraDaysPricePerDay?: number;
+  addonExtraDaysMin?: number;
+  addonExtraDaysMax?: number;
 }
 
 export function normalizeNumericInput(raw: string): string {
@@ -574,6 +611,73 @@ export function validatePackageForm(
     }
   }
 
+  let parsedDurationHours: number | null | undefined;
+  if (form.durationHours !== undefined) {
+    const trimmed = form.durationHours.trim();
+    if (!trimmed) {
+      parsedDurationHours = null;
+    } else {
+      const n = parsePositiveIntInput(trimmed);
+      if (n === null || n > MAX_DURATION_HOURS) {
+        errors.push({
+          field: 'durationHours',
+          messageKey: 'admin.packages.validation.durationHoursInvalid',
+        });
+      } else {
+        parsedDurationHours = n;
+      }
+    }
+  }
+
+  let parsedFirstPurchasePrice: number | null | undefined;
+  if (form.firstPurchasePrice !== undefined) {
+    const trimmed = form.firstPurchasePrice.trim();
+    if (!trimmed) {
+      parsedFirstPurchasePrice = null;
+    } else {
+      const n = parsePositiveIntInput(trimmed);
+      if (n === null) {
+        errors.push({
+          field: 'firstPurchasePrice',
+          messageKey: 'admin.packages.validation.firstPurchasePriceInvalid',
+        });
+      } else {
+        parsedFirstPurchasePrice = n;
+      }
+    }
+  }
+
+  const priceCurrency: 'IRT' | 'USDT' = form.priceCurrency === 'USDT' ? 'USDT' : 'IRT';
+  let parsedCurrencyPrice: number | null | undefined;
+  if (priceCurrency === 'USDT') {
+    const dec = parseNonNegativeDecimalInput(form.currencyPrice ?? '');
+    if (dec === null || dec <= 0 || dec > MAX_CURRENCY_PRICE) {
+      errors.push({
+        field: 'currencyPrice',
+        messageKey: 'admin.packages.validation.currencyPriceInvalid',
+      });
+    } else {
+      parsedCurrencyPrice = Math.round(dec * 100) / 100;
+    }
+  } else if (form.currencyPrice !== undefined) {
+    parsedCurrencyPrice = null;
+  }
+
+  let parsedCheckoutNote: string | null | undefined;
+  if (form.checkoutNote !== undefined) {
+    const trimmed = form.checkoutNote.trim();
+    if (!trimmed) {
+      parsedCheckoutNote = null;
+    } else if (trimmed.length > MAX_CHECKOUT_NOTE_LENGTH) {
+      errors.push({
+        field: 'checkoutNote',
+        messageKey: 'admin.packages.validation.checkoutNoteTooLong',
+      });
+    } else {
+      parsedCheckoutNote = trimmed;
+    }
+  }
+
   if (errors.length > 0 || gbAmount === null || durationDays === null || price === null) {
     return { valid: false, errors, warnings: [] };
   }
@@ -592,7 +696,16 @@ export function validatePackageForm(
       name: trimmedName,
       gbAmount,
       durationDays,
+      ...(parsedDurationHours !== undefined ? { durationHours: parsedDurationHours } : {}),
       price,
+      ...(parsedFirstPurchasePrice !== undefined
+        ? { firstPurchasePrice: parsedFirstPurchasePrice }
+        : {}),
+      ...(form.forPurchase !== undefined ? { forPurchase: form.forPurchase } : {}),
+      ...(form.forRenewal !== undefined ? { forRenewal: form.forRenewal } : {}),
+      ...(parsedCheckoutNote !== undefined ? { checkoutNote: parsedCheckoutNote } : {}),
+      ...(form.priceCurrency !== undefined ? { priceCurrency } : {}),
+      ...(parsedCurrencyPrice !== undefined ? { currencyPrice: parsedCurrencyPrice } : {}),
       categoryId,
       panelId: target.panelId,
       serviceId: target.serviceId,
@@ -1016,6 +1129,82 @@ export function validatePoliciesForm(
     }
   }
 
+  let currencyPriceRoundingStep: 100 | 1000 | 10000 | undefined;
+  if (form.currencyPriceRoundingStep !== undefined) {
+    if (form.currencyPriceRoundingStep === '100') currencyPriceRoundingStep = 100;
+    else if (form.currencyPriceRoundingStep === '10000') currencyPriceRoundingStep = 10000;
+    else currencyPriceRoundingStep = 1000;
+  }
+
+  let currencyRateMaxAgeMinutes: number | undefined;
+  if (form.currencyRateMaxAgeMinutes !== undefined) {
+    const mins = parsePositiveIntInput(form.currencyRateMaxAgeMinutes);
+    if (mins === null || mins < 5 || mins > 1_440) {
+      errors.push({
+        field: 'currencyRateMaxAgeMinutes',
+        messageKey: 'admin.packages.validation.currencyMaxAgeInvalid',
+      });
+    } else {
+      currencyRateMaxAgeMinutes = mins;
+    }
+  }
+
+  let addonExtraGbPricePerGb: number | undefined;
+  let addonExtraGbMin: number | undefined;
+  let addonExtraGbMax: number | undefined;
+  if (form.addonExtraGbPricePerGb !== undefined) {
+    const rate = parsePositiveIntInput(form.addonExtraGbPricePerGb);
+    if (rate === null) {
+      errors.push({
+        field: 'addonExtraGbPricePerGb',
+        messageKey: 'admin.packages.validation.addonPriceInvalid',
+      });
+    } else {
+      addonExtraGbPricePerGb = rate;
+    }
+  }
+  if (form.addonExtraGbMin !== undefined && form.addonExtraGbMax !== undefined) {
+    const min = parsePositiveIntInput(form.addonExtraGbMin);
+    const max = parsePositiveIntInput(form.addonExtraGbMax);
+    if (min === null || max === null || min > max || min > 1_000 || max > MAX_GB_AMOUNT) {
+      errors.push({
+        field: 'addonExtraGbBounds',
+        messageKey: 'admin.packages.validation.addonBoundsInvalid',
+      });
+    } else {
+      addonExtraGbMin = min;
+      addonExtraGbMax = max;
+    }
+  }
+
+  let addonExtraDaysPricePerDay: number | undefined;
+  let addonExtraDaysMin: number | undefined;
+  let addonExtraDaysMax: number | undefined;
+  if (form.addonExtraDaysPricePerDay !== undefined) {
+    const rate = parsePositiveIntInput(form.addonExtraDaysPricePerDay);
+    if (rate === null) {
+      errors.push({
+        field: 'addonExtraDaysPricePerDay',
+        messageKey: 'admin.packages.validation.addonPriceInvalid',
+      });
+    } else {
+      addonExtraDaysPricePerDay = rate;
+    }
+  }
+  if (form.addonExtraDaysMin !== undefined && form.addonExtraDaysMax !== undefined) {
+    const min = parsePositiveIntInput(form.addonExtraDaysMin);
+    const max = parsePositiveIntInput(form.addonExtraDaysMax);
+    if (min === null || max === null || min > max || min > 365 || max > MAX_DURATION_DAYS) {
+      errors.push({
+        field: 'addonExtraDaysBounds',
+        messageKey: 'admin.packages.validation.addonBoundsInvalid',
+      });
+    } else {
+      addonExtraDaysMin = min;
+      addonExtraDaysMax = max;
+    }
+  }
+
   if (
     errors.length > 0 ||
     lowTrafficThresholdGb === null ||
@@ -1038,6 +1227,20 @@ export function validatePoliciesForm(
         ? { showOutOfStockPackages: form.showOutOfStockPackages }
         : {}),
       ...(lowStockThreshold !== undefined ? { lowStockThreshold } : {}),
+      ...(currencyPriceRoundingStep !== undefined ? { currencyPriceRoundingStep } : {}),
+      ...(currencyRateMaxAgeMinutes !== undefined ? { currencyRateMaxAgeMinutes } : {}),
+      ...(form.addonExtraGbEnabled !== undefined
+        ? { addonExtraGbEnabled: form.addonExtraGbEnabled }
+        : {}),
+      ...(addonExtraGbPricePerGb !== undefined ? { addonExtraGbPricePerGb } : {}),
+      ...(addonExtraGbMin !== undefined ? { addonExtraGbMin } : {}),
+      ...(addonExtraGbMax !== undefined ? { addonExtraGbMax } : {}),
+      ...(form.addonExtraDaysEnabled !== undefined
+        ? { addonExtraDaysEnabled: form.addonExtraDaysEnabled }
+        : {}),
+      ...(addonExtraDaysPricePerDay !== undefined ? { addonExtraDaysPricePerDay } : {}),
+      ...(addonExtraDaysMin !== undefined ? { addonExtraDaysMin } : {}),
+      ...(addonExtraDaysMax !== undefined ? { addonExtraDaysMax } : {}),
     },
   };
 }

@@ -4,15 +4,20 @@ import type { RebeccaDataLimitResetStrategy } from './RebeccaService.js';
 export const PARTIAL_RENEWAL_REVIEW_MESSAGE =
   'Traffic reset applied but renewal update outcome is unresolved; manual review required';
 
+export type PurchaseSagaType = 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
+
 export interface PurchaseSagaParams {
   telegramId: number;
   /** Base package price in configured minor units. Promotion settlement derives the final amount in-tx. */
   amount: number;
-  type: 'new_config' | 'renew_config';
+  type: PurchaseSagaType;
   configUsername: string;
-  /** Base package traffic amount. Promotion settlement may derive the final GB in-tx. */
+  /** Base package traffic amount (0 for `extra_days`). Promotion settlement may derive the final GB in-tx. */
   gbAmount: number;
+  /** Duration in days (0 for `extra_gb`). When `durationHours` is set, exact duration is `durationHours * 3600s`. */
   durationDays: number;
+  /** Optional exact hourly duration (1..720 hours) for short-term/hourly packages. */
+  durationHours?: number;
   /** Optional promotion identifier. Pricing is never trusted from the UI. */
   promoCode?: string;
   /** Optional package identifier (`pkg_...` or `custom_...`) for inventory & per-user limit enforcement. */
@@ -120,6 +125,8 @@ export interface VoidApprovedTopupResult {
 
 export interface PurchaseSagaResult {
   success: boolean;
+  /** Durable purchase intent ID created by this saga. */
+  intentId?: string;
   configUsername: string;
   subUrl?: string;
   /** Resulting remote expiry timestamp in Unix seconds (null if never-expiring or on_hold). */

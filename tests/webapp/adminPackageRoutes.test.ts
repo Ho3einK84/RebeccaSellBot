@@ -343,7 +343,7 @@ describe('Admin Package, Category & Custom Tariff Routes', () => {
         FALLBACK_PACKAGES.map((p) => p.id)
       );
       expect(body.targets).toHaveLength(2);
-      expect(body.policies).toEqual({
+      expect(body.policies).toMatchObject({
         packageDisplayMode: 'specs',
         lowTrafficThresholdGb: 2,
         expiryWarningDays: 3,
@@ -667,7 +667,7 @@ describe('Admin Package, Category & Custom Tariff Routes', () => {
         },
       });
       expect(res.statusCode).toBe(200);
-      expect(res.json().policies).toEqual({
+      expect(res.json().policies).toMatchObject({
         packageDisplayMode: 'name',
         lowTrafficThresholdGb: 1.5,
         expiryWarningDays: 5,

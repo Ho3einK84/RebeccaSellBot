@@ -343,6 +343,7 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
         configUsername: configName,
         gbAmount: checkout.gbAmount,
         durationDays: checkout.durationDays,
+        ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
         panelId: checkout.panelId,
         serviceId: checkout.serviceId,
         packageId: checkout.packageId,

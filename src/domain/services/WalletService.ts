@@ -524,6 +524,28 @@ export class WalletService {
   }
 
   /**
+   * Returns true if the user already has at least one completed, non-refunded
+   * paid purchase (`amount > 0`). Used to determine eligibility for package
+   * `firstPurchasePrice` and `first_purchase` gift rules.
+   */
+  async hasCompletedPaidPurchase(telegramId: number): Promise<boolean> {
+    const db = getDb();
+    const [existing] = await db
+      .select({ id: purchaseIntents.id })
+      .from(purchaseIntents)
+      .where(
+        and(
+          eq(purchaseIntents.telegramId, telegramId),
+          eq(purchaseIntents.status, 'completed'),
+          isNull(purchaseIntents.refundedAt),
+          sql`${purchaseIntents.amount} > 0`
+        )
+      )
+      .limit(1);
+    return Boolean(existing);
+  }
+
+  /**
    * Spendable balance excluding funds reserved by in-flight purchase intents.
    * Purchase gates must use this (not {@link getBalance}) so a user with
    * reserved funds fails fast instead of burning a 15-minute checkout that

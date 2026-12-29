@@ -282,13 +282,21 @@ export interface FleetSummary {
 export type BalanceOperation = 'add' | 'deduct' | 'set';
 
 export type PackageResetStrategy = 'no_reset' | 'day' | 'week' | 'month' | 'year';
+export type PackagePriceCurrency = 'IRT' | 'USDT';
 
 export interface AdminPackageDto {
   id: string;
   name: string;
   gbAmount: number;
   durationDays: number;
+  durationHours?: number;
   price: number;
+  firstPurchasePrice?: number;
+  forPurchase?: boolean;
+  forRenewal?: boolean;
+  checkoutNote?: string;
+  priceCurrency?: PackagePriceCurrency;
+  currencyPrice?: number;
   enabled: boolean;
   panelId?: string;
   serviceId?: number;
@@ -348,6 +356,16 @@ export interface AdminPackagePoliciesDto {
   refundWindowHours: number;
   showOutOfStockPackages?: boolean;
   lowStockThreshold?: number;
+  currencyPriceRoundingStep?: 100 | 1000 | 10000;
+  currencyRateMaxAgeMinutes?: number;
+  addonExtraGbEnabled?: boolean;
+  addonExtraGbPricePerGb?: number;
+  addonExtraGbMin?: number;
+  addonExtraGbMax?: number;
+  addonExtraDaysEnabled?: boolean;
+  addonExtraDaysPricePerDay?: number;
+  addonExtraDaysMin?: number;
+  addonExtraDaysMax?: number;
 }
 
 export interface AdminPackagesBoundsDto {
@@ -378,7 +396,14 @@ export interface CreateAdminPackagePayload {
   name: string;
   gbAmount: number;
   durationDays: number;
+  durationHours?: number | null;
   price: number;
+  firstPurchasePrice?: number | null;
+  forPurchase?: boolean;
+  forRenewal?: boolean;
+  checkoutNote?: string | null;
+  priceCurrency?: PackagePriceCurrency;
+  currencyPrice?: number | null;
   enabled?: boolean;
   panelId?: string | null;
   serviceId?: number | null;
@@ -396,7 +421,14 @@ export interface UpdateAdminPackagePayload {
   name?: string;
   gbAmount?: number;
   durationDays?: number;
+  durationHours?: number | null;
   price?: number;
+  firstPurchasePrice?: number | null;
+  forPurchase?: boolean;
+  forRenewal?: boolean;
+  checkoutNote?: string | null;
+  priceCurrency?: PackagePriceCurrency;
+  currencyPrice?: number | null;
   enabled?: boolean;
   panelId?: string | null;
   serviceId?: number | null;

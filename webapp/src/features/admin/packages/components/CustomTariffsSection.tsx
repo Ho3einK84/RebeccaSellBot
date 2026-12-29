@@ -94,6 +94,17 @@ function buildPoliciesForm(p: CustomTariffsSectionProps['policies']): PoliciesFo
     refundWindowHours: String(p.refundWindowHours),
     showOutOfStockPackages: p.showOutOfStockPackages ?? true,
     lowStockThreshold: String(p.lowStockThreshold ?? 5),
+    currencyPriceRoundingStep: String(p.currencyPriceRoundingStep ?? 1000) as
+      '100' | '1000' | '10000',
+    currencyRateMaxAgeMinutes: String(p.currencyRateMaxAgeMinutes ?? 60),
+    addonExtraGbEnabled: Boolean(p.addonExtraGbEnabled),
+    addonExtraGbPricePerGb: String(p.addonExtraGbPricePerGb ?? 5000),
+    addonExtraGbMin: String(p.addonExtraGbMin ?? 1),
+    addonExtraGbMax: String(p.addonExtraGbMax ?? 500),
+    addonExtraDaysEnabled: Boolean(p.addonExtraDaysEnabled),
+    addonExtraDaysPricePerDay: String(p.addonExtraDaysPricePerDay ?? 2000),
+    addonExtraDaysMin: String(p.addonExtraDaysMin ?? 1),
+    addonExtraDaysMax: String(p.addonExtraDaysMax ?? 365),
   };
 }
 
@@ -297,7 +308,21 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
     policiesForm.expiryWarningDays.trim() !== String(policies.expiryWarningDays) ||
     policiesForm.refundWindowHours.trim() !== String(policies.refundWindowHours) ||
     (policiesForm.showOutOfStockPackages ?? true) !== (policies.showOutOfStockPackages ?? true) ||
-    (policiesForm.lowStockThreshold ?? '5').trim() !== String(policies.lowStockThreshold ?? 5);
+    (policiesForm.lowStockThreshold ?? '5').trim() !== String(policies.lowStockThreshold ?? 5) ||
+    (policiesForm.currencyPriceRoundingStep ?? '1000') !==
+      String(policies.currencyPriceRoundingStep ?? 1000) ||
+    (policiesForm.currencyRateMaxAgeMinutes ?? '60').trim() !==
+      String(policies.currencyRateMaxAgeMinutes ?? 60) ||
+    Boolean(policiesForm.addonExtraGbEnabled) !== Boolean(policies.addonExtraGbEnabled) ||
+    (policiesForm.addonExtraGbPricePerGb ?? '5000').trim() !==
+      String(policies.addonExtraGbPricePerGb ?? 5000) ||
+    (policiesForm.addonExtraGbMin ?? '1').trim() !== String(policies.addonExtraGbMin ?? 1) ||
+    (policiesForm.addonExtraGbMax ?? '500').trim() !== String(policies.addonExtraGbMax ?? 500) ||
+    Boolean(policiesForm.addonExtraDaysEnabled) !== Boolean(policies.addonExtraDaysEnabled) ||
+    (policiesForm.addonExtraDaysPricePerDay ?? '2000').trim() !==
+      String(policies.addonExtraDaysPricePerDay ?? 2000) ||
+    (policiesForm.addonExtraDaysMin ?? '1').trim() !== String(policies.addonExtraDaysMin ?? 1) ||
+    (policiesForm.addonExtraDaysMax ?? '365').trim() !== String(policies.addonExtraDaysMax ?? 365);
 
   return (
     <div className="space-y-4">
@@ -1110,6 +1135,239 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
                   {policyError('lowStockThreshold') && (
                     <p className="text-xs text-danger-fg mt-1 m-0">
                       {policyError('lowStockThreshold')}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* USDT Currency Pricing Settings */}
+              <div className="p-3 rounded-tile bg-surface-2 border border-line space-y-3">
+                <div className="text-xs font-semibold text-ink">
+                  {t('admin.packages.policies.currencySectionTitle')}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="policy-currency-rounding"
+                      className="block text-[11px] font-medium text-ink-soft mb-1"
+                    >
+                      {t('admin.packages.policies.currencyRoundingStepLabel')}
+                    </label>
+                    <Select
+                      id="policy-currency-rounding"
+                      value={policiesForm.currencyPriceRoundingStep ?? '1000'}
+                      onChange={(e) =>
+                        setPoliciesForm((prev) => ({
+                          ...prev,
+                          currencyPriceRoundingStep: e.target.value as '100' | '1000' | '10000',
+                        }))
+                      }
+                    >
+                      <option value="100">100</option>
+                      <option value="1000">1,000</option>
+                      <option value="10000">10,000</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="policy-currency-max-age"
+                      className="block text-[11px] font-medium text-ink-soft mb-1"
+                    >
+                      {t('admin.packages.policies.currencyRateMaxAgeLabel')}
+                    </label>
+                    <Input
+                      id="policy-currency-max-age"
+                      dir="ltr"
+                      inputMode="numeric"
+                      className="tnum"
+                      value={policiesForm.currencyRateMaxAgeMinutes ?? '60'}
+                      onChange={(e) =>
+                        setPoliciesForm((prev) => ({
+                          ...prev,
+                          currencyRateMaxAgeMinutes: e.target.value,
+                        }))
+                      }
+                    />
+                    <p className="text-[11px] text-ink-muted mt-1 m-0">
+                      {t('admin.packages.policies.currencyRateMaxAgeHint')}
+                    </p>
+                    {policyError('currencyRateMaxAgeMinutes') && (
+                      <p className="text-xs text-danger-fg mt-1 m-0">
+                        {policyError('currencyRateMaxAgeMinutes')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Extra GB & Extra Days Add-ons Settings */}
+              <div className="p-3 rounded-tile bg-surface-2 border border-line space-y-3">
+                <div className="text-xs font-semibold text-ink">
+                  {t('admin.packages.policies.addonsSectionTitle')}
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-ink">
+                      {t('admin.packages.policies.addonExtraGbEnabledLabel')}
+                    </span>
+                    <Switch
+                      checked={Boolean(policiesForm.addonExtraGbEnabled)}
+                      onChange={(checked) =>
+                        setPoliciesForm((prev) => ({ ...prev, addonExtraGbEnabled: checked }))
+                      }
+                      ariaLabel={t('admin.packages.policies.addonExtraGbEnabledLabel')}
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="policy-addon-gb-price"
+                        className="block text-[11px] font-medium text-ink-soft mb-1"
+                      >
+                        {t('admin.packages.policies.addonExtraGbPriceLabel')}
+                      </label>
+                      <Input
+                        id="policy-addon-gb-price"
+                        dir="ltr"
+                        inputMode="numeric"
+                        className="tnum"
+                        value={policiesForm.addonExtraGbPricePerGb ?? '5000'}
+                        onChange={(e) =>
+                          setPoliciesForm((prev) => ({
+                            ...prev,
+                            addonExtraGbPricePerGb: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="policy-addon-gb-min"
+                        className="block text-[11px] font-medium text-ink-soft mb-1"
+                      >
+                        {t('admin.packages.policies.addonExtraGbMinLabel')}
+                      </label>
+                      <Input
+                        id="policy-addon-gb-min"
+                        dir="ltr"
+                        inputMode="numeric"
+                        className="tnum"
+                        value={policiesForm.addonExtraGbMin ?? '1'}
+                        onChange={(e) =>
+                          setPoliciesForm((prev) => ({ ...prev, addonExtraGbMin: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="policy-addon-gb-max"
+                        className="block text-[11px] font-medium text-ink-soft mb-1"
+                      >
+                        {t('admin.packages.policies.addonExtraGbMaxLabel')}
+                      </label>
+                      <Input
+                        id="policy-addon-gb-max"
+                        dir="ltr"
+                        inputMode="numeric"
+                        className="tnum"
+                        value={policiesForm.addonExtraGbMax ?? '500'}
+                        onChange={(e) =>
+                          setPoliciesForm((prev) => ({ ...prev, addonExtraGbMax: e.target.value }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  {(policyError('addonExtraGbPricePerGb') || policyError('addonExtraGbBounds')) && (
+                    <p className="text-xs text-danger-fg m-0">
+                      {policyError('addonExtraGbPricePerGb') || policyError('addonExtraGbBounds')}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2.5 pt-2.5 border-t border-line">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-ink">
+                      {t('admin.packages.policies.addonExtraDaysEnabledLabel')}
+                    </span>
+                    <Switch
+                      checked={Boolean(policiesForm.addonExtraDaysEnabled)}
+                      onChange={(checked) =>
+                        setPoliciesForm((prev) => ({ ...prev, addonExtraDaysEnabled: checked }))
+                      }
+                      ariaLabel={t('admin.packages.policies.addonExtraDaysEnabledLabel')}
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="policy-addon-days-price"
+                        className="block text-[11px] font-medium text-ink-soft mb-1"
+                      >
+                        {t('admin.packages.policies.addonExtraDaysPriceLabel')}
+                      </label>
+                      <Input
+                        id="policy-addon-days-price"
+                        dir="ltr"
+                        inputMode="numeric"
+                        className="tnum"
+                        value={policiesForm.addonExtraDaysPricePerDay ?? '2000'}
+                        onChange={(e) =>
+                          setPoliciesForm((prev) => ({
+                            ...prev,
+                            addonExtraDaysPricePerDay: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="policy-addon-days-min"
+                        className="block text-[11px] font-medium text-ink-soft mb-1"
+                      >
+                        {t('admin.packages.policies.addonExtraDaysMinLabel')}
+                      </label>
+                      <Input
+                        id="policy-addon-days-min"
+                        dir="ltr"
+                        inputMode="numeric"
+                        className="tnum"
+                        value={policiesForm.addonExtraDaysMin ?? '1'}
+                        onChange={(e) =>
+                          setPoliciesForm((prev) => ({
+                            ...prev,
+                            addonExtraDaysMin: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="policy-addon-days-max"
+                        className="block text-[11px] font-medium text-ink-soft mb-1"
+                      >
+                        {t('admin.packages.policies.addonExtraDaysMaxLabel')}
+                      </label>
+                      <Input
+                        id="policy-addon-days-max"
+                        dir="ltr"
+                        inputMode="numeric"
+                        className="tnum"
+                        value={policiesForm.addonExtraDaysMax ?? '365'}
+                        onChange={(e) =>
+                          setPoliciesForm((prev) => ({
+                            ...prev,
+                            addonExtraDaysMax: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  {(policyError('addonExtraDaysPricePerDay') ||
+                    policyError('addonExtraDaysBounds')) && (
+                    <p className="text-xs text-danger-fg m-0">
+                      {policyError('addonExtraDaysPricePerDay') ||
+                        policyError('addonExtraDaysBounds')}
                     </p>
                   )}
                 </div>

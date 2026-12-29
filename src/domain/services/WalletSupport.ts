@@ -43,15 +43,56 @@ export function validatePurchaseSagaParams(params: PurchaseSagaParams): void {
     throw new Error('INVALID_PURCHASE_AMOUNT');
   }
 
-  if (!Number.isSafeInteger(params.gbAmount) || params.gbAmount < 1 || params.gbAmount > 10_000) {
-    throw new Error('INVALID_GB_AMOUNT');
-  }
-  if (
-    !Number.isSafeInteger(params.durationDays) ||
-    params.durationDays < 1 ||
-    params.durationDays > 3_650
-  ) {
-    throw new Error('INVALID_DURATION_DAYS');
+  if (params.type === 'extra_gb') {
+    if (!Number.isSafeInteger(params.gbAmount) || params.gbAmount < 1 || params.gbAmount > 10_000) {
+      throw new Error('INVALID_GB_AMOUNT');
+    }
+    if (!Number.isSafeInteger(params.durationDays) || params.durationDays !== 0) {
+      throw new Error('INVALID_DURATION_DAYS');
+    }
+    if (params.durationHours !== undefined) {
+      throw new Error('INVALID_DURATION_HOURS');
+    }
+  } else if (params.type === 'extra_days') {
+    if (!Number.isSafeInteger(params.gbAmount) || params.gbAmount !== 0) {
+      throw new Error('INVALID_GB_AMOUNT');
+    }
+    if (
+      !Number.isSafeInteger(params.durationDays) ||
+      params.durationDays < 1 ||
+      params.durationDays > 3_650
+    ) {
+      throw new Error('INVALID_DURATION_DAYS');
+    }
+    if (params.durationHours !== undefined) {
+      throw new Error('INVALID_DURATION_HOURS');
+    }
+  } else {
+    if (!Number.isSafeInteger(params.gbAmount) || params.gbAmount < 1 || params.gbAmount > 10_000) {
+      throw new Error('INVALID_GB_AMOUNT');
+    }
+    if (params.durationHours !== undefined) {
+      if (
+        !Number.isSafeInteger(params.durationHours) ||
+        params.durationHours < 1 ||
+        params.durationHours > 87_600
+      ) {
+        throw new Error('INVALID_DURATION_HOURS');
+      }
+      if (
+        !Number.isSafeInteger(params.durationDays) ||
+        params.durationDays < 0 ||
+        params.durationDays > 3_650
+      ) {
+        throw new Error('INVALID_DURATION_DAYS');
+      }
+    } else if (
+      !Number.isSafeInteger(params.durationDays) ||
+      params.durationDays < 1 ||
+      params.durationDays > 3_650
+    ) {
+      throw new Error('INVALID_DURATION_DAYS');
+    }
   }
   if (!params.configUsername.trim()) throw new Error('INVALID_CONFIG_USERNAME');
   if (params.promoCode !== undefined && !params.promoCode.trim()) {
@@ -160,16 +201,17 @@ export function computePurchaseShortfall(
 }
 
 export interface PanelPurchaseVerificationOptions {
-  expectedStatus?: 'active' | 'on_hold';
+  expectedStatus?: 'active' | 'on_hold' | 'limited';
   expectedOnHoldDuration?: number;
+  allowNullExpire?: boolean;
 }
 
 /**
  * A purchase is not financially final merely because Rebecca returned 2xx.
- * The API response must prove the expected lifecycle status (`active` or
- * `on_hold`), exact requested quota, and expiry / on-hold duration (within a
- * minute of the value computed immediately before the request). This prevents
- * a partial panel write from charging the wallet.
+ * The API response must prove the expected lifecycle status (`active`,
+ * `on_hold`, or `limited`), exact requested quota, and expiry / on-hold duration
+ * (within a minute of the value computed immediately before the request). This
+ * prevents a partial panel write from charging the wallet.
  */
 export function assertPanelPurchaseApplied(
   result: RebeccaUserDetail,
@@ -200,14 +242,15 @@ export function assertPanelPurchaseApplied(
     return;
   }
 
-  if (
-    result.status !== 'active' ||
-    actualLimit !== expectedLimit ||
-    expectedExpire === null ||
-    result.expire === null ||
-    result.expire === undefined ||
-    Math.abs(result.expire - expectedExpire) > 60
-  ) {
+  const expireMatches =
+    expectedExpire === null
+      ? Boolean(options?.allowNullExpire) &&
+        (result.expire === null || result.expire === undefined || result.expire === 0)
+      : result.expire !== null &&
+        result.expire !== undefined &&
+        Math.abs(result.expire - expectedExpire) <= 60;
+
+  if (result.status !== expectedStatus || actualLimit !== expectedLimit || !expireMatches) {
     throw new PanelPurchaseVerificationError();
   }
 }

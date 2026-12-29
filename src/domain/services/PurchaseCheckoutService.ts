@@ -20,9 +20,11 @@ export class PurchaseCheckoutUnavailableError extends Error {
   }
 }
 
+export type PurchaseCheckoutKind = 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
+
 export interface ClaimCheckoutOptions {
   allowAdminOverride?: boolean;
-  expectedKind?: 'new_config' | 'renew_config';
+  expectedKind?: PurchaseCheckoutKind;
 }
 
 export type PurchaseCheckout = typeof purchaseCheckouts.$inferSelect;
@@ -35,7 +37,7 @@ export class PurchaseCheckoutService {
 
   async create(input: {
     telegramId: number;
-    kind: 'new_config' | 'renew_config';
+    kind: PurchaseCheckoutKind;
     pkg: PackageOption;
     configId?: string;
     panelId?: string;
@@ -44,14 +46,17 @@ export class PurchaseCheckoutService {
     requestedUsername?: string | null;
     quotedAmount?: number;
     useNextPlan?: boolean;
+    durationHours?: number | null;
   }): Promise<PurchaseCheckout> {
     const quotedAmount = input.quotedAmount ?? input.pkg.price;
     const normalizedRequestedUsername = normalizeCheckoutRequestedUsername(input.requestedUsername);
-    assertCheckoutInput(input, quotedAmount);
+    const effectiveDurationHours = input.durationHours ?? input.pkg.durationHours ?? null;
+    assertCheckoutInput(input, quotedAmount, effectiveDurationHours);
     const requestedPanelId = input.panelId ?? input.pkg.panelId;
     const requestedServiceId = input.serviceId ?? input.pkg.serviceId;
     const target = await this.panels.resolveTarget(requestedPanelId, requestedServiceId);
-    if (this.inventoryService) {
+    const isAddon = input.kind === 'extra_gb' || input.kind === 'extra_days';
+    if (this.inventoryService && !isAddon) {
       await this.inventoryService.assertCheckoutAvailability({
         telegramId: input.telegramId,
         operationType: input.kind,
@@ -76,6 +81,7 @@ export class PurchaseCheckoutService {
         quotedAmount,
         gbAmount: input.pkg.gbAmount,
         durationDays: input.pkg.durationDays,
+        durationHours: effectiveDurationHours,
         useNextPlan: Boolean(input.useNextPlan && input.kind === 'renew_config'),
         promoCode: input.promoCode ?? null,
         requestedUsername: normalizedRequestedUsername,
@@ -211,7 +217,7 @@ export class PurchaseCheckoutService {
     telegramId: number,
     now: Date,
     allowAdminOverride = false,
-    expectedKind?: 'new_config' | 'renew_config'
+    expectedKind?: PurchaseCheckoutKind
   ): Promise<PurchaseCheckout | undefined> {
     const [claimed] = await getDb()
       .update(purchaseCheckouts)
@@ -314,25 +320,41 @@ function normalizeCheckoutRequestedUsername(raw: string | null | undefined): str
 
 function assertCheckoutInput(
   input: Parameters<PurchaseCheckoutService['create']>[0],
-  quotedAmount: number
+  quotedAmount: number,
+  durationHours: number | null
 ): void {
   const pkg = input.pkg;
+  const gbValid =
+    input.kind === 'extra_days'
+      ? Number.isSafeInteger(pkg.gbAmount) && pkg.gbAmount === 0
+      : Number.isSafeInteger(pkg.gbAmount) && pkg.gbAmount > 0;
+  const daysValid =
+    input.kind === 'extra_gb'
+      ? Number.isSafeInteger(pkg.durationDays) && pkg.durationDays === 0
+      : durationHours !== null
+        ? Number.isSafeInteger(durationHours) &&
+          durationHours >= 1 &&
+          durationHours <= 87_600 &&
+          Number.isSafeInteger(pkg.durationDays) &&
+          pkg.durationDays >= 0
+        : Number.isSafeInteger(pkg.durationDays) && pkg.durationDays > 0;
   if (
     !Number.isSafeInteger(pkg.price) ||
     pkg.price < 0 ||
     !Number.isSafeInteger(quotedAmount) ||
     quotedAmount < 0 ||
     quotedAmount > pkg.price ||
-    !Number.isSafeInteger(pkg.gbAmount) ||
-    pkg.gbAmount <= 0 ||
-    !Number.isSafeInteger(pkg.durationDays) ||
-    pkg.durationDays <= 0 ||
+    !gbValid ||
+    !daysValid ||
     !pkg.id ||
     !pkg.name.trim()
   ) {
     throw new Error('PURCHASE_CHECKOUT_INPUT_INVALID');
   }
-  if (input.kind === 'renew_config' && !input.configId) {
+  if (
+    (input.kind === 'renew_config' || input.kind === 'extra_gb' || input.kind === 'extra_days') &&
+    !input.configId
+  ) {
     throw new Error('PURCHASE_CHECKOUT_CONFIG_REQUIRED');
   }
   if (

@@ -2469,4 +2469,23 @@ export const FA_TEXTS: Record<string, string> = {
     'با فعال‌سازی فوری، دورهٔ فعلی پایان می‌یابد و پلن رزروشده جایگزین آن می‌شود.',
   subscription_activate_next_plan_success: 'پلن رزروشده با موفقیت فعال شد.',
   subscription_no_next_plan_queued: 'در حال حاضر پلن رزروشده‌ای در صف این سرویس وجود ندارد.',
+
+  // v0.9.5 Add-ons & enhanced pricing
+  checkout_note_label: 'یادداشت پلن',
+  checkout_first_purchase_badge: '🎁 تخفیف ویژهٔ خرید اول اعمال شد',
+  currency_rate_unavailable:
+    'نرخ لحظه‌ای ارز هم‌اکنون در دسترس نیست. لطفاً چند دقیقه دیگر دوباره تلاش کنید.',
+  addon_extra_gb_button: '➕ خرید حجم اضافه',
+  addon_extra_days_button: '📅 خرید زمان اضافه',
+  addon_extra_gb_title: 'خرید حجم اضافه',
+  addon_extra_days_title: 'خرید زمان اضافه',
+  addon_extra_gb_subtitle: 'حجم اضافه بدون ریست مصرف فعلی به سرویس شما اضافه می‌شود.',
+  addon_extra_days_subtitle: 'زمان اضافه بدون ریست مصرف فعلی به اعتبار سرویس شما اضافه می‌شود.',
+  addon_unit_rate_label: 'تعرفهٔ واحد',
+  addon_confirm_title: 'تأیید خرید افزونه',
+  addon_confirm_button: '✅ تأیید و پرداخت افزونه',
+  addon_success_title: 'افزونه با موفقیت اعمال شد',
+  addon_extra_gb_success_subtitle: 'حجم اضافه بدون ریست مصرف فعلی به سرویس شما اضافه شد.',
+  addon_extra_days_success_subtitle: 'مدت اعتبار جدید بدون ریست مصرف فعلی به سرویس شما اضافه شد.',
+  addon_not_eligible: 'امکان خرید این افزونه برای وضعیت فعلی این سرویس وجود ندارد.',
 };

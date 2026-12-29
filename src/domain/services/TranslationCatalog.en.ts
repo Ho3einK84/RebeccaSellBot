@@ -2477,4 +2477,23 @@ export const EN_TEXTS: Record<string, string> = {
     'Activating immediately ends the current cycle and switches to the queued plan.',
   subscription_activate_next_plan_success: 'Queued next plan activated successfully.',
   subscription_no_next_plan_queued: 'There is no queued next plan for this service.',
+
+  // v0.9.5 Add-ons & enhanced pricing
+  checkout_note_label: 'Plan Note',
+  checkout_first_purchase_badge: '🎁 First-purchase special price applied',
+  currency_rate_unavailable:
+    'Live exchange rate is currently unavailable. Please try again in a few minutes.',
+  addon_extra_gb_button: '➕ Extra Traffic',
+  addon_extra_days_button: '📅 Extra Days',
+  addon_extra_gb_title: 'Buy Extra Traffic',
+  addon_extra_days_title: 'Buy Extra Days',
+  addon_extra_gb_subtitle: 'Extra traffic is added without resetting your current usage.',
+  addon_extra_days_subtitle: 'Extra validity days are added without resetting your current usage.',
+  addon_unit_rate_label: 'Unit Rate',
+  addon_confirm_title: 'Confirm Add-on Purchase',
+  addon_confirm_button: '✅ Confirm & Pay Add-on',
+  addon_success_title: 'Add-on Applied Successfully',
+  addon_extra_gb_success_subtitle: 'Extra traffic has been added without resetting current usage.',
+  addon_extra_days_success_subtitle: 'Extra validity days have been added without resetting usage.',
+  addon_not_eligible: 'This add-on is not available for the current status of this service.',
 };

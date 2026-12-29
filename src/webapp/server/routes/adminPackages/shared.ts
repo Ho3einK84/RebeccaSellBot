@@ -1,5 +1,15 @@
 import type { FastifyReply } from 'fastify';
 import {
+  addonExtraDaysEnabled,
+  addonExtraDaysMax,
+  addonExtraDaysMin,
+  addonExtraDaysPricePerDay,
+  addonExtraGbEnabled,
+  addonExtraGbMax,
+  addonExtraGbMin,
+  addonExtraGbPricePerGb,
+  currencyPriceRoundingStep,
+  currencyRateMaxAgeMinutes,
   customVolumeDailyLimit,
   customVolumeEnabled,
   shopLowStockThreshold,
@@ -112,6 +122,16 @@ export function loadPackagePolicies(ts: TranslationService): PackagePoliciesDto 
     refundWindowHours,
     showOutOfStockPackages: shopShowOutOfStock(ts),
     lowStockThreshold: shopLowStockThreshold(ts),
+    currencyPriceRoundingStep: currencyPriceRoundingStep(ts),
+    currencyRateMaxAgeMinutes: currencyRateMaxAgeMinutes(ts),
+    addonExtraGbEnabled: addonExtraGbEnabled(ts),
+    addonExtraGbPricePerGb: addonExtraGbPricePerGb(ts),
+    addonExtraGbMin: addonExtraGbMin(ts),
+    addonExtraGbMax: addonExtraGbMax(ts),
+    addonExtraDaysEnabled: addonExtraDaysEnabled(ts),
+    addonExtraDaysPricePerDay: addonExtraDaysPricePerDay(ts),
+    addonExtraDaysMin: addonExtraDaysMin(ts),
+    addonExtraDaysMax: addonExtraDaysMax(ts),
   };
 }
 

@@ -17,6 +17,7 @@ import {
   resolveContextLocale,
   t,
 } from '../locale.js';
+import type { LiveUsdRateResult } from '../../infra/ExchangeRateClient.js';
 import {
   applyPendingPromoPrice,
   formatRemainingDiscountDuration,
@@ -268,20 +269,6 @@ async function resolveAvailableWalletBalance(
   return undefined;
 }
 
-function resolvePackageWithUserPolicy(
-  pkg: PackageOption,
-  activeDiscounts: readonly CatalogDiscountRow[],
-  userPolicy?: EffectiveUserGroupPolicy | null
-): {
-  originalPrice: number;
-  effectivePrice: number;
-  groupDiscountPercent: number;
-  groupDiscountAmount: number;
-  catalogDiscount: ResolvedCatalogDiscount;
-} {
-  return resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
-}
-
 function resolveEffectiveCustomPricePerGb(
   ctx: MenuContext,
   userPolicy?: EffectiveUserGroupPolicy | null
@@ -481,6 +468,8 @@ export function buildPurchaseCheckoutScreen(
     name: string;
     gbAmount: number;
     durationDays: number;
+    durationHours?: number;
+    checkoutNote?: string;
     price: number;
     id: string;
     startOnFirstUse?: boolean;
@@ -496,19 +485,25 @@ export function buildPurchaseCheckoutScreen(
     groupLabel?: string | null;
     groupDiscountPercent?: number;
     groupDiscountAmount?: number;
+    firstPurchaseApplied?: boolean;
+    originalPriceOverride?: number;
   }
 ): string {
   const defaultOnHold =
     typeof ctx.services?.translationService?.getSetting === 'function'
       ? onHoldDefaultEnabled(ctx.services.translationService)
       : false;
-  const effectivePrice = catalogDiscount?.effectivePrice ?? pkg.price;
+  const originalPrice = options?.originalPriceOverride ?? pkg.price;
+  const effectivePrice = catalogDiscount?.effectivePrice ?? originalPrice;
   return buildUnifiedCheckoutScreen(ctx, {
     mode: 'purchase',
     packageName: localizedPackageName(ctx, pkg.id, pkg.name),
     gbAmount: pkg.gbAmount,
     durationDays: pkg.durationDays,
-    originalPrice: pkg.price,
+    durationHours: pkg.durationHours,
+    checkoutNote: pkg.checkoutNote,
+    firstPurchaseApplied: options?.firstPurchaseApplied,
+    originalPrice,
     effectivePrice,
     finalAmount: amount,
     walletAvailableBalance: walletBalance,
@@ -869,18 +864,30 @@ function renderPackageButtons(
   packages: readonly PackageOption[],
   activeDiscounts: readonly CatalogDiscountRow[] = [],
   userPolicy?: EffectiveUserGroupPolicy | null,
-  availabilityMap?: Map<string, PackageAvailabilitySnapshot>
+  availabilityMap?: Map<string, PackageAvailabilitySnapshot>,
+  pricingContext?: {
+    isFirstPurchase?: boolean;
+    liveUsdRate?: LiveUsdRateResult | null;
+  }
 ) {
   for (const pkg of packages) {
     const avail = availabilityMap?.get(pkg.id);
     const isPopular =
       pkg.id.includes('popular') || pkg.id.includes('best') || pkg.id.includes('pro');
-    const tag = avail && !avail.available ? '' : isPopular ? '⭐ ' : '';
-    const priced = resolvePackageWithUserPolicy(pkg, activeDiscounts, userPolicy);
+    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
+      isFirstPurchase: pricingContext?.isFirstPurchase,
+      isRenewal: false,
+      liveUsdRate: pricingContext?.liveUsdRate,
+    });
+    const currencyUnavailable = priced.currencyUnavailable;
+    const tag = currencyUnavailable || (avail && !avail.available) ? '' : isPopular ? '⭐ ' : '';
 
     range
       .text(
         (c) => {
+          if (currencyUnavailable) {
+            return `⚠️ ${localizedPackageName(c, pkg.id, pkg.name)}`;
+          }
           const basePrice = priced.effectivePrice;
           const effectivePrice = getEffectivePackagePrice(
             { price: basePrice, gbAmount: pkg.gbAmount },
@@ -922,14 +929,56 @@ function renderPackageButtons(
             return;
           }
 
-          const livePolicy = await safeGetEffectiveUserPolicy(
-            c.services.userGroupService,
-            telegramId
-          );
+          const [livePolicy, hasPaidPurchase, liveRate] = await Promise.all([
+            safeGetEffectiveUserPolicy(c.services.userGroupService, telegramId),
+            pkg.firstPurchasePrice !== undefined &&
+            typeof c.services.walletService.hasCompletedPaidPurchase === 'function'
+              ? c.services.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+              : Promise.resolve(true),
+            pkg.priceCurrency === 'USDT' &&
+            typeof c.services.pricingService.getLiveUsdRate === 'function'
+              ? c.services.pricingService.getLiveUsdRate().catch(() => null)
+              : Promise.resolve(null),
+          ]);
           const latestDiscounts = livePolicy.allowCatalogDiscounts
             ? await safeListActiveDiscounts(c.services.catalogDiscountService)
             : [];
-          const livePriced = resolvePackageWithUserPolicy(pkg, latestDiscounts, livePolicy);
+          const livePriced =
+            typeof c.services.pricingService.resolvePackagePrice === 'function'
+              ? c.services.pricingService.resolvePackagePrice(
+                  pkg,
+                  latestDiscounts,
+                  new Date(),
+                  livePolicy,
+                  {
+                    isFirstPurchase: !hasPaidPurchase,
+                    isRenewal: false,
+                    liveUsdRate: liveRate,
+                  }
+                )
+              : resolvePackagePolicyPricing(pkg, latestDiscounts, livePolicy, new Date(), {
+                  isFirstPurchase: !hasPaidPurchase,
+                  isRenewal: false,
+                  liveUsdRate: liveRate,
+                });
+          if (livePriced.currencyUnavailable) {
+            await c.answerCallbackQuery({
+              text: t(c, 'currency_rate_unavailable'),
+              show_alert: true,
+            });
+            return;
+          }
+          const resolvedCatalogDiscount =
+            'catalogDiscount' in livePriced
+              ? livePriced.catalogDiscount
+              : {
+                  originalPrice: livePriced.originalPrice,
+                  effectivePrice: livePriced.effectivePrice,
+                  discountAmount: livePriced.catalogDiscountAmount ?? 0,
+                  activeDiscountId: livePriced.activeDiscountId,
+                  activeDiscountTitle: livePriced.activeDiscountTitle,
+                  discountExpiresAt: livePriced.discountExpiresAt,
+                };
           const effectivePkg: PackageOption =
             livePriced.effectivePrice !== pkg.price
               ? { ...pkg, price: livePriced.effectivePrice }
@@ -1053,13 +1102,15 @@ function renderPackageButtons(
               displayedPrice,
               pendingPromo.quote?.code,
               balance,
-              livePriced.catalogDiscount,
+              resolvedCatalogDiscount,
               {
                 bonusGb,
                 creditLimit: livePolicy.creditLimit,
                 groupLabel: formatUserGroupDisplayLabel(livePolicy),
                 groupDiscountPercent: livePriced.groupDiscountPercent,
                 groupDiscountAmount: livePriced.groupDiscountAmount,
+                firstPurchaseApplied: Boolean(livePriced.firstPurchaseApplied),
+                originalPriceOverride: livePriced.originalPrice,
               }
             ),
             {
@@ -1096,7 +1147,22 @@ export const shopMenu = new Menu<MenuContext>('shop-menu', {
       typeof ctx.services.translationService?.getSetting === 'function'
         ? shopShowOutOfStock(ctx.services.translationService)
         : true;
-    const allShopPackages = ctx.services.pricingService.getPackages();
+    const allShopPackages = ctx.services.pricingService
+      .getPackages()
+      .filter((pkg) => pkg.forPurchase !== false);
+    const hasFirstPricePkg = allShopPackages.some((pkg) => pkg.firstPurchasePrice !== undefined);
+    const hasUsdtPkg = allShopPackages.some((pkg) => pkg.priceCurrency === 'USDT');
+    const [hasPaidPurchase, liveUsdRate] = await Promise.all([
+      hasFirstPricePkg &&
+      ctx.from?.id &&
+      typeof ctx.services.walletService.hasCompletedPaidPurchase === 'function'
+        ? ctx.services.walletService.hasCompletedPaidPurchase(ctx.from.id).catch(() => true)
+        : Promise.resolve(true),
+      hasUsdtPkg && typeof ctx.services.pricingService.getLiveUsdRate === 'function'
+        ? ctx.services.pricingService.getLiveUsdRate().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const shopPricingCtx = { isFirstPurchase: !hasPaidPurchase, liveUsdRate };
     const availabilityMap =
       typeof ctx.services.inventoryService?.getPackagesAvailabilityMap === 'function'
         ? await ctx.services.inventoryService
@@ -1105,8 +1171,10 @@ export const shopMenu = new Menu<MenuContext>('shop-menu', {
         : undefined;
     const filterVisiblePackages = (list: readonly PackageOption[]) =>
       showOutOfStock || !availabilityMap
-        ? list
-        : list.filter((pkg) => availabilityMap.get(pkg.id)?.available !== false);
+        ? list.filter((pkg) => pkg.forPurchase !== false)
+        : list.filter(
+            (pkg) => pkg.forPurchase !== false && availabilityMap.get(pkg.id)?.available !== false
+          );
 
     if (ctx.session.activeShopCategory) {
       const categoryPackages = filterVisiblePackages(
@@ -1126,7 +1194,14 @@ export const shopMenu = new Menu<MenuContext>('shop-menu', {
           )
           .row();
       } else {
-        renderPackageButtons(range, categoryPackages, activeDiscounts, userPolicy, availabilityMap);
+        renderPackageButtons(
+          range,
+          categoryPackages,
+          activeDiscounts,
+          userPolicy,
+          availabilityMap,
+          shopPricingCtx
+        );
       }
 
       range
@@ -1173,7 +1248,8 @@ export const shopMenu = new Menu<MenuContext>('shop-menu', {
         uncategorizedPackages,
         activeDiscounts,
         userPolicy,
-        availabilityMap
+        availabilityMap,
+        shopPricingCtx
       );
 
       if (customVolumeEnabled(ctx.services.translationService)) {

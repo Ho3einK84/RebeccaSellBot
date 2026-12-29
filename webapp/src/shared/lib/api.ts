@@ -157,6 +157,7 @@ import type {
   ConfigTransferPreviewResponse,
   ConfigTransferResponse,
   UserRenewalOptionsResponse,
+  UserAddonOptionsResponse,
   PromoQuoteResponse,
   PromoRedeemResponse,
   UserTrialStatus,
@@ -1857,6 +1858,11 @@ export const api = {
   getRenewalOptions: (configId: string): Promise<UserRenewalOptionsResponse> =>
     request<UserRenewalOptionsResponse>(
       `/api/user/configs/${encodeURIComponent(configId)}/renewal-options`
+    ),
+
+  getUserAddonOptions: (configId: string): Promise<UserAddonOptionsResponse> =>
+    request<UserAddonOptionsResponse>(
+      `/api/user/configs/${encodeURIComponent(configId)}/addon-options`
     ),
 
   quotePromo: (payload: {

@@ -20,6 +20,8 @@ import {
   ChevronUp,
   Link2,
   Zap,
+  Plus,
+  CalendarPlus,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -35,7 +37,12 @@ import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { useUserConfigUsage } from '../hooks/useUserPortalData.js';
-import type { CustomVolumeSettings, UserConfigRecord } from '@/shared/types/userPortal.js';
+import type {
+  CustomVolumeSettings,
+  UserAddonOptionsResponse,
+  UserConfigRecord,
+} from '@/shared/types/userPortal.js';
+import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import {
   ServiceStatusDot,
   ServiceStatusBadge,
@@ -104,6 +111,10 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   const [isTogglingStatus, setIsTogglingStatus] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
   const [isActivatingNextPlan, setIsActivatingNextPlan] = useState(false);
+  const [addonOptions, setAddonOptions] = useState<UserAddonOptionsResponse | null>(null);
+  const [activeAddonKind, setActiveAddonKind] = useState<'extra_gb' | 'extra_days' | null>(null);
+  const [addonQtyInput, setAddonQtyInput] = useState('10');
+  const [isPurchasingAddon, setIsPurchasingAddon] = useState(false);
   const [labelInput, setLabelInput] = useState('');
   const [isSavingLabel, setIsSavingLabel] = useState(false);
   const [showDirectLinks, setShowDirectLinks] = useState(false);
@@ -143,7 +154,22 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       setIsTransferModalOpen(false);
       setIsDeleteModalOpen(false);
       setShowDirectLinks(false);
+      setAddonOptions(null);
+      setActiveAddonKind(null);
+      return;
     }
+    let cancelled = false;
+    api
+      .getUserAddonOptions(configId)
+      .then((res) => {
+        if (!cancelled) setAddonOptions(res);
+      })
+      .catch(() => {
+        if (!cancelled) setAddonOptions(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, configId]);
 
   if (!isOpen || !config) return null;
@@ -311,6 +337,82 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
     triggerHaptic('medium');
     onClose();
     onRenewConfig?.(config);
+  };
+
+  const openAddonPanel = (kind: 'extra_gb' | 'extra_days') => {
+    triggerHaptic('selection');
+    if (activeAddonKind === kind) {
+      setActiveAddonKind(null);
+      return;
+    }
+    const minVal =
+      kind === 'extra_gb'
+        ? (addonOptions?.extraGb.minGb ?? 1)
+        : (addonOptions?.extraDays.minDays ?? 1);
+    const defaultVal = kind === 'extra_gb' ? Math.max(minVal, 10) : Math.max(minVal, 15);
+    const maxVal =
+      kind === 'extra_gb'
+        ? (addonOptions?.extraGb.maxGb ?? 500)
+        : (addonOptions?.extraDays.maxDays ?? 365);
+    setAddonQtyInput(String(Math.min(defaultVal, maxVal)));
+    setActiveAddonKind(kind);
+  };
+
+  const handleConfirmAddonPurchase = async () => {
+    if (!activeAddonKind || isPurchasingAddon || mutatingRef.current) return;
+    const qty = parseInt(normalizeInputDigits(addonQtyInput).trim(), 10);
+    const bounds =
+      activeAddonKind === 'extra_gb'
+        ? {
+            min: addonOptions?.extraGb.minGb ?? 1,
+            max: addonOptions?.extraGb.maxGb ?? 500,
+          }
+        : {
+            min: addonOptions?.extraDays.minDays ?? 1,
+            max: addonOptions?.extraDays.maxDays ?? 365,
+          };
+    if (!Number.isSafeInteger(qty) || qty < bounds.min || qty > bounds.max) {
+      triggerHaptic('error');
+      onNotify(t('common.error'), 'error');
+      return;
+    }
+    mutatingRef.current = true;
+    setIsPurchasingAddon(true);
+    triggerHaptic('medium');
+    try {
+      const checkout = await api.createCheckout({
+        kind: activeAddonKind,
+        configId: config.id,
+        addon: { quantity: qty },
+      });
+      await api.confirmCheckout(checkout.checkoutId);
+      await invalidateConfigQueries();
+      await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+      await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
+      triggerHaptic('success');
+      onNotify(
+        (activeAddonKind === 'extra_gb'
+          ? t('user.services.addonSuccessGb')
+          : t('user.services.addonSuccessDays')
+        ).replace('{qty}', formatNumber(qty)),
+        'success'
+      );
+      setActiveAddonKind(null);
+    } catch (err) {
+      triggerHaptic('error');
+      const msg =
+        err instanceof ApiClientError && err.code === 'INSUFFICIENT_BALANCE'
+          ? t('user.shop.insufficientBalance')
+          : err instanceof ApiClientError && err.code === 'PANEL_DOWN'
+            ? t('user.services.panelDownError')
+            : err instanceof ApiClientError && err.message
+              ? err.message
+              : t('common.error');
+      onNotify(msg, 'error');
+    } finally {
+      mutatingRef.current = false;
+      setIsPurchasingAddon(false);
+    }
   };
 
   const handleSaveLabel = async (nextLabel: string | null) => {
@@ -763,6 +865,137 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                 <RefreshCw className="w-4 h-4 shrink-0" />
                 <span>{t('user.services.renewService')}</span>
               </Button>
+            )}
+
+            {/* Extra GB & Extra Days Add-ons (No Traffic Reset) */}
+            {addonOptions && (addonOptions.extraGb.enabled || addonOptions.extraDays.enabled) && (
+              <div className="p-3 rounded-tile border border-line bg-surface-2 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-ink">
+                    {t('user.services.addonsTitle')}
+                  </span>
+                  <Badge variant="success" size="xs">
+                    {t('user.services.addonNoResetBadge')}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-ink-muted m-0">
+                  {t('user.services.addonsSubtitle')}
+                </p>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {addonOptions.extraGb.enabled && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={activeAddonKind === 'extra_gb' ? 'primary' : 'tonal'}
+                      disabled={!addonOptions.extraGb.eligible}
+                      onClick={() => openAddonPanel('extra_gb')}
+                      block
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t('user.services.addonExtraGbBtn')}</span>
+                    </Button>
+                  )}
+                  {addonOptions.extraDays.enabled && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={activeAddonKind === 'extra_days' ? 'primary' : 'tonal'}
+                      disabled={!addonOptions.extraDays.eligible}
+                      onClick={() => openAddonPanel('extra_days')}
+                      block
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t('user.services.addonExtraDaysBtn')}</span>
+                    </Button>
+                  )}
+                </div>
+
+                {activeAddonKind &&
+                  (() => {
+                    const isGb = activeAddonKind === 'extra_gb';
+                    const minVal = isGb
+                      ? addonOptions.extraGb.minGb
+                      : addonOptions.extraDays.minDays;
+                    const maxVal = isGb
+                      ? addonOptions.extraGb.maxGb
+                      : addonOptions.extraDays.maxDays;
+                    const unitPrice = isGb
+                      ? addonOptions.extraGb.effectivePricePerGb
+                      : addonOptions.extraDays.effectivePricePerDay;
+                    const presets = (isGb ? [5, 10, 25, 50] : [7, 15, 30, 60]).filter(
+                      (v) => v >= minVal && v <= maxVal
+                    );
+                    const parsedQty = parseInt(normalizeInputDigits(addonQtyInput).trim(), 10);
+                    const qtyValid =
+                      Number.isSafeInteger(parsedQty) && parsedQty >= minVal && parsedQty <= maxVal;
+                    const totalPrice = qtyValid ? parsedQty * unitPrice : 0;
+                    return (
+                      <div className="p-2.5 rounded-ctl bg-surface border border-line flex flex-col gap-2.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-medium text-ink-soft">
+                            {isGb
+                              ? t('user.services.addonGbQuantityLabel')
+                              : t('user.services.addonDaysQuantityLabel')}
+                          </span>
+                          <span className="text-ink-muted tnum">
+                            {t('user.services.addonUnitPriceLabel')}{' '}
+                            <strong className="text-ink">
+                              {formatToman(unitPrice)} {currency}
+                            </strong>
+                          </span>
+                        </div>
+                        {presets.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {presets.map((val) => (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() => setAddonQtyInput(String(val))}
+                                className={`px-2 py-1 rounded-ctl border text-[11px] font-medium tnum cursor-pointer ${
+                                  addonQtyInput === String(val)
+                                    ? 'bg-brand-soft border-brand/40 text-brand-fg'
+                                    : 'bg-surface-2 border-line text-ink-muted hover:text-ink'
+                                }`}
+                              >
+                                +{formatNumber(val)}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            dir="ltr"
+                            inputMode="numeric"
+                            value={addonQtyInput}
+                            onChange={(e) => setAddonQtyInput(e.target.value)}
+                            className="w-24 h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-sm font-semibold tnum text-center text-ink"
+                          />
+                          <div className="flex-1 text-end text-xs tnum">
+                            <span className="text-ink-muted">
+                              {t('user.services.addonTotalPriceLabel')}{' '}
+                            </span>
+                            <strong className="text-brand-fg">
+                              {formatToman(totalPrice)} {currency}
+                            </strong>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          disabled={!qtyValid || isPurchasingAddon}
+                          loading={isPurchasingAddon}
+                          onClick={() => void handleConfirmAddonPurchase()}
+                          block
+                        >
+                          <span>{t('user.services.addonBuyConfirmBtn')}</span>
+                        </Button>
+                      </div>
+                    );
+                  })()}
+              </div>
             )}
 
             {config.subUrl && (

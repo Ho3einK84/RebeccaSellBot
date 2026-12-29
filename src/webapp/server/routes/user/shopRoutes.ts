@@ -6,6 +6,7 @@ import {
   applyGroupDiscount,
   parseVolumePricingTiersJson,
   resolvePackagePolicyPricing,
+  type PackageOption,
 } from '../../../../domain/services/PricingService.js';
 import {
   type PurchaseCheckoutService,
@@ -52,12 +53,15 @@ import {
 } from './shared.js';
 
 interface CheckoutRequestBody {
-  kind?: 'new_config' | 'renew_config';
+  kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
   configId?: string;
   packageId?: string;
   custom?: {
     gb?: number;
     days?: number;
+  };
+  addon?: {
+    quantity?: number;
   };
   promoCode?: string;
   requestedUsername?: string;
@@ -121,7 +125,7 @@ export function registerUserShopRoutes(
         ? renewalRolloverEnabled(options.translationService)
         : true;
 
-      const [activeDiscounts, rawCategories, userPolicy] = await Promise.all([
+      const [activeDiscounts, rawCategories, userPolicy, hasPaidPurchase] = await Promise.all([
         safeListActiveDiscounts(options.catalogDiscountService),
         (async () => {
           try {
@@ -131,12 +135,21 @@ export function registerUserShopRoutes(
           }
         })(),
         safeGetEffectiveUserPolicy(options.userGroupService, telegramId),
+        typeof options.walletService.hasCompletedPaidPurchase === 'function'
+          ? options.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+          : Promise.resolve(true),
       ]);
+      const isFirstPurchase = !hasPaidPurchase;
 
       const now = new Date();
       const rawPackages = options.pricingService
         .getPackages(undefined, undefined, false)
-        .filter((p) => p.enabled !== false);
+        .filter((p) => p.enabled !== false && p.forPurchase !== false);
+      const needsUsdRate = rawPackages.some((p) => p.priceCurrency === 'USDT');
+      const liveUsdRate =
+        needsUsdRate && typeof options.pricingService.getLiveUsdRate === 'function'
+          ? await options.pricingService.getLiveUsdRate().catch(() => null)
+          : null;
       const showOutOfStock = options.translationService
         ? shopShowOutOfStock(options.translationService)
         : true;
@@ -149,13 +162,25 @@ export function registerUserShopRoutes(
       const mappedPackages = rawPackages.map((p) => {
         const priced =
           typeof options.pricingService!.resolvePackagePrice === 'function'
-            ? options.pricingService!.resolvePackagePrice(p, activeDiscounts, now, userPolicy)
+            ? options.pricingService!.resolvePackagePrice(p, activeDiscounts, now, userPolicy, {
+                isFirstPurchase,
+                isRenewal: false,
+                liveUsdRate,
+              })
             : (() => {
-                const resolved = resolvePackagePolicyPricing(p, activeDiscounts, userPolicy, now);
+                const resolved = resolvePackagePolicyPricing(p, activeDiscounts, userPolicy, now, {
+                  isFirstPurchase,
+                  isRenewal: false,
+                  liveUsdRate,
+                });
                 return {
                   originalPrice: resolved.originalPrice,
                   effectivePrice: resolved.effectivePrice,
-                  discountAmount: Math.max(0, p.price - resolved.effectivePrice),
+                  discountAmount: Math.max(0, resolved.originalPrice - resolved.effectivePrice),
+                  firstPurchaseApplied: resolved.firstPurchaseApplied,
+                  appliedUsdtRate: resolved.appliedUsdtRate,
+                  currencyUnavailable: resolved.currencyUnavailable,
+                  currencyUnavailableReason: resolved.currencyUnavailableReason,
                   groupDiscountPercent: resolved.groupDiscountPercent,
                   groupDiscountAmount: resolved.groupDiscountAmount,
                   catalogDiscountAmount: resolved.catalogDiscount.discountAmount,
@@ -164,15 +189,23 @@ export function registerUserShopRoutes(
                 };
               })();
         const avail = availabilityMap?.get(p.id);
+        const currencyBlocked = Boolean(priced.currencyUnavailable);
         return {
           id: p.id,
           name: localizePackageName(p.id, p.name, locale, options.translationService),
           gbAmount: p.gbAmount,
           durationDays: p.durationDays,
+          durationHours: p.durationHours ?? null,
           price: priced.effectivePrice,
           originalPrice: priced.originalPrice,
           effectivePrice: priced.effectivePrice,
           discountAmount: priced.discountAmount,
+          firstPurchasePrice: p.firstPurchasePrice ?? null,
+          firstPurchaseApplied: Boolean(priced.firstPurchaseApplied),
+          priceCurrency: p.priceCurrency ?? 'IRT',
+          currencyPrice: p.currencyPrice ?? null,
+          appliedUsdtRate: priced.appliedUsdtRate ?? null,
+          checkoutNote: p.checkoutNote ?? null,
           groupDiscountPercent: priced.groupDiscountPercent ?? 0,
           groupDiscountAmount: priced.groupDiscountAmount ?? 0,
           catalogDiscountAmount: priced.catalogDiscountAmount ?? 0,
@@ -189,8 +222,10 @@ export function registerUserShopRoutes(
           featured: p.id.includes('popular') || p.id.includes('best') || p.id.includes('pro'),
           remainingStock: avail ? avail.effectiveRemaining : null,
           lowStock: avail?.lowStock ?? false,
-          available: avail?.available ?? true,
-          unavailableReason: avail?.unavailableReason ?? null,
+          available: !currencyBlocked && (avail?.available ?? true),
+          unavailableReason: currencyBlocked
+            ? (priced.currencyUnavailableReason ?? 'currency_rate_unavailable')
+            : (avail?.unavailableReason ?? null),
           userLimitReached: avail?.userLimitReached ?? false,
           maxPurchasesPerUser: avail?.maxPurchasesPerUser ?? null,
         };
@@ -620,11 +655,18 @@ export function registerUserShopRoutes(
         return reply.code(400).send({ error: 'Invalid checkout request', code: 'INVALID_REQUEST' });
       }
 
-      if (body.kind !== undefined && body.kind !== 'new_config' && body.kind !== 'renew_config') {
+      if (
+        body.kind !== undefined &&
+        body.kind !== 'new_config' &&
+        body.kind !== 'renew_config' &&
+        body.kind !== 'extra_gb' &&
+        body.kind !== 'extra_days'
+      ) {
         return reply.code(400).send({ error: 'Invalid checkout kind', code: 'INVALID_REQUEST' });
       }
-      const kind: 'new_config' | 'renew_config' =
-        body.kind === 'renew_config' ? 'renew_config' : 'new_config';
+      const kind: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days' =
+        body.kind ?? 'new_config';
+      const isAddonKind = kind === 'extra_gb' || kind === 'extra_days';
 
       const isAdmin =
         Boolean(options.adminService?.isAdmin?.(telegramId)) ||
@@ -662,12 +704,10 @@ export function registerUserShopRoutes(
             Awaited<ReturnType<NonNullable<typeof options.configService>['getOwnedConfigById']>>
           >
         | undefined;
-      if (kind === 'renew_config') {
+      if (kind === 'renew_config' || isAddonKind) {
         const configId = typeof body.configId === 'string' ? body.configId.trim() : '';
         if (!configId || !options.configService) {
-          return reply
-            .code(400)
-            .send({ error: 'configId is required for renewal', code: 'INVALID_REQUEST' });
+          return reply.code(400).send({ error: 'configId is required', code: 'INVALID_REQUEST' });
         }
         const owned = await options.configService.getOwnedConfigById(telegramId, configId);
         if (!owned) {
@@ -680,16 +720,6 @@ export function registerUserShopRoutes(
         renewConfig = owned;
       }
 
-      const hasPackageId = typeof body.packageId === 'string' && body.packageId.trim().length > 0;
-      const hasCustom =
-        body.custom !== undefined && typeof body.custom === 'object' && body.custom !== null;
-
-      if ((!hasPackageId && !hasCustom) || (hasPackageId && hasCustom)) {
-        return reply
-          .code(400)
-          .send({ error: 'Provide either packageId or custom volume', code: 'INVALID_REQUEST' });
-      }
-
       if (!options.pricingService) {
         return reply.code(500).send({ error: 'Pricing service unavailable' });
       }
@@ -699,28 +729,142 @@ export function registerUserShopRoutes(
         safeGetEffectiveUserPolicy(options.userGroupService, telegramId),
       ]);
 
-      const resolved = resolvePurchasePackage({
-        packageId: hasPackageId ? body.packageId : undefined,
-        custom: hasCustom ? body.custom : undefined,
-        pricingService: options.pricingService,
-        translationService: options.translationService,
-        userPolicy,
-        activeDiscounts,
-      });
+      let pkg: PackageOption;
+      let target: { panelId?: string; serviceId?: number };
+      let afterCatalogPrice: number;
+      let originalPrice: number;
+      let totalPrePromoDiscount: number;
+      let groupDiscountPercent: number;
+      let groupDiscountAmount: number;
+      let catalogDiscountAmount: number;
+      let activeDiscountTitle: string | null;
+      let discountExpiresAt: Date | null;
+      let firstPurchaseApplied = false;
+      let appliedUsdtRate: number | undefined;
+      let hasCustom = false;
 
-      if (!resolved.success) {
-        return reply.code(resolved.status).send({ error: resolved.error, code: resolved.code });
+      if (isAddonKind) {
+        const rawQty = Number(body.addon?.quantity);
+        if (!Number.isSafeInteger(rawQty) || rawQty <= 0) {
+          return reply.code(400).send({
+            error: 'Valid add-on quantity is required',
+            code: 'INVALID_ADDON_QUANTITY',
+          });
+        }
+        if (renewConfig!.panelStatus === 'disabled') {
+          return reply.code(409).send({
+            error: 'Disabled config cannot receive add-ons',
+            code: 'CONFIG_DISABLED_CANNOT_ADDON',
+          });
+        }
+        if (kind === 'extra_gb') {
+          if (renewConfig!.panelStatus === 'expired') {
+            return reply.code(409).send({
+              error: 'Expired config cannot add extra traffic',
+              code: 'CONFIG_EXPIRED_CANNOT_ADD_GB',
+            });
+          }
+          if (!renewConfig!.panelDataLimit || renewConfig!.panelDataLimit <= 0) {
+            return reply.code(409).send({
+              error: 'Unlimited config cannot add extra traffic',
+              code: 'CONFIG_UNLIMITED_CANNOT_ADD_GB',
+            });
+          }
+        } else if (
+          renewConfig!.panelStatus !== 'on_hold' &&
+          (!renewConfig!.panelExpire || renewConfig!.panelExpire <= 0)
+        ) {
+          return reply.code(409).send({
+            error: 'Never-expiring config cannot add extra days',
+            code: 'CONFIG_NEVER_EXPIRES_CANNOT_ADD_DAYS',
+          });
+        }
+        let addonQuote;
+        try {
+          addonQuote = options.pricingService.getAddonQuote(kind, rawQty, userPolicy);
+        } catch (err) {
+          const code = err instanceof Error ? err.message : 'INVALID_ADDON_QUANTITY';
+          return reply.code(400).send({ error: code, code });
+        }
+        pkg = {
+          id: kind === 'extra_gb' ? `addon_gb_${rawQty}` : `addon_days_${rawQty}`,
+          name: kind === 'extra_gb' ? `+${rawQty} GB` : `+${rawQty} Days`,
+          gbAmount: kind === 'extra_gb' ? rawQty : 0,
+          durationDays: kind === 'extra_days' ? rawQty : 0,
+          price: addonQuote.finalPrice,
+          panelId: renewConfig!.panelId,
+          serviceId: renewConfig!.serviceId,
+        };
+        target = { panelId: renewConfig!.panelId, serviceId: renewConfig!.serviceId };
+        afterCatalogPrice = addonQuote.finalPrice;
+        originalPrice = addonQuote.originalPrice;
+        totalPrePromoDiscount = addonQuote.groupDiscountAmount;
+        groupDiscountPercent = addonQuote.groupDiscountPercent;
+        groupDiscountAmount = addonQuote.groupDiscountAmount;
+        catalogDiscountAmount = 0;
+        activeDiscountTitle = null;
+        discountExpiresAt = null;
+      } else {
+        const hasPackageId = typeof body.packageId === 'string' && body.packageId.trim().length > 0;
+        hasCustom =
+          body.custom !== undefined && typeof body.custom === 'object' && body.custom !== null;
+
+        if ((!hasPackageId && !hasCustom) || (hasPackageId && hasCustom)) {
+          return reply
+            .code(400)
+            .send({ error: 'Provide either packageId or custom volume', code: 'INVALID_REQUEST' });
+        }
+
+        const isRenewal = kind === 'renew_config';
+        const candidatePkg =
+          hasPackageId && body.packageId
+            ? options.pricingService.getPackageById(body.packageId)
+            : undefined;
+        const [isFirstPurchase, liveUsdRate] = await Promise.all([
+          !isRenewal &&
+          candidatePkg?.firstPurchasePrice !== undefined &&
+          typeof options.walletService.hasCompletedPaidPurchase === 'function'
+            ? options.walletService
+                .hasCompletedPaidPurchase(telegramId)
+                .then((hasPaid) => !hasPaid)
+                .catch(() => false)
+            : Promise.resolve(false),
+          candidatePkg?.priceCurrency === 'USDT' &&
+          typeof options.pricingService.getLiveUsdRate === 'function'
+            ? options.pricingService.getLiveUsdRate().catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const resolved = resolvePurchasePackage({
+          packageId: hasPackageId ? body.packageId : undefined,
+          custom: hasCustom ? body.custom : undefined,
+          pricingService: options.pricingService,
+          translationService: options.translationService,
+          userPolicy,
+          activeDiscounts,
+          isRenewal,
+          isFirstPurchase,
+          liveUsdRate,
+        });
+
+        if (!resolved.success) {
+          return reply.code(resolved.status).send({ error: resolved.error, code: resolved.code });
+        }
+
+        pkg = resolved.pkg;
+        target = resolved.target;
+        afterCatalogPrice = resolved.quotedAmount;
+        originalPrice = resolved.originalPrice ?? afterCatalogPrice;
+        totalPrePromoDiscount =
+          resolved.discountAmount ?? Math.max(0, originalPrice - afterCatalogPrice);
+        groupDiscountPercent = resolved.groupDiscountPercent ?? 0;
+        groupDiscountAmount = resolved.groupDiscountAmount ?? 0;
+        catalogDiscountAmount = resolved.catalogDiscountAmount ?? 0;
+        activeDiscountTitle = resolved.activeDiscountTitle ?? null;
+        discountExpiresAt = resolved.discountExpiresAt ?? null;
+        firstPurchaseApplied = Boolean(resolved.firstPurchaseApplied);
+        appliedUsdtRate = resolved.appliedUsdtRate;
       }
-
-      const { pkg, target, quotedAmount: afterCatalogPrice } = resolved;
-      const originalPrice = resolved.originalPrice ?? afterCatalogPrice;
-      const totalPrePromoDiscount =
-        resolved.discountAmount ?? Math.max(0, originalPrice - afterCatalogPrice);
-      const groupDiscountPercent = resolved.groupDiscountPercent ?? 0;
-      const groupDiscountAmount = resolved.groupDiscountAmount ?? 0;
-      const catalogDiscountAmount = resolved.catalogDiscountAmount ?? 0;
-      const activeDiscountTitle = resolved.activeDiscountTitle ?? null;
-      const discountExpiresAt = resolved.discountExpiresAt ?? null;
 
       if (
         renewConfig &&
@@ -768,6 +912,13 @@ export function registerUserShopRoutes(
             afterCatalogPrice,
             pkg.gbAmount
           );
+          if (kind === 'extra_days' && quote.type === 'gift_gb') {
+            return reply.code(400).send({
+              error: 'promo_invalid',
+              code: 'PROMO_INVALID',
+              messageKey: 'promo_invalid',
+            });
+          }
           appliedPromo = {
             code: quote.code,
             type: quote.type,
@@ -911,6 +1062,7 @@ export function registerUserShopRoutes(
           ...(appliedPromo ? { promoCode: appliedPromo.code } : {}),
           ...(requestedUsername ? { requestedUsername } : {}),
           ...(requestedUseNextPlan ? { useNextPlan: true } : {}),
+          ...(pkg.durationHours !== undefined ? { durationHours: pkg.durationHours } : {}),
           quotedAmount,
         });
       } catch (err: unknown) {
@@ -940,18 +1092,19 @@ export function registerUserShopRoutes(
         : true;
       const rolloverEnabled = pkg.rolloverQuota ?? defaultRollover;
       const finalGb = appliedPromo ? appliedPromo.finalGb : checkout.gbAmount;
-      const rolloverPreview = renewConfig
-        ? computeRolloverPreview({
-            enabled: rolloverEnabled,
-            addedGb: finalGb,
-            addedDays: checkout.durationDays,
-            dataLimitBytes: renewConfig.panelDataLimit,
-            usedTrafficBytes: renewConfig.panelUsedTraffic,
-            expireTimestampSec: renewConfig.panelExpire,
-            status: renewConfig.panelStatus,
-            onHoldExpireDurationSec: renewConfig.panelOnHoldExpireDuration ?? null,
-          })
-        : undefined;
+      const rolloverPreview =
+        kind === 'renew_config' && renewConfig
+          ? computeRolloverPreview({
+              enabled: rolloverEnabled,
+              addedGb: finalGb,
+              addedDays: checkout.durationDays,
+              dataLimitBytes: renewConfig.panelDataLimit,
+              usedTrafficBytes: renewConfig.panelUsedTraffic,
+              expireTimestampSec: renewConfig.panelExpire,
+              status: renewConfig.panelStatus,
+              onHoldExpireDurationSec: renewConfig.panelOnHoldExpireDuration ?? null,
+            })
+          : undefined;
 
       trackFunnelEvent('checkout_start');
 
@@ -971,6 +1124,12 @@ export function registerUserShopRoutes(
         bonusGb: appliedPromo?.bonusGb ?? 0,
         finalGb,
         days: checkout.durationDays,
+        durationHours: checkout.durationHours ?? pkg.durationHours ?? null,
+        checkoutNote: pkg.checkoutNote ?? null,
+        firstPurchaseApplied,
+        priceCurrency: pkg.priceCurrency ?? 'IRT',
+        currencyPrice: pkg.currencyPrice ?? null,
+        appliedUsdtRate: appliedUsdtRate ?? null,
         price: checkout.quotedAmount,
         basePrice: checkout.amount,
         quotedAmount: checkout.quotedAmount,
@@ -1118,19 +1277,24 @@ export function registerUserShopRoutes(
         typeof options.pricingService?.getPackageById === 'function'
           ? options.pricingService.getPackageById(checkout.packageId)
           : undefined;
-      const isRenewal = checkout.kind === 'renew_config';
+      const checkoutKind = checkout.kind as
+        'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
+      const isRenewal = checkoutKind === 'renew_config';
+      const isAddon = checkoutKind === 'extra_gb' || checkoutKind === 'extra_days';
+      const isExistingConfigOp = isRenewal || isAddon;
 
       const defaultOnHold = options.translationService
         ? onHoldDefaultEnabled(options.translationService)
         : false;
-      const startOnFirstUse = !isRenewal && (resolvedPkg?.startOnFirstUse ?? defaultOnHold);
+      const startOnFirstUse =
+        !isExistingConfigOp && (resolvedPkg?.startOnFirstUse ?? defaultOnHold);
 
       // Resolve config username & execute saga inside one try/catch so any
       // failure cleanly marks the checkout failed (except PurchaseOutcomePendingError).
       try {
         let configName: string;
         let configUserLabel: string | null = null;
-        if (isRenewal) {
+        if (isExistingConfigOp) {
           const targetConfig =
             checkout.configId && options.configService
               ? await options.configService.getOwnedConfigById(telegramId, checkout.configId)
@@ -1162,27 +1326,30 @@ export function registerUserShopRoutes(
           telegramId,
           amount: checkout.amount,
           maxAmount: checkout.quotedAmount,
-          type: isRenewal ? 'renew_config' : 'new_config',
+          type: checkoutKind,
           configUsername: configName,
           gbAmount: checkout.gbAmount,
           durationDays: checkout.durationDays,
+          ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
           panelId: checkout.panelId,
           serviceId: checkout.serviceId,
           packageId: checkout.packageId,
           packageName: checkout.packageName,
           checkoutId: checkout.id,
           ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
-          ...(!isRenewal && resolvedPkg?.startOnFirstUse !== undefined
+          ...(!isExistingConfigOp && resolvedPkg?.startOnFirstUse !== undefined
             ? { startOnFirstUse: resolvedPkg.startOnFirstUse }
             : {}),
           ...(isRenewal && resolvedPkg?.rolloverQuota !== undefined
             ? { rolloverQuota: resolvedPkg.rolloverQuota }
             : {}),
-          ...(resolvedPkg?.ipLimit !== undefined ? { ipLimit: resolvedPkg.ipLimit } : {}),
-          ...(resolvedPkg?.speedLimitKbps !== undefined
+          ...(!isAddon && resolvedPkg?.ipLimit !== undefined
+            ? { ipLimit: resolvedPkg.ipLimit }
+            : {}),
+          ...(!isAddon && resolvedPkg?.speedLimitKbps !== undefined
             ? { speedLimitKbps: resolvedPkg.speedLimitKbps }
             : {}),
-          ...(resolvedPkg?.dataLimitResetStrategy !== undefined
+          ...(!isAddon && resolvedPkg?.dataLimitResetStrategy !== undefined
             ? { dataLimitResetStrategy: resolvedPkg.dataLimitResetStrategy }
             : {}),
           ...(isRenewal && checkout.useNextPlan ? { useNextPlan: true } : {}),
@@ -1192,7 +1359,7 @@ export function registerUserShopRoutes(
         trackFunnelEvent('purchase_confirm');
 
         // Mirror permanent subscription artifact to user's Telegram chat (non-blocking)
-        if (options.botApi && options.translationService) {
+        if (!isAddon && options.botApi && options.translationService) {
           let artifactGbAmount = checkout.gbAmount;
           if (
             checkout.gbAmount > 0 &&
@@ -1242,7 +1409,7 @@ export function registerUserShopRoutes(
 
         return reply.code(200).send({
           success: true,
-          kind: isRenewal ? 'renew_config' : 'new_config',
+          kind: checkoutKind,
           ...(checkout.configId ? { configId: checkout.configId } : {}),
           configUsername: result.configUsername,
           subUrl: result.subUrl,
