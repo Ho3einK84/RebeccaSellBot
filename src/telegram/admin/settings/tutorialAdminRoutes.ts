@@ -101,7 +101,7 @@ export async function renderTutorialAdminScreen(
       .row();
   }
 
-  kb.text(isFa ? '🔄 بازنشانی به پیش‌فرض‌های Aurora' : '🔄 Reset to Defaults', 'adm:tut:rst').row();
+  kb.text(isFa ? '🔄 بازنشانی به پیش‌فرض‌ها' : '🔄 Reset to Defaults', 'adm:tut:rst').row();
 
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:cfg',

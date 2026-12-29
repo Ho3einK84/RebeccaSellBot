@@ -769,13 +769,21 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
 
       const auditRes = await app.inject({
         method: 'GET',
-        url: '/api/admin/audit-logs?action=admin_config_transferred&page=1',
+        url: '/api/admin/audit-logs?action=admin_config_transferred&category=services&search=alice&page=1',
         cookies: { session: adminSession },
       });
       expect(auditRes.statusCode).toBe(200);
-      expect(auditRes.json().logs).toHaveLength(1);
+      const auditJson = auditRes.json();
+      expect(auditJson.logs).toHaveLength(1);
+      expect(auditJson.items).toHaveLength(1);
+      expect(auditJson.limit).toBeGreaterThan(0);
       expect(listGlobalAuditLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ action: 'admin_config_transferred', page: 1 })
+        expect.objectContaining({
+          action: 'admin_config_transferred',
+          category: 'services',
+          search: 'alice',
+          page: 1,
+        })
       );
 
       const usageRes = await app.inject({

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { parseAuditCategory } from '../../../../domain/services/AuditActionCatalog.js';
 import { clampPositiveInt, type AdminRoutesServices } from './shared.js';
 
 function parseOptionalNonNegativeInt(raw: string | undefined): number | undefined {
@@ -32,6 +33,8 @@ export function registerAdminAuditLogRoutes(
       actorTelegramId?: string;
       targetTelegramId?: string;
       action?: string;
+      category?: string;
+      search?: string;
       from?: string;
       to?: string;
       page?: string;
@@ -52,33 +55,46 @@ export function registerAdminAuditLogRoutes(
     const from = parseOptionalDate(q.from, false);
     const to = parseOptionalDate(q.to, true);
     const action = typeof q.action === 'string' && q.action.trim() ? q.action.trim() : undefined;
+    const category = parseAuditCategory(q.category);
+    const search =
+      typeof q.search === 'string' && q.search.trim() ? q.search.trim().slice(0, 120) : undefined;
 
     const result = await services.userService.listGlobalAuditLogs({
       ...(actorTelegramId !== undefined ? { actorTelegramId } : {}),
       ...(targetTelegramId !== undefined && targetTelegramId > 0 ? { targetTelegramId } : {}),
       ...(action ? { action } : {}),
+      ...(category ? { category } : {}),
+      ...(search ? { search } : {}),
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
       page,
       limit,
     });
 
+    const mapped = result.logs.map((row) => ({
+      id: row.id,
+      actorTelegramId: row.actorTelegramId,
+      action: row.action,
+      entityType: row.entityType,
+      entityId: row.entityId,
+      targetTelegramId: row.targetTelegramId ?? null,
+      metadata: row.metadata ?? null,
+      createdAt:
+        row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
+      actorProfile: row.actorProfile ?? null,
+      targetProfile: row.targetProfile ?? null,
+      actorUsername: row.actorProfile?.username ?? null,
+      actorFirstName: row.actorProfile?.firstName ?? null,
+      targetUsername: row.targetProfile?.username ?? null,
+      targetFirstName: row.targetProfile?.firstName ?? null,
+    }));
+
     return reply.code(200).send({
-      logs: result.logs.map((row) => ({
-        id: row.id,
-        actorTelegramId: row.actorTelegramId,
-        action: row.action,
-        entityType: row.entityType,
-        entityId: row.entityId,
-        targetTelegramId: row.targetTelegramId ?? null,
-        metadata: row.metadata ?? null,
-        createdAt:
-          row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
-        actorProfile: row.actorProfile ?? null,
-        targetProfile: row.targetProfile ?? null,
-      })),
+      items: mapped,
+      logs: mapped,
       total: result.total,
       page: result.page,
+      limit,
       totalPages: result.totalPages,
       availableActions: result.availableActions,
       availableActors: result.availableActors,

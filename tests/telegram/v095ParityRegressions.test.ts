@@ -124,18 +124,24 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
     const tutorialService = new TutorialService(ts);
 
     const renderedMarkups: unknown[] = [];
+    const renderedTexts: string[] = [];
     const ctx = {
       from: { id: 12345, username: 'owner' },
       chat: { id: 12345, type: 'private' },
       session: { locale: 'fa' },
       answerCallbackQuery: vi.fn(async () => true),
-      reply: vi.fn(async (_text: string, opts?: { reply_markup?: unknown }) => {
+      reply: vi.fn(async (text: string, opts?: { reply_markup?: unknown }) => {
+        renderedTexts.push(text);
         renderedMarkups.push(opts?.reply_markup);
         return { message_id: 100 };
       }),
       api: {
-        editMessageText: vi.fn(async () => ({ message_id: 100 })),
-        sendMessage: vi.fn(async (_c: number, _t: string, opts?: { reply_markup?: unknown }) => {
+        editMessageText: vi.fn(async (_c: number, _m: number, text: string) => {
+          renderedTexts.push(text);
+          return { message_id: 100 };
+        }),
+        sendMessage: vi.fn(async (_c: number, text: string, opts?: { reply_markup?: unknown }) => {
+          renderedTexts.push(text);
           renderedMarkups.push(opts?.reply_markup);
           return { message_id: 100 };
         }),
@@ -160,8 +166,24 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
                 metadata: null,
                 createdAt: new Date(),
               },
+              {
+                id: 'aud_2',
+                actorTelegramId: 12345,
+                action: 'admin_delete_panel_service',
+                entityType: 'panel_service',
+                entityId: 'svc_7',
+                targetTelegramId: null,
+                metadata: JSON.stringify({ serviceName: 'DE-Main', source: 'webapp' }),
+                createdAt: new Date(),
+                actorProfile: {
+                  telegramId: 12345,
+                  username: 'owner',
+                  firstName: 'Owner',
+                  lastName: null,
+                },
+              },
             ],
-            total: 1,
+            total: 2,
             page: 1,
             totalPages: 1,
             availableActions: ['admin_auto_create_report_topics'],
@@ -184,10 +206,15 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
       },
     } as unknown as MenuContext;
 
-    const settingsCallbacks = collectCallbackData(buildAdminSettingsHubKeyboard(ctx));
+    const settingsKb = buildAdminSettingsHubKeyboard(ctx);
+    const settingsCallbacks = collectCallbackData(settingsKb);
     expect(settingsCallbacks).toContain('adm:rg:m');
     expect(settingsCallbacks).toContain('adm:tut:m');
     expect(settingsCallbacks).toContain('adm:aud:p:1');
+    const rgButton = settingsKb.inline_keyboard
+      .flat()
+      .find((b) => 'callback_data' in b && b.callback_data === 'adm:rg:m');
+    expect(rgButton?.text).toBe('📣 گروه گزارش');
 
     const salesCallbacks = collectCallbackData(buildAdminSalesHubKeyboard(ctx));
     expect(salesCallbacks).toContain('adm:pgft:m');
@@ -199,12 +226,27 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
       'adm:tut:m',
       'adm:tut:ls:android',
       'adm:aud:p:1',
+      'adm:aud:f:c_svc:1',
       'adm:pgft:m',
       'adm:rff:q:1',
     ]) {
       const handled = await dispatchAdminRoute(ctx, route);
       expect(handled).toBe(true);
     }
+
+    // No "Aurora" string leaks into Telegram tutorials buttons/screens
+    const allButtonLabels = renderedMarkups.flatMap((m) => {
+      const kb = m as { inline_keyboard?: Array<Array<{ text?: string }>> } | undefined;
+      return (kb?.inline_keyboard ?? []).flat().map((b) => b.text ?? '');
+    });
+    expect(allButtonLabels.some((lbl) => /aurora/i.test(lbl))).toBe(false);
+    expect(renderedTexts.some((txt) => /aurora/i.test(txt))).toBe(false);
+
+    // Telegram Global Audit Log renders admin_delete_panel_service cleanly without raw escaped underscores
+    const auditRender = renderedTexts.find((txt) => txt.includes('لاگ ممیزی سراسری'));
+    expect(auditRender).toBeTruthy();
+    expect(auditRender).toContain('حذف سرویس از پنل');
+    expect(auditRender).not.toContain('admin\\_delete\\_panel\\_service');
 
     // Auto-create in Telegram created all 6 Forum topics
     expect(Object.values(reportGroupService.getConfig().topics).every((id) => id !== null)).toBe(

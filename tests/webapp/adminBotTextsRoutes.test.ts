@@ -144,6 +144,17 @@ describe('Admin Bot Texts & Buttons API (/api/admin/bot-texts)', () => {
     expect(summaryRes.json().botTexts.customizedFaCount).toBe(1);
     expect(summaryRes.json().botTexts.customizedTotalCount).toBe(1);
 
+    // 5b. Direct GET /api/admin/bot-texts/:key returns exact item with counterpart default value
+    const singleItemRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/bot-texts/menu_buy_subscription?locale=en',
+      cookies: { session },
+    });
+    expect(singleItemRes.statusCode).toBe(200);
+    expect(singleItemRes.json().item.key).toBe('menu_buy_subscription');
+    expect(singleItemRes.json().item.otherLocaleDefaultValue).toBeTruthy();
+    expect(singleItemRes.json().item.otherLocaleCustomized).toBe(true);
+
     // 6. Reset override via DELETE and verify audit log
     const resetRes = await app.inject({
       method: 'DELETE',

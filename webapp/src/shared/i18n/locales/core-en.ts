@@ -750,7 +750,7 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       osWindows: 'Windows',
       osMacos: 'macOS',
       installBtn: 'Download / Install',
-      smartConnectBtn: 'SmartConnect Now',
+      smartConnectBtn: 'Direct Connect',
       selectServiceLabel: 'Service for direct connect:',
       noActiveServiceHint:
         'Once you have an active service, one-tap SmartConnect will appear right here.',

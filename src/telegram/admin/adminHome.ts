@@ -555,7 +555,7 @@ export function buildAdminSettingsHubKeyboard(ctx: MenuContext): InlineKeyboard 
     .text(t(ctx, 'admin_cfg_service_button'), 'adm:cfg:svc')
     .text(t(ctx, 'admin_menu_texts'), 'adm:txt:hub')
     .row()
-    .text(isFa ? '📣 گروه گزارش و گزارش روزانه' : '📣 Report Group & Daily', 'adm:rg:m')
+    .text(isFa ? '📣 گروه گزارش' : '📣 Report Group', 'adm:rg:m')
     .text(isFa ? '📖 آموزش اتصال دستگاه‌ها' : '📖 Device Tutorials', 'adm:tut:m')
     .row()
     .text(t(ctx, 'admin_menu_webapp_settings'), 'adm:cfg:web')
@@ -600,7 +600,7 @@ export async function renderAdminSettingsHub(
             value: buildStatusBadge(ctx, botEnabled ? 'active' : 'inactive'),
           },
           {
-            label: isFa ? 'گروه گزارش (Audit)' : 'Report Group',
+            label: isFa ? 'گروه گزارش' : 'Report Group',
             value: buildStatusBadge(ctx, reportGroupConfigured ? 'active' : 'inactive'),
           },
           {

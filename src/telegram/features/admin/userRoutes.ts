@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
 import { InlineKeyboard, type Bot } from 'grammy';
+import {
+  getAuditActionMeta,
+  humanizeAuditAction,
+} from '../../../domain/services/AuditActionCatalog.js';
 import type { AdminUserListFilter, MenuContext } from '../../types.js';
 import {
   buildAdminEmptyState,
@@ -2118,8 +2122,10 @@ function getAuditActionEmoji(action: string): string {
     case 'admin_delete_promo':
     case 'admin_delete_catalog_discount':
       return '🗑️';
-    default:
-      return '🛡️';
+    default: {
+      const meta = getAuditActionMeta(action);
+      return meta?.emoji ?? '🛡️';
+    }
   }
 }
 
@@ -2307,8 +2313,13 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
       return resolveContextLocale(ctx) === 'fa'
         ? 'بازنشانی متن/دکمه ربات'
         : 'Bot Text/Button Reset';
-    default:
-      return escapeTelegramMarkdown(action.replace(/_/g, ' '));
+    default: {
+      const meta = getAuditActionMeta(action);
+      if (meta) {
+        return resolveContextLocale(ctx) === 'fa' ? meta.fa : meta.en;
+      }
+      return escapeTelegramMarkdown(humanizeAuditAction(action));
+    }
   }
 }
 

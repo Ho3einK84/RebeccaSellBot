@@ -746,7 +746,7 @@ export const coreFa = {
       osWindows: 'ویندوز',
       osMacos: 'مک (macOS)',
       installBtn: 'دانلود و نصب',
-      smartConnectBtn: 'اتصال مستقیم (SmartConnect)',
+      smartConnectBtn: 'اتصال مستقیم',
       selectServiceLabel: 'سرویس برای اتصال مستقیم:',
       noActiveServiceHint:
         'پس از خرید یا دریافت سرویس فعال، دکمهٔ اتصال مستقیم همین‌جا فعال می‌شود.',

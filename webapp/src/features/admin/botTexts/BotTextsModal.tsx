@@ -8,13 +8,18 @@ import {
   X,
   RotateCcw,
   Check,
+  Copy,
   Loader2,
   Sparkles,
   User,
   Shield,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Eye,
+  Bold,
+  Italic,
+  Code2,
 } from 'lucide-react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
@@ -33,7 +38,6 @@ import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
-import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 
@@ -63,6 +67,47 @@ function extractPlaceholders(value: string): string[] {
   return [...found].sort();
 }
 
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i--) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function validateTelegramMarkdownClient(text: string): boolean {
+  if (!text) return true;
+  let inBacktick = false;
+  let inAsterisk = false;
+  let inUnderscore = false;
+  let inLinkText = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '`') {
+      if (inBacktick || !isEscapedAt(text, i)) {
+        inBacktick = !inBacktick;
+      }
+      continue;
+    }
+    if (inBacktick) continue;
+    if (ch === '*') {
+      if (!inAsterisk && isEscapedAt(text, i)) continue;
+      inAsterisk = !inAsterisk;
+    } else if (ch === '_') {
+      if (!inUnderscore && isEscapedAt(text, i)) continue;
+      inUnderscore = !inUnderscore;
+    } else if (ch === '[') {
+      if (isEscapedAt(text, i)) continue;
+      inLinkText = true;
+    } else if (ch === ']') {
+      if (isEscapedAt(text, i)) continue;
+      inLinkText = false;
+    }
+  }
+  return !inBacktick && !inAsterisk && !inUnderscore && !inLinkText;
+}
+
 function renderSamplePreview(item: BotTextItemDto, value: string, editLocale: 'fa' | 'en'): string {
   let out = value;
   for (const ph of item.placeholders) {
@@ -70,6 +115,76 @@ function renderSamplePreview(item: BotTextItemDto, value: string, editLocale: 'f
     out = out.replaceAll(`{${ph.name}}`, sample);
   }
   return out;
+}
+
+/**
+ * Safely render Telegram Markdown v1 (*bold*, _italic_, `code`, ```pre```, [text](url))
+ * into React elements with zero dangerouslySetInnerHTML so live preview matches Telegram.
+ */
+function renderTelegramMarkdownNodes(text: string): React.ReactNode[] {
+  const tokenRe =
+    /(```[\s\S]*?```|`[^`\n]+`|\*[^*\n]+\*|_[^_\n]+_|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/gu;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let keyCounter = 0;
+
+  for (const match of text.matchAll(tokenRe)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIndex) {
+      nodes.push(text.slice(lastIndex, idx).replace(/\\([*_`[])/gu, '$1'));
+    }
+    const token = match[0];
+    keyCounter += 1;
+    if (token.startsWith('```') && token.endsWith('```')) {
+      const inner = token.slice(3, -3).replace(/^\n/u, '');
+      nodes.push(
+        <pre
+          key={`md-pre-${keyCounter}`}
+          dir="ltr"
+          className="my-1 rounded-lg bg-surface-3/80 px-2.5 py-1.5 font-mono text-[11px] overflow-x-auto"
+        >
+          {inner}
+        </pre>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(
+        <code
+          key={`md-code-${keyCounter}`}
+          dir="ltr"
+          className="rounded bg-surface-3/90 px-1.5 py-0.5 font-mono text-[11px] text-brand-fg"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      nodes.push(
+        <strong key={`md-b-${keyCounter}`} className="font-bold text-ink">
+          {token.slice(1, -1)}
+        </strong>
+      );
+    } else if (token.startsWith('_') && token.endsWith('_')) {
+      nodes.push(
+        <em key={`md-i-${keyCounter}`} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
+    } else if (match[2] && match[3]) {
+      nodes.push(
+        <span key={`md-a-${keyCounter}`} className="text-brand-fg underline decoration-brand/50">
+          {match[2]}
+        </span>
+      );
+    } else {
+      nodes.push(token);
+    }
+    lastIndex = idx + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex).replace(/\\([*_`[])/gu, '$1'));
+  }
+
+  return nodes;
 }
 
 export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, onNotify }) => {
@@ -93,6 +208,9 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   const [editingItem, setEditingItem] = useState<BotTextItemDto | null>(null);
   const [draftValue, setDraftValue] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [switchingLocale, setSwitchingLocale] = useState(false);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -108,6 +226,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       setEditingItem(null);
       setDraftValue('');
       setConfirmReset(false);
+      setConfirmDiscard(false);
+      setCopiedKey(false);
     }
   }, [isOpen]);
 
@@ -144,6 +264,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       setEditingItem(res.item);
       setDraftValue(res.item.currentValue);
       setConfirmReset(false);
+      setConfirmDiscard(false);
       invalidateTexts();
       triggerHaptic('success');
       onNotify(t('admin.botTexts.savedNotify'), 'success');
@@ -161,6 +282,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       setEditingItem(res.item);
       setDraftValue(res.item.currentValue);
       setConfirmReset(false);
+      setConfirmDiscard(false);
       invalidateTexts();
       triggerHaptic('success');
       onNotify(t('admin.botTexts.resetNotify'), 'success');
@@ -170,6 +292,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       onNotify(mapApiErrorToMessage(err, t), 'error');
     },
   });
+
+  const isDirty = Boolean(editingItem && draftValue.trim() !== editingItem.currentValue.trim());
 
   const handleKindChange = (nextKind: BotTextKind) => {
     if (nextKind === kind) return;
@@ -198,35 +322,31 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
     triggerHaptic('selection');
     setEditLocale(nextLocale);
     setPage(1);
+    setConfirmReset(false);
+    setConfirmDiscard(false);
+
     if (editingItem) {
-      // Switch active editor directly to the counterpart language seamlessly
+      const targetKey = editingItem.key;
       const swapped: BotTextItemDto = {
         ...editingItem,
         currentValue: editingItem.otherLocaleValue,
+        defaultValue: editingItem.otherLocaleDefaultValue ?? editingItem.defaultValue,
         otherLocaleValue: editingItem.currentValue,
+        otherLocaleDefaultValue: editingItem.defaultValue,
         isCustomized: editingItem.otherLocaleCustomized,
         otherLocaleCustomized: editingItem.isCustomized,
       };
       setEditingItem(swapped);
       setDraftValue(swapped.currentValue);
-      setConfirmReset(false);
-      // Refresh exact defaultValue for new locale in background
+      setSwitchingLocale(true);
       void api
-        .getAdminBotTexts({
-          locale: nextLocale,
-          kind: editingItem.kind,
-          audience: editingItem.audience,
-          search: editingItem.key,
-          limit: 10,
-        })
+        .getAdminBotTextItem(targetKey, nextLocale)
         .then((res) => {
-          const fresh = res.items.find((i) => i.key === editingItem.key);
-          if (fresh) {
-            setEditingItem(fresh);
-            setDraftValue(fresh.currentValue);
-          }
+          setEditingItem((curr) => (curr?.key === targetKey ? res.item : curr));
+          setDraftValue(res.item.currentValue);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => setSwitchingLocale(false));
     }
   };
 
@@ -235,28 +355,57 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
     setEditingItem(item);
     setDraftValue(item.currentValue);
     setConfirmReset(false);
+    setConfirmDiscard(false);
+    setCopiedKey(false);
   };
 
-  const insertPlaceholder = (name: string) => {
-    const token = `{${name}}`;
+  const handleExitEditor = () => {
+    if (isDirty && !confirmDiscard) {
+      triggerHaptic('warning');
+      setConfirmDiscard(true);
+      return;
+    }
+    triggerHaptic('light');
+    setEditingItem(null);
+    setDraftValue('');
+    setConfirmReset(false);
+    setConfirmDiscard(false);
+  };
+
+  const insertAtCursor = (before: string, after = '') => {
     const el = inputRef.current;
     if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
       const start = el.selectionStart;
       const end = el.selectionEnd;
-      const next = `${draftValue.slice(0, start)}${token}${draftValue.slice(end)}`;
+      const selected = draftValue.slice(start, end);
+      const next = `${draftValue.slice(0, start)}${before}${selected}${after}${draftValue.slice(end)}`;
       setDraftValue(next);
       window.requestAnimationFrame(() => {
         el.focus();
-        const pos = start + token.length;
-        el.setSelectionRange(pos, pos);
+        const cursorPos = selected
+          ? start + before.length + selected.length + after.length
+          : start + before.length;
+        el.setSelectionRange(cursorPos, cursorPos);
       });
     } else {
-      setDraftValue((prev) => `${prev}${token}`);
+      setDraftValue((prev) => `${prev}${before}${after}`);
     }
     triggerHaptic('light');
   };
 
-  // Real-time client validation for active editor item
+  const copyTechnicalKey = () => {
+    if (!editingItem) return;
+    const text = `${editLocale}.${editingItem.key}`;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+    setCopiedKey(true);
+    triggerHaptic('light');
+    window.setTimeout(() => setCopiedKey(false), 1600);
+  };
+
+  const presentPlaceholders = useMemo(() => new Set(extractPlaceholders(draftValue)), [draftValue]);
+
   const liveValidation = useMemo(() => {
     if (!editingItem) return { valid: true, errors: [] as string[] };
     const trimmed = draftValue.trim();
@@ -271,12 +420,17 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       if ([...trimmed].length > editingItem.maxLength) {
         errors.push(t('admin.botTexts.errorButtonTooLong'));
       }
-    } else if (trimmed.length > editingItem.maxLength) {
-      errors.push(t('admin.botTexts.errorTooLong'));
+    } else {
+      if (trimmed.length > editingItem.maxLength) {
+        errors.push(t('admin.botTexts.errorTooLong'));
+      }
+      if (trimmed && !validateTelegramMarkdownClient(trimmed)) {
+        errors.push(t('admin.botTexts.errorInvalidMarkdown'));
+      }
     }
     const requiredPh = editingItem.placeholders.map((p) => p.name);
-    const presentPh = extractPlaceholders(draftValue);
-    const missing = requiredPh.filter((p) => !presentPh.includes(p));
+    const presentPh = [...presentPlaceholders];
+    const missing = requiredPh.filter((p) => !presentPlaceholders.has(p));
     const extra = presentPh.filter((p) => !requiredPh.includes(p));
     if (missing.length > 0) {
       errors.push(
@@ -293,7 +447,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       );
     }
     return { valid: errors.length === 0, errors };
-  }, [editingItem, draftValue, t]);
+  }, [editingItem, draftValue, presentPlaceholders, t]);
 
   if (!isOpen) return null;
 
@@ -339,131 +493,309 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   const resolveItemDesc = (item: BotTextItemDto): string | null =>
     language === 'en' ? item.descEn : item.descFa;
 
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      busy={isBusy}
-      title={t('admin.botTexts.title')}
-      maxWidth="2xl"
+  const localeSwitcher = (
+    <div
+      role="tablist"
+      aria-label="Edit language"
+      className="inline-flex items-center rounded-xl bg-surface-muted/90 p-0.5 border border-line/70 shrink-0"
     >
-      <div className="space-y-4">
-        {/* Header Card */}
-        <Card padding="sm" className="flex items-start gap-3">
-          <IconTile tone={kind === 'button' ? 'accent' : 'brand'} size="md">
-            {kind === 'button' ? <MousePointerClick /> : <FileText />}
-          </IconTile>
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <p className="m-0 text-xs leading-relaxed text-ink-muted">
-                {t('admin.botTexts.subtitle')}
-              </p>
-              {/* Compact Language Toggle */}
-              <div
-                role="tablist"
-                aria-label="Edit language"
-                className="inline-flex items-center rounded-xl bg-surface-muted/80 p-0.5 border border-line/70 shrink-0"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editLocale === 'fa'}
-                  onClick={() => handleLocaleSwitch('fa')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg transition-colors ${
-                    editLocale === 'fa'
-                      ? 'bg-brand text-white shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {t('admin.botTexts.langFa')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editLocale === 'en'}
-                  onClick={() => handleLocaleSwitch('en')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg transition-colors ${
-                    editLocale === 'en'
-                      ? 'bg-brand text-white shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  {t('admin.botTexts.langEn')}
-                </button>
-              </div>
-            </div>
-          </div>
-        </Card>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={editLocale === 'fa'}
+        disabled={switchingLocale || isBusy}
+        onClick={() => handleLocaleSwitch('fa')}
+        className={`px-2 py-1 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer ${
+          editLocale === 'fa' ? 'bg-brand text-white shadow-xs' : 'text-ink-muted hover:text-ink'
+        }`}
+      >
+        FA
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={editLocale === 'en'}
+        disabled={switchingLocale || isBusy}
+        onClick={() => handleLocaleSwitch('en')}
+        className={`px-2 py-1 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer ${
+          editLocale === 'en' ? 'bg-brand text-white shadow-xs' : 'text-ink-muted hover:text-ink'
+        }`}
+      >
+        EN
+      </button>
+    </div>
+  );
 
-        {editingItem ? (
-          /* ── Drill-In Editor View ────────────────────────────────────────── */
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+  const customHeader = editingItem ? (
+    <div className="flex items-center justify-between gap-2 min-w-0">
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={handleExitEditor}
+          aria-label={t('admin.botTexts.backToList')}
+          className="rs-touch-hit w-8 h-8 rounded-full inline-flex items-center justify-center border border-line/80 bg-surface-2 text-ink-soft hover:text-ink hover:bg-surface-3 shrink-0 cursor-pointer"
+        >
+          <BackIcon className="w-4 h-4" />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h3 className="m-0 text-sm font-bold text-ink truncate">
+              {resolveItemTitle(editingItem)}
+            </h3>
+            {editingItem.isCustomized && (
+              <Badge variant="warning" size="xs" dot className="shrink-0">
+                {t('admin.botTexts.badgeEdited')}
+              </Badge>
+            )}
+          </div>
+          <div className="text-[11px] text-ink-muted truncate">
+            {editingItem.kind === 'button'
+              ? t('admin.botTexts.kindButtons')
+              : t('admin.botTexts.kindMessages')}{' '}
+            ·{' '}
+            {editingItem.audience === 'user'
+              ? t('admin.botTexts.audienceUser')
+              : t('admin.botTexts.audienceAdmin')}
+          </div>
+        </div>
+      </div>
+      {localeSwitcher}
+    </div>
+  ) : (
+    <div className="flex items-center justify-between gap-2 min-w-0">
+      <div className="min-w-0 flex-1">
+        <h3 className="m-0 font-semibold text-[15px] sm:text-base text-ink leading-[1.35] truncate">
+          {t('admin.botTexts.title')}
+        </h3>
+        <div className="mt-0.5 text-[11px] text-ink-muted truncate">
+          {t('admin.botTexts.subtitle')}
+        </div>
+      </div>
+      {localeSwitcher}
+    </div>
+  );
+
+  const modalFooter = editingItem ? (
+    <div className="flex items-center justify-between gap-2 flex-wrap">
+      <div className="flex items-center gap-1.5">
+        {editingItem.isCustomized ? (
+          confirmReset ? (
+            <>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={isBusy}
+                onClick={() => resetMutation.mutate({ key: editingItem.key, locale: editLocale })}
+              >
+                {resetMutation.isPending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" />
+                )}
+                <span>{t('common.confirm')}</span>
+              </Button>
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => {
-                  setEditingItem(null);
-                  setConfirmReset(false);
-                }}
+                disabled={isBusy}
+                onClick={() => setConfirmReset(false)}
               >
-                <BackIcon className="w-4 h-4" />
-                <span>{t('admin.botTexts.backToList')}</span>
+                {t('common.cancel')}
               </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isBusy}
+              onClick={() => setConfirmReset(true)}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t('admin.botTexts.resetBtn')}</span>
+            </Button>
+          )
+        ) : isDirty ? (
+          <span className="text-[11px] font-medium text-warn-fg">
+            {t('admin.botTexts.unsavedHint')}
+          </span>
+        ) : null}
+      </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <Badge variant={editingItem.kind === 'button' ? 'info' : 'primary'} size="xs">
-                  {editingItem.kind === 'button'
-                    ? t('admin.botTexts.kindButtons')
-                    : t('admin.botTexts.kindMessages')}
-                </Badge>
-                <Badge variant={editingItem.audience === 'user' ? 'success' : 'neutral'} size="xs">
-                  {editingItem.audience === 'user'
-                    ? t('admin.botTexts.audienceUser')
-                    : t('admin.botTexts.audienceAdmin')}
-                </Badge>
-                {editingItem.isCustomized ? (
-                  <Badge variant="warning" size="xs" dot>
-                    {t('admin.botTexts.badgeEdited')}
-                  </Badge>
+      <Button
+        type="button"
+        variant="primary"
+        size="sm"
+        disabled={isBusy || !liveValidation.valid || !isDirty}
+        onClick={() =>
+          saveMutation.mutate({
+            key: editingItem.key,
+            locale: editLocale,
+            value: draftValue,
+          })
+        }
+      >
+        {saveMutation.isPending ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <Check className="w-3.5 h-3.5" />
+        )}
+        <span>{t('admin.botTexts.saveBtn')}</span>
+      </Button>
+    </div>
+  ) : pagination.totalPages > 1 ? (
+    <div className="flex items-center justify-between gap-2">
+      <Button
+        type="button"
+        size="xs"
+        variant="secondary"
+        disabled={pagination.page <= 1}
+        onClick={() => setPage((p) => Math.max(1, p - 1))}
+      >
+        <PrevIcon className="w-3.5 h-3.5" />
+      </Button>
+      <span className="text-[11px] text-ink-muted tnum">
+        {t('admin.botTexts.paginationInfo', {
+          page: formatNumber(pagination.page),
+          totalPages: formatNumber(pagination.totalPages),
+          total: formatNumber(pagination.total),
+        })}
+      </span>
+      <Button
+        type="button"
+        size="xs"
+        variant="secondary"
+        disabled={pagination.page >= pagination.totalPages}
+        onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+      >
+        <NextIcon className="w-3.5 h-3.5" />
+      </Button>
+    </div>
+  ) : undefined;
+
+  const sampleRendered = editingItem
+    ? renderSamplePreview(editingItem, draftValue, editLocale)
+    : '';
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={editingItem ? handleExitEditor : onClose}
+      busy={isBusy}
+      customHeader={customHeader}
+      ariaLabel={t('admin.botTexts.title')}
+      footer={modalFooter}
+      maxWidth="2xl"
+    >
+      <div className="space-y-3.5">
+        {editingItem ? (
+          /* ── Drill-In Editor View ────────────────────────────────────────── */
+          <div className="space-y-3.5">
+            {/* Unsaved discard warning */}
+            {confirmDiscard && (
+              <AlertBanner
+                tone="warn"
+                action={
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="danger"
+                      onClick={() => {
+                        setEditingItem(null);
+                        setDraftValue('');
+                        setConfirmDiscard(false);
+                        setConfirmReset(false);
+                      }}
+                    >
+                      {t('common.confirm')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => setConfirmDiscard(false)}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                  </div>
+                }
+              >
+                {t('admin.botTexts.discardConfirm')}
+              </AlertBanner>
+            )}
+
+            {/* Meta Description + Copyable Technical Key */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {resolveItemDesc(editingItem) ? (
+                <p className="m-0 text-xs text-ink-muted leading-relaxed flex-1 min-w-0">
+                  {resolveItemDesc(editingItem)}
+                </p>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                onClick={copyTechnicalKey}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line/70 bg-surface-2 px-2 py-1 text-[11px] font-mono text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+              >
+                <span dir="ltr">
+                  {editLocale}.{editingItem.key}
+                </span>
+                {copiedKey ? (
+                  <Check className="w-3 h-3 text-ok-fg" />
                 ) : (
-                  <Badge variant="neutral" size="xs">
-                    {t('admin.botTexts.badgeDefault')}
-                  </Badge>
+                  <Copy className="w-3 h-3" />
                 )}
-              </div>
+              </button>
             </div>
 
-            <Card padding="md" className="space-y-4">
-              <div className="space-y-1">
-                <h3 className="m-0 text-sm font-bold text-ink">{resolveItemTitle(editingItem)}</h3>
-                {resolveItemDesc(editingItem) && (
-                  <p className="m-0 text-xs text-ink-muted leading-relaxed">
-                    {resolveItemDesc(editingItem)}
-                  </p>
-                )}
-                <code
-                  dir="ltr"
-                  className="inline-block text-[11px] px-2 py-0.5 rounded-md bg-surface-muted text-ink-muted font-mono"
-                >
-                  {editLocale}.{editingItem.key}
-                </code>
-              </div>
+            {/* Editor Input / Textarea + Formatting Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label htmlFor="bot-text-editor-input" className="text-xs font-semibold text-ink">
+                  {t('admin.botTexts.valueLabel', {
+                    lang:
+                      editLocale === 'fa' ? t('admin.botTexts.langFa') : t('admin.botTexts.langEn'),
+                  })}
+                </label>
 
-              {/* Input / Textarea */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="bot-text-editor-input" className="text-xs font-semibold text-ink">
-                    {t('admin.botTexts.valueLabel', {
-                      lang:
-                        editLocale === 'fa'
-                          ? t('admin.botTexts.langFa')
-                          : t('admin.botTexts.langEn'),
-                    })}
-                  </label>
+                <div className="flex items-center gap-2">
+                  {editingItem.kind === 'message' && (
+                    <div className="inline-flex items-center gap-1 rounded-lg border border-line/70 bg-surface-2 p-0.5">
+                      <button
+                        type="button"
+                        title={t('admin.botTexts.fmtBold')}
+                        aria-label={t('admin.botTexts.fmtBold')}
+                        onClick={() => insertAtCursor('*', '*')}
+                        className="p-1 rounded text-ink-soft hover:text-ink hover:bg-surface-3 cursor-pointer"
+                      >
+                        <Bold className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title={t('admin.botTexts.fmtItalic')}
+                        aria-label={t('admin.botTexts.fmtItalic')}
+                        onClick={() => insertAtCursor('_', '_')}
+                        className="p-1 rounded text-ink-soft hover:text-ink hover:bg-surface-3 cursor-pointer"
+                      >
+                        <Italic className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title={t('admin.botTexts.fmtCode')}
+                        aria-label={t('admin.botTexts.fmtCode')}
+                        onClick={() => insertAtCursor('`', '`')}
+                        className="p-1 rounded text-ink-soft hover:text-ink hover:bg-surface-3 cursor-pointer"
+                      >
+                        <Code2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <span
-                    className={`text-[11px] font-mono ${
+                    className={`text-[11px] font-mono tnum ${
                       [...draftValue.trim()].length > editingItem.maxLength
                         ? 'text-danger-fg font-semibold'
                         : 'text-ink-muted'
@@ -475,127 +807,171 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                     })}
                   </span>
                 </div>
-
-                {editingItem.kind === 'button' ? (
-                  <input
-                    id="bot-text-editor-input"
-                    ref={(el) => {
-                      inputRef.current = el;
-                    }}
-                    type="text"
-                    dir={editLocale === 'en' ? 'ltr' : 'rtl'}
-                    value={draftValue}
-                    onChange={(e) => setDraftValue(e.target.value)}
-                    aria-describedby="bot-text-editor-hint"
-                    className="w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-brand focus:outline-none"
-                  />
-                ) : (
-                  <textarea
-                    id="bot-text-editor-input"
-                    ref={(el) => {
-                      inputRef.current = el;
-                    }}
-                    rows={Math.min(10, Math.max(4, draftValue.split('\n').length + 1))}
-                    dir={editLocale === 'en' ? 'ltr' : 'rtl'}
-                    value={draftValue}
-                    onChange={(e) => setDraftValue(e.target.value)}
-                    aria-describedby="bot-text-editor-hint"
-                    className="w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-ink focus:border-brand focus:outline-none resize-y"
-                  />
-                )}
-
-                <p id="bot-text-editor-hint" className="m-0 text-[11px] text-ink-muted">
-                  {editingItem.kind === 'button'
-                    ? t('admin.botTexts.buttonValueHint', {
-                        max: formatNumber(editingItem.maxLength),
-                      })
-                    : t('admin.botTexts.messageValueHint')}
-                </p>
               </div>
 
-              {/* Clickable Placeholders */}
-              {editingItem.placeholders.length > 0 && (
-                <div className="space-y-2 rounded-xl bg-surface-muted/60 p-3 border border-line/60">
-                  <div className="text-[11px] font-semibold text-ink">
-                    {t('admin.botTexts.placeholdersTitle')}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {editingItem.placeholders.map((ph) => {
-                      const desc = language === 'en' ? ph.descEn : ph.descFa;
-                      return (
-                        <button
-                          key={ph.name}
-                          type="button"
-                          onClick={() => insertPlaceholder(ph.name)}
-                          title={desc}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-brand/25 bg-brand-soft/40 px-2.5 py-1 text-[11px] text-ink hover:bg-brand-soft/70 transition-colors"
-                        >
-                          <code dir="ltr" className="font-mono font-semibold text-brand-fg">
-                            {`{${ph.name}}`}
-                          </code>
-                          <span className="text-ink-muted">{desc}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+              {editingItem.kind === 'button' ? (
+                <input
+                  id="bot-text-editor-input"
+                  name="botTextValue"
+                  ref={(el) => {
+                    inputRef.current = el;
+                  }}
+                  type="text"
+                  dir={editLocale === 'en' ? 'ltr' : 'rtl'}
+                  value={draftValue}
+                  aria-invalid={!liveValidation.valid || undefined}
+                  aria-describedby="bot-text-editor-hint"
+                  onChange={(e) => {
+                    setDraftValue(e.target.value);
+                    if (confirmDiscard) setConfirmDiscard(false);
+                  }}
+                  className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-base sm:text-sm text-ink focus:border-brand focus:outline-none"
+                />
+              ) : (
+                <textarea
+                  id="bot-text-editor-input"
+                  name="botTextValue"
+                  ref={(el) => {
+                    inputRef.current = el;
+                  }}
+                  rows={Math.min(9, Math.max(4, draftValue.split('\n').length + 1))}
+                  dir={editLocale === 'en' ? 'ltr' : 'rtl'}
+                  value={draftValue}
+                  aria-invalid={!liveValidation.valid || undefined}
+                  aria-describedby="bot-text-editor-hint"
+                  onChange={(e) => {
+                    setDraftValue(e.target.value);
+                    if (confirmDiscard) setConfirmDiscard(false);
+                  }}
+                  className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-ink focus:border-brand focus:outline-none resize-y"
+                />
+              )}
+
+              <p id="bot-text-editor-hint" className="m-0 text-[11px] text-ink-muted">
+                {editingItem.kind === 'button'
+                  ? t('admin.botTexts.buttonValueHint', {
+                      max: formatNumber(editingItem.maxLength),
+                    })
+                  : t('admin.botTexts.messageValueHint')}
+              </p>
+            </div>
+
+            {/* Clickable Required Placeholders with Live Present/Missing Indicator */}
+            {editingItem.placeholders.length > 0 && (
+              <div className="space-y-1.5 rounded-xl bg-surface-2 p-3 border border-line/70">
+                <div className="text-[11px] font-semibold text-ink">
+                  {t('admin.botTexts.placeholdersTitle')}
                 </div>
-              )}
+                <div className="flex flex-wrap gap-1.5">
+                  {editingItem.placeholders.map((ph) => {
+                    const desc = language === 'en' ? ph.descEn : ph.descFa;
+                    const isPresent = presentPlaceholders.has(ph.name);
+                    return (
+                      <button
+                        key={ph.name}
+                        type="button"
+                        onClick={() => insertAtCursor(`{${ph.name}}`)}
+                        title={desc}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+                          isPresent
+                            ? 'border-ok/35 bg-ok-soft/40 text-ink hover:bg-ok-soft/65'
+                            : 'border-danger/45 bg-danger-soft/40 text-danger-fg hover:bg-danger-soft/65'
+                        }`}
+                      >
+                        {isPresent && <Check className="w-3 h-3 text-ok-fg shrink-0" />}
+                        <code dir="ltr" className="font-mono font-semibold">
+                          {`{${ph.name}}`}
+                        </code>
+                        <span className="text-ink-muted">{desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-              {/* Live validation errors */}
-              {!liveValidation.valid && (
-                <AlertBanner tone="danger">
-                  <div className="space-y-1">
-                    {liveValidation.errors.map((errMsg) => (
-                      <div key={errMsg}>{errMsg}</div>
-                    ))}
-                  </div>
-                </AlertBanner>
-              )}
+            {/* Live Validation Errors */}
+            {!liveValidation.valid && (
+              <AlertBanner tone="danger">
+                <div role="status" aria-live="polite" className="space-y-1">
+                  {liveValidation.errors.map((errMsg) => (
+                    <div key={errMsg}>{errMsg}</div>
+                  ))}
+                </div>
+              </AlertBanner>
+            )}
 
-              {/* Live Preview */}
-              <div className="space-y-1.5 rounded-xl border border-line/70 bg-surface-muted/40 p-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-muted">
+            {/* Telegram-Rendered Live Preview */}
+            <div className="space-y-2 rounded-2xl border border-line/70 bg-surface-2/80 p-3">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-ink-muted">
+                <span className="inline-flex items-center gap-1.5">
                   <Eye className="w-3.5 h-3.5" />
                   <span>{t('admin.botTexts.previewTitle')}</span>
-                </div>
-                {editingItem.kind === 'button' ? (
-                  <div className="space-y-1.5 pt-1">
-                    <div className="text-[11px] text-ink-muted">
-                      {t('admin.botTexts.buttonPreviewHint')}
-                    </div>
-                    <div className="flex justify-center py-1">
-                      <span
-                        dir={editLocale === 'en' ? 'ltr' : 'rtl'}
-                        className="inline-flex items-center justify-center rounded-xl border border-brand/30 bg-brand-soft/70 px-5 py-2 text-xs font-semibold text-ink shadow-xs max-w-full truncate"
-                      >
-                        {renderSamplePreview(editingItem, draftValue || ' ', editLocale)}
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    dir={editLocale === 'en' ? 'ltr' : 'rtl'}
-                    className="whitespace-pre-wrap break-words rounded-lg bg-surface p-2.5 text-xs leading-relaxed text-ink border border-line/50"
-                  >
-                    {renderSamplePreview(editingItem, draftValue, editLocale)}
-                  </div>
-                )}
+                </span>
+                <span className="text-[10px] font-normal opacity-80">
+                  {t('admin.botTexts.previewTelegramBadge')}
+                </span>
               </div>
 
-              {/* Default Value & Counterpart Language Reference */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-line/60 bg-surface-muted/30 p-2.5 space-y-1">
-                  <div className="text-[11px] font-semibold text-ink-muted">
-                    {t('admin.botTexts.defaultTitle')}
+              {editingItem.kind === 'button' ? (
+                <div className="flex justify-center py-1.5">
+                  <span
+                    dir={editLocale === 'en' ? 'ltr' : 'rtl'}
+                    className="inline-flex items-center justify-center rounded-xl border border-brand/35 bg-brand-soft/75 px-5 py-2.5 text-xs font-semibold text-ink shadow-xs max-w-full truncate"
+                  >
+                    {sampleRendered.trim() || '—'}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  dir={editLocale === 'en' ? 'ltr' : 'rtl'}
+                  className="rounded-2xl rounded-ts-sm bg-surface p-3 text-xs leading-relaxed text-ink border border-line/60 shadow-xs space-y-1"
+                >
+                  <div className="whitespace-pre-wrap break-words">
+                    {renderTelegramMarkdownNodes(sampleRendered)}
+                  </div>
+                  <div className="flex justify-end pt-0.5">
+                    <span dir="ltr" className="text-[10px] text-ink-muted/75 tnum">
+                      12:00 ✓✓
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible Default & Counterpart Language Reference */}
+            <details className="group rounded-2xl border border-line/70 bg-surface-2/60">
+              <summary className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold text-ink-soft cursor-pointer select-none list-none">
+                <span>{t('admin.botTexts.referenceSectionTitle')}</span>
+                <ChevronDown className="w-4 h-4 text-ink-muted transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 px-3 pb-3 pt-1">
+                <div className="rounded-xl border border-line/60 bg-surface p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-ink-muted">
+                      {t('admin.botTexts.defaultTitle')}
+                    </span>
+                    {draftValue.trim() !== editingItem.defaultValue.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setDraftValue(editingItem.defaultValue);
+                        }}
+                        className="text-[11px] font-semibold text-brand-fg hover:underline cursor-pointer"
+                      >
+                        {t('admin.botTexts.copyDefaultBtn')}
+                      </button>
+                    )}
                   </div>
                   <div
                     dir={editLocale === 'en' ? 'ltr' : 'rtl'}
-                    className="whitespace-pre-wrap break-words text-[11px] text-ink-muted max-h-24 overflow-y-auto"
+                    className="whitespace-pre-wrap break-words text-[11px] text-ink-muted max-h-28 overflow-y-auto"
                   >
                     {editingItem.defaultValue}
                   </div>
                 </div>
-                <div className="rounded-xl border border-line/60 bg-surface-muted/30 p-2.5 space-y-1">
+                <div className="rounded-xl border border-line/60 bg-surface p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-ink-muted">
                       {t('admin.botTexts.otherLangTitle', {
@@ -608,7 +984,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                     <button
                       type="button"
                       onClick={() => handleLocaleSwitch(editLocale === 'fa' ? 'en' : 'fa')}
-                      className="text-[11px] font-semibold text-brand-fg hover:underline"
+                      className="text-[11px] font-semibold text-brand-fg hover:underline cursor-pointer"
                     >
                       {t('admin.botTexts.switchToLang', {
                         lang:
@@ -620,85 +996,13 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                   </div>
                   <div
                     dir={editLocale === 'fa' ? 'ltr' : 'rtl'}
-                    className="whitespace-pre-wrap break-words text-[11px] text-ink-muted max-h-24 overflow-y-auto"
+                    className="whitespace-pre-wrap break-words text-[11px] text-ink-muted max-h-28 overflow-y-auto"
                   >
                     {editingItem.otherLocaleValue}
                   </div>
                 </div>
               </div>
-
-              {/* Action Buttons */}
-              <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-line/70">
-                <div>
-                  {editingItem.isCustomized &&
-                    (confirmReset ? (
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          type="button"
-                          variant="danger"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() =>
-                            resetMutation.mutate({ key: editingItem.key, locale: editLocale })
-                          }
-                        >
-                          {resetMutation.isPending ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          )}
-                          <span>{t('common.confirm')}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => setConfirmReset(false)}
-                        >
-                          {t('common.cancel')}
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={isBusy}
-                        onClick={() => setConfirmReset(true)}
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>{t('admin.botTexts.resetBtn')}</span>
-                      </Button>
-                    ))}
-                </div>
-
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  disabled={
-                    isBusy ||
-                    !liveValidation.valid ||
-                    draftValue.trim() === editingItem.currentValue.trim()
-                  }
-                  onClick={() =>
-                    saveMutation.mutate({
-                      key: editingItem.key,
-                      locale: editLocale,
-                      value: draftValue,
-                    })
-                  }
-                >
-                  {saveMutation.isPending ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Check className="w-3.5 h-3.5" />
-                  )}
-                  <span>{t('admin.botTexts.saveBtn')}</span>
-                </Button>
-              </div>
-            </Card>
+            </details>
           </div>
         ) : (
           /* ── Browse & Filter View ────────────────────────────────────────── */
@@ -747,8 +1051,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
               ]}
             />
 
-            {/* Search Input */}
-            <div className="relative">
+            {/* Semantic Search Input */}
+            <search className="relative block">
               <Search
                 className={`w-4 h-4 text-ink-muted absolute top-1/2 -translate-y-1/2 pointer-events-none ${
                   isRTL ? 'right-3.5' : 'left-3.5'
@@ -756,10 +1060,15 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
               />
               <input
                 type="search"
+                name="bot-texts-search"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t('admin.botTexts.searchPlaceholder')}
-                className={`w-full rounded-xl border border-line bg-surface py-2 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none ${
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="search"
+                className={`w-full rounded-xl border border-line bg-surface-2 py-2 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none ${
                   isRTL ? 'pr-10 pl-9' : 'pl-10 pr-9'
                 }`}
               />
@@ -772,14 +1081,14 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                     setDebouncedSearch('');
                     setPage(1);
                   }}
-                  className={`absolute top-1/2 -translate-y-1/2 p-1 text-ink-muted hover:text-ink ${
+                  className={`absolute top-1/2 -translate-y-1/2 p-1 text-ink-muted hover:text-ink cursor-pointer ${
                     isRTL ? 'left-2' : 'right-2'
                   }`}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-            </div>
+            </search>
 
             {/* Single-Row Scrollable Filter & Category Chips */}
             <div
@@ -796,10 +1105,10 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                   setSelectedCategory(undefined);
                   setPage(1);
                 }}
-                className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors ${
+                className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
                   filterMode === 'all' && !selectedCategory
                     ? 'bg-brand text-white border-brand'
-                    : 'bg-surface border-line text-ink-muted hover:text-ink'
+                    : 'bg-surface-2 border-line text-ink-muted hover:text-ink'
                 }`}
               >
                 {t('admin.botTexts.filterAll')}
@@ -815,10 +1124,10 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                     setSelectedCategory(undefined);
                     setPage(1);
                   }}
-                  className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors ${
+                  className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
                     filterMode === 'essential' && !selectedCategory
                       ? 'bg-brand text-white border-brand'
-                      : 'bg-surface border-line text-ink-muted hover:text-ink'
+                      : 'bg-surface-2 border-line text-ink-muted hover:text-ink'
                   }`}
                 >
                   <Sparkles className="w-3 h-3" />
@@ -835,10 +1144,10 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                   setSelectedCategory(undefined);
                   setPage(1);
                 }}
-                className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors ${
+                className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
                   filterMode === 'customized' && !selectedCategory
                     ? 'bg-warn text-white border-warn'
-                    : 'bg-surface border-line text-ink-muted hover:text-ink'
+                    : 'bg-surface-2 border-line text-ink-muted hover:text-ink'
                 }`}
               >
                 {t('admin.botTexts.filterCustomized')} ({formatNumber(activeScopeCustomCount)})
@@ -858,10 +1167,10 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                       setSelectedCategory(isSelected ? undefined : cat.id);
                       setPage(1);
                     }}
-                    className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors ${
+                    className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-brand text-white border-brand'
-                        : 'bg-surface border-line text-ink-muted hover:text-ink'
+                        : 'bg-surface-2 border-line text-ink-muted hover:text-ink'
                     }`}
                   >
                     {t(labelKey as never)} ({formatNumber(cat.count)})
@@ -911,7 +1220,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                       key={item.key}
                       type="button"
                       onClick={() => openEditor(item)}
-                      className="w-full text-start rounded-2xl border border-line/70 bg-surface p-3 hover:border-brand/40 hover:bg-surface-muted/30 transition-colors space-y-2"
+                      className="w-full text-start rounded-2xl border border-line/70 bg-surface-2 p-3 hover:border-brand/40 hover:bg-surface-3/40 transition-colors space-y-2 cursor-pointer"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
@@ -930,8 +1239,15 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                               )}
                             </div>
                           ) : (
-                            <div className="text-xs font-bold text-ink line-clamp-1">
-                              {resolveItemTitle(item)}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-xs font-bold text-ink line-clamp-1">
+                                {resolveItemTitle(item)}
+                              </span>
+                              {item.isEssential && (
+                                <Badge variant="info" size="xs" className="shrink-0">
+                                  {t('admin.botTexts.badgeEssential')}
+                                </Badge>
+                              )}
                             </div>
                           )}
 
@@ -940,7 +1256,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                               dir={editLocale === 'en' ? 'ltr' : 'rtl'}
                               className="m-0 text-[11px] leading-relaxed text-ink-muted line-clamp-2 whitespace-pre-line"
                             >
-                              {item.currentValue}
+                              {item.currentValue.replace(/[*_`]/gu, '')}
                             </p>
                           )}
 
@@ -975,7 +1291,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                               <span
                                 key={ph.name}
                                 dir="ltr"
-                                className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] font-mono text-brand-fg"
+                                className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-mono text-brand-fg border border-line/50"
                               >
                                 {`{${ph.name}}`}
                               </span>
@@ -991,37 +1307,6 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                     </button>
                   );
                 })}
-              </div>
-            )}
-
-            {/* Pagination Bar */}
-            {pagination.totalPages > 1 && (
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/70">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="secondary"
-                  disabled={pagination.page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  <PrevIcon className="w-3.5 h-3.5" />
-                </Button>
-                <span className="text-[11px] text-ink-muted">
-                  {t('admin.botTexts.paginationInfo', {
-                    page: formatNumber(pagination.page),
-                    totalPages: formatNumber(pagination.totalPages),
-                    total: formatNumber(pagination.total),
-                  })}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="secondary"
-                  disabled={pagination.page >= pagination.totalPages}
-                  onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
-                >
-                  <NextIcon className="w-3.5 h-3.5" />
-                </Button>
               </div>
             )}
           </div>

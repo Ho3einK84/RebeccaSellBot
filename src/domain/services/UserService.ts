@@ -29,6 +29,7 @@ import {
 } from '../../infra/schema.js';
 import type { SupportedLocale } from './TranslationService.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
+import { getAuditActionsForCategory, type AuditActionCategory } from './AuditActionCatalog.js';
 
 export type LocalUserProfile = typeof users.$inferSelect & {
   transactionCount: number;
@@ -87,6 +88,8 @@ export type GlobalAuditLogsFilter = {
   actorTelegramId?: number;
   targetTelegramId?: number;
   action?: string;
+  category?: AuditActionCategory;
+  search?: string;
   from?: Date;
   to?: Date;
   page?: number;
@@ -1267,6 +1270,35 @@ export class UserService {
     const cleanAction = filter.action?.trim();
     if (cleanAction && cleanAction !== 'all') {
       conds.push(eq(auditLogs.action, cleanAction));
+    } else if (filter.category) {
+      const catActions = getAuditActionsForCategory(filter.category);
+      if (catActions.length > 0) {
+        conds.push(inArray(auditLogs.action, catActions));
+      }
+    }
+    const cleanSearch = filter.search?.trim();
+    if (cleanSearch) {
+      const normalizedDigits = cleanSearch
+        .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
+        .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660));
+      const escaped = cleanSearch.toLowerCase().replace(/[\\%_]/gu, '\\$&');
+      const pattern = `%${escaped}%`;
+      const searchClauses: SQL[] = [
+        sql`LOWER(${auditLogs.action}) LIKE ${pattern} ESCAPE '\\'`,
+        sql`LOWER(${auditLogs.entityId}) LIKE ${pattern} ESCAPE '\\'`,
+        sql`LOWER(${auditLogs.entityType}) LIKE ${pattern} ESCAPE '\\'`,
+        sql`LOWER(COALESCE(${auditLogs.metadata}, '')) LIKE ${pattern} ESCAPE '\\'`,
+      ];
+      if (/^\d+$/u.test(normalizedDigits)) {
+        const numericId = Number(normalizedDigits);
+        if (Number.isSafeInteger(numericId) && numericId >= 0) {
+          searchClauses.push(eq(auditLogs.actorTelegramId, numericId));
+          if (numericId > 0) {
+            searchClauses.push(eq(auditLogs.targetTelegramId, numericId));
+          }
+        }
+      }
+      conds.push(or(...searchClauses)!);
     }
     if (filter.from instanceof Date && !Number.isNaN(filter.from.getTime())) {
       conds.push(gte(auditLogs.createdAt, filter.from));

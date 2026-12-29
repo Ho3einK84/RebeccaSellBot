@@ -150,7 +150,7 @@ const EPHEMERAL_UI_ONLY_CALLBACK_PATTERNS: readonly RegExp[] = [
   /^phone:verify:start$/u,
   /^(?:amount|cv_preset|custom_name|topup|label|broadcast|target|balance-op):/u,
   /^(?:buy_confirm|renew_confirm|transfer_confirm|wallet_transfer_confirm|direct-confirm|direct-edit|balance-confirm)$/u,
-  /^adm:(?:home|stats|sales|cfg|msg|pkg|cv|trl|grw|grp|prm|dsc|pnl|orp|txt|bc|pg|ch|cln|usr:add|back|in:cancel)(?::|$)/u,
+  /^adm:(?:home|stats|sales|cfg|msg|pkg|cv|trl|grw|grp|prm|dsc|pnl|orp|txt|bc|pg|ch|cln|rg|tut|aud|pgft|rff|usr:add|back|in:cancel)(?::|$)/u,
   /^a:p:/u,
 ];
 

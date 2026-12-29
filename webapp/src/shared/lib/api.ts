@@ -890,6 +890,8 @@ export const api = {
     actorTelegramId?: number;
     targetTelegramId?: number;
     action?: string;
+    category?: string;
+    search?: string;
     from?: string;
     to?: string;
     page?: number;
@@ -901,6 +903,8 @@ export const api = {
     if (params?.targetTelegramId !== undefined)
       qs.set('targetTelegramId', String(params.targetTelegramId));
     if (params?.action?.trim()) qs.set('action', params.action.trim());
+    if (params?.category?.trim()) qs.set('category', params.category.trim());
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
     if (params?.from?.trim()) qs.set('from', params.from.trim());
     if (params?.to?.trim()) qs.set('to', params.to.trim());
     if (params?.page) qs.set('page', String(params.page));
@@ -2052,6 +2056,14 @@ export const api = {
     const query = qs.toString();
     return request<AdminBotTextsResponse>(`/api/admin/bot-texts${query ? `?${query}` : ''}`);
   },
+
+  getAdminBotTextItem: (
+    key: string,
+    locale: 'fa' | 'en'
+  ): Promise<{ ok: boolean; item: BotTextItemDto }> =>
+    request<{ ok: boolean; item: BotTextItemDto }>(
+      `/api/admin/bot-texts/${encodeURIComponent(key)}?locale=${encodeURIComponent(locale)}`
+    ),
 
   updateAdminBotText: (
     key: string,

@@ -10,6 +10,8 @@ import {
   classifyTextKind,
   classifyTranslationKey,
   countTranslationKeysByBucket,
+  ESSENTIAL_USER_BUTTONS,
+  ESSENTIAL_USER_TEXTS,
   filterTranslationKeys,
   getCategoriesForAudience,
   getEssentialButtonItem,
@@ -38,6 +40,7 @@ export interface BotTextItemDto {
   currentValue: string;
   defaultValue: string;
   otherLocaleValue: string;
+  otherLocaleDefaultValue: string;
   otherLocaleCustomized: boolean;
   isCustomized: boolean;
   maxLength: number;
@@ -82,6 +85,7 @@ function buildBotTextItemDto(
   const essBtn = getEssentialButtonItem(key);
 
   const defaultValue = DEFAULT_SETTINGS[`${locale}.${key}`] ?? '';
+  const otherLocaleDefaultValue = DEFAULT_SETTINGS[`${otherLocale}.${key}`] ?? '';
   const currentValue = ts.getRawTemplate(key, locale);
   const otherLocaleValue = ts.getRawTemplate(key, otherLocale);
   const placeholders = templatePlaceholders(defaultValue).map((name) => {
@@ -116,6 +120,7 @@ function buildBotTextItemDto(
     currentValue,
     defaultValue,
     otherLocaleValue,
+    otherLocaleDefaultValue,
     otherLocaleCustomized: otherCustomizedSet.has(key),
     isCustomized: customizedSet.has(key),
     maxLength: kind === 'button' ? MAX_BUTTON_LABEL_LENGTH : 4_096,
@@ -193,6 +198,21 @@ export function registerAdminBotTextsRoutes(
       });
     } else {
       matchedKeys = filterTranslationKeys(allKeys, keyFilter);
+      if (filterMode === 'all') {
+        const essentialRank = new Map<string, number>();
+        ESSENTIAL_USER_TEXTS.forEach((item, idx) => essentialRank.set(item.key, idx));
+        ESSENTIAL_USER_BUTTONS.forEach((item, idx) => essentialRank.set(item.key, idx));
+        matchedKeys.sort((a, b) => {
+          const aEss = essentialRank.has(a);
+          const bEss = essentialRank.has(b);
+          if (aEss !== bEss) return aEss ? -1 : 1;
+          if (aEss && bEss) return (essentialRank.get(a) ?? 0) - (essentialRank.get(b) ?? 0);
+          const aCust = customizedSet.has(a);
+          const bCust = customizedSet.has(b);
+          if (aCust !== bCust) return aCust ? -1 : 1;
+          return a.localeCompare(b);
+        });
+      }
     }
 
     const total = matchedKeys.length;
@@ -232,6 +252,30 @@ export function registerAdminBotTextsRoutes(
         totalPages,
       },
     });
+  });
+
+  adminScope.get<{
+    Params: { key: string };
+    Querystring: { locale?: string };
+  }>('/api/admin/bot-texts/:key', async (request, reply) => {
+    const ts = services.translationService;
+    if (!ts) {
+      return reply.code(503).send({ error: 'Translation service unavailable' });
+    }
+
+    const key = request.params.key?.trim();
+    if (!key || !ts.hasTranslationKey(key)) {
+      return reply
+        .code(404)
+        .send({ error: 'Translation key not found', code: 'BOT_TEXT_KEY_NOT_FOUND' });
+    }
+
+    const locale: SupportedLocale = request.query.locale === 'en' ? 'en' : 'fa';
+    const otherLocale: SupportedLocale = locale === 'fa' ? 'en' : 'fa';
+    const customizedSet = new Set(ts.getCustomizedKeys(locale));
+    const otherCustomizedSet = new Set(ts.getCustomizedKeys(otherLocale));
+    const item = buildBotTextItemDto(ts, key, locale, customizedSet, otherCustomizedSet);
+    return reply.code(200).send({ ok: true, item });
   });
 
   adminScope.put<{

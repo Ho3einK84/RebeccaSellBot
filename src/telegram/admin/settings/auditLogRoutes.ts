@@ -1,79 +1,34 @@
 import { InlineKeyboard } from 'grammy';
+import {
+  AUDIT_ACTION_CATEGORIES,
+  getAuditActionMeta,
+  humanizeAuditAction,
+  parseAuditCategory,
+  type AuditActionCategory,
+} from '../../../domain/services/AuditActionCatalog.js';
+import type { GlobalAuditLogEntry } from '../../../domain/services/UserService.js';
 import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
-import { escapeTelegramMarkdown } from '../../rendering.js';
+import { escapeTelegramHtml } from '../../richHtml.js';
 import {
   buildAdminEmptyState,
-  buildAdminScreen,
   buildBreadcrumb,
+  buildRichHtmlScreen,
   renderScreen,
   type AdminScreenNotice,
+  type RichHtmlSection,
 } from '../../ui.js';
 import type { MenuContext } from '../../types.js';
 import { appendAdminFooterNav, markAdminContext } from '../adminNav.js';
 import { registerAdminRoute } from '../adminRouter.js';
 
-const AUDIT_PAGE_SIZE = 8;
+const AUDIT_PAGE_SIZE = 6;
 
-const AUDIT_ACTION_LABELS: Readonly<Record<string, { fa: string; en: string; emoji: string }>> = {
-  topup_receipt_approved: { fa: 'تأیید فیش واریزی', en: 'Receipt Approved', emoji: '✅' },
-  topup_receipt_rejected: { fa: 'رد فیش واریزی', en: 'Receipt Rejected', emoji: '❌' },
-  topup_receipt_voided: { fa: 'ابطال رسید', en: 'Receipt Voided', emoji: '🚫' },
-  admin_balance_adjustment: { fa: 'تغییر موجودی دستی', en: 'Balance Adjustment', emoji: '💳' },
-  admin_config_renewed: { fa: 'تمدید سرویس (ادمین)', en: 'Admin Config Renew', emoji: '🔄' },
-  admin_config_created: { fa: 'ساخت سرویس (ادمین)', en: 'Admin Config Create', emoji: '➕' },
-  admin_config_deleted: { fa: 'حذف سرویس (ادمین)', en: 'Admin Config Delete', emoji: '🗑️' },
-  admin_config_transferred: {
-    fa: 'انتقال سرویس (ادمین)',
-    en: 'Admin Config Transfer',
-    emoji: '🔁',
-  },
-  admin_activate_next_plan: { fa: 'فعال‌سازی پلن رزرو', en: 'Activate Next Plan', emoji: '⏭️' },
-  admin_update_report_group: { fa: 'تنظیمات گروه گزارش', en: 'Report Group Updated', emoji: '📣' },
-  admin_auto_create_report_topics: {
-    fa: 'ساخت خودکار تاپیک‌های گزارش',
-    en: 'Report Topics Auto-Created',
-    emoji: '✨',
-  },
-  admin_send_daily_report_now: {
-    fa: 'ارسال فوری گزارش روزانه',
-    en: 'Daily Report Sent',
-    emoji: '📊',
-  },
-  admin_update_tutorials: { fa: 'ویرایش آموزش اتصال', en: 'Tutorials Updated', emoji: '📖' },
-  admin_reset_tutorials: { fa: 'بازنشانی آموزش اتصال', en: 'Tutorials Reset', emoji: '🔄' },
-  admin_create_purchase_gift: { fa: 'ساخت هدیه خرید', en: 'Purchase Gift Created', emoji: '🎁' },
-  admin_update_purchase_gift: { fa: 'ویرایش هدیه خرید', en: 'Purchase Gift Updated', emoji: '🎁' },
-  admin_delete_purchase_gift: { fa: 'حذف هدیه خرید', en: 'Purchase Gift Deleted', emoji: '🗑️' },
-  admin_approve_referral_fraud_flag: {
-    fa: 'تأیید گزارش ضدتقلب رفرال',
-    en: 'Referral Fraud Approved',
-    emoji: '✅',
-  },
-  admin_reject_referral_fraud_flag: {
-    fa: 'رد گزارش ضدتقلب رفرال',
-    en: 'Referral Fraud Rejected',
-    emoji: '🚫',
-  },
-  admin_set_card_payment_policy: {
-    fa: 'سیاست کارت‌به‌کارت کاربر',
-    en: 'Card Policy Updated',
-    emoji: '🛡️',
-  },
-  user_banned: { fa: 'مسدودسازی کاربر', en: 'User Banned', emoji: '⛔' },
-  user_unbanned: { fa: 'رفع مسدودی کاربر', en: 'User Unbanned', emoji: '🟢' },
-  refund_processed: { fa: 'عودت وجه سرویس', en: 'Refund Processed', emoji: '💸' },
-  forapp_deposit_matched: { fa: 'واریز خودکار ForApp', en: 'ForApp Matched', emoji: '⚡' },
-  nowpayments_topup_completed: {
-    fa: 'واریز NOWPayments',
-    en: 'NOWPayments Completed',
-    emoji: '🪙',
-  },
-};
-
-function formatAuditActionTitle(action: string, isFa: boolean): string {
-  const entry = AUDIT_ACTION_LABELS[action];
-  if (entry) return `${entry.emoji} ${isFa ? entry.fa : entry.en}`;
-  return `📝 \`${escapeTelegramMarkdown(action)}\``;
+function formatActionHeading(action: string, isFa: boolean): string {
+  const meta = getAuditActionMeta(action);
+  if (meta) {
+    return `${meta.emoji} <b>${escapeTelegramHtml(isFa ? meta.fa : meta.en)}</b>`;
+  }
+  return `📝 <b>${escapeTelegramHtml(humanizeAuditAction(action))}</b>`;
 }
 
 function formatShortTimestamp(raw: Date | string, isFa: boolean): string {
@@ -92,10 +47,124 @@ function formatShortTimestamp(raw: Date | string, isFa: boolean): string {
   }
 }
 
+function formatActorHtml(row: GlobalAuditLogEntry, isFa: boolean): string {
+  if (!row.actorTelegramId || row.actorTelegramId <= 0) {
+    return isFa ? '🤖 سیستم (خودکار)' : '🤖 System';
+  }
+  const prof = row.actorProfile;
+  const label = prof?.username
+    ? `@${escapeTelegramHtml(prof.username)}`
+    : prof?.firstName
+      ? escapeTelegramHtml(prof.firstName)
+      : '';
+  return label
+    ? `${label} (<code>${row.actorTelegramId}</code>)`
+    : `<code>${row.actorTelegramId}</code>`;
+}
+
+function formatTargetHtml(row: GlobalAuditLogEntry): string | null {
+  if (!row.targetTelegramId || row.targetTelegramId <= 0) return null;
+  const prof = row.targetProfile;
+  const label = prof?.username
+    ? `@${escapeTelegramHtml(prof.username)}`
+    : prof?.firstName
+      ? escapeTelegramHtml(prof.firstName)
+      : '';
+  return label
+    ? `${label} (<code>${row.targetTelegramId}</code>)`
+    : `<code>${row.targetTelegramId}</code>`;
+}
+
+function formatTargetButtonLabel(row: GlobalAuditLogEntry): string {
+  const id = row.targetTelegramId!;
+  const prof = row.targetProfile;
+  if (prof?.username) return `👤 @${prof.username.slice(0, 18)}`;
+  if (prof?.firstName) return `👤 ${prof.firstName.slice(0, 14)} (${id})`;
+  return `👤 ${id}`;
+}
+
+function extractCompactMetadataDetails(
+  ctx: MenuContext,
+  row: GlobalAuditLogEntry,
+  isFa: boolean
+): string[] {
+  const parts: string[] = [];
+  if (row.metadata) {
+    try {
+      const parsed: unknown =
+        typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const meta = parsed as Record<string, unknown>;
+        if (meta.amount !== undefined && meta.amount !== null && meta.amount !== '') {
+          const num = Number(meta.amount);
+          if (Number.isFinite(num) && num !== 0) {
+            parts.push(`${localizedNumber(Math.abs(num), ctx)} ${t(ctx, 'currency_toman')}`);
+          }
+        }
+        const cfgName =
+          typeof meta.configUsername === 'string'
+            ? meta.configUsername.trim()
+            : typeof meta.username === 'string'
+              ? meta.username.trim()
+              : '';
+        if (cfgName) {
+          parts.push(`<code>${escapeTelegramHtml(cfgName)}</code>`);
+        }
+        if (typeof meta.serviceName === 'string' && meta.serviceName.trim()) {
+          parts.push(escapeTelegramHtml(meta.serviceName.trim()));
+        } else if (typeof meta.panelName === 'string' && meta.panelName.trim()) {
+          parts.push(escapeTelegramHtml(meta.panelName.trim()));
+        } else if (typeof meta.name === 'string' && meta.name.trim()) {
+          parts.push(escapeTelegramHtml(meta.name.trim()));
+        }
+        if (typeof meta.key === 'string' && meta.key.trim()) {
+          const localePrefix = typeof meta.locale === 'string' ? `${meta.locale}.` : '';
+          parts.push(`<code>${escapeTelegramHtml(`${localePrefix}${meta.key.trim()}`)}</code>`);
+        }
+        if (typeof meta.groupName === 'string' && meta.groupName.trim()) {
+          parts.push(escapeTelegramHtml(meta.groupName.trim()));
+        }
+        if (typeof meta.source === 'string' && meta.source.trim()) {
+          const src = meta.source.trim();
+          if (src === 'webapp') parts.push(isFa ? 'وب‌اپ' : 'WebApp');
+          else if (src === 'telegram' || src === 'telegram_custom')
+            parts.push(isFa ? 'تلگرام' : 'Telegram');
+        }
+        if (typeof meta.reason === 'string' && meta.reason.trim()) {
+          const trimmed = meta.reason.trim();
+          const clipped = trimmed.length > 48 ? `${trimmed.slice(0, 47)}…` : trimmed;
+          parts.push(escapeTelegramHtml(clipped));
+        }
+      }
+    } catch {
+      // Ignore malformed JSON metadata
+    }
+  }
+  if (parts.length === 0 && row.entityId) {
+    const clippedId = row.entityId.length > 26 ? `${row.entityId.slice(0, 25)}…` : row.entityId;
+    parts.push(`<code>${escapeTelegramHtml(clippedId)}</code>`);
+  }
+  return parts.slice(0, 3);
+}
+
+function resolveFilterLabel(filterToken: string, isFa: boolean): string {
+  if (!filterToken || filterToken === 'all') {
+    return isFa ? 'همه رخدادها' : 'All Events';
+  }
+  if (filterToken.startsWith('c_')) {
+    const cat = parseAuditCategory(filterToken.slice(2));
+    const def = AUDIT_ACTION_CATEGORIES.find((c) => c.id === cat);
+    if (def) return `${def.emoji} ${isFa ? def.fa : def.en}`;
+  }
+  const meta = getAuditActionMeta(filterToken);
+  if (meta) return `${meta.emoji} ${isFa ? meta.fa : meta.en}`;
+  return humanizeAuditAction(filterToken);
+}
+
 export async function renderGlobalAuditLogScreen(
   ctx: MenuContext,
   page = 1,
-  actionFilter = 'all',
+  filterToken = 'all',
   notice?: AdminScreenNotice
 ): Promise<void> {
   const userService = ctx.services?.userService;
@@ -116,39 +185,61 @@ export async function renderGlobalAuditLogScreen(
   markAdminContext(ctx);
   const isFa = resolveContextLocale(ctx) === 'fa';
   const safePage = Math.max(1, Math.trunc(page));
-  const cleanFilter = actionFilter && actionFilter !== 'all' ? actionFilter : undefined;
+  const cleanToken = filterToken?.trim() || 'all';
+
+  let categoryFilter: AuditActionCategory | undefined;
+  let actionFilter: string | undefined;
+  if (cleanToken.startsWith('c_')) {
+    categoryFilter = parseAuditCategory(cleanToken.slice(2));
+  } else if (cleanToken !== 'all') {
+    actionFilter = cleanToken;
+  }
 
   const res = await userService.listGlobalAuditLogs({
-    ...(cleanFilter ? { action: cleanFilter } : {}),
+    ...(categoryFilter ? { category: categoryFilter } : {}),
+    ...(actionFilter ? { action: actionFilter } : {}),
     page: safePage,
     limit: AUDIT_PAGE_SIZE,
   });
 
-  const fields =
+  const sections: RichHtmlSection[] =
     res.logs.length > 0
       ? res.logs.map((row) => {
           const ts = formatShortTimestamp(row.createdAt, isFa);
-          const actorStr =
-            row.actorTelegramId === 0 ? (isFa ? 'سیستم' : 'System') : `\`${row.actorTelegramId}\``;
-          const targetStr =
-            row.targetTelegramId && row.targetTelegramId > 0
-              ? ` ← \`${row.targetTelegramId}\``
-              : '';
+          const lines: string[] = [
+            `${formatActionHeading(row.action, isFa)}  ·  <code>${escapeTelegramHtml(ts)}</code>`,
+            `${isFa ? '👤 عامل:' : '👤 By:'} ${formatActorHtml(row, isFa)}`,
+          ];
+          const targetHtml = formatTargetHtml(row);
+          if (targetHtml) {
+            lines.push(`${isFa ? '🎯 کاربر:' : '🎯 Target:'} ${targetHtml}`);
+          }
+          const details = extractCompactMetadataDetails(ctx, row, isFa);
+          if (details.length > 0) {
+            lines.push(`📌 ${details.join(' · ')}`);
+          }
           return {
-            label: `${formatAuditActionTitle(row.action, isFa)} (${ts})`,
-            value: `${isFa ? 'عامل' : 'By'}: ${actorStr}${targetStr}`,
+            boxed: true,
+            bodyHtml: lines.join('\n'),
           };
         })
       : [
           {
-            label: isFa ? 'وضعیت' : 'Status',
-            value: isFa ? 'هیچ رویدادی یافت نشد.' : 'No audit events found.',
+            boxed: true,
+            bodyHtml: escapeTelegramHtml(
+              isFa
+                ? 'هیچ رویدادی با فیلتر انتخاب‌شده یافت نشد.'
+                : 'No audit events match the selected filter.'
+            ),
           },
         ];
 
-  const text = buildAdminScreen({
+  const activeFilterLabel = resolveFilterLabel(cleanToken, isFa);
+  const summaryValue = `${localizedNumber(res.total, ctx)} ${isFa ? 'رخداد' : 'events'} · ${isFa ? 'صفحه' : 'Page'} ${localizedNumber(res.page, ctx)}/${localizedNumber(res.totalPages, ctx)}\n🏷️ <b>${isFa ? 'فیلتر:' : 'Filter:'}</b> ${escapeTelegramHtml(activeFilterLabel)}`;
+
+  const text = buildRichHtmlScreen({
     emoji: '📋',
-    title: isFa ? 'لاگ ممیزی سراسری (Audit Log)' : 'Global Audit Log Explorer',
+    title: isFa ? 'لاگ ممیزی سراسری' : 'Global Audit Log',
     breadcrumb: buildBreadcrumb(
       t(ctx, 'admin_home_title'),
       t(ctx, 'admin_menu_settings'),
@@ -157,56 +248,63 @@ export async function renderGlobalAuditLogScreen(
     notice,
     primary: {
       emoji: '🗂️',
-      label: isFa ? 'کل رویدادها' : 'Total Events',
-      value: `${localizedNumber(res.total, ctx)} · ${isFa ? 'صفحه' : 'Page'} ${localizedNumber(res.page, ctx)}/${localizedNumber(res.totalPages, ctx)}`,
+      label: isFa ? 'خلاصه گزارش' : 'Summary',
+      value: summaryValue,
+      rawHtmlValue: true,
       inline: true,
     },
-    sections: [{ fields }],
+    sections,
+    direction: isFa ? 'rtl' : 'ltr',
   });
 
   const kb = new InlineKeyboard();
-  const quickFilters: Array<{ key: string; labelFa: string; labelEn: string }> = [
-    { key: 'all', labelFa: 'همه', labelEn: 'All' },
-    { key: 'topup_receipt_approved', labelFa: 'رسیدها', labelEn: 'Receipts' },
-    { key: 'admin_balance_adjustment', labelFa: 'موجودی', labelEn: 'Balance' },
-    { key: 'admin_update_report_group', labelFa: 'گروه گزارش', labelEn: 'Report Grp' },
+  const quickFilters: Array<{ token: string; labelFa: string; labelEn: string }> = [
+    { token: 'all', labelFa: '📋 همه', labelEn: '📋 All' },
+    { token: 'c_pay', labelFa: '💳 مالی', labelEn: '💳 Payments' },
+    { token: 'c_svc', labelFa: '📡 سرویس', labelEn: '📡 Services' },
+    { token: 'c_usr', labelFa: '👥 کاربران', labelEn: '👥 Users' },
+    { token: 'c_sys', labelFa: '⚙️ تنظیمات', labelEn: '⚙️ System' },
   ];
-  for (let i = 0; i < quickFilters.length; i += 1) {
-    const f = quickFilters[i]!;
-    const active = (cleanFilter ?? 'all') === f.key;
+
+  // Row 1: All + Payments + Services (3 compact buttons), Row 2: Users + System
+  quickFilters.forEach((f, idx) => {
+    const active = cleanToken === f.token;
     const lbl = isFa ? f.labelFa : f.labelEn;
-    kb.text(active ? `• ${lbl} •` : lbl, `adm:aud:f:${f.key}:1`);
-    if (i === 1 || i === quickFilters.length - 1) kb.row();
-  }
+    kb.text(active ? `• ${lbl} •` : lbl, `adm:aud:f:${f.token}:1`);
+    if (idx === 2 || idx === quickFilters.length - 1) kb.row();
+  });
 
   // Clickable jumps to distinct target user dossiers from current page
-  const targetIds = Array.from(
-    new Set(
-      res.logs
-        .map((r) => r.targetTelegramId)
-        .filter((id): id is number => typeof id === 'number' && id > 0)
-    )
-  ).slice(0, 4);
-  if (targetIds.length > 0) {
-    targetIds.forEach((uid, idx) => {
-      kb.text(`👤 ${uid}`, `adm:usr:v:${uid}`);
-      if (idx % 2 === 1 || idx === targetIds.length - 1) kb.row();
+  const targetRows = new Map<number, GlobalAuditLogEntry>();
+  for (const row of res.logs) {
+    if (row.targetTelegramId && row.targetTelegramId > 0 && !targetRows.has(row.targetTelegramId)) {
+      targetRows.set(row.targetTelegramId, row);
+    }
+  }
+  const uniqueTargets = [...targetRows.entries()].slice(0, 4);
+  if (uniqueTargets.length > 0) {
+    uniqueTargets.forEach(([uid, row], idx) => {
+      kb.text(formatTargetButtonLabel(row), `adm:usr:v:${uid}`);
+      if (idx % 2 === 1 || idx === uniqueTargets.length - 1) kb.row();
     });
   }
 
-  // Pagination
-  const filterToken = cleanFilter ?? 'all';
+  // Pagination + inline refresh
   if (res.totalPages > 1) {
     if (res.page > 1) {
-      kb.text(isFa ? '◀️ قبلی' : '◀️ Prev', `adm:aud:f:${filterToken}:${res.page - 1}`);
+      kb.text(isFa ? '◀️ قبلی' : '◀️ Prev', `adm:aud:f:${cleanToken}:${res.page - 1}`);
     }
+    kb.text(
+      `🔄 ${localizedNumber(res.page, ctx)}/${localizedNumber(res.totalPages, ctx)}`,
+      `adm:aud:f:${cleanToken}:${res.page}`
+    );
     if (res.page < res.totalPages) {
-      kb.text(isFa ? 'بعدی ▶️' : 'Next ▶️', `adm:aud:f:${filterToken}:${res.page + 1}`);
+      kb.text(isFa ? 'بعدی ▶️' : 'Next ▶️', `adm:aud:f:${cleanToken}:${res.page + 1}`);
     }
     kb.row();
+  } else {
+    kb.text(isFa ? '🔄 بروزرسانی' : '🔄 Refresh', `adm:aud:f:${cleanToken}:${res.page}`).row();
   }
-
-  kb.text(isFa ? '🔄 بروزرسانی' : '🔄 Refresh', `adm:aud:f:${filterToken}:${res.page}`).row();
 
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:cfg',
@@ -214,7 +312,7 @@ export async function renderGlobalAuditLogScreen(
     showHome: true,
   });
 
-  await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+  await renderScreen(ctx, text, { parse_mode: 'HTML', reply_markup: kb });
 }
 
 export function registerAuditLogRoutes(): void {

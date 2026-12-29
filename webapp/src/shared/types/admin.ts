@@ -1532,15 +1532,30 @@ export interface GlobalAuditLogActorSummary {
   firstName: string | null;
 }
 
+export type GlobalAuditLogCategory = 'payments' | 'services' | 'users' | 'system';
+
 export interface GlobalAuditLogItem extends UserAuditLogItem {
   actorUsername?: string | null;
   actorFirstName?: string | null;
   targetUsername?: string | null;
   targetFirstName?: string | null;
+  actorProfile?: {
+    telegramId: number;
+    username: string | null;
+    firstName: string | null;
+    lastName?: string | null;
+  } | null;
+  targetProfile?: {
+    telegramId: number;
+    username: string | null;
+    firstName: string | null;
+    lastName?: string | null;
+  } | null;
 }
 
 export interface GlobalAuditLogsResponse {
   items: GlobalAuditLogItem[];
+  logs?: GlobalAuditLogItem[];
   total: number;
   page: number;
   limit: number;
@@ -2018,6 +2033,7 @@ export interface BotTextItemDto {
   currentValue: string;
   defaultValue: string;
   otherLocaleValue: string;
+  otherLocaleDefaultValue?: string;
   otherLocaleCustomized: boolean;
   isCustomized: boolean;
   maxLength: number;
