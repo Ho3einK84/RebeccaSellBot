@@ -2459,4 +2459,22 @@ export const EN_TEXTS: Record<string, string> = {
   admin_receipt_voided_at_label: 'Voided At',
   admin_receipt_void_reason_label: 'Void Reason',
   admin_user_reports_receipts_forapp_label: 'ForApp Auto Deposits',
+
+  // v0.9.5 Rebecca native next_plans
+  renewal_next_plan_label: 'Renewal Mode',
+  renewal_next_plan_notice:
+    'Queued as next plan (no traffic reset; activates automatically when the current cycle ends)',
+  renewal_switch_to_next_plan_button: '⏭️ Queue as Next Plan',
+  renewal_switch_to_immediate_button: '⚡ Switch to Immediate Renewal',
+  renewal_next_plan_success_subtitle:
+    'Your new plan has been queued as the next plan without resetting current usage; it will activate automatically when the current cycle finishes.',
+  subscription_next_plans_label: 'Queued Next Plans',
+  subscription_next_plans_count: '{count} queued plan(s)',
+  subscription_activate_next_plan_button: '⚡ Activate Next Plan',
+  subscription_activate_next_plan_title: 'Activate Queued Next Plan',
+  subscription_activate_next_plan_subtitle: 'Activate the first queued next plan immediately?',
+  subscription_activate_next_plan_consequence:
+    'Activating immediately ends the current cycle and switches to the queued plan.',
+  subscription_activate_next_plan_success: 'Queued next plan activated successfully.',
+  subscription_no_next_plan_queued: 'There is no queued next plan for this service.',
 };

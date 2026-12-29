@@ -24,6 +24,7 @@ export interface CheckoutState {
     handoffToken?: string | null;
     kind?: 'new_config' | 'renew_config';
     startOnFirstUse?: boolean;
+    queuedAsNextPlan?: boolean;
     availableBalanceAfter?: number;
   } | null;
   qrSrc: string;
@@ -47,6 +48,7 @@ export type CheckoutAction =
         handoffToken?: string | null;
         kind?: 'new_config' | 'renew_config';
         startOnFirstUse?: boolean;
+        queuedAsNextPlan?: boolean;
         availableBalanceAfter?: number;
       };
     }

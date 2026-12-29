@@ -63,6 +63,7 @@ interface CheckoutRequestBody {
   requestedUsername?: string;
   price?: number;
   quotedAmount?: number;
+  useNextPlan?: boolean;
 }
 
 async function safeRecordCheckoutCompleted(
@@ -182,6 +183,9 @@ export function registerUserShopRoutes(
           categoryId: p.categoryId ?? null,
           startOnFirstUse: p.startOnFirstUse ?? defaultOnHold,
           rolloverQuota: p.rolloverQuota ?? defaultRollover,
+          ipLimit: p.ipLimit ?? null,
+          speedLimitKbps: p.speedLimitKbps ?? null,
+          dataLimitResetStrategy: p.dataLimitResetStrategy ?? null,
           featured: p.id.includes('popular') || p.id.includes('best') || p.id.includes('pro'),
           remainingStock: avail ? avail.effectiveRemaining : null,
           lowStock: avail?.lowStock ?? false,
@@ -868,6 +872,34 @@ export function registerUserShopRoutes(
         ? { panelId: renewConfig.panelId, serviceId: pkg.serviceId ?? renewConfig.serviceId }
         : target;
 
+      const requestedUseNextPlan = body.useNextPlan === true;
+      if (requestedUseNextPlan) {
+        if (kind !== 'renew_config' || !renewConfig) {
+          return reply.code(400).send({
+            error: 'Next plan reservation is only available for renewals',
+            code: 'NEXT_PLAN_NOT_SUPPORTED',
+          });
+        }
+        if (renewConfig.panelStatus !== 'active' && renewConfig.panelStatus !== 'on_hold') {
+          return reply.code(409).send({
+            error: 'Service must be active or on-hold to reserve a next plan',
+            code: 'NEXT_PLAN_NOT_ELIGIBLE',
+          });
+        }
+        const supportsNextPlan =
+          typeof options.configService?.panelSupportsNextPlan === 'function'
+            ? await options.configService
+                .panelSupportsNextPlan(renewConfig.panelId)
+                .catch(() => false)
+            : false;
+        if (!supportsNextPlan) {
+          return reply.code(400).send({
+            error: 'Panel does not support native next_plans',
+            code: 'NEXT_PLAN_NOT_SUPPORTED',
+          });
+        }
+      }
+
       let checkout;
       try {
         checkout = await options.purchaseCheckoutService.create({
@@ -878,6 +910,7 @@ export function registerUserShopRoutes(
           ...resolvedTarget,
           ...(appliedPromo ? { promoCode: appliedPromo.code } : {}),
           ...(requestedUsername ? { requestedUsername } : {}),
+          ...(requestedUseNextPlan ? { useNextPlan: true } : {}),
           quotedAmount,
         });
       } catch (err: unknown) {
@@ -955,6 +988,7 @@ export function registerUserShopRoutes(
         requestedUsername: requestedUsername ?? null,
         startOnFirstUse: kind === 'new_config' ? (pkg.startOnFirstUse ?? defaultOnHold) : false,
         rolloverEnabled: kind === 'renew_config' ? rolloverEnabled : false,
+        useNextPlan: Boolean(checkout.useNextPlan),
         ...(rolloverPreview ? { rolloverPreview } : {}),
         availableBalance,
         creditLimit,
@@ -1144,6 +1178,14 @@ export function registerUserShopRoutes(
           ...(isRenewal && resolvedPkg?.rolloverQuota !== undefined
             ? { rolloverQuota: resolvedPkg.rolloverQuota }
             : {}),
+          ...(resolvedPkg?.ipLimit !== undefined ? { ipLimit: resolvedPkg.ipLimit } : {}),
+          ...(resolvedPkg?.speedLimitKbps !== undefined
+            ? { speedLimitKbps: resolvedPkg.speedLimitKbps }
+            : {}),
+          ...(resolvedPkg?.dataLimitResetStrategy !== undefined
+            ? { dataLimitResetStrategy: resolvedPkg.dataLimitResetStrategy }
+            : {}),
+          ...(isRenewal && checkout.useNextPlan ? { useNextPlan: true } : {}),
         });
 
         await safeRecordCheckoutCompleted(options.purchaseCheckoutService, checkout.id);
@@ -1212,6 +1254,8 @@ export function registerUserShopRoutes(
                 )
               : null,
           startOnFirstUse,
+          queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
+          nextPlansCount: result.nextPlansCount ?? null,
           availableBalanceAfter,
           creditLimit,
           purchasingPowerAfter: Math.max(0, availableBalanceAfter + creditLimit),
@@ -1292,6 +1336,17 @@ export function registerUserShopRoutes(
           return reply.code(409).send({
             error: 'Purchase quote has changed',
             code: 'PURCHASE_QUOTE_CHANGED',
+          });
+        }
+
+        if (
+          err instanceof Error &&
+          (err.message === 'NEXT_PLAN_NOT_ELIGIBLE' ||
+            (err as { code?: unknown }).code === 'NEXT_PLAN_NOT_ELIGIBLE')
+        ) {
+          return reply.code(409).send({
+            error: 'Service is not eligible for next-plan reservation',
+            code: 'NEXT_PLAN_NOT_ELIGIBLE',
           });
         }
 

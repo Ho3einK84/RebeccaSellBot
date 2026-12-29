@@ -3,12 +3,16 @@ import { MAX_INVENTORY_VALUE } from '../../../../domain/services/InventoryServic
 import {
   generatePackageId,
   hasDuplicatePackageName,
+  isValidPackageResetStrategy,
   MAX_DURATION_DAYS,
   MAX_GB_AMOUNT,
   MAX_PACKAGE_COUNT,
+  MAX_PACKAGE_IP_LIMIT,
   MAX_PACKAGE_NAME_LENGTH,
+  MAX_PACKAGE_SPEED_LIMIT_KBPS,
   MAX_PRICE,
 } from '../../../../domain/services/PricingService.js';
+import type { RebeccaDataLimitResetStrategy } from '../../../../domain/services/RebeccaService.js';
 import {
   MAX_EXPIRY_WARNING_DAYS,
   MAX_LOW_STOCK_THRESHOLD,
@@ -184,6 +188,43 @@ export function registerAdminPackageCrudRoutes(
         body.rolloverQuota !== undefined
           ? parseBooleanField(body.rolloverQuota, 'INVALID_ROLLOVER_QUOTA_FLAG', 'rolloverQuota')
           : undefined;
+      const ipLimit =
+        body.ipLimit !== undefined && body.ipLimit !== null && body.ipLimit !== ''
+          ? parseSafeInt(
+              body.ipLimit,
+              0,
+              MAX_PACKAGE_IP_LIMIT,
+              'INVALID_PACKAGE_IP_LIMIT',
+              `ipLimit must be an integer between 0 and ${MAX_PACKAGE_IP_LIMIT}`
+            )
+          : undefined;
+      const speedLimitKbps =
+        body.speedLimitKbps !== undefined &&
+        body.speedLimitKbps !== null &&
+        body.speedLimitKbps !== ''
+          ? parseSafeInt(
+              body.speedLimitKbps,
+              0,
+              MAX_PACKAGE_SPEED_LIMIT_KBPS,
+              'INVALID_PACKAGE_SPEED_LIMIT',
+              `speedLimitKbps must be an integer between 0 and ${MAX_PACKAGE_SPEED_LIMIT_KBPS}`
+            )
+          : undefined;
+      let dataLimitResetStrategy: RebeccaDataLimitResetStrategy | undefined;
+      if (
+        body.dataLimitResetStrategy !== undefined &&
+        body.dataLimitResetStrategy !== null &&
+        body.dataLimitResetStrategy !== ''
+      ) {
+        if (!isValidPackageResetStrategy(body.dataLimitResetStrategy)) {
+          throw new RouteValidationError(
+            400,
+            'INVALID_PACKAGE_RESET_STRATEGY',
+            'dataLimitResetStrategy must be one of no_reset, day, week, month, year'
+          );
+        }
+        dataLimitResetStrategy = body.dataLimitResetStrategy;
+      }
       const stockRemaining = parseOptionalNullableSafeInt(
         body.stockRemaining,
         0,
@@ -213,6 +254,9 @@ export function registerAdminPackageCrudRoutes(
         ...(categoryId ? { categoryId } : {}),
         ...(startOnFirstUse !== undefined ? { startOnFirstUse } : {}),
         ...(rolloverQuota !== undefined ? { rolloverQuota } : {}),
+        ...(ipLimit !== undefined ? { ipLimit } : {}),
+        ...(speedLimitKbps !== undefined ? { speedLimitKbps } : {}),
+        ...(dataLimitResetStrategy !== undefined ? { dataLimitResetStrategy } : {}),
       };
 
       const nextPackages = [...snapshot.packages, createdPkg];
@@ -398,7 +442,10 @@ export function registerAdminPackageCrudRoutes(
           'serviceId' in body ||
           'categoryId' in body ||
           'startOnFirstUse' in body ||
-          'rolloverQuota' in body;
+          'rolloverQuota' in body ||
+          'ipLimit' in body ||
+          'speedLimitKbps' in body ||
+          'dataLimitResetStrategy' in body;
         const hasInventoryField = 'stockRemaining' in body || 'maxPurchasesPerUser' in body;
         const hasKnownField = hasPackageJsonField || hasInventoryField;
         if (!hasKnownField) {
@@ -514,6 +561,53 @@ export function registerAdminPackageCrudRoutes(
                 )
             : existing.rolloverQuota;
 
+        const nextIpLimit =
+          'ipLimit' in body
+            ? body.ipLimit === null || body.ipLimit === undefined || body.ipLimit === ''
+              ? undefined
+              : parseSafeInt(
+                  body.ipLimit,
+                  0,
+                  MAX_PACKAGE_IP_LIMIT,
+                  'INVALID_PACKAGE_IP_LIMIT',
+                  `ipLimit must be an integer between 0 and ${MAX_PACKAGE_IP_LIMIT}`
+                )
+            : existing.ipLimit;
+
+        const nextSpeedLimitKbps =
+          'speedLimitKbps' in body
+            ? body.speedLimitKbps === null ||
+              body.speedLimitKbps === undefined ||
+              body.speedLimitKbps === ''
+              ? undefined
+              : parseSafeInt(
+                  body.speedLimitKbps,
+                  0,
+                  MAX_PACKAGE_SPEED_LIMIT_KBPS,
+                  'INVALID_PACKAGE_SPEED_LIMIT',
+                  `speedLimitKbps must be an integer between 0 and ${MAX_PACKAGE_SPEED_LIMIT_KBPS}`
+                )
+            : existing.speedLimitKbps;
+
+        let nextDataLimitResetStrategy = existing.dataLimitResetStrategy;
+        if ('dataLimitResetStrategy' in body) {
+          if (
+            body.dataLimitResetStrategy === null ||
+            body.dataLimitResetStrategy === undefined ||
+            body.dataLimitResetStrategy === ''
+          ) {
+            nextDataLimitResetStrategy = undefined;
+          } else if (isValidPackageResetStrategy(body.dataLimitResetStrategy)) {
+            nextDataLimitResetStrategy = body.dataLimitResetStrategy;
+          } else {
+            throw new RouteValidationError(
+              400,
+              'INVALID_PACKAGE_RESET_STRATEGY',
+              'dataLimitResetStrategy must be one of no_reset, day, week, month, year'
+            );
+          }
+        }
+
         const updatedPkg: AdminPackageDto = {
           id: existing.id,
           name: nextName,
@@ -525,6 +619,11 @@ export function registerAdminPackageCrudRoutes(
           ...(nextCategoryId ? { categoryId: nextCategoryId } : {}),
           ...(nextStartOnFirstUse !== undefined ? { startOnFirstUse: nextStartOnFirstUse } : {}),
           ...(nextRolloverQuota !== undefined ? { rolloverQuota: nextRolloverQuota } : {}),
+          ...(nextIpLimit !== undefined ? { ipLimit: nextIpLimit } : {}),
+          ...(nextSpeedLimitKbps !== undefined ? { speedLimitKbps: nextSpeedLimitKbps } : {}),
+          ...(nextDataLimitResetStrategy !== undefined
+            ? { dataLimitResetStrategy: nextDataLimitResetStrategy }
+            : {}),
         };
 
         const needsInventoryWrite =

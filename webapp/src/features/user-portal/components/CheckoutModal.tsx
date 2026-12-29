@@ -32,6 +32,7 @@ import { Button } from '@/shared/components/ui/Button.js';
 import { LiquidGlassButton, LiquidSlideToConfirm } from '@/shared/components/ui/GlassPrimitives.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
+import { Switch } from '@/shared/components/ui/Switch.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 import { useToast } from '@/shared/components/ui/Toast.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
@@ -160,6 +161,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Custom service name state (purchase only)
   const [customNameInput, setCustomNameInput] = useState('');
+  // Native Rebecca next_plans reservation toggle (renewal only)
+  const [useNextPlan, setUseNextPlan] = useState(false);
 
   // Shortfall metadata from 409 response
   const [shortfallPrice, setShortfallPrice] = useState<number | null>(null);
@@ -263,7 +266,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   );
 
   const createCheckoutSession = useCallback(
-    async (overrides?: { promoCode?: string | null; requestedUsername?: string | null }) => {
+    async (overrides?: {
+      promoCode?: string | null;
+      requestedUsername?: string | null;
+      useNextPlan?: boolean;
+    }) => {
       const targetPkg = effectivePkg;
       const pkgKey = buildPackageKey(targetPkg);
       if (!targetPkg || !pkgKey) return;
@@ -273,6 +280,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         overrides && 'promoCode' in overrides
           ? overrides.promoCode || undefined
           : appliedPromo?.code || undefined;
+      const resolvedUseNextPlan =
+        isRenewal &&
+        Boolean(overrides && 'useNextPlan' in overrides ? overrides.useNextPlan : useNextPlan);
       const normalizedName =
         overrides && 'requestedUsername' in overrides
           ? overrides.requestedUsername || undefined
@@ -302,6 +312,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             : { packageId: targetPkg.id }),
           ...(resolvedPromoCode ? { promoCode: resolvedPromoCode } : {}),
           ...(normalizedName ? { requestedUsername: normalizedName } : {}),
+          ...(resolvedUseNextPlan ? { useNextPlan: true } : {}),
         };
 
         const res = await api.createCheckout(payload);
@@ -393,6 +404,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       isRenewal,
       targetConfig,
       appliedPromo?.code,
+      useNextPlan,
       customServiceNameEnabled,
       customNameInput,
       queryClient,
@@ -413,6 +425,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setAppliedPromo(null);
       setPromoError(null);
       setCustomNameInput('');
+      setUseNextPlan(false);
       setShortfallPrice(null);
       setShortfallCreditLimit(null);
       setShortfallPurchasingPower(null);
@@ -437,7 +450,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         return;
       }
       sessionPkgKeyRef.current = currentPkgKey;
-      void createCheckoutSession({ promoCode: null, requestedUsername: null });
+      void createCheckoutSession({ promoCode: null, requestedUsername: null, useNextPlan: false });
     }
   }, [isOpen, effectivePkg, isRenewal, targetConfig?.id, createCheckoutSession]);
 
@@ -552,6 +565,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             handoffToken: res.handoffToken,
             kind: res.kind ?? (isRenewal ? 'renew_config' : 'new_config'),
             startOnFirstUse: res.startOnFirstUse ?? checkout.startOnFirstUse,
+            queuedAsNextPlan: Boolean(res.queuedAsNextPlan),
             availableBalanceAfter: res.availableBalanceAfter,
           },
         });
@@ -689,6 +703,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setAppliedPromo(null);
     setPromoError(null);
     setPromoOpen(false);
+    setUseNextPlan(false);
     setShortfallPrice(null);
     dispatch({ type: 'RESET' });
   };
@@ -1337,8 +1352,32 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               )}
             </div>
 
+            {/* Native Rebecca Next-Plan Reservation Toggle (Renewal only, when panel supports next_plans) */}
+            {isRenewal && renewalOptions?.canUseNextPlan && (
+              <div className="p-3 rounded-tile border border-brand/25 bg-surface-2 flex items-center justify-between gap-3 text-start">
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="text-xs font-semibold text-ink">
+                    {t('user.services.nextPlanToggleLabel')}
+                  </span>
+                  <span className="text-[11px] leading-relaxed text-ink-muted">
+                    {t('user.services.nextPlanToggleHint')}
+                  </span>
+                </div>
+                <Switch
+                  checked={Boolean(checkout.useNextPlan ?? useNextPlan)}
+                  disabled={isProcessing}
+                  ariaLabel={t('user.services.nextPlanToggleLabel')}
+                  onChange={(checked) => {
+                    triggerHaptic('selection');
+                    setUseNextPlan(checked);
+                    void createCheckoutSession({ useNextPlan: checked });
+                  }}
+                />
+              </div>
+            )}
+
             {/* Renewal Rollover Preview Card */}
-            {isRenewal && checkout.rolloverPreview?.enabled && (
+            {isRenewal && !checkout.useNextPlan && checkout.rolloverPreview?.enabled && (
               <div className="p-3 rounded-tile border border-ok/25 bg-ok-soft/60 flex flex-col gap-1.5 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-ok-fg">
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
@@ -1829,7 +1868,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 {isRenewal ? t('user.services.renewSuccessTitle') : t('user.shop.orderSuccess')}
               </h3>
               {isRenewal && (
-                <p className="text-xs text-ink-muted m-0">{t('user.services.renewSuccessDesc')}</p>
+                <p className="text-xs text-ink-muted m-0">
+                  {successData.queuedAsNextPlan
+                    ? t('user.services.nextPlanSuccessDesc')
+                    : t('user.services.renewSuccessDesc')}
+                </p>
               )}
             </div>
 

@@ -338,6 +338,18 @@ export const coreFa = {
       speedLimitLabel: 'محدودیت سرعت:',
       resetCycleLabel: 'ریست دوره‌ای حجم:',
       nextPlanQueuedLabel: 'پلن بعدی در صف ({count})',
+      nextPlansTitle: 'صف دورهٔ بعدی ({count})',
+      nextPlanActivateBtn: 'فعال‌سازی فوری',
+      nextPlanActivateTitle: 'فعال‌سازی فوری پلن رزرو',
+      nextPlanActivateDesc:
+        'با فعال‌سازی فوری، دورهٔ فعلی پایان می‌یابد و اولین پلن رزروشده در صف بلافاصله فعال می‌شود.',
+      nextPlanActivateSuccess: 'پلن رزروشده با موفقیت فعال شد.',
+      nextPlanEmptyError: 'پلن رزروشده‌ای در صف این سرویس وجود ندارد.',
+      nextPlanToggleLabel: 'رزرو برای دورهٔ بعدی (بدون ریست حجم)',
+      nextPlanToggleHint:
+        'مصرف فعلی سرویس شما دست نمی‌خورد و بستهٔ جدید پس از پایان دورهٔ جاری خودکار فعال می‌شود.',
+      nextPlanSuccessDesc:
+        'بستهٔ جدید با موفقیت در صف دورهٔ بعدی این سرویس رزرو شد و بدون ریست مصرف فعلی پس از اتمام دورهٔ جاری فعال می‌شود.',
       neverConnected: 'هنوز متصل نشده',
       noNodeUsage: 'مصرفی روی نودها ثبت نشده است.',
       liveOnlineIps: 'اتصالات زنده (آی‌پی‌های آنلاین)',

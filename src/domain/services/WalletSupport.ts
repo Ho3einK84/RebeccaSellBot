@@ -83,6 +83,29 @@ export function validatePurchaseSagaParams(params: PurchaseSagaParams): void {
   ) {
     throw new Error('INVALID_MAX_PURCHASE_AMOUNT');
   }
+  if (
+    params.ipLimit !== undefined &&
+    (!Number.isSafeInteger(params.ipLimit) || params.ipLimit < 0 || params.ipLimit > 100)
+  ) {
+    throw new Error('INVALID_IP_LIMIT');
+  }
+  if (
+    params.speedLimitKbps !== undefined &&
+    (!Number.isSafeInteger(params.speedLimitKbps) ||
+      params.speedLimitKbps < 0 ||
+      params.speedLimitKbps > 10_000_000)
+  ) {
+    throw new Error('INVALID_SPEED_LIMIT_KBPS');
+  }
+  if (
+    params.dataLimitResetStrategy !== undefined &&
+    !['no_reset', 'day', 'week', 'month', 'year'].includes(params.dataLimitResetStrategy)
+  ) {
+    throw new Error('INVALID_DATA_LIMIT_RESET_STRATEGY');
+  }
+  if (params.useNextPlan && params.type !== 'renew_config') {
+    throw new Error('NEXT_PLAN_ONLY_FOR_RENEWAL');
+  }
 }
 
 export function assertPositiveSafeInteger(value: number, code: string): void {

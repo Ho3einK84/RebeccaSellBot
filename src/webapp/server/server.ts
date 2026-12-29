@@ -1392,6 +1392,7 @@ export async function createWebAppServer(
         walletService: services.walletService,
         userService: services.userService,
         configService: services.configService,
+        configTransferService: services.configTransferService,
         pricingService: services.pricingService,
         paymentService: services.paymentService,
         panelRegistry: services.panelRegistry,

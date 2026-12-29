@@ -281,6 +281,8 @@ export interface FleetSummary {
 
 export type BalanceOperation = 'add' | 'deduct' | 'set';
 
+export type PackageResetStrategy = 'no_reset' | 'day' | 'week' | 'month' | 'year';
+
 export interface AdminPackageDto {
   id: string;
   name: string;
@@ -293,6 +295,9 @@ export interface AdminPackageDto {
   categoryId?: string;
   startOnFirstUse?: boolean;
   rolloverQuota?: boolean;
+  ipLimit?: number;
+  speedLimitKbps?: number;
+  dataLimitResetStrategy?: PackageResetStrategy;
   stockRemaining?: number | null;
   reservedCount?: number;
   soldCount?: number;
@@ -380,6 +385,9 @@ export interface CreateAdminPackagePayload {
   categoryId?: string | null;
   startOnFirstUse?: boolean;
   rolloverQuota?: boolean;
+  ipLimit?: number | null;
+  speedLimitKbps?: number | null;
+  dataLimitResetStrategy?: PackageResetStrategy | null;
   stockRemaining?: number | null;
   maxPurchasesPerUser?: number | null;
 }
@@ -395,6 +403,9 @@ export interface UpdateAdminPackagePayload {
   categoryId?: string | null;
   startOnFirstUse?: boolean | null;
   rolloverQuota?: boolean | null;
+  ipLimit?: number | null;
+  speedLimitKbps?: number | null;
+  dataLimitResetStrategy?: PackageResetStrategy | null;
   stockRemaining?: number | null;
   maxPurchasesPerUser?: number | null;
 }
@@ -1450,6 +1461,7 @@ export interface AdminRenewConfigPayload {
   packageId?: string;
   gbAmount?: number;
   notifyUser?: boolean;
+  useNextPlan?: boolean;
 }
 
 export interface AdminRenewConfigResponse {
@@ -1460,6 +1472,84 @@ export interface AdminRenewConfigResponse {
   gbAmount: number;
   durationDays: number;
   balanceAfter: number;
+  queuedAsNextPlan?: boolean;
+  nextPlansCount?: number | null;
+}
+
+export interface GlobalAuditLogActorSummary {
+  telegramId: number;
+  username: string | null;
+  firstName: string | null;
+}
+
+export interface GlobalAuditLogItem extends UserAuditLogItem {
+  actorUsername?: string | null;
+  actorFirstName?: string | null;
+  targetUsername?: string | null;
+  targetFirstName?: string | null;
+}
+
+export interface GlobalAuditLogsResponse {
+  items: GlobalAuditLogItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  availableActions: string[];
+  availableActors: GlobalAuditLogActorSummary[];
+}
+
+export interface AdminConfigUsageNode {
+  nodeId: number | null;
+  nodeName: string;
+  usedTraffic: number;
+}
+
+export interface AdminConfigNextPlanDto {
+  id: number | null;
+  dataLimit: number | null;
+  expire: number | null;
+  onHoldExpireDuration: number | null;
+  duration: number | null;
+  addRemainingTraffic: boolean;
+  addRemainingTime: boolean;
+}
+
+export interface AdminConfigUsageResponse {
+  configId: string;
+  configUsername: string;
+  panelId: string;
+  onlineAt: string | null;
+  isOnline: boolean;
+  subUpdatedAt: string | null;
+  subLastUserAgent: string | null;
+  lifetimeUsedTraffic: number | null;
+  ipLimit: number;
+  speedLimitKbps: number;
+  dataLimitResetStrategy: string;
+  nextPlans: AdminConfigNextPlanDto[];
+  onlineIps: string[];
+  nodes: AdminConfigUsageNode[];
+}
+
+export interface AdminTransferConfigResponse {
+  success: boolean;
+  configId: string;
+  configUsername: string;
+  panelId: string;
+  fromTelegramId: number;
+  toTelegramId: number;
+}
+
+export interface AdminActivateNextPlanResponse {
+  success: boolean;
+  config: {
+    panelStatus: string | null;
+    panelDataLimit: number | null;
+    panelUsedTraffic: number;
+    panelExpire: number | null;
+    nextPlans: AdminConfigNextPlanDto[];
+  };
 }
 
 export interface AdminModulesSummaryResponse {

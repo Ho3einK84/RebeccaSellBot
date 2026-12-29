@@ -426,6 +426,9 @@ export interface UserPackageItem {
   categoryId?: string | null;
   startOnFirstUse?: boolean;
   rolloverQuota?: boolean;
+  ipLimit?: number | null;
+  speedLimitKbps?: number | null;
+  dataLimitResetStrategy?: string | null;
   featured?: boolean;
   remainingStock?: number | null;
   lowStock?: boolean;
@@ -465,6 +468,18 @@ export interface UserRenewalOptionsResponse {
   packages: UserPackageItem[];
   defaultRolloverEnabled: boolean;
   customVolumeEnabled: boolean;
+  canUseNextPlan?: boolean;
+}
+
+export interface ActivateNextPlanResponse {
+  success: boolean;
+  config: {
+    panelStatus: string | null;
+    panelDataLimit: number | null;
+    panelUsedTraffic: number;
+    panelExpire: number | null;
+    nextPlans: UserConfigNextPlanDto[];
+  };
 }
 
 export interface PromoQuoteResponse {
@@ -572,6 +587,7 @@ export interface CreateCheckoutPayload {
   };
   promoCode?: string;
   requestedUsername?: string;
+  useNextPlan?: boolean;
 }
 
 export interface UserCheckoutResponse {
@@ -601,6 +617,7 @@ export interface UserCheckoutResponse {
   requestedUsername?: string | null;
   startOnFirstUse?: boolean;
   rolloverEnabled?: boolean;
+  useNextPlan?: boolean;
   rolloverPreview?: RolloverPreviewDto;
   availableBalance: number;
   creditLimit?: number;
@@ -615,6 +632,8 @@ export interface UserConfirmCheckoutResponse {
   subUrl?: string;
   handoffToken?: string | null;
   startOnFirstUse?: boolean;
+  queuedAsNextPlan?: boolean;
+  nextPlansCount?: number | null;
   availableBalanceAfter?: number;
   creditLimit?: number;
   purchasingPowerAfter?: number;

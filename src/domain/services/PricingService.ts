@@ -7,6 +7,26 @@ import {
   type ResolvedCatalogDiscount,
 } from './CatalogDiscountService.js';
 import type { EffectiveUserGroupPolicy } from './UserGroupService.js';
+import type { RebeccaDataLimitResetStrategy } from './RebeccaService.js';
+
+export const VALID_PACKAGE_RESET_STRATEGIES = [
+  'no_reset',
+  'day',
+  'week',
+  'month',
+  'year',
+] as const satisfies readonly RebeccaDataLimitResetStrategy[];
+export const MAX_PACKAGE_IP_LIMIT = 100;
+export const MAX_PACKAGE_SPEED_LIMIT_KBPS = 10_000_000;
+
+export function isValidPackageResetStrategy(
+  value: unknown
+): value is RebeccaDataLimitResetStrategy {
+  return (
+    typeof value === 'string' &&
+    (VALID_PACKAGE_RESET_STRATEGIES as readonly string[]).includes(value)
+  );
+}
 
 export type GroupPricingPolicyInput = Pick<
   EffectiveUserGroupPolicy,
@@ -34,6 +54,12 @@ export interface PackageOption {
   startOnFirstUse?: boolean;
   /** Optional per-package override for renewal traffic/time rollover. */
   rolloverQuota?: boolean;
+  /** Optional Rebecca concurrent IP limit (0 = unlimited/default, 1..100). */
+  ipLimit?: number;
+  /** Optional Rebecca per-user speed cap in Kbps (0 = unlimited/default, up to 10,000,000). */
+  speedLimitKbps?: number;
+  /** Optional Rebecca automatic traffic reset cadence (`no_reset` | `day` | `week` | `month` | `year`). */
+  dataLimitResetStrategy?: RebeccaDataLimitResetStrategy;
 }
 
 export interface CustomPriceQuote {
@@ -751,6 +777,15 @@ function parsePackages(value: unknown): PackageOption[] | undefined {
       typeof item.categoryId === 'string' && item.categoryId.trim().length > 0
         ? item.categoryId.trim()
         : undefined;
+    const ipLimit = item.ipLimit === undefined || item.ipLimit === null ? undefined : item.ipLimit;
+    const speedLimitKbps =
+      item.speedLimitKbps === undefined || item.speedLimitKbps === null
+        ? undefined
+        : item.speedLimitKbps;
+    const dataLimitResetStrategy =
+      item.dataLimitResetStrategy === undefined || item.dataLimitResetStrategy === null
+        ? undefined
+        : item.dataLimitResetStrategy;
     if (
       !PACKAGE_ID_PATTERN.test(id) ||
       !name ||
@@ -761,6 +796,11 @@ function parsePackages(value: unknown): PackageOption[] | undefined {
       (item.enabled !== undefined && typeof item.enabled !== 'boolean') ||
       (item.startOnFirstUse !== undefined && typeof item.startOnFirstUse !== 'boolean') ||
       (item.rolloverQuota !== undefined && typeof item.rolloverQuota !== 'boolean') ||
+      (ipLimit !== undefined && !integerInRange(ipLimit, 0, MAX_PACKAGE_IP_LIMIT)) ||
+      (speedLimitKbps !== undefined &&
+        !integerInRange(speedLimitKbps, 0, MAX_PACKAGE_SPEED_LIMIT_KBPS)) ||
+      (dataLimitResetStrategy !== undefined &&
+        !isValidPackageResetStrategy(dataLimitResetStrategy)) ||
       seenIds.has(id) ||
       (panelId !== undefined && !PANEL_ID_PATTERN.test(panelId)) ||
       (serviceId !== undefined && !positiveSafeInteger(serviceId, MAX_SERVICE_ID)) ||
@@ -782,6 +822,9 @@ function parsePackages(value: unknown): PackageOption[] | undefined {
       ...(categoryId === undefined ? {} : { categoryId }),
       ...(item.startOnFirstUse !== undefined ? { startOnFirstUse: item.startOnFirstUse } : {}),
       ...(item.rolloverQuota !== undefined ? { rolloverQuota: item.rolloverQuota } : {}),
+      ...(ipLimit !== undefined ? { ipLimit } : {}),
+      ...(speedLimitKbps !== undefined ? { speedLimitKbps } : {}),
+      ...(dataLimitResetStrategy !== undefined ? { dataLimitResetStrategy } : {}),
     });
   }
   return packages;

@@ -1,4 +1,5 @@
 /** Public wallet and purchase contracts/errors. */
+import type { RebeccaDataLimitResetStrategy } from './RebeccaService.js';
 
 export const PARTIAL_RENEWAL_REVIEW_MESSAGE =
   'Traffic reset applied but renewal update outcome is unresolved; manual review required';
@@ -31,6 +32,14 @@ export interface PurchaseSagaParams {
   startOnFirstUse?: boolean;
   /** Optional per-purchase override for renewal remaining quota/time rollover. */
   rolloverQuota?: boolean;
+  /** Optional Rebecca concurrent IP limit applied on create/renew (0 = unlimited, 1..100). */
+  ipLimit?: number;
+  /** Optional Rebecca speed cap in Kbps applied on create/renew (0 = unlimited). */
+  speedLimitKbps?: number;
+  /** Optional Rebecca traffic reset strategy applied on create/renew. */
+  dataLimitResetStrategy?: RebeccaDataLimitResetStrategy;
+  /** When true on `renew_config`, queues renewal into Rebecca's native `next_plans` without resetting current traffic. */
+  useNextPlan?: boolean;
 }
 
 export class PendingTopupReceiptError extends Error {
@@ -117,6 +126,10 @@ export interface PurchaseSagaResult {
   newExpire?: number | null;
   /** Resulting remote data limit in bytes (null if unlimited). */
   newDataLimit?: number | null;
+  /** True when renewal was booked into Rebecca's native `next_plans` queue. */
+  queuedAsNextPlan?: boolean;
+  /** Number of queued next plans on Rebecca after booking. */
+  nextPlansCount?: number;
 }
 
 /** A database-enforced re-entry guard caught a duplicate user action. */

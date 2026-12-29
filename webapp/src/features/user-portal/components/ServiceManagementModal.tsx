@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ChevronUp,
   Link2,
+  Zap,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -102,13 +103,16 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isTogglingStatus, setIsTogglingStatus] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
+  const [isActivatingNextPlan, setIsActivatingNextPlan] = useState(false);
   const [labelInput, setLabelInput] = useState('');
   const [isSavingLabel, setIsSavingLabel] = useState(false);
   const [showDirectLinks, setShowDirectLinks] = useState(false);
   const mutatingRef = useRef(false);
 
-  // Sub-confirmation modal state: 'disable' | 'enable' | 'revoke' | null
-  const [confirmAction, setConfirmAction] = useState<'disable' | 'enable' | 'revoke' | null>(null);
+  // Sub-confirmation modal state: 'disable' | 'enable' | 'revoke' | 'activate-next-plan' | null
+  const [confirmAction, setConfirmAction] = useState<
+    'disable' | 'enable' | 'revoke' | 'activate-next-plan' | null
+  >(null);
 
   const { data: usageData, isLoading: isUsageLoading } = useUserConfigUsage(
     config?.id ?? null,
@@ -274,6 +278,32 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
     } finally {
       mutatingRef.current = false;
       setIsRevoking(false);
+    }
+  };
+
+  const handleExecuteActivateNextPlan = async () => {
+    if (isActivatingNextPlan || mutatingRef.current) return;
+    mutatingRef.current = true;
+    setIsActivatingNextPlan(true);
+    triggerHaptic('medium');
+    try {
+      await api.activateUserConfigNextPlan(config.id);
+      await invalidateConfigQueries();
+      triggerHaptic('success');
+      onNotify(t('user.services.nextPlanActivateSuccess'), 'success');
+      setConfirmAction(null);
+    } catch (err) {
+      triggerHaptic('error');
+      const msg =
+        err instanceof ApiClientError && err.code === 'NO_NEXT_PLAN_QUEUED'
+          ? t('user.services.nextPlanEmptyError')
+          : err instanceof ApiClientError && err.code === 'PANEL_DOWN'
+            ? t('user.services.panelDownError')
+            : t('common.error');
+      onNotify(msg, 'error');
+    } finally {
+      mutatingRef.current = false;
+      setIsActivatingNextPlan(false);
     }
   };
 
@@ -490,6 +520,62 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                 </div>
               ) : (
                 <span className="text-[11px] text-ink-muted">{t('user.services.noNodeUsage')}</span>
+              )}
+
+              {usageData.nextPlans && usageData.nextPlans.length > 0 && (
+                <div className="flex flex-col gap-2 pt-2 border-t border-line">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-warn-fg">
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {t('user.services.nextPlansTitle', {
+                          count: formatNumber(usageData.nextPlans.length),
+                        })}
+                      </span>
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="primary"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        setConfirmAction('activate-next-plan');
+                      }}
+                    >
+                      <Zap className="w-3 h-3 shrink-0" />
+                      <span>{t('user.services.nextPlanActivateBtn')}</span>
+                    </Button>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {usageData.nextPlans.slice(0, 3).map((plan, idx) => {
+                      const planDays =
+                        typeof plan.duration === 'number' && plan.duration > 0
+                          ? Math.max(1, Math.round(plan.duration / 86_400))
+                          : typeof plan.onHoldExpireDuration === 'number' &&
+                              plan.onHoldExpireDuration > 0
+                            ? Math.max(1, Math.round(plan.onHoldExpireDuration / 86_400))
+                            : null;
+                      return (
+                        <div
+                          key={plan.id ?? idx}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ctl bg-surface border border-line text-[11px] tnum"
+                        >
+                          <span className="font-medium text-ink">
+                            #{formatNumber(idx + 1)} ·{' '}
+                            {plan.dataLimit && plan.dataLimit > 0
+                              ? formatBytes(plan.dataLimit)
+                              : t('user.services.unlimited')}
+                          </span>
+                          {planDays !== null && (
+                            <span className="text-ink-muted">
+                              {t('user.shop.daysUnit').replace('{days}', formatNumber(planDays))}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -1061,6 +1147,46 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       >
         <p className="text-xs leading-relaxed text-ink-soft m-0 text-start">
           {t('user.services.revokeWarning')}
+        </p>
+      </Modal>
+      {/* Sub-modal: Confirm Activate Next Plan */}
+      <Modal
+        isOpen={confirmAction === 'activate-next-plan'}
+        onClose={() => setConfirmAction(null)}
+        busy={isActivatingNextPlan}
+        maxWidth="sm"
+        title={t('user.services.nextPlanActivateTitle')}
+        icon={
+          <IconTile tone="warn" size="sm">
+            <Zap />
+          </IconTile>
+        }
+        footer={
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              onClick={() => setConfirmAction(null)}
+              disabled={isActivatingNextPlan}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              className="flex-1"
+              onClick={() => void handleExecuteActivateNextPlan()}
+              loading={isActivatingNextPlan}
+              disabled={isActivatingNextPlan}
+            >
+              {t('user.services.nextPlanActivateBtn')}
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-xs leading-relaxed text-ink-soft m-0 text-start">
+          {t('user.services.nextPlanActivateDesc')}
         </p>
       </Modal>
     </>

@@ -2164,6 +2164,79 @@ export class ConfigService {
     });
   }
 
+  /**
+   * Check whether a Rebecca panel's admin profile permits booking native `next_plans`.
+   * Fails open to `false` when the permission is explicitly disabled or panel limits are unavailable.
+   */
+  async panelSupportsNextPlan(panelId: string): Promise<boolean> {
+    try {
+      const service = this.panels.getService(panelId);
+      if (typeof service.getAdminLimitsSnapshot !== 'function') return false;
+      const limits = await service.getAdminLimitsSnapshot({ forceRefresh: false });
+      if (!limits) return false;
+      if (limits.role === 'full_access' || limits.role === 'sudo') {
+        return limits.userPermissions?.allow_next_plan !== false;
+      }
+      return limits.userPermissions?.allow_next_plan === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Immediately activate the first queued Rebecca `next_plan` on a subscription
+   * under `withConfigLock` and refresh local lifecycle state.
+   */
+  async activateNextPlan(configUsername: string, panelId?: string): Promise<RebeccaUserDetail> {
+    const config = await this.resolveLocalConfig(configUsername, panelId);
+    return withConfigLock(config.panelId, config.configUsername, async (lease) => {
+      const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      const remoteBefore = await this.getRemoteConfigDetail(currentConfig);
+      await verifyOrEstablishConfigIncarnation(currentConfig, remoteBefore);
+      if (!Array.isArray(remoteBefore.next_plans) || remoteBefore.next_plans.length === 0) {
+        throw new Error('NO_NEXT_PLAN_QUEUED');
+      }
+      lease.assertLeaseHeld();
+      const service = this.panels.getService(currentConfig.panelId);
+      const ref = {
+        username: currentConfig.configUsername,
+        remoteUserId: currentConfig.remoteUserId ?? remoteBefore.id,
+      };
+      const updated =
+        typeof service.activateNextPlanRef === 'function'
+          ? await service.activateNextPlanRef(ref)
+          : hasValidRemoteUserId(ref.remoteUserId) &&
+              typeof service.activateNextPlanById === 'function'
+            ? await service.activateNextPlanById(ref.remoteUserId)
+            : await service.activateNextPlan(ref.username);
+
+      const observedAt = new Date();
+      const nextSubUrl = canonicalSubscriptionUrls(updated)[0];
+      await getDb().transaction(async (tx) => {
+        await tx
+          .update(userConfigs)
+          .set({
+            ...(nextSubUrl ? { subUrl: nextSubUrl } : {}),
+            ...(hasValidRemoteUserId(updated.id) &&
+            !hasValidRemoteUserId(currentConfig.remoteUserId)
+              ? { remoteUserId: updated.id }
+              : {}),
+            ...observedConfigLifecycle(updated, observedAt, currentConfig),
+          })
+          .where(eq(userConfigs.id, currentConfig.id));
+        await tx
+          .update(users)
+          .set({
+            activeSubscriptionCount: activeConfigCountSql(currentConfig.telegramId),
+            updatedAt: observedAt,
+          })
+          .where(eq(users.telegramId, currentConfig.telegramId));
+      });
+      this.notifyInvalidation(currentConfig.telegramId);
+      return updated;
+    });
+  }
+
   private async assertUserMayEnableConfig(config: ConfigRecord): Promise<void> {
     // Only configs explicitly paused by the user (`disabledReason === 'user'`) may be self-reenabled.
     // Configs disabled by admin, voided receipts, or directly on the Rebecca panel (`disabledReason IS NULL`)
@@ -2381,6 +2454,12 @@ export class ConfigService {
        * refreshed from `remote` and deletion aborts cleanly (returning `false`).
        */
       abortIfRemote?: (remote: RebeccaUserDetail) => boolean;
+      /**
+       * Set by batch cleanup jobs only after a verified bulk panel delete
+       * (`POST /api/users/actions` with `action: 'delete'`) already removed this
+       * exact `remoteUserId` from the panel. Skips redundant per-user GET/DELETE.
+       */
+      preDeletedRemoteUserId?: number | null;
     }
   ): Promise<boolean> {
     const db = getDb();
@@ -2549,45 +2628,54 @@ export class ConfigService {
 
       let deleteRemote = true;
       let resolvedRemoteUserId: number | null = currentConfig.remoteUserId ?? null;
-      try {
-        const remote = await this.fetchRemoteUserForConfig(currentConfig);
-        if (hasValidRemoteUserId(remote.id)) {
-          resolvedRemoteUserId = remote.id;
-        }
-        let incarnationVerified = false;
+      const alreadyDeletedViaBulk =
+        hasValidRemoteUserId(options?.preDeletedRemoteUserId) &&
+        hasValidRemoteUserId(currentConfig.remoteUserId) &&
+        currentConfig.remoteUserId === options?.preDeletedRemoteUserId;
+
+      if (alreadyDeletedViaBulk) {
+        deleteRemote = false;
+      } else {
         try {
-          await verifyOrEstablishConfigIncarnation(currentConfig, remote);
-          incarnationVerified = true;
+          const remote = await this.fetchRemoteUserForConfig(currentConfig);
+          if (hasValidRemoteUserId(remote.id)) {
+            resolvedRemoteUserId = remote.id;
+          }
+          let incarnationVerified = false;
+          try {
+            await verifyOrEstablishConfigIncarnation(currentConfig, remote);
+            incarnationVerified = true;
+          } catch (err) {
+            if (
+              err instanceof ConfigIncarnationMismatchError ||
+              err instanceof ConfigIncarnationUnverifiedError
+            ) {
+              logger.warn(
+                {
+                  configUsername: currentConfig.configUsername,
+                  panelId: currentConfig.panelId,
+                  reason: err.message,
+                },
+                'Remote config identity could not be verified during deletion; preserving remote user'
+              );
+              deleteRemote = false;
+            } else {
+              throw err;
+            }
+          }
+          if (incarnationVerified && options?.abortIfRemote?.(remote)) {
+            await db
+              .update(userConfigs)
+              .set(observedConfigLifecycle(remote, new Date(), currentConfig))
+              .where(eq(userConfigs.id, currentConfig.id));
+            return false;
+          }
         } catch (err) {
-          if (
-            err instanceof ConfigIncarnationMismatchError ||
-            err instanceof ConfigIncarnationUnverifiedError
-          ) {
-            logger.warn(
-              {
-                configUsername: currentConfig.configUsername,
-                panelId: currentConfig.panelId,
-                reason: err.message,
-              },
-              'Remote config identity could not be verified during deletion; preserving remote user'
-            );
+          if (err instanceof RebeccaApiError && err.status === 404) {
             deleteRemote = false;
           } else {
             throw err;
           }
-        }
-        if (incarnationVerified && options?.abortIfRemote?.(remote)) {
-          await db
-            .update(userConfigs)
-            .set(observedConfigLifecycle(remote, new Date(), currentConfig))
-            .where(eq(userConfigs.id, currentConfig.id));
-          return false;
-        }
-      } catch (err) {
-        if (err instanceof RebeccaApiError && err.status === 404) {
-          deleteRemote = false;
-        } else {
-          throw err;
         }
       }
 

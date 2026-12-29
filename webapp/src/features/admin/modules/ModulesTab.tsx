@@ -22,6 +22,7 @@ import {
   Tags,
   Users,
   Wrench,
+  History,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -52,6 +53,7 @@ interface ModulesTabProps {
   onOpenBroadcast?: () => void;
   onOpenChannels?: () => void;
   onOpenCleanup?: () => void;
+  onOpenAuditLogs?: () => void;
   onOpenPromos?: () => void;
   onOpenDiscounts?: () => void;
 }
@@ -119,6 +121,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenBroadcast,
   onOpenChannels,
   onOpenCleanup,
+  onOpenAuditLogs,
   onOpenPromos,
   onOpenDiscounts,
 }) => {
@@ -567,6 +570,15 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           desc: t('admin.modules.cleanupCenterSub'),
           pills: cleanupPills,
           onOpen: onOpenCleanup,
+        },
+        {
+          id: 'audit-explorer',
+          icon: History,
+          tone: 'info',
+          title: t('admin.modules.auditExplorer'),
+          desc: t('admin.modules.auditExplorerSub'),
+          pills: [],
+          onOpen: onOpenAuditLogs,
         },
       ],
     },

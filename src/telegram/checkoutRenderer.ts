@@ -54,6 +54,7 @@ export interface UnifiedCheckoutViewModel {
   serviceLabel?: string | null;
   requestedUsername?: string;
   startOnFirstUse?: boolean;
+  useNextPlan?: boolean;
   rollover?: RolloverPreview;
   catalogDiscount?: ResolvedCatalogDiscount;
   promo?: UnifiedCheckoutPromo;
@@ -246,7 +247,13 @@ export function buildUnifiedCheckoutScreen(
     });
   }
 
-  if (renewal && input.rollover?.enabled) {
+  if (renewal && input.useNextPlan) {
+    packageFields.push({
+      emoji: '⏭️',
+      label: t(ctx, 'renewal_next_plan_label'),
+      value: t(ctx, 'renewal_next_plan_notice'),
+    });
+  } else if (renewal && input.rollover?.enabled) {
     const hasNumericGb =
       typeof input.rollover.currentRemainingGb === 'number' &&
       input.rollover.currentRemainingGb > 0 &&

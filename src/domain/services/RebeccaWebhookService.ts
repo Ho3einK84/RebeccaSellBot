@@ -331,6 +331,13 @@ export class RebeccaWebhookService {
         ...(selectedPackage.rolloverQuota !== undefined
           ? { rolloverQuota: selectedPackage.rolloverQuota }
           : {}),
+        ...(selectedPackage.ipLimit !== undefined ? { ipLimit: selectedPackage.ipLimit } : {}),
+        ...(selectedPackage.speedLimitKbps !== undefined
+          ? { speedLimitKbps: selectedPackage.speedLimitKbps }
+          : {}),
+        ...(selectedPackage.dataLimitResetStrategy !== undefined
+          ? { dataLimitResetStrategy: selectedPackage.dataLimitResetStrategy }
+          : {}),
       });
 
       const screen = formatWebhookAlertScreen({

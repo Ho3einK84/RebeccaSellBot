@@ -991,13 +991,33 @@ export class ConfigReconciliationService {
     };
 
     if (allowedServiceIds && allowedServiceIds.size > 0 && allowedServiceIds.size <= 10) {
+      let useServiceEndpoint = typeof service.listServiceUsers === 'function';
       for (const serviceId of allowedServiceIds) {
         let offset = 0;
         for (;;) {
           if (signal?.aborted) break;
-          const page = await service.getUsers(offset, limit, undefined, undefined, false, {
-            serviceId,
-          });
+          let page: RebeccaUsersResponse;
+          if (useServiceEndpoint) {
+            try {
+              page = await service.listServiceUsers(serviceId, { offset, limit, links: false });
+            } catch (err) {
+              if (
+                err instanceof RebeccaApiError &&
+                (err.status === 404 || err.status === 405 || err.status === 501)
+              ) {
+                useServiceEndpoint = false;
+                page = await service.getUsers(offset, limit, undefined, undefined, false, {
+                  serviceId,
+                });
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            page = await service.getUsers(offset, limit, undefined, undefined, false, {
+              serviceId,
+            });
+          }
           recordPage(page.users);
           offset += page.users.length;
           if (page.users.length === 0 || offset >= page.total) break;

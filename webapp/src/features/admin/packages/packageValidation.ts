@@ -15,6 +15,9 @@ export const MAX_LOW_TRAFFIC_GB = 100_000;
 export const MAX_REFUND_HOURS = 8_760;
 export const MAX_INVENTORY_LIMIT = 2_147_483_647;
 export const MAX_LOW_STOCK_THRESHOLD = 1_000;
+export const MAX_IP_LIMIT = 100;
+export const MAX_SPEED_LIMIT_KBPS = 10_000_000;
+export type PackageResetStrategyValue = '' | 'no_reset' | 'day' | 'week' | 'month' | 'year';
 
 export interface ValidationIssue {
   field: string;
@@ -43,6 +46,9 @@ export interface PackageFormValues {
   enabled: boolean;
   startOnFirstUse?: OverrideTriState;
   rolloverQuota?: OverrideTriState;
+  ipLimit?: string;
+  speedLimitKbps?: string;
+  dataLimitResetStrategy?: PackageResetStrategyValue;
   stockRemaining?: string;
   maxPurchasesPerUser?: string;
 }
@@ -59,6 +65,9 @@ export interface ParsedPackageInput {
   enabled: boolean;
   startOnFirstUse?: boolean;
   rolloverQuota?: boolean;
+  ipLimit?: number | null;
+  speedLimitKbps?: number | null;
+  dataLimitResetStrategy?: 'no_reset' | 'day' | 'week' | 'month' | 'year' | null;
   stockRemaining?: number | null;
   maxPurchasesPerUser?: number | null;
 }
@@ -519,6 +528,52 @@ export function validatePackageForm(
     }
   }
 
+  let parsedIpLimit: number | null | undefined;
+  if (form.ipLimit !== undefined) {
+    const trimmed = form.ipLimit.trim();
+    if (!trimmed) {
+      parsedIpLimit = null;
+    } else {
+      const n = parseNonNegativeIntInput(trimmed);
+      if (n === null || n > MAX_IP_LIMIT) {
+        errors.push({
+          field: 'ipLimit',
+          messageKey: 'admin.packages.validation.ipLimitInvalid',
+        });
+      } else {
+        parsedIpLimit = n;
+      }
+    }
+  }
+
+  let parsedSpeedLimit: number | null | undefined;
+  if (form.speedLimitKbps !== undefined) {
+    const trimmed = form.speedLimitKbps.trim();
+    if (!trimmed) {
+      parsedSpeedLimit = null;
+    } else {
+      const n = parseNonNegativeIntInput(trimmed);
+      if (n === null || n > MAX_SPEED_LIMIT_KBPS) {
+        errors.push({
+          field: 'speedLimitKbps',
+          messageKey: 'admin.packages.validation.speedLimitInvalid',
+        });
+      } else {
+        parsedSpeedLimit = n;
+      }
+    }
+  }
+
+  let parsedResetStrategy: 'no_reset' | 'day' | 'week' | 'month' | 'year' | null | undefined;
+  if (form.dataLimitResetStrategy !== undefined) {
+    const s = form.dataLimitResetStrategy;
+    if (s === '') {
+      parsedResetStrategy = null;
+    } else if (s === 'no_reset' || s === 'day' || s === 'week' || s === 'month' || s === 'year') {
+      parsedResetStrategy = s;
+    }
+  }
+
   if (errors.length > 0 || gbAmount === null || durationDays === null || price === null) {
     return { valid: false, errors, warnings: [] };
   }
@@ -544,6 +599,9 @@ export function validatePackageForm(
       enabled: form.enabled,
       ...(startOnFirstUse !== undefined ? { startOnFirstUse } : {}),
       ...(rolloverQuota !== undefined ? { rolloverQuota } : {}),
+      ...(parsedIpLimit !== undefined ? { ipLimit: parsedIpLimit } : {}),
+      ...(parsedSpeedLimit !== undefined ? { speedLimitKbps: parsedSpeedLimit } : {}),
+      ...(parsedResetStrategy !== undefined ? { dataLimitResetStrategy: parsedResetStrategy } : {}),
       ...(parsedStockRemaining !== undefined ? { stockRemaining: parsedStockRemaining } : {}),
       ...(parsedMaxPerUser !== undefined ? { maxPurchasesPerUser: parsedMaxPerUser } : {}),
     },

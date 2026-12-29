@@ -21,6 +21,7 @@ import {
   rebeccaResetUserTraffic,
   rebeccaResolveAmbiguousUsername,
   rebeccaUpdateUser,
+  type RebeccaNextPlanInput,
   type RebeccaUserDetail,
 } from './RebeccaService.js';
 import {
@@ -195,9 +196,11 @@ export class WalletPurchaseSaga {
           type: params.type,
           status: 'pending',
           configUsername: params.configUsername,
+          ...(params.packageId ? { packageId: params.packageId } : {}),
           ...(params.packageName ? { packageName: params.packageName } : {}),
           gbAmount: params.gbAmount,
           durationDays: params.durationDays,
+          useNextPlan: Boolean(params.useNextPlan && params.type === 'renew_config'),
           creditLimit: effectiveCreditLimit,
           operationStartedAt: new Date(),
           leaseExpiresAt: new Date(Date.now() + FOREGROUND_LEASE_MS),
@@ -430,6 +433,15 @@ export class WalletPurchaseSaga {
       // service. Persisting the target before PUT makes a confirmed ambiguous
       // mutation response reconcilable.
       try {
+        const packageRebeccaOverrides = {
+          ...(params.ipLimit !== undefined ? { ip_limit: params.ipLimit } : {}),
+          ...(params.speedLimitKbps !== undefined
+            ? { speed_limit_kbps: params.speedLimitKbps }
+            : {}),
+          ...(params.dataLimitResetStrategy !== undefined
+            ? { data_limit_reset_strategy: params.dataLimitResetStrategy }
+            : {}),
+        };
         if (params.type === 'new_config') {
           const startOnFirstUse = this.resolveStartOnFirstUse(params);
           if (startOnFirstUse) {
@@ -443,6 +455,7 @@ export class WalletPurchaseSaga {
                 status: 'on_hold',
                 on_hold_expire_duration: onHoldDurationSeconds,
                 note: purchaseOwnershipMarker(intentId),
+                ...packageRebeccaOverrides,
               })
             );
             if (res.note !== purchaseOwnershipMarker(intentId)) {
@@ -463,6 +476,7 @@ export class WalletPurchaseSaga {
                 expire: expireTimestamp,
                 status: 'active',
                 note: purchaseOwnershipMarker(intentId),
+                ...packageRebeccaOverrides,
               })
             );
             if (res.note !== purchaseOwnershipMarker(intentId)) {
@@ -546,82 +560,153 @@ export class WalletPurchaseSaga {
           const nowSec = Math.floor(Date.now() / 1000);
           const durationSeconds = params.durationDays * 86400;
           const rolloverEnabled = this.resolveRolloverQuota(params);
-          let remainingTrafficBytes = 0;
-          let remainingSeconds = 0;
 
-          if (rolloverEnabled) {
-            const existingLimit = normalizeDataLimit(existing.data_limit) ?? null;
-            const existingUsed =
-              typeof existing.used_traffic === 'number' && Number.isFinite(existing.used_traffic)
-                ? Math.max(0, existing.used_traffic)
-                : 0;
-            if (existingLimit !== null && existingLimit > 0) {
-              remainingTrafficBytes = Math.max(0, existingLimit - existingUsed);
+          // Native Rebecca `next_plans` queue renewal: appends next cycle without
+          // resetting active traffic or disturbing the currently running subscription.
+          if (params.useNextPlan) {
+            if (existing.status !== 'active' && existing.status !== 'on_hold') {
+              throw new Error('NEXT_PLAN_REQUIRES_ACTIVE_CONFIG');
             }
-
-            if (existing.status === 'on_hold') {
-              const prevOnHold = existing.on_hold_expire_duration;
-              if (
-                typeof prevOnHold === 'number' &&
-                Number.isSafeInteger(prevOnHold) &&
-                prevOnHold > 0
-              ) {
-                remainingSeconds = prevOnHold;
-              }
-            } else if (existing.expire !== null && existing.expire !== undefined) {
-              remainingSeconds = Math.max(0, existing.expire - nowSec);
-            }
-          }
-
-          const rawExpectedDataLimit = dataLimitBytes + remainingTrafficBytes;
-          const expectedDataLimit = Number.isSafeInteger(rawExpectedDataLimit)
-            ? rawExpectedDataLimit
-            : Number.MAX_SAFE_INTEGER;
-          const expectedExpire = nowSec + durationSeconds + remainingSeconds;
-          const previousUsedTraffic =
-            typeof existing.used_traffic === 'number' &&
-            Number.isFinite(existing.used_traffic) &&
-            existing.used_traffic >= 0
-              ? Math.min(Math.trunc(existing.used_traffic), Number.MAX_SAFE_INTEGER)
-              : null;
-          const resetDispatchedAt = new Date();
-
-          const prepared = await db
-            .update(purchaseIntents)
-            .set({
-              ...(hasValidRemoteUserId(renewRef.remoteUserId)
-                ? { remoteUserId: renewRef.remoteUserId }
+            const existingNextPlans = Array.isArray(existing.next_plans) ? existing.next_plans : [];
+            const previousNextPlansCount = existingNextPlans.length;
+            const expectedNextPlansCount = previousNextPlansCount + 1;
+            const mappedExisting: RebeccaNextPlanInput[] = existingNextPlans.map((np) => ({
+              ...(np.data_limit !== undefined ? { data_limit: np.data_limit } : {}),
+              ...(np.expire !== undefined ? { expire: np.expire } : {}),
+              ...(np.on_hold_expire_duration !== undefined
+                ? { on_hold_expire_duration: np.on_hold_expire_duration }
                 : {}),
-              previousDataLimit: renewalBefore.dataLimit,
-              previousExpire: renewalBefore.expire,
-              previousStatus: renewalBefore.status,
-              previousUsedTraffic,
-              resetDispatchedAt,
-              expectedDataLimit,
-              expectedExpire,
-              expectedStatus: 'active',
-              updatedAt: resetDispatchedAt,
-            })
-            .where(
-              sql`${purchaseIntents.id} = ${intentId} AND ${purchaseIntents.status} = 'pending'`
-            )
-            .returning({ id: purchaseIntents.id });
-          if (prepared.length === 0) {
-            throw new PurchaseIntentAlreadySettledError(await getIntentStatus());
-          }
+              ...(np.duration !== undefined ? { duration: np.duration } : {}),
+              ...(np.add_remaining_traffic !== undefined
+                ? { add_remaining_traffic: np.add_remaining_traffic }
+                : {}),
+              ...(np.add_remaining_time !== undefined
+                ? { add_remaining_time: np.add_remaining_time }
+                : {}),
+            }));
+            const newNextPlan: RebeccaNextPlanInput = {
+              data_limit: dataLimitBytes,
+              duration: durationSeconds,
+              add_remaining_traffic: rolloverEnabled,
+              add_remaining_time: rolloverEnabled,
+            };
 
-          await invokeRemoteMutation(() => rebeccaResetUserTraffic(rebeccaService, renewRef));
-          renewalTrafficReset = true;
-          const res = await invokeRemoteMutation(() =>
-            rebeccaUpdateUser(rebeccaService, renewRef, {
-              expire: expectedExpire,
-              status: 'active',
-              data_limit: expectedDataLimit,
-            })
-          );
-          assertPanelPurchaseApplied(res, expectedDataLimit, expectedExpire);
-          confirmedRemote = res;
-          subUrl = res.subscription_url || Object.values(res.subscription_urls ?? {})[0];
+            const preparedAt = new Date();
+            const prepared = await db
+              .update(purchaseIntents)
+              .set({
+                ...(hasValidRemoteUserId(renewRef.remoteUserId)
+                  ? { remoteUserId: renewRef.remoteUserId }
+                  : {}),
+                previousDataLimit: renewalBefore.dataLimit,
+                previousExpire: renewalBefore.expire,
+                previousStatus: renewalBefore.status,
+                expectedDataLimit: renewalBefore.dataLimit,
+                expectedExpire: renewalBefore.expire,
+                expectedStatus: existing.status,
+                useNextPlan: true,
+                previousNextPlansCount,
+                expectedNextPlansCount,
+                updatedAt: preparedAt,
+              })
+              .where(
+                sql`${purchaseIntents.id} = ${intentId} AND ${purchaseIntents.status} = 'pending'`
+              )
+              .returning({ id: purchaseIntents.id });
+            if (prepared.length === 0) {
+              throw new PurchaseIntentAlreadySettledError(await getIntentStatus());
+            }
+
+            const res = await invokeRemoteMutation(() =>
+              rebeccaUpdateUser(rebeccaService, renewRef, {
+                next_plans: [...mappedExisting, newNextPlan],
+              })
+            );
+            const actualNextPlansCount = Array.isArray(res.next_plans) ? res.next_plans.length : 0;
+            if (actualNextPlansCount < expectedNextPlansCount) {
+              throw new PanelPurchaseVerificationError();
+            }
+            confirmedRemote = res;
+            subUrl = res.subscription_url || Object.values(res.subscription_urls ?? {})[0];
+          } else {
+            let remainingTrafficBytes = 0;
+            let remainingSeconds = 0;
+
+            if (rolloverEnabled) {
+              const existingLimit = normalizeDataLimit(existing.data_limit) ?? null;
+              const existingUsed =
+                typeof existing.used_traffic === 'number' && Number.isFinite(existing.used_traffic)
+                  ? Math.max(0, existing.used_traffic)
+                  : 0;
+              if (existingLimit !== null && existingLimit > 0) {
+                remainingTrafficBytes = Math.max(0, existingLimit - existingUsed);
+              }
+
+              if (existing.status === 'on_hold') {
+                const prevOnHold = existing.on_hold_expire_duration;
+                if (
+                  typeof prevOnHold === 'number' &&
+                  Number.isSafeInteger(prevOnHold) &&
+                  prevOnHold > 0
+                ) {
+                  remainingSeconds = prevOnHold;
+                }
+              } else if (existing.expire !== null && existing.expire !== undefined) {
+                remainingSeconds = Math.max(0, existing.expire - nowSec);
+              }
+            }
+
+            const rawExpectedDataLimit = dataLimitBytes + remainingTrafficBytes;
+            const expectedDataLimit = Number.isSafeInteger(rawExpectedDataLimit)
+              ? rawExpectedDataLimit
+              : Number.MAX_SAFE_INTEGER;
+            const expectedExpire = nowSec + durationSeconds + remainingSeconds;
+            const previousUsedTraffic =
+              typeof existing.used_traffic === 'number' &&
+              Number.isFinite(existing.used_traffic) &&
+              existing.used_traffic >= 0
+                ? Math.min(Math.trunc(existing.used_traffic), Number.MAX_SAFE_INTEGER)
+                : null;
+            const resetDispatchedAt = new Date();
+
+            const prepared = await db
+              .update(purchaseIntents)
+              .set({
+                ...(hasValidRemoteUserId(renewRef.remoteUserId)
+                  ? { remoteUserId: renewRef.remoteUserId }
+                  : {}),
+                previousDataLimit: renewalBefore.dataLimit,
+                previousExpire: renewalBefore.expire,
+                previousStatus: renewalBefore.status,
+                previousUsedTraffic,
+                resetDispatchedAt,
+                expectedDataLimit,
+                expectedExpire,
+                expectedStatus: 'active',
+                updatedAt: resetDispatchedAt,
+              })
+              .where(
+                sql`${purchaseIntents.id} = ${intentId} AND ${purchaseIntents.status} = 'pending'`
+              )
+              .returning({ id: purchaseIntents.id });
+            if (prepared.length === 0) {
+              throw new PurchaseIntentAlreadySettledError(await getIntentStatus());
+            }
+
+            await invokeRemoteMutation(() => rebeccaResetUserTraffic(rebeccaService, renewRef));
+            renewalTrafficReset = true;
+            const res = await invokeRemoteMutation(() =>
+              rebeccaUpdateUser(rebeccaService, renewRef, {
+                expire: expectedExpire,
+                status: 'active',
+                data_limit: expectedDataLimit,
+                ...packageRebeccaOverrides,
+              })
+            );
+            assertPanelPurchaseApplied(res, expectedDataLimit, expectedExpire);
+            confirmedRemote = res;
+            subUrl = res.subscription_url || Object.values(res.subscription_urls ?? {})[0];
+          }
         }
       } catch (err: unknown) {
         if (err instanceof PurchaseIntentAlreadySettledError) {
@@ -925,6 +1010,14 @@ export class WalletPurchaseSaga {
         subUrl,
         newExpire: confirmedRemote.expire ?? null,
         newDataLimit: normalizeDataLimit(confirmedRemote.data_limit) ?? null,
+        ...(params.useNextPlan
+          ? {
+              queuedAsNextPlan: true,
+              nextPlansCount: Array.isArray(confirmedRemote.next_plans)
+                ? confirmedRemote.next_plans.length
+                : 0,
+            }
+          : {}),
       };
     };
 

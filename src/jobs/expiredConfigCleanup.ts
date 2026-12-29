@@ -32,6 +32,7 @@ import {
 } from '../domain/services/FeatureSettings.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
 import {
+  hasValidRemoteUserId,
   RebeccaApiError,
   RebeccaOriginDownError,
   type RebeccaService,
@@ -43,6 +44,9 @@ import { logger } from '../infra/logger.js';
 import {
   auditLogs,
   notificationDeliveries,
+  purchaseIntents,
+  refundIntents,
+  trialClaims,
   userConfigs,
   userGroups,
   users,
@@ -145,6 +149,7 @@ export interface ExpiredConfigCleanupStore {
    * and `dataPruning` reclaims aged rows.
    */
   deactivateNotifications?(candidate: ExpiredConfigCandidate, now: Date): Promise<void>;
+  hasActiveIntents?(candidate: ExpiredConfigCandidate): Promise<boolean>;
   recordCleanupAudit(entry: ExpiredCleanupAuditEntry): Promise<void>;
 }
 
@@ -365,6 +370,52 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
       );
   }
 
+  async hasActiveIntents(candidate: ExpiredConfigCandidate): Promise<boolean> {
+    const db = getDb();
+    const [activePurchase] = await db
+      .select({ id: purchaseIntents.id })
+      .from(purchaseIntents)
+      .where(
+        and(
+          eq(purchaseIntents.panelId, candidate.panelId),
+          eq(purchaseIntents.configUsername, candidate.configUsername),
+          inArray(purchaseIntents.status, [
+            'pending',
+            'reconciliation_required',
+            'needs_manual_review',
+          ])
+        )
+      )
+      .limit(1);
+    if (activePurchase) return true;
+
+    const [activeRefund] = await db
+      .select({ id: refundIntents.id })
+      .from(refundIntents)
+      .where(
+        and(
+          eq(refundIntents.panelId, candidate.panelId),
+          eq(refundIntents.configUsername, candidate.configUsername),
+          inArray(refundIntents.status, ['pending', 'reconciliation_required'])
+        )
+      )
+      .limit(1);
+    if (activeRefund) return true;
+
+    const [activeTrial] = await db
+      .select({ telegramId: trialClaims.telegramId })
+      .from(trialClaims)
+      .where(
+        and(
+          eq(trialClaims.panelId, candidate.panelId),
+          eq(trialClaims.configUsername, candidate.configUsername),
+          inArray(trialClaims.status, ['pending', 'compensating'])
+        )
+      )
+      .limit(1);
+    return Boolean(activeTrial);
+  }
+
   async recordCleanupAudit(entry: ExpiredCleanupAuditEntry): Promise<void> {
     await getDb()
       .insert(auditLogs)
@@ -515,6 +566,22 @@ export async function runExpiredConfigCleanupCycle(
         await snapshotLoader.loadForPanelPage(panelId, panelCandidates, signal)
       );
     }
+
+    type DueStage3Entry = {
+      candidate: ExpiredConfigCandidate;
+      remote: RebeccaUserDetail;
+      effectiveExpireSec: number;
+      locale: SupportedLocale;
+      labelPrimary: {
+        primary?: {
+          emoji: string;
+          label: string;
+          value: string;
+          inline: boolean;
+        };
+      };
+    };
+    const dueStage3ByPanel = new Map<string, DueStage3Entry[]>();
 
     for (const candidate of candidates) {
       if (signal?.aborted) break;
@@ -668,118 +735,17 @@ export async function runExpiredConfigCleanupCycle(
           }
         : {};
 
-      // Stage 3: Grace period elapsed -> permanent deletion + audit log + best-effort notice.
+      // Stage 3: Grace period elapsed -> queue for batched/individual permanent deletion.
       if (nowMs >= deleteAtMs) {
-        try {
-          const deleted = await deps.configService.deleteConfigCompletely(
-            candidate.configUsername,
-            candidate.panelId,
-            {
-              checkActiveIntents: true,
-              abortIfLocal: (local) =>
-                Boolean(local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > nowMs),
-              abortIfRemote: (live) => {
-                if (live.status === 'deleted') return false;
-                if (includeLimited && live.status === 'limited') return false;
-                const liveExp =
-                  typeof live.expire === 'number' && live.expire > 0 ? live.expire : null;
-                if (live.status === 'active' || live.status === 'on_hold') return true;
-                if (liveExp === null) return true;
-                const recomputed = computeCleanupSchedule({
-                  panelExpireSec: liveExp,
-                  enabledAt,
-                  cleanupHoldUntil: candidate.cleanupHoldUntil,
-                  graceDays,
-                  nowMs,
-                });
-                return nowMs < recomputed.deleteAtMs;
-              },
-            }
-          );
-          if (!deleted) {
-            continue;
-          }
-          if (store.deactivateNotifications) {
-            await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
-              logger.warn(
-                {
-                  err: deactivateErr,
-                  configId: candidate.id,
-                  configUsername: candidate.configUsername,
-                },
-                'Expired cleanup: failed to deactivate notification deliveries after deletion'
-              );
-            });
-          }
-          await store.recordCleanupAudit({
-            configId: candidate.id,
-            telegramId: candidate.telegramId,
-            panelId: candidate.panelId,
-            configUsername: candidate.configUsername,
-            panelExpire: effectiveExpireSec,
-            graceDays,
-            reason: 'expired_grace_elapsed',
-            now,
-          });
-          summary.deleted += 1;
-          logger.info(
-            {
-              configId: candidate.id,
-              telegramId: candidate.telegramId,
-              panelId: candidate.panelId,
-              configUsername: candidate.configUsername,
-              graceDays,
-            },
-            'Expired cleanup: permanently deleted expired config after grace period'
-          );
-        } catch (err) {
-          summary.skippedErrors += 1;
-          logger.error(
-            { err, configId: candidate.id, configUsername: candidate.configUsername },
-            'Expired cleanup: failed to delete expired config'
-          );
-          continue;
-        }
-
-        if (candidate.isBanned) {
-          continue;
-        }
-
-        try {
-          const deletedText = buildUserScreen({
-            emoji: '🗑️',
-            title: tForLocale(
-              deps.translationService,
-              locale,
-              'subscription_cleanup_deleted_title'
-            ),
-            ...labelPrimary,
-            footer: tmForLocale(
-              deps.translationService,
-              locale,
-              'subscription_cleanup_deleted_body',
-              {
-                username: sanitizeTelegramInlineCode(candidate.configUsername),
-              }
-            ),
-            direction: locale === 'fa' ? 'rtl' : 'ltr',
-          });
-          const sent = await withUiMessageRole('notification', () =>
-            deps.telegramApi.sendMessage(candidate.telegramId, deletedText, {
-              parse_mode: 'Markdown',
-            })
-          );
-          registerDurablePushMessage(candidate.telegramId, sent?.message_id);
-        } catch (err) {
-          logger.warn(
-            {
-              errorName: err instanceof Error ? err.name : typeof err,
-              telegramId: candidate.telegramId,
-              configUsername: candidate.configUsername,
-            },
-            'Expired cleanup: failed to send deletion notice to user'
-          );
-        }
+        const bucket = dueStage3ByPanel.get(candidate.panelId) ?? [];
+        bucket.push({
+          candidate,
+          remote,
+          effectiveExpireSec,
+          locale,
+          labelPrimary,
+        });
+        dueStage3ByPanel.set(candidate.panelId, bucket);
         continue;
       }
 
@@ -932,6 +898,197 @@ export async function runExpiredConfigCleanupCycle(
             permanent
               ? 'Expired cleanup: permanent Telegram delivery error on first warning; keeping reservation'
               : 'Expired cleanup: first warning delivery failed; reservation released'
+          );
+        }
+      }
+    }
+
+    // Flush Stage-3 permanent deletions per panel. When 2+ verified due configs on a
+    // panel have valid remoteUserIds and no active intents/holds, batch-delete them on
+    // Rebecca via `POST /api/users/actions` (`action: 'delete'`) first, then finalize
+    // local DB cleanup inside `deleteConfigCompletely` (skipping redundant HTTP calls).
+    for (const [panelId, dueEntries] of dueStage3ByPanel) {
+      if (signal?.aborted) break;
+      const preDeletedIds = new Set<number>();
+
+      if (dueEntries.length >= 2) {
+        const panelService =
+          'getService' in deps.panels && typeof deps.panels.getService === 'function'
+            ? (() => {
+                try {
+                  return deps.panels.getService(panelId);
+                } catch {
+                  return null;
+                }
+              })()
+            : (deps.panels as RebeccaService);
+
+        if (panelService && typeof panelService.runBulkUserAction === 'function') {
+          const bulkEligible: Array<{ entry: DueStage3Entry; remoteId: number }> = [];
+          for (const entry of dueEntries) {
+            const remoteId = entry.remote.id;
+            if (
+              !hasValidRemoteUserId(remoteId) ||
+              !hasValidRemoteUserId(entry.candidate.remoteUserId) ||
+              entry.candidate.remoteUserId !== remoteId
+            ) {
+              continue;
+            }
+            if (
+              entry.candidate.cleanupHoldUntil &&
+              entry.candidate.cleanupHoldUntil.getTime() > nowMs
+            ) {
+              continue;
+            }
+            if (store.hasActiveIntents) {
+              const hasActive = await store.hasActiveIntents(entry.candidate).catch(() => true);
+              if (hasActive) continue;
+            }
+            bulkEligible.push({ entry, remoteId });
+          }
+
+          if (bulkEligible.length >= 2) {
+            const BULK_DELETE_CHUNK = 100;
+            for (let i = 0; i < bulkEligible.length; i += BULK_DELETE_CHUNK) {
+              if (signal?.aborted) break;
+              const chunk = bulkEligible.slice(i, i + BULK_DELETE_CHUNK);
+              const userIds = chunk.map((item) => item.remoteId);
+              try {
+                await panelService.runBulkUserAction({
+                  action: 'delete',
+                  user_ids: userIds,
+                });
+                for (const id of userIds) {
+                  preDeletedIds.add(id);
+                }
+              } catch (bulkErr) {
+                logger.warn(
+                  { err: bulkErr, panelId, count: userIds.length },
+                  'Expired cleanup: bulk remote delete unavailable, falling back to per-config deletion'
+                );
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      for (const entry of dueEntries) {
+        if (signal?.aborted) break;
+        const { candidate, remote, effectiveExpireSec, locale, labelPrimary } = entry;
+        const preDeletedRemoteUserId =
+          hasValidRemoteUserId(remote.id) && preDeletedIds.has(remote.id) ? remote.id : undefined;
+
+        try {
+          const deleted = await deps.configService.deleteConfigCompletely(
+            candidate.configUsername,
+            candidate.panelId,
+            {
+              checkActiveIntents: true,
+              ...(preDeletedRemoteUserId ? { preDeletedRemoteUserId } : {}),
+              abortIfLocal: (local) =>
+                Boolean(local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > nowMs),
+              abortIfRemote: (live) => {
+                if (live.status === 'deleted') return false;
+                if (includeLimited && live.status === 'limited') return false;
+                const liveExp =
+                  typeof live.expire === 'number' && live.expire > 0 ? live.expire : null;
+                if (live.status === 'active' || live.status === 'on_hold') return true;
+                if (liveExp === null) return true;
+                const recomputed = computeCleanupSchedule({
+                  panelExpireSec: liveExp,
+                  enabledAt,
+                  cleanupHoldUntil: candidate.cleanupHoldUntil,
+                  graceDays,
+                  nowMs,
+                });
+                return nowMs < recomputed.deleteAtMs;
+              },
+            }
+          );
+          if (!deleted) {
+            continue;
+          }
+          if (store.deactivateNotifications) {
+            await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
+              logger.warn(
+                {
+                  err: deactivateErr,
+                  configId: candidate.id,
+                  configUsername: candidate.configUsername,
+                },
+                'Expired cleanup: failed to deactivate notification deliveries after deletion'
+              );
+            });
+          }
+          await store.recordCleanupAudit({
+            configId: candidate.id,
+            telegramId: candidate.telegramId,
+            panelId: candidate.panelId,
+            configUsername: candidate.configUsername,
+            panelExpire: effectiveExpireSec,
+            graceDays,
+            reason: 'expired_grace_elapsed',
+            now,
+          });
+          summary.deleted += 1;
+          logger.info(
+            {
+              configId: candidate.id,
+              telegramId: candidate.telegramId,
+              panelId: candidate.panelId,
+              configUsername: candidate.configUsername,
+              graceDays,
+              viaBulkAction: Boolean(preDeletedRemoteUserId),
+            },
+            'Expired cleanup: permanently deleted expired config after grace period'
+          );
+        } catch (err) {
+          summary.skippedErrors += 1;
+          logger.error(
+            { err, configId: candidate.id, configUsername: candidate.configUsername },
+            'Expired cleanup: failed to delete expired config'
+          );
+          continue;
+        }
+
+        if (candidate.isBanned) {
+          continue;
+        }
+
+        try {
+          const deletedText = buildUserScreen({
+            emoji: '🗑️',
+            title: tForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_deleted_title'
+            ),
+            ...labelPrimary,
+            footer: tmForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_deleted_body',
+              {
+                username: sanitizeTelegramInlineCode(candidate.configUsername),
+              }
+            ),
+            direction: locale === 'fa' ? 'rtl' : 'ltr',
+          });
+          const sent = await withUiMessageRole('notification', () =>
+            deps.telegramApi.sendMessage(candidate.telegramId, deletedText, {
+              parse_mode: 'Markdown',
+            })
+          );
+          registerDurablePushMessage(candidate.telegramId, sent?.message_id);
+        } catch (err) {
+          logger.warn(
+            {
+              errorName: err instanceof Error ? err.name : typeof err,
+              telegramId: candidate.telegramId,
+              configUsername: candidate.configUsername,
+            },
+            'Expired cleanup: failed to send deletion notice to user'
           );
         }
       }

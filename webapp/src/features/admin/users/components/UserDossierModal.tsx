@@ -26,6 +26,8 @@ import {
   Info,
   Calendar,
   Sparkles,
+  Activity,
+  Wifi,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
@@ -36,7 +38,10 @@ import { Badge } from '@/shared/components/ui/Badge.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { ProgressBar } from '@/shared/components/ui/ProgressBar.js';
+import { Input } from '@/shared/components/ui/Input.js';
 import { SegmentedControl, type SegmentedOption } from '@/shared/components/ui/SegmentedControl.js';
+import { api } from '@/shared/lib/api.js';
+import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { UserConfigQrModal } from './UserConfigQrModal.js';
 import { UserConfirmModal } from './UserConfirmModal.js';
 import { UserDirectMessageModal } from './UserDirectMessageModal.js';
@@ -53,6 +58,7 @@ import { formatAuditEntry } from '@/shared/lib/auditFormatters.js';
 import { withBasePath } from '@/shared/lib/basePath.js';
 import type { UserDossierResponse } from '@/shared/types/api.js';
 import type {
+  AdminConfigUsageResponse,
   AssignUserGroupPayload,
   TopupReceipt,
   UserProfile,
@@ -133,6 +139,14 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
   } | null>(null);
   const [renewTargetConfig, setRenewTargetConfig] = useState<UserConfigItem | null>(null);
   const [receiptDetailTarget, setReceiptDetailTarget] = useState<TopupReceipt | null>(null);
+  const [expandedTelemetryId, setExpandedTelemetryId] = useState<string | null>(null);
+  const [telemetryByConfigId, setTelemetryByConfigId] = useState<
+    Record<string, AdminConfigUsageResponse>
+  >({});
+  const [telemetryLoadingId, setTelemetryLoadingId] = useState<string | null>(null);
+  const [transferTargetConfig, setTransferTargetConfig] = useState<UserConfigItem | null>(null);
+  const [transferRecipient, setTransferRecipient] = useState('');
+  const [isTransferring, setIsTransferring] = useState(false);
 
   const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set());
   const [photoTarget, setPhotoTarget] = useState<{ id: string; mediaType?: string } | null>(null);
@@ -173,6 +187,12 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     setConfigEditor(null);
     setRenewTargetConfig(null);
     setReceiptDetailTarget(null);
+    setExpandedTelemetryId(null);
+    setTelemetryByConfigId({});
+    setTelemetryLoadingId(null);
+    setTransferTargetConfig(null);
+    setTransferRecipient('');
+    setIsTransferring(false);
     setIsDmModalOpen(false);
     setIsGroupModalOpen(false);
     setPendingActions(new Set());
@@ -350,6 +370,78 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
       notifyAction(msg, 'error');
     } finally {
       removePendingAction(key);
+    }
+  };
+
+  const handleToggleTelemetry = async (cfg: UserConfigItem) => {
+    if (expandedTelemetryId === cfg.id) {
+      setExpandedTelemetryId(null);
+      return;
+    }
+    setExpandedTelemetryId(cfg.id);
+    setTelemetryLoadingId(cfg.id);
+    try {
+      const usage = await api.getAdminConfigUsage(user.telegramId, cfg.configUsername, cfg.panelId);
+      setTelemetryByConfigId((prev) => ({ ...prev, [cfg.id]: usage }));
+    } catch (err: unknown) {
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.actionFailed');
+      notifyAction(msg, 'error');
+    } finally {
+      setTelemetryLoadingId((cur) => (cur === cfg.id ? null : cur));
+    }
+  };
+
+  const handleActivateNextPlan = async (cfg: UserConfigItem) => {
+    const key = `next-plan-${cfg.id}`;
+    addPendingAction(key);
+    try {
+      await api.activateAdminConfigNextPlan(user.telegramId, cfg.configUsername, cfg.panelId);
+      notifyAction(t('admin.users.telemetryActivateNextPlanSuccess'), 'success');
+      onRefreshDossier?.();
+      const refreshed = await api
+        .getAdminConfigUsage(user.telegramId, cfg.configUsername, cfg.panelId)
+        .catch(() => null);
+      if (refreshed) {
+        setTelemetryByConfigId((prev) => ({ ...prev, [cfg.id]: refreshed }));
+      }
+    } catch (err: unknown) {
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.actionFailed');
+      notifyAction(msg, 'error');
+    } finally {
+      removePendingAction(key);
+    }
+  };
+
+  const handleTransferConfigSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferTargetConfig || isTransferring) return;
+    const normalized = normalizeInputDigits(transferRecipient).trim();
+    if (!normalized) return;
+    setIsTransferring(true);
+    try {
+      const res = await api.transferAdminUserConfig(
+        user.telegramId,
+        transferTargetConfig.configUsername,
+        {
+          recipient: normalized,
+          panelId: transferTargetConfig.panelId,
+        }
+      );
+      notifyAction(
+        t('admin.users.transferSuccess', {
+          username: res.configUsername,
+          target: formatId(res.toTelegramId),
+        }),
+        'success'
+      );
+      setTransferTargetConfig(null);
+      setTransferRecipient('');
+      onRefreshDossier?.();
+    } catch (err: unknown) {
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.transferFailed');
+      notifyAction(msg, 'error');
+    } finally {
+      setIsTransferring(false);
     }
   };
 
@@ -921,6 +1013,31 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           </button>
                         )}
 
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleTelemetry(cfg)}
+                          className={`h-8 px-2.5 rounded-ctl border text-xs font-medium flex items-center gap-1 press rs-focus cursor-pointer ${
+                            expandedTelemetryId === cfg.id
+                              ? 'bg-brand-soft border-brand/30 text-brand-fg'
+                              : 'bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink'
+                          }`}
+                        >
+                          <Activity className="w-3 h-3" />
+                          <span>{t('admin.users.btnLiveTelemetry')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTransferTargetConfig(cfg);
+                            setTransferRecipient('');
+                          }}
+                          className="h-8 px-2.5 rounded-ctl border text-xs font-medium flex items-center gap-1 press rs-focus cursor-pointer bg-surface border-line text-ink-soft hover:border-line-strong hover:text-ink"
+                        >
+                          <ArrowLeftRight className="w-3 h-3 opacity-70" />
+                          <span>{t('admin.users.btnTransferOwnership')}</span>
+                        </button>
+
                         {onSyncConfig && (
                           <button
                             type="button"
@@ -935,6 +1052,162 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {/* Expandable Live Telemetry (Online IPs, Per-Node Usage, Next Plans) */}
+                      {expandedTelemetryId === cfg.id &&
+                        (() => {
+                          const telemetry = telemetryByConfigId[cfg.id];
+                          const isLoadingTel = telemetryLoadingId === cfg.id;
+                          const totalNodesTraffic =
+                            telemetry?.nodes.reduce(
+                              (sum, n) => sum + Math.max(0, n.usedTraffic),
+                              0
+                            ) ?? 0;
+                          const isActivatingNext = pendingActions.has(`next-plan-${cfg.id}`);
+                          return (
+                            <div className="p-3 rounded-ctl border border-line bg-surface space-y-2.5 text-xs">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                                  <Activity className="w-3.5 h-3.5 text-brand-fg" />
+                                  <span>{t('admin.users.telemetryTitle')}</span>
+                                  {telemetry && (
+                                    <Badge
+                                      variant={telemetry.isOnline ? 'success' : 'neutral'}
+                                      size="xs"
+                                      dot
+                                    >
+                                      {telemetry.isOnline
+                                        ? t('admin.users.telemetryOnlineNow')
+                                        : t('admin.users.telemetryOffline')}
+                                    </Badge>
+                                  )}
+                                </span>
+                                {telemetry && (
+                                  <span className="text-[11px] text-ink-muted tnum">
+                                    {t('admin.users.telemetryLastOnline')}{' '}
+                                    <strong className="text-ink font-medium">
+                                      {telemetry.onlineAt
+                                        ? formatIsoDate(telemetry.onlineAt)
+                                        : t('admin.users.telemetryNeverConnected')}
+                                    </strong>
+                                  </span>
+                                )}
+                              </div>
+
+                              {isLoadingTel && !telemetry ? (
+                                <div className="flex items-center gap-2 text-[11px] text-ink-muted py-1">
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-fg" />
+                                  <span>{t('admin.users.telemetryLoading')}</span>
+                                </div>
+                              ) : telemetry ? (
+                                <div className="space-y-2.5">
+                                  {/* Connected Online IPs */}
+                                  <div className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="inline-flex items-center gap-1 font-medium text-ink-soft">
+                                        <Wifi className="w-3 h-3 text-ok-fg" />
+                                        <span>{t('admin.users.telemetryOnlineIps')}</span>
+                                      </span>
+                                      <bdi dir="ltr" className="font-mono text-ok-fg tnum">
+                                        {formatNumber(telemetry.onlineIps.length)}
+                                        {telemetry.ipLimit > 0
+                                          ? ` / ${formatNumber(telemetry.ipLimit)}`
+                                          : ''}
+                                      </bdi>
+                                    </div>
+                                    {telemetry.onlineIps.length > 0 ? (
+                                      <div className="flex flex-wrap gap-1">
+                                        {telemetry.onlineIps.map((ip) => (
+                                          <bdi
+                                            key={ip}
+                                            dir="ltr"
+                                            className="px-2 py-0.5 rounded bg-surface-2 border border-line font-mono text-[10.5px] text-ink-soft tnum"
+                                          >
+                                            {ip}
+                                          </bdi>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <span className="text-[11px] text-ink-muted">
+                                        {t('admin.users.telemetryNoOnlineIps')}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Per-Node Usage */}
+                                  <div className="space-y-1.5 pt-2 border-t border-line/70">
+                                    <span className="block text-[11px] font-medium text-ink-soft">
+                                      {t('admin.users.telemetryNodeUsage')}
+                                    </span>
+                                    {telemetry.nodes.length > 0 ? (
+                                      <div className="space-y-1.5">
+                                        {telemetry.nodes.slice(0, 8).map((node, idx) => {
+                                          const pct =
+                                            totalNodesTraffic > 0
+                                              ? Math.max(
+                                                  4,
+                                                  Math.round(
+                                                    (node.usedTraffic / totalNodesTraffic) * 100
+                                                  )
+                                                )
+                                              : 0;
+                                          return (
+                                            <div
+                                              key={`${node.nodeId ?? idx}`}
+                                              className="space-y-0.5"
+                                            >
+                                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                                <span className="inline-flex items-center gap-1 text-ink-soft truncate">
+                                                  <Server className="w-3 h-3 opacity-60 shrink-0" />
+                                                  <span className="truncate">{node.nodeName}</span>
+                                                </span>
+                                                <span className="font-medium text-ink tnum shrink-0">
+                                                  {formatBytes(node.usedTraffic)}
+                                                </span>
+                                              </div>
+                                              <div className="h-1.5 w-full rounded-full bg-surface-3 overflow-hidden">
+                                                <div
+                                                  className="h-full rounded-full bg-brand"
+                                                  style={{ width: `${pct}%` }}
+                                                />
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <span className="text-[11px] text-ink-muted">
+                                        {t('admin.users.telemetryNoNodeUsage')}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Queued Next Plans + Activate */}
+                                  {telemetry.nextPlans.length > 0 && (
+                                    <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-line/70">
+                                      <Badge variant="warning" size="xs" className="tnum">
+                                        {t('admin.users.telemetryNextPlans', {
+                                          count: formatNumber(telemetry.nextPlans.length),
+                                        })}
+                                      </Badge>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="primary"
+                                        loading={isActivatingNext}
+                                        disabled={isActivatingNext}
+                                        onClick={() => void handleActivateNextPlan(cfg)}
+                                      >
+                                        <Zap className="w-3 h-3" />
+                                        <span>{t('admin.users.telemetryActivateNextPlan')}</span>
+                                      </Button>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                     </article>
                   );
                 })
@@ -1487,6 +1760,85 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
         onRenewed={() => onRefreshDossier?.()}
         onNotify={notifyAction}
       />
+
+      {/* Admin Service Ownership Transfer Modal */}
+      <Modal
+        isOpen={Boolean(transferTargetConfig)}
+        onClose={() => {
+          if (!isTransferring) {
+            setTransferTargetConfig(null);
+            setTransferRecipient('');
+          }
+        }}
+        busy={isTransferring}
+        maxWidth="sm"
+        icon={
+          <IconTile tone="brand" size="sm">
+            <ArrowLeftRight />
+          </IconTile>
+        }
+        title={t('admin.users.transferModalTitle')}
+        subtitle={
+          transferTargetConfig
+            ? t('admin.users.transferModalSubtitle', {
+                username: transferTargetConfig.configUsername,
+              })
+            : undefined
+        }
+        footer={
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="flex-1"
+              disabled={isTransferring}
+              onClick={() => {
+                setTransferTargetConfig(null);
+                setTransferRecipient('');
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="admin-config-transfer-form"
+              variant="primary"
+              size="sm"
+              className="flex-1"
+              loading={isTransferring}
+              disabled={isTransferring || !transferRecipient.trim()}
+            >
+              {t('admin.users.transferConfirmBtn')}
+            </Button>
+          </div>
+        }
+      >
+        <form
+          id="admin-config-transfer-form"
+          onSubmit={(e) => void handleTransferConfigSubmit(e)}
+          className="space-y-3"
+        >
+          <div>
+            <label
+              htmlFor="admin-transfer-recipient-input"
+              className="block text-xs font-medium text-ink-soft mb-1"
+            >
+              {t('admin.users.transferRecipientLabel')}
+            </label>
+            <Input
+              id="admin-transfer-recipient-input"
+              dir="ltr"
+              value={transferRecipient}
+              placeholder={t('admin.users.transferRecipientPlaceholder')}
+              onChange={(e) => setTransferRecipient(e.target.value)}
+            />
+          </div>
+          <p className="text-[11px] leading-relaxed text-warn-fg bg-warn-soft border border-warn/25 rounded-ctl p-2.5 m-0">
+            {t('admin.users.transferWarning')}
+          </p>
+        </form>
+      </Modal>
 
       <ReceiptDetailModal
         receipt={receiptDetailTarget}

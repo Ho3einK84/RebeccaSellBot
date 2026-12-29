@@ -507,7 +507,9 @@ export async function reconcilePendingIntents(
  * lookups only when a minimal panel mock does not implement `getUsers`.
  */
 export async function syncSubscriptionStatuses(
-  panels: Pick<RebeccaPanelRegistry, 'getService'> | RebeccaService,
+  panels:
+    | (Pick<RebeccaPanelRegistry, 'getService'> & Partial<Pick<RebeccaPanelRegistry, 'getPanel'>>)
+    | RebeccaService,
   pageSize = 250,
   options: { signal?: AbortSignal; invalidateUserCache?: (telegramId: number) => void } = {}
 ): Promise<number> {
@@ -530,33 +532,85 @@ export async function syncSubscriptionStatuses(
       return bulkRemoteCache.get(panelId)!;
     }
     const service = getRebeccaService(panels, panelId);
-    if (typeof service.getUsers !== 'function') {
+    const configuredServiceIds =
+      'getPanel' in panels && typeof panels.getPanel === 'function'
+        ? (panels.getPanel(panelId)?.services.map((s) => s.serviceId) ?? [])
+        : [];
+    const preferServiceScoped =
+      configuredServiceIds.length > 0 &&
+      configuredServiceIds.length <= 5 &&
+      typeof service.listServiceUsers === 'function';
+    if (!preferServiceScoped && typeof service.getUsers !== 'function') {
       bulkRemoteCache.set(panelId, null);
       return null;
     }
     const byId = new Map<number, RebeccaUserDetail>();
     const byUsername = new Map<string, RebeccaUserDetail[]>();
-    let offset = 0;
     const bulkLimit = 200;
+    const indexUsers = (usersList: ReadonlyArray<{ id?: number | null; username: string }>) => {
+      for (const u of usersList) {
+        const detailLike = u as unknown as RebeccaUserDetail;
+        if (hasValidRemoteUserId(u.id)) {
+          byId.set(u.id, detailLike);
+        }
+        const bucket = byUsername.get(u.username) ?? [];
+        bucket.push(detailLike);
+        byUsername.set(u.username, bucket);
+      }
+    };
     try {
-      for (;;) {
-        if (signal?.aborted) return null;
-        const page = await service.getUsers(offset, bulkLimit, undefined, undefined, false);
-        if (!page || !Array.isArray(page.users)) {
+      let fellBackToGlobal = !preferServiceScoped;
+      if (preferServiceScoped) {
+        for (const sid of configuredServiceIds) {
+          let offset = 0;
+          for (;;) {
+            if (signal?.aborted) return null;
+            try {
+              const page = await service.listServiceUsers(sid, {
+                offset,
+                limit: bulkLimit,
+                links: false,
+              });
+              if (!page || !Array.isArray(page.users)) {
+                fellBackToGlobal = true;
+                break;
+              }
+              indexUsers(page.users);
+              offset += page.users.length;
+              if (page.users.length === 0 || offset >= page.total) break;
+            } catch (err) {
+              if (
+                err instanceof RebeccaApiError &&
+                (err.status === 404 || err.status === 405 || err.status === 501)
+              ) {
+                byId.clear();
+                byUsername.clear();
+                fellBackToGlobal = true;
+                break;
+              }
+              throw err;
+            }
+          }
+          if (fellBackToGlobal) break;
+        }
+      }
+      if (fellBackToGlobal) {
+        if (typeof service.getUsers !== 'function') {
           bulkRemoteCache.set(panelId, null);
           return null;
         }
-        for (const u of page.users) {
-          const detailLike = u as unknown as RebeccaUserDetail;
-          if (hasValidRemoteUserId(u.id)) {
-            byId.set(u.id, detailLike);
+        let offset = 0;
+        for (;;) {
+          if (signal?.aborted) return null;
+          const page = await service.getUsers(offset, bulkLimit, undefined, undefined, false);
+          if (!page || !Array.isArray(page.users)) {
+            bulkRemoteCache.set(panelId, null);
+            return null;
           }
-          const bucket = byUsername.get(u.username) ?? [];
-          bucket.push(detailLike);
-          byUsername.set(u.username, bucket);
+          indexUsers(page.users);
+          offset += page.users.length;
+          if (page.users.length === 0 || offset >= page.total) break;
         }
-        offset += page.users.length;
-        if (page.users.length === 0 || offset >= page.total) break;
       }
       const snapshot = { byId, byUsername };
       bulkRemoteCache.set(panelId, snapshot);
@@ -959,6 +1013,28 @@ export function determineRenewalOutcome(
   remote: RebeccaUserDetail | null
 ): RenewalOutcome {
   if (!remote || remote.status === 'deleted') return 'not_applied';
+
+  // Native Rebecca `next_plans` queue renewal: verify queue length growth rather than
+  // current cycle expiry/traffic reset.
+  if (intent.useNextPlan) {
+    if (
+      typeof intent.expectedNextPlansCount !== 'number' ||
+      !Number.isSafeInteger(intent.expectedNextPlansCount)
+    ) {
+      return 'ambiguous';
+    }
+    const actualCount = Array.isArray(remote.next_plans) ? remote.next_plans.length : 0;
+    if (actualCount >= intent.expectedNextPlansCount) {
+      return 'applied';
+    }
+    if (
+      typeof intent.previousNextPlansCount === 'number' &&
+      actualCount <= intent.previousNextPlansCount
+    ) {
+      return 'not_applied';
+    }
+    return 'ambiguous';
+  }
 
   if (intent.expectedStatus === null || intent.previousStatus === null) {
     return 'ambiguous';

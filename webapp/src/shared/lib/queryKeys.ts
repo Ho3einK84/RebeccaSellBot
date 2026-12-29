@@ -23,6 +23,9 @@ export const queryKeys = {
   users: (page?: number, search?: string, filter?: string, sort?: string) =>
     ['admin', 'users', { page, search, filter, sort }] as const,
   userDossier: (telegramId: number) => ['admin', 'userDossier', telegramId] as const,
+  adminConfigUsage: (telegramId: number, configUsername: string, panelId?: string) =>
+    ['admin', 'configUsage', telegramId, configUsername, panelId ?? ''] as const,
+  auditLogs: (params?: Record<string, unknown>) => ['admin', 'auditLogs', params ?? {}] as const,
   adminConfigRenewalOptions: (
     telegramId: number,
     configUsername: string,

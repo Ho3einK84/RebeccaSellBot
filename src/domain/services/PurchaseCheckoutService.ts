@@ -43,6 +43,7 @@ export class PurchaseCheckoutService {
     promoCode?: string;
     requestedUsername?: string | null;
     quotedAmount?: number;
+    useNextPlan?: boolean;
   }): Promise<PurchaseCheckout> {
     const quotedAmount = input.quotedAmount ?? input.pkg.price;
     const normalizedRequestedUsername = normalizeCheckoutRequestedUsername(input.requestedUsername);
@@ -75,6 +76,7 @@ export class PurchaseCheckoutService {
         quotedAmount,
         gbAmount: input.pkg.gbAmount,
         durationDays: input.pkg.durationDays,
+        useNextPlan: Boolean(input.useNextPlan && input.kind === 'renew_config'),
         promoCode: input.promoCode ?? null,
         requestedUsername: normalizedRequestedUsername,
         expiresAt: new Date(Date.now() + CHECKOUT_TTL_MS),

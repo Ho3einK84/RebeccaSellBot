@@ -655,6 +655,180 @@ export class BulkGiftService {
   }
 
   /**
+   * Optional batch fast-path using Rebecca's `/api/users/actions` (`runBulkUserAction`)
+   * for groups of `>= 2` first-attempt active configs on the same panel with valid
+   * `remoteUserId`s when the campaign applies a pure uniform time or traffic delta.
+   * Any ineligible, unverified, or partially handled items are returned in `remaining`
+   * so the caller falls back cleanly to per-item `applyGiftToItem`.
+   */
+  async tryApplyBatchViaBulkAction(
+    job: BulkGiftJob,
+    batch: BulkGiftItem[]
+  ): Promise<{
+    handled: Array<{ item: BulkGiftItem; outcome: ApplyBulkGiftItemOutcome }>;
+    remaining: BulkGiftItem[];
+  }> {
+    if (batch.length < 2) {
+      return { handled: [], remaining: batch };
+    }
+    // Bulk user action supports single-axis uniform deltas (days OR data_limit_delta).
+    const isDaysOnly = job.giftDays > 0 && job.giftGb === 0;
+    const isGbOnly = job.giftGb > 0 && job.giftDays === 0;
+    if (!isDaysOnly && !isGbOnly) {
+      return { handled: [], remaining: batch };
+    }
+
+    const db = getDb();
+    const configIds = batch.map((i) => i.configId);
+    const localRows = await db
+      .select({
+        config: userConfigs,
+        isBanned: users.isBanned,
+      })
+      .from(userConfigs)
+      .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
+      .where(inArray(userConfigs.id, configIds));
+    const localById = new Map(localRows.map((r) => [r.config.id, r]));
+
+    const eligibleByPanel = new Map<
+      string,
+      Array<{ item: BulkGiftItem; local: typeof userConfigs.$inferSelect; remoteUserId: number }>
+    >();
+    const remaining: BulkGiftItem[] = [];
+
+    for (const item of batch) {
+      const row = localById.get(item.configId);
+      const local = row?.config;
+      const canBatch =
+        item.attempts === 1 &&
+        Boolean(local) &&
+        !row?.isBanned &&
+        hasValidRemoteUserId(local?.remoteUserId) &&
+        local!.panelStatus === 'active' &&
+        (isDaysOnly
+          ? typeof local!.panelExpire === 'number' && local!.panelExpire > 0
+          : typeof local!.panelDataLimit === 'number' && local!.panelDataLimit > 0);
+      if (!canBatch || !local || !hasValidRemoteUserId(local.remoteUserId)) {
+        remaining.push(item);
+        continue;
+      }
+      const list = eligibleByPanel.get(item.panelId) ?? [];
+      list.push({ item, local, remoteUserId: local.remoteUserId });
+      eligibleByPanel.set(item.panelId, list);
+    }
+
+    const handled: Array<{ item: BulkGiftItem; outcome: ApplyBulkGiftItemOutcome }> = [];
+
+    for (const [panelId, entries] of eligibleByPanel) {
+      const service = this.panels.getService(panelId);
+      if (entries.length < 2 || typeof service.runBulkUserAction !== 'function') {
+        remaining.push(...entries.map((e) => e.item));
+        continue;
+      }
+      const userIds = entries.map((e) => e.remoteUserId);
+      try {
+        const actionPayload = isDaysOnly
+          ? { action: 'add_days', user_ids: userIds, days: job.giftDays }
+          : {
+              action: 'add_data_limit',
+              user_ids: userIds,
+              data_limit_delta: job.giftGb * BYTES_PER_GB,
+            };
+        const res = await service.runBulkUserAction(actionPayload, job.serviceId ?? undefined);
+        const affected = res.affected ?? res.updated ?? 0;
+        const failed = res.failed ?? 0;
+        if (affected !== userIds.length || failed > 0) {
+          remaining.push(...entries.map((e) => e.item));
+          continue;
+        }
+
+        const now = new Date();
+        const nowSec = Math.floor(now.getTime() / 1000);
+        for (const entry of entries) {
+          entry.item.telegramId = entry.local.telegramId;
+          const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
+          const prevExpire = entry.local.panelExpire ?? null;
+          const newDataLimit =
+            isGbOnly && prevLimit !== null ? prevLimit + job.giftGb * BYTES_PER_GB : prevLimit;
+          const newExpire =
+            isDaysOnly && prevExpire !== null
+              ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
+              : prevExpire;
+          await db.transaction(async (tx) => {
+            await tx
+              .update(userConfigs)
+              .set({
+                ...(newDataLimit !== null ? { panelDataLimit: newDataLimit } : {}),
+                ...(newExpire !== null ? { panelExpire: newExpire } : {}),
+                lastSyncedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(userConfigs.id, entry.local.id));
+            await tx
+              .update(bulkGiftItems)
+              .set({
+                status: 'applied',
+                telegramId: entry.local.telegramId,
+                previousDataLimit: prevLimit,
+                newDataLimit,
+                previousExpire: prevExpire,
+                newExpire,
+                appliedAt: now,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(bulkGiftItems.jobId, job.id),
+                  eq(bulkGiftItems.configId, entry.item.configId)
+                )
+              );
+            await tx
+              .update(bulkGiftJobs)
+              .set({
+                appliedCount: sql`${bulkGiftJobs.appliedCount} + 1`,
+                updatedAt: now,
+              })
+              .where(eq(bulkGiftJobs.id, job.id));
+            await tx.insert(auditLogs).values({
+              id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              actorTelegramId: job.actorTelegramId,
+              action: 'bulk_gift_applied',
+              entityType: 'user_config',
+              entityId: entry.local.id,
+              targetTelegramId: entry.local.telegramId,
+              metadata: JSON.stringify({
+                jobId: job.id,
+                panelId: entry.local.panelId,
+                configUsername: entry.local.configUsername,
+                giftGb: job.giftGb,
+                giftDays: job.giftDays,
+                viaBulkAction: true,
+              }),
+            });
+          });
+          this.notifyInvalidation(entry.local.telegramId);
+          handled.push({
+            item: entry.item,
+            outcome: {
+              status: 'applied',
+              newDataLimit,
+              newExpire,
+            },
+          });
+        }
+      } catch (err) {
+        logger.debug(
+          { err, panelId, count: entries.length },
+          'BulkGiftService: /api/users/actions fast-path unavailable; falling back to per-item updates'
+        );
+        remaining.push(...entries.map((e) => e.item));
+      }
+    }
+
+    return { handled, remaining };
+  }
+
+  /**
    * Apply a bulk gift to a single claimed item under `withConfigLock`:
    * 1. Reads live state from `RebeccaService.getUser`.
    * 2. Computes idempotent mutation (including `on_hold_expire_duration` for `on_hold`).

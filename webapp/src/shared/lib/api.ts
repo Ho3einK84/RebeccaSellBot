@@ -117,6 +117,10 @@ import type {
   AdminCatalogDiscountDto,
   CreateAdminCatalogDiscountPayload,
   UpdateAdminCatalogDiscountPayload,
+  GlobalAuditLogsResponse,
+  AdminConfigUsageResponse,
+  AdminTransferConfigResponse,
+  AdminActivateNextPlanResponse,
 } from '@/shared/types/admin.js';
 import type {
   UserBootstrapResponse,
@@ -147,6 +151,7 @@ import type {
   SyncAllConfigsResponse,
   ClaimSubLinkResponse,
   UserConfigUsageResponse,
+  ActivateNextPlanResponse,
   ConfigRefundQuoteResponse,
   ConfigDeleteResponse,
   ConfigTransferPreviewResponse,
@@ -825,6 +830,66 @@ export const api = {
         body: JSON.stringify({ panelId }),
       }
     ),
+
+  getAdminConfigUsage: (
+    telegramId: number,
+    configUsername: string,
+    panelId?: string
+  ): Promise<AdminConfigUsageResponse> => {
+    const qs = panelId ? `?panelId=${encodeURIComponent(panelId)}` : '';
+    return request<AdminConfigUsageResponse>(
+      `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}/usage${qs}`
+    );
+  },
+
+  transferAdminUserConfig: (
+    telegramId: number,
+    configUsername: string,
+    payload: { recipient?: string; toTelegramId?: number; panelId?: string }
+  ): Promise<AdminTransferConfigResponse> =>
+    request<AdminTransferConfigResponse>(
+      `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}/transfer`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  activateAdminConfigNextPlan: (
+    telegramId: number,
+    configUsername: string,
+    panelId?: string
+  ): Promise<AdminActivateNextPlanResponse> =>
+    request<AdminActivateNextPlanResponse>(
+      `/api/admin/users/${telegramId}/configs/${encodeURIComponent(configUsername)}/activate-next-plan`,
+      {
+        method: 'POST',
+        body: JSON.stringify(panelId ? { panelId } : {}),
+      }
+    ),
+
+  getAdminAuditLogs: (params?: {
+    actorTelegramId?: number;
+    targetTelegramId?: number;
+    action?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    limit?: number;
+  }): Promise<GlobalAuditLogsResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.actorTelegramId !== undefined)
+      qs.set('actorTelegramId', String(params.actorTelegramId));
+    if (params?.targetTelegramId !== undefined)
+      qs.set('targetTelegramId', String(params.targetTelegramId));
+    if (params?.action?.trim()) qs.set('action', params.action.trim());
+    if (params?.from?.trim()) qs.set('from', params.from.trim());
+    if (params?.to?.trim()) qs.set('to', params.to.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return request<GlobalAuditLogsResponse>(`/api/admin/audit-logs${query ? `?${query}` : ''}`);
+  },
 
   getAdminPanels: (options?: { includeHealth?: boolean }): Promise<PanelsResponse> =>
     request<PanelsResponse>(
@@ -1750,6 +1815,12 @@ export const api = {
 
   getUserConfigUsage: (configId: string): Promise<UserConfigUsageResponse> =>
     request<UserConfigUsageResponse>(`/api/user/configs/${encodeURIComponent(configId)}/usage`),
+
+  activateUserConfigNextPlan: (configId: string): Promise<ActivateNextPlanResponse> =>
+    request<ActivateNextPlanResponse>(
+      `/api/user/configs/${encodeURIComponent(configId)}/activate-next-plan`,
+      { method: 'POST' }
+    ),
 
   getUserConfigRefundQuote: (configId: string): Promise<ConfigRefundQuoteResponse> =>
     request<ConfigRefundQuoteResponse>(

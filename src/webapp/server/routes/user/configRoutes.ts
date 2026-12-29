@@ -816,6 +816,77 @@ export function registerUserConfigRoutes(
     }
   );
 
+  // POST /api/user/configs/:id/activate-next-plan — activate the first queued Rebecca next_plan
+  userScope.post<{
+    Params: { id: string };
+  }>(
+    '/api/user/configs/:id/activate-next-plan',
+    {
+      config: {
+        rateLimit: limits.action10,
+      },
+    },
+    async (request, reply) => {
+      const telegramId = request.userSession?.telegramId;
+      if (!telegramId) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
+      if (!options.configService || typeof options.configService.activateNextPlan !== 'function') {
+        return reply
+          .code(503)
+          .send({ error: 'Next plan activation unavailable', code: 'SERVICE_UNAVAILABLE' });
+      }
+
+      const config = await options.configService.getOwnedConfigById(telegramId, request.params.id);
+      if (!config) {
+        const anyConfig = await options.configService.getConfigById?.(request.params.id);
+        if (anyConfig) {
+          return reply.code(403).send({ error: 'Forbidden', code: 'OWNER_MISMATCH' });
+        }
+        return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+      }
+
+      try {
+        const updated = await options.configService.activateNextPlan(
+          config.configUsername,
+          config.panelId
+        );
+        const nextPlans = Array.isArray(updated.next_plans)
+          ? updated.next_plans.map((plan) => ({
+              id: plan.id ?? null,
+              dataLimit: normalizeDataLimit(plan.data_limit) ?? null,
+              expire: plan.expire ?? null,
+              onHoldExpireDuration: plan.on_hold_expire_duration ?? null,
+              duration: plan.duration ?? null,
+              addRemainingTraffic: Boolean(plan.add_remaining_traffic),
+              addRemainingTime: Boolean(plan.add_remaining_time),
+            }))
+          : [];
+        return reply.code(200).send({
+          success: true,
+          config: {
+            panelStatus: updated.status,
+            panelDataLimit: normalizeDataLimit(updated.data_limit) ?? null,
+            panelUsedTraffic: updated.used_traffic ?? 0,
+            panelExpire: updated.expire ?? null,
+            nextPlans,
+          },
+        });
+      } catch (err) {
+        if (err instanceof RebeccaOriginDownError) {
+          return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        if (err instanceof Error && err.message === 'NO_NEXT_PLAN_QUEUED') {
+          return reply.code(409).send({
+            error: 'No next plan queued for this service',
+            code: 'NO_NEXT_PLAN_QUEUED',
+          });
+        }
+        throw err;
+      }
+    }
+  );
+
   // GET /api/user/configs/:id/renewal-options
   userScope.get<{
     Params: { id: string };
@@ -914,6 +985,9 @@ export function registerUserConfigRoutes(
             : null,
           categoryId: p.categoryId ?? null,
           rolloverQuota: p.rolloverQuota ?? defaultRollover,
+          ipLimit: p.ipLimit ?? null,
+          speedLimitKbps: p.speedLimitKbps ?? null,
+          dataLimitResetStrategy: p.dataLimitResetStrategy ?? null,
           featured: p.id.includes('popular') || p.id.includes('best') || p.id.includes('pro'),
           remainingStock: renewalRemaining,
           lowStock: renewalLowStock,
@@ -935,6 +1009,12 @@ export function registerUserConfigRoutes(
         onHoldExpireDurationSec: config.panelOnHoldExpireDuration ?? null,
       });
 
+      const canUseNextPlan =
+        (config.panelStatus === 'active' || config.panelStatus === 'on_hold') &&
+        typeof options.configService.panelSupportsNextPlan === 'function'
+          ? await options.configService.panelSupportsNextPlan(config.panelId).catch(() => false)
+          : false;
+
       return reply.code(200).send({
         config: {
           id: config.id,
@@ -951,6 +1031,7 @@ export function registerUserConfigRoutes(
         packages: compatiblePackages,
         defaultRolloverEnabled: defaultRollover,
         customVolumeEnabled: cvEnabled,
+        canUseNextPlan,
       });
     }
   );

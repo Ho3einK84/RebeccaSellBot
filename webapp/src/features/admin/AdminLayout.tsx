@@ -80,6 +80,9 @@ const ChannelsModal = lazy(() =>
 const CleanupModal = lazy(() =>
   import('./cleanup/CleanupModal.js').then((m) => ({ default: m.CleanupModal }))
 );
+const AuditLogsModal = lazy(() =>
+  import('./auditLogs/AuditLogsModal.js').then((m) => ({ default: m.AuditLogsModal }))
+);
 const PromosModal = lazy(() =>
   import('./promos/PromosModal.js').then((m) => ({ default: m.PromosModal }))
 );
@@ -122,6 +125,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
   const [isChannelsModalOpen, setIsChannelsModalOpen] = useState(false);
   const [isCleanupModalOpen, setIsCleanupModalOpen] = useState(false);
+  const [isAuditLogsModalOpen, setIsAuditLogsModalOpen] = useState(false);
   const [isPromosModalOpen, setIsPromosModalOpen] = useState(false);
   const [isDiscountsModalOpen, setIsDiscountsModalOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
@@ -429,6 +433,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 onOpenBroadcast={() => setIsBroadcastModalOpen(true)}
                 onOpenChannels={() => setIsChannelsModalOpen(true)}
                 onOpenCleanup={() => setIsCleanupModalOpen(true)}
+                onOpenAuditLogs={() => setIsAuditLogsModalOpen(true)}
                 onOpenPromos={() => setIsPromosModalOpen(true)}
                 onOpenDiscounts={() => setIsDiscountsModalOpen(true)}
               />
@@ -519,6 +524,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             isOpen={isCleanupModalOpen}
             onClose={() => closeModuleModal(() => setIsCleanupModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isAuditLogsModalOpen && (
+          <AuditLogsModal
+            isOpen={isAuditLogsModalOpen}
+            onClose={() => setIsAuditLogsModalOpen(false)}
+            onInspectUser={handleInspectUserFromReceipts}
           />
         )}
       </Suspense>

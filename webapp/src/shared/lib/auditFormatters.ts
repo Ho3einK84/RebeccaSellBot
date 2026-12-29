@@ -246,6 +246,16 @@ const AUDIT_LABELS: Record<string, { fa: string; en: string; tone: AuditTone }> 
     en: 'Seasonal Discount Deleted',
     tone: 'danger',
   },
+  admin_activate_next_plan: {
+    fa: 'فعال‌سازی فوری پلن رزرو',
+    en: 'Queued Next Plan Activated',
+    tone: 'ok',
+  },
+  admin_config_transferred: {
+    fa: 'انتقال مالکیت سرویس توسط ادمین',
+    en: 'Service Transferred by Admin',
+    tone: 'brand',
+  },
 };
 
 const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {

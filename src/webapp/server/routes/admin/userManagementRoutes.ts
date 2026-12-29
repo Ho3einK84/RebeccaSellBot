@@ -11,6 +11,7 @@ import { computePurchaseShortfall } from '../../../../domain/services/WalletSupp
 import { computeRolloverPreview } from '../../../../telegram/checkoutRenderer.js';
 import { InventoryUnavailableError } from '../../../../domain/services/InventoryService.js';
 import { PaymentService } from '../../../../domain/services/PaymentService.js';
+import { normalizeDataLimit } from '../../../../domain/services/ConfigLifecycle.js';
 import {
   RebeccaApiError,
   RebeccaOriginDownError,
@@ -1281,6 +1282,13 @@ export function registerAdminUserManagementRoutes(
     let finalAmount: number;
     let targetServiceId = config.serviceId;
     let rolloverQuota: boolean | undefined;
+    let selectedPackage:
+      | {
+          ipLimit?: number;
+          speedLimitKbps?: number;
+          dataLimitResetStrategy?: 'no_reset' | 'day' | 'week' | 'month' | 'year';
+        }
+      | undefined;
 
     if (mode === 'package') {
       const reqPkgId = typeof body.packageId === 'string' ? body.packageId.trim() : '';
@@ -1304,6 +1312,7 @@ export function registerAdminUserManagementRoutes(
       finalAmount = resolved.effectivePrice;
       targetServiceId = pkg.serviceId ?? config.serviceId;
       rolloverQuota = pkg.rolloverQuota;
+      selectedPackage = pkg;
     } else {
       if (ts && !customVolumeEnabled(ts)) {
         return reply
@@ -1432,6 +1441,16 @@ export function registerAdminUserManagementRoutes(
         packageName,
         ...(checkoutId ? { checkoutId } : {}),
         ...(rolloverQuota !== undefined ? { rolloverQuota } : {}),
+        ...(selectedPackage?.ipLimit !== undefined ? { ipLimit: selectedPackage.ipLimit } : {}),
+        ...(selectedPackage?.speedLimitKbps !== undefined
+          ? { speedLimitKbps: selectedPackage.speedLimitKbps }
+          : {}),
+        ...(selectedPackage?.dataLimitResetStrategy !== undefined
+          ? { dataLimitResetStrategy: selectedPackage.dataLimitResetStrategy }
+          : {}),
+        ...((request.body as { useNextPlan?: boolean } | undefined)?.useNextPlan === true
+          ? { useNextPlan: true }
+          : {}),
         allowAdminOverride: true,
       });
 
@@ -1537,6 +1556,230 @@ export function registerAdminUserManagementRoutes(
         return reply.code(403).send({ error: 'User is banned', code: 'USER_BANNED' });
       }
       return reply.code(400).send({ error: message, ...(code ? { code } : {}) });
+    }
+  });
+
+  // GET /api/admin/users/:id/configs/:configUsername/usage — live online IPs, per-node usage & next_plans
+  adminScope.get<{
+    Params: { id: string; configUsername: string };
+    Querystring: { panelId?: string };
+  }>('/api/admin/users/:id/configs/:configUsername/usage', async (request, reply) => {
+    const telegramId = Number(request.params.id);
+    if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+      return reply.code(400).send({ error: 'Invalid user ID' });
+    }
+    if (!services.configService) {
+      return reply
+        .code(503)
+        .send({ error: 'Config service unavailable', code: 'SERVICE_UNAVAILABLE' });
+    }
+    const configUsername = decodeURIComponent(request.params.configUsername || '').trim();
+    const panelId = request.query?.panelId?.trim() || undefined;
+    const config = await services.configService.getOwnedConfigByUsername(
+      telegramId,
+      configUsername,
+      panelId
+    );
+    if (!config) {
+      return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+    }
+
+    try {
+      let originDownError: RebeccaOriginDownError | null = null;
+      const captureOptional = <T>(p: Promise<T>): Promise<T | null> =>
+        withTimeout(p, 5_000).catch((err) => {
+          if (err instanceof RebeccaOriginDownError) {
+            originDownError = err;
+          }
+          return null;
+        });
+
+      const [usageRes, detailRes, ipsRes] = await Promise.all([
+        typeof services.configService.getRemoteConfigUsage === 'function'
+          ? captureOptional(services.configService.getRemoteConfigUsage(config))
+          : Promise.resolve(null),
+        typeof services.configService.getRemoteConfigDetail === 'function'
+          ? captureOptional(services.configService.getRemoteConfigDetail(config))
+          : Promise.resolve(null),
+        typeof services.configService.getRemoteConfigOnlineIps === 'function'
+          ? captureOptional(services.configService.getRemoteConfigOnlineIps(config))
+          : Promise.resolve(null),
+      ]);
+
+      if (!usageRes && !detailRes && !ipsRes && originDownError) {
+        throw originDownError;
+      }
+
+      const nodes = (usageRes?.usages ?? []).map((u) => ({
+        nodeId: u.node_id ?? null,
+        nodeName: u.node_name || 'Master',
+        usedTraffic: Number(u.used_traffic ?? 0),
+      }));
+      const onlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
+      const onlineAtMs = detailRes?.online_at ? Date.parse(detailRes.online_at) : Number.NaN;
+      const isRecentlyOnline = Number.isFinite(onlineAtMs) && Date.now() - onlineAtMs <= 90_000;
+      const isOnline =
+        typeof detailRes?.is_online === 'boolean'
+          ? detailRes.is_online
+          : onlineIps.length > 0 || isRecentlyOnline;
+      const nextPlans = Array.isArray(detailRes?.next_plans)
+        ? detailRes.next_plans.map((plan) => ({
+            id: plan.id ?? null,
+            dataLimit: normalizeDataLimit(plan.data_limit) ?? null,
+            expire: plan.expire ?? null,
+            onHoldExpireDuration: plan.on_hold_expire_duration ?? null,
+            duration: plan.duration ?? null,
+            addRemainingTraffic: Boolean(plan.add_remaining_traffic),
+            addRemainingTime: Boolean(plan.add_remaining_time),
+          }))
+        : [];
+
+      return reply.code(200).send({
+        configId: config.id,
+        configUsername: config.configUsername,
+        panelId: config.panelId,
+        onlineAt: detailRes?.online_at ?? null,
+        isOnline,
+        ipLimit: detailRes?.ip_limit ?? 0,
+        speedLimitKbps: detailRes?.speed_limit_kbps ?? 0,
+        dataLimitResetStrategy: detailRes?.data_limit_reset_strategy ?? 'no_reset',
+        lifetimeUsedTraffic: detailRes?.lifetime_used_traffic ?? null,
+        onlineIps,
+        nodes,
+        nextPlans,
+      });
+    } catch (err) {
+      if (err instanceof RebeccaOriginDownError) {
+        return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+      }
+      throw err;
+    }
+  });
+
+  // POST /api/admin/users/:id/configs/:configUsername/transfer — admin ownership transfer
+  adminScope.post<{
+    Params: { id: string; configUsername: string };
+    Body: { toTelegramId: number; panelId?: string };
+  }>('/api/admin/users/:id/configs/:configUsername/transfer', async (request, reply) => {
+    const fromTelegramId = Number(request.params.id);
+    if (!Number.isSafeInteger(fromTelegramId) || fromTelegramId <= 0) {
+      return reply.code(400).send({ error: 'Invalid user ID' });
+    }
+    if (!services.configService || !services.configTransferService) {
+      return reply
+        .code(503)
+        .send({ error: 'Transfer service unavailable', code: 'SERVICE_UNAVAILABLE' });
+    }
+    const rawTarget = request.body?.toTelegramId;
+    const toTelegramId = typeof rawTarget === 'number' ? Math.trunc(rawTarget) : Number(rawTarget);
+    if (!Number.isSafeInteger(toTelegramId) || toTelegramId <= 0) {
+      return reply
+        .code(400)
+        .send({ error: 'Valid recipient Telegram ID is required', code: 'INVALID_RECIPIENT' });
+    }
+    if (toTelegramId === fromTelegramId) {
+      return reply
+        .code(400)
+        .send({ error: 'Cannot transfer to the same user', code: 'TRANSFER_TO_SELF' });
+    }
+    const configUsername = decodeURIComponent(request.params.configUsername || '').trim();
+    const panelId = request.body?.panelId?.trim() || undefined;
+    const config = await services.configService.getOwnedConfigByUsername(
+      fromTelegramId,
+      configUsername,
+      panelId
+    );
+    if (!config) {
+      return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+    }
+
+    try {
+      const result = await services.configTransferService.transfer({
+        configId: config.id,
+        fromTelegramId,
+        toTelegramId,
+        actorTelegramId: request.userSession!.telegramId,
+        allowAdminOverride: true,
+      });
+      return reply.code(200).send({
+        success: true,
+        configUsername: result.configUsername,
+        fromTelegramId: result.fromTelegramId,
+        toTelegramId: result.toTelegramId,
+      });
+    } catch (err: unknown) {
+      if (err instanceof RebeccaOriginDownError) {
+        return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+      }
+      const code = err instanceof Error ? err.message : 'TRANSFER_FAILED';
+      const status =
+        code === 'TRANSFER_TARGET_NOT_FOUND' || code === 'CONFIG_NOT_FOUND'
+          ? 404
+          : code === 'TRANSFER_TARGET_BANNED' || code === 'TRANSFER_SENDER_BANNED'
+            ? 403
+            : code === 'CONFIG_TRANSFER_ACTIVE_OPERATION' || code === 'TRANSFER_CONFLICT'
+              ? 409
+              : 400;
+      return reply.code(status).send({ error: code, code });
+    }
+  });
+
+  // POST /api/admin/users/:id/configs/:configUsername/activate-next-plan
+  adminScope.post<{
+    Params: { id: string; configUsername: string };
+    Body?: { panelId?: string };
+  }>('/api/admin/users/:id/configs/:configUsername/activate-next-plan', async (request, reply) => {
+    const telegramId = Number(request.params.id);
+    if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+      return reply.code(400).send({ error: 'Invalid user ID' });
+    }
+    if (typeof services.configService?.activateNextPlan !== 'function') {
+      return reply
+        .code(503)
+        .send({ error: 'Next plan activation unavailable', code: 'SERVICE_UNAVAILABLE' });
+    }
+    const configUsername = decodeURIComponent(request.params.configUsername || '').trim();
+    const panelId = request.body?.panelId?.trim() || undefined;
+    const config = await services.configService.getOwnedConfigByUsername(
+      telegramId,
+      configUsername,
+      panelId
+    );
+    if (!config) {
+      return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
+    }
+    try {
+      const updated = await services.configService.activateNextPlan(
+        config.configUsername,
+        config.panelId
+      );
+      if (typeof services.userService.recordAdminAction === 'function') {
+        await services.userService
+          .recordAdminAction({
+            actorTelegramId: request.userSession!.telegramId,
+            action: 'admin_activate_next_plan',
+            entityType: 'user_config',
+            entityId: config.id,
+            targetTelegramId: telegramId,
+            metadata: { configUsername: config.configUsername, panelId: config.panelId },
+          })
+          .catch(() => undefined);
+      }
+      return reply.code(200).send({
+        success: true,
+        configUsername: updated.username,
+        status: updated.status,
+        expire: updated.expire ?? null,
+        dataLimit: normalizeDataLimit(updated.data_limit) ?? null,
+        nextPlansCount: Array.isArray(updated.next_plans) ? updated.next_plans.length : 0,
+      });
+    } catch (err: unknown) {
+      if (err instanceof RebeccaOriginDownError) {
+        return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+      }
+      const code = err instanceof Error ? err.message : 'ACTIVATE_NEXT_PLAN_FAILED';
+      const status = code === 'NO_NEXT_PLAN_QUEUED' ? 409 : 400;
+      return reply.code(status).send({ error: code, code });
     }
   });
 

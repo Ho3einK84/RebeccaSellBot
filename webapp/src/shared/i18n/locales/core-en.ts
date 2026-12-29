@@ -342,6 +342,18 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       speedLimitLabel: 'Speed limit:',
       resetCycleLabel: 'Traffic reset:',
       nextPlanQueuedLabel: 'Queued next plan ({count})',
+      nextPlansTitle: 'Queued Next Plans ({count})',
+      nextPlanActivateBtn: 'Activate Now',
+      nextPlanActivateTitle: 'Activate Queued Next Plan',
+      nextPlanActivateDesc:
+        'Activating now ends the current cycle and immediately switches this service to the first queued next plan.',
+      nextPlanActivateSuccess: 'Queued next plan activated successfully.',
+      nextPlanEmptyError: 'No next plan is queued for this service.',
+      nextPlanToggleLabel: 'Reserve as next plan (no traffic reset)',
+      nextPlanToggleHint:
+        'Keeps your current usage intact; the new plan activates automatically after your current cycle finishes.',
+      nextPlanSuccessDesc:
+        'Your renewal package has been queued as the next plan without resetting current traffic.',
       neverConnected: 'Not connected yet',
       noNodeUsage: 'No per-node traffic recorded yet.',
       liveOnlineIps: 'Live Online IPs',

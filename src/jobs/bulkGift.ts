@@ -239,89 +239,103 @@ export async function processNextBulkGift(
     }
 
     const pendingInBatch = new Set<string>(batch.map((item) => item.configId));
+    const notifyAppliedItem = async (
+      item: BulkGiftItem,
+      outcome: { status: string; telegramId?: number }
+    ): Promise<void> => {
+      if (outcome.status !== 'applied') return;
+      const notifyText = current.notifyMessage?.trim();
+      if (!notifyText || !options.telegramApi) return;
+
+      const notifyTelegramId =
+        ('telegramId' in outcome && typeof outcome.telegramId === 'number'
+          ? outcome.telegramId
+          : undefined) ?? item.telegramId;
+      const [locale, cfg] = await Promise.all([
+        options.userService?.getLocale?.(notifyTelegramId).catch(() => undefined),
+        options.configService?.getConfigById?.(item.configId).catch(() => undefined),
+      ]);
+      const resolvedLocale = locale ?? resolveServiceLocale(options.translationService);
+      const formatted = formatGiftNotificationMessage(
+        current,
+        item,
+        resolvedLocale,
+        options.translationService,
+        cfg?.userLabel ?? null
+      );
+
+      for (let attempt = 0; ; attempt += 1) {
+        if (signal?.aborted) return;
+        const waitMs = notifyCooldownUntil - Date.now();
+        if (waitMs > 0) {
+          const continued = await sleepWithSignal(Math.min(waitMs, 60_000), signal);
+          if (!continued) return;
+        }
+        try {
+          await options.telegramApi.sendMessage(
+            notifyTelegramId,
+            formatted.text,
+            formatted.parseMode ? { parse_mode: formatted.parseMode } : undefined
+          );
+        } catch (err) {
+          const retryAfter = extractRetryAfterSeconds(err);
+          if (
+            retryAfter !== undefined &&
+            retryAfter <= 60 &&
+            attempt < BULK_GIFT_MAX_RATE_LIMIT_RETRIES
+          ) {
+            const backoffMs = retryAfter * 1000;
+            notifyCooldownUntil = Math.max(notifyCooldownUntil, Date.now() + backoffMs);
+            logger.warn(
+              {
+                retryAfter,
+                jobId: current.id,
+                telegramId: notifyTelegramId,
+                attempt: attempt + 1,
+              },
+              'Bulk gift notification rate limited; backing off before retry'
+            );
+            const continued = await sleepWithSignal(backoffMs, signal);
+            if (!continued) return;
+            continue;
+          }
+          logger.warn(
+            { err, jobId: current.id, telegramId: notifyTelegramId, configId: item.configId },
+            'Bulk gift notification failed after gift was applied'
+          );
+          return;
+        }
+
+        try {
+          await bulkGiftService.markItemNotified(current.id, item.configId);
+        } catch (dbErr) {
+          logger.warn(
+            { err: dbErr, jobId: current.id, configId: item.configId },
+            'Bulk gift notification delivered but DB stamp failed'
+          );
+        }
+        return;
+      }
+    };
+
+    let itemsToApplyIndividually = batch;
+    if (typeof bulkGiftService.tryApplyBatchViaBulkAction === 'function') {
+      const bulkResult = await bulkGiftService.tryApplyBatchViaBulkAction(current, batch);
+      itemsToApplyIndividually = bulkResult.remaining;
+      for (const { item, outcome } of bulkResult.handled) {
+        pendingInBatch.delete(item.configId);
+        await notifyAppliedItem(item, outcome);
+      }
+    }
 
     await forEachConcurrent(
-      batch,
+      itemsToApplyIndividually,
       concurrency,
       async (item) => {
         if (signal?.aborted) return;
         pendingInBatch.delete(item.configId);
         const outcome = await bulkGiftService.applyGiftToItem(current, item);
-        if (outcome.status !== 'applied') return;
-
-        const notifyText = current.notifyMessage?.trim();
-        if (!notifyText || !options.telegramApi) return;
-
-        const notifyTelegramId =
-          ('telegramId' in outcome && typeof outcome.telegramId === 'number'
-            ? outcome.telegramId
-            : undefined) ?? item.telegramId;
-        const [locale, cfg] = await Promise.all([
-          options.userService?.getLocale?.(notifyTelegramId).catch(() => undefined),
-          options.configService?.getConfigById?.(item.configId).catch(() => undefined),
-        ]);
-        const resolvedLocale = locale ?? resolveServiceLocale(options.translationService);
-        const formatted = formatGiftNotificationMessage(
-          current,
-          item,
-          resolvedLocale,
-          options.translationService,
-          cfg?.userLabel ?? null
-        );
-
-        for (let attempt = 0; ; attempt += 1) {
-          if (signal?.aborted) return;
-          const waitMs = notifyCooldownUntil - Date.now();
-          if (waitMs > 0) {
-            const continued = await sleepWithSignal(Math.min(waitMs, 60_000), signal);
-            if (!continued) return;
-          }
-          try {
-            await options.telegramApi.sendMessage(
-              notifyTelegramId,
-              formatted.text,
-              formatted.parseMode ? { parse_mode: formatted.parseMode } : undefined
-            );
-          } catch (err) {
-            const retryAfter = extractRetryAfterSeconds(err);
-            if (
-              retryAfter !== undefined &&
-              retryAfter <= 60 &&
-              attempt < BULK_GIFT_MAX_RATE_LIMIT_RETRIES
-            ) {
-              const backoffMs = retryAfter * 1000;
-              notifyCooldownUntil = Math.max(notifyCooldownUntil, Date.now() + backoffMs);
-              logger.warn(
-                {
-                  retryAfter,
-                  jobId: current.id,
-                  telegramId: notifyTelegramId,
-                  attempt: attempt + 1,
-                },
-                'Bulk gift notification rate limited; backing off before retry'
-              );
-              const continued = await sleepWithSignal(backoffMs, signal);
-              if (!continued) return;
-              continue;
-            }
-            // Notification failures must NOT undo or fail an already-applied panel gift.
-            logger.warn(
-              { err, jobId: current.id, telegramId: notifyTelegramId, configId: item.configId },
-              'Bulk gift notification failed after gift was applied'
-            );
-            return;
-          }
-
-          try {
-            await bulkGiftService.markItemNotified(current.id, item.configId);
-          } catch (dbErr) {
-            logger.warn(
-              { err: dbErr, jobId: current.id, configId: item.configId },
-              'Bulk gift notification delivered but DB stamp failed'
-            );
-          }
-          return;
-        }
+        await notifyAppliedItem(item, outcome);
       },
       { signal, continueOnError: true }
     );

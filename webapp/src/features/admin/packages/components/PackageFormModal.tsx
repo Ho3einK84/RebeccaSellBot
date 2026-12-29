@@ -54,6 +54,9 @@ const DEFAULT_VALUES: PackageFormValues = {
   enabled: true,
   startOnFirstUse: 'default',
   rolloverQuota: 'default',
+  ipLimit: '',
+  speedLimitKbps: '',
+  dataLimitResetStrategy: '',
   stockRemaining: '',
   maxPurchasesPerUser: '',
 };
@@ -99,6 +102,10 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
         enabled: initialPackage.enabled,
         startOnFirstUse: toTriState(initialPackage.startOnFirstUse),
         rolloverQuota: toTriState(initialPackage.rolloverQuota),
+        ipLimit: initialPackage.ipLimit != null ? String(initialPackage.ipLimit) : '',
+        speedLimitKbps:
+          initialPackage.speedLimitKbps != null ? String(initialPackage.speedLimitKbps) : '',
+        dataLimitResetStrategy: initialPackage.dataLimitResetStrategy ?? '',
         stockRemaining:
           initialPackage.stockRemaining != null ? String(initialPackage.stockRemaining) : '',
         maxPurchasesPerUser:
@@ -202,6 +209,11 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
             ? { startOnFirstUse: parsed.startOnFirstUse }
             : {}),
           ...(parsed.rolloverQuota !== undefined ? { rolloverQuota: parsed.rolloverQuota } : {}),
+          ...(parsed.ipLimit !== undefined ? { ipLimit: parsed.ipLimit } : {}),
+          ...(parsed.speedLimitKbps !== undefined ? { speedLimitKbps: parsed.speedLimitKbps } : {}),
+          ...(parsed.dataLimitResetStrategy !== undefined
+            ? { dataLimitResetStrategy: parsed.dataLimitResetStrategy }
+            : {}),
           ...(parsed.stockRemaining !== undefined ? { stockRemaining: parsed.stockRemaining } : {}),
           ...(parsed.maxPurchasesPerUser !== undefined
             ? { maxPurchasesPerUser: parsed.maxPurchasesPerUser }
@@ -242,6 +254,21 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
       }
       if (parsed.rolloverQuota !== initialPackage.rolloverQuota) {
         patch.rolloverQuota = parsed.rolloverQuota ?? null;
+      }
+      const prevIpLimit = initialPackage.ipLimit ?? null;
+      if (parsed.ipLimit !== undefined && parsed.ipLimit !== prevIpLimit) {
+        patch.ipLimit = parsed.ipLimit;
+      }
+      const prevSpeedLimit = initialPackage.speedLimitKbps ?? null;
+      if (parsed.speedLimitKbps !== undefined && parsed.speedLimitKbps !== prevSpeedLimit) {
+        patch.speedLimitKbps = parsed.speedLimitKbps;
+      }
+      const prevResetStrategy = initialPackage.dataLimitResetStrategy ?? null;
+      if (
+        parsed.dataLimitResetStrategy !== undefined &&
+        parsed.dataLimitResetStrategy !== prevResetStrategy
+      ) {
+        patch.dataLimitResetStrategy = parsed.dataLimitResetStrategy;
       }
       const prevStock = initialPackage.stockRemaining ?? null;
       if (parsed.stockRemaining !== undefined && parsed.stockRemaining !== prevStock) {
@@ -628,6 +655,83 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Rebecca Panel Limits (IP, Speed, Traffic Reset Strategy) */}
+        <div className="p-3 rounded-tile bg-surface-2 border border-line space-y-3">
+          <div className="text-xs font-semibold text-ink">
+            {t('admin.packages.form.rebeccaLimitsTitle')}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label
+                htmlFor="pkg-ip-limit-input"
+                className="block text-[11px] font-medium text-ink-soft mb-1"
+              >
+                {t('admin.packages.form.ipLimitLabel')}
+              </label>
+              <Input
+                id="pkg-ip-limit-input"
+                dir="ltr"
+                inputMode="numeric"
+                className="tnum"
+                value={values.ipLimit ?? ''}
+                placeholder={t('admin.packages.form.ipLimitPlaceholder')}
+                onChange={(e) => setValues((prev) => ({ ...prev, ipLimit: e.target.value }))}
+              />
+              {fieldError('ipLimit') && (
+                <p className="text-xs text-danger-fg mt-1 m-0">{fieldError('ipLimit')}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="pkg-speed-limit-input"
+                className="block text-[11px] font-medium text-ink-soft mb-1"
+              >
+                {t('admin.packages.form.speedLimitLabel')}
+              </label>
+              <Input
+                id="pkg-speed-limit-input"
+                dir="ltr"
+                inputMode="numeric"
+                className="tnum"
+                value={values.speedLimitKbps ?? ''}
+                placeholder={t('admin.packages.form.speedLimitPlaceholder')}
+                onChange={(e) => setValues((prev) => ({ ...prev, speedLimitKbps: e.target.value }))}
+              />
+              {fieldError('speedLimitKbps') && (
+                <p className="text-xs text-danger-fg mt-1 m-0">{fieldError('speedLimitKbps')}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="pkg-reset-strategy-select"
+                className="block text-[11px] font-medium text-ink-soft mb-1"
+              >
+                {t('admin.packages.form.resetStrategyLabel')}
+              </label>
+              <Select
+                id="pkg-reset-strategy-select"
+                value={values.dataLimitResetStrategy ?? ''}
+                onChange={(e) =>
+                  setValues((prev) => ({
+                    ...prev,
+                    dataLimitResetStrategy: e.target
+                      .value as PackageFormValues['dataLimitResetStrategy'],
+                  }))
+                }
+              >
+                <option value="">{t('admin.packages.form.resetStrategyDefault')}</option>
+                <option value="no_reset">{t('admin.packages.form.resetStrategyNoReset')}</option>
+                <option value="day">{t('admin.packages.form.resetStrategyDay')}</option>
+                <option value="week">{t('admin.packages.form.resetStrategyWeek')}</option>
+                <option value="month">{t('admin.packages.form.resetStrategyMonth')}</option>
+                <option value="year">{t('admin.packages.form.resetStrategyYear')}</option>
+              </Select>
             </div>
           </div>
         </div>

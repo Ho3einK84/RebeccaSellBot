@@ -2,6 +2,7 @@ import type { Api } from 'grammy';
 import type { AdminService } from '../../../../domain/services/AdminService.js';
 import type { CatalogDiscountService } from '../../../../domain/services/CatalogDiscountService.js';
 import type { ConfigService } from '../../../../domain/services/ConfigService.js';
+import type { ConfigTransferService } from '../../../../domain/services/ConfigTransferService.js';
 import type { InventoryService } from '../../../../domain/services/InventoryService.js';
 import type { PaymentService } from '../../../../domain/services/PaymentService.js';
 import { PendingUsernameGrantService } from '../../../../domain/services/PendingUsernameGrantService.js';
@@ -30,6 +31,7 @@ export interface AdminRoutesServices {
   walletService: WalletService;
   userService: UserService;
   configService?: ConfigService;
+  configTransferService?: ConfigTransferService;
   pricingService?: PricingService;
   paymentService?: PaymentService;
   panelRegistry: RebeccaPanelRegistry;

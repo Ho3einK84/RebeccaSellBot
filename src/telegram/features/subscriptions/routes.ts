@@ -104,6 +104,7 @@ type SubscriptionSnapshot = {
   createdInfo: string;
   subUrl?: string;
   autoRenewPackageName?: string;
+  nextPlansCount: number;
 };
 export type DeleteQuote =
   | {
@@ -471,7 +472,8 @@ export async function renderRenewalCheckoutForPackage(
 async function renderRenewalCheckoutForResolvedPackage(
   ctx: MenuContext,
   config: UserConfigRecord,
-  pkg: PackageOption
+  pkg: PackageOption,
+  options?: { useNextPlan?: boolean }
 ): Promise<void> {
   const targetTelegramId = config.telegramId;
   const isAdminActingForOther = Boolean(ctx.from?.id && targetTelegramId !== ctx.from.id);
@@ -565,6 +567,13 @@ async function renderRenewalCheckoutForResolvedPackage(
     return;
   }
 
+  const canUseNextPlan =
+    (config.panelStatus === 'active' || config.panelStatus === 'on_hold') &&
+    typeof ctx.services!.configService?.panelSupportsNextPlan === 'function'
+      ? await ctx.services!.configService.panelSupportsNextPlan(config.panelId).catch(() => false)
+      : false;
+  const useNextPlan = Boolean(options?.useNextPlan && canUseNextPlan);
+
   let checkout;
   try {
     checkout = await ctx.services!.purchaseCheckoutService.create({
@@ -575,6 +584,7 @@ async function renderRenewalCheckoutForResolvedPackage(
       panelId: config.panelId,
       serviceId: pkg.serviceId ?? config.serviceId,
       promoCode: pendingPromo.promoCode,
+      ...(useNextPlan ? { useNextPlan: true } : {}),
       quotedAmount: price,
     });
   } catch (err) {
@@ -628,6 +638,24 @@ async function renderRenewalCheckoutForResolvedPackage(
   const confirmKeyboard = new InlineKeyboard()
     .text(t(ctx, 'renew_confirm_button'), callbackData('renew', 'confirm', checkout.id))
     .row();
+  if (canUseNextPlan) {
+    const packages = ctx.services!.pricingService.getPackages(config.panelId, config.serviceId);
+    const pkgIdx = packages.findIndex((item) => item.id === pkg.id);
+    if (pkgIdx >= 0) {
+      const catalogToken = packageCatalogToken(packages);
+      confirmKeyboard
+        .text(
+          t(
+            ctx,
+            useNextPlan
+              ? 'renewal_switch_to_immediate_button'
+              : 'renewal_switch_to_next_plan_button'
+          ),
+          callbackData('r', useNextPlan ? 'p' : 'n', config.id, pkgIdx, catalogToken)
+        )
+        .row();
+    }
+  }
   if (!isAdminActingForOther && userPolicy.allowPromoCodes) {
     if (pendingPromo.quote?.code) {
       confirmKeyboard
@@ -664,6 +692,7 @@ async function renderRenewalCheckoutForResolvedPackage(
       promoCode: pendingPromo.quote?.code,
       rolloverEnabled,
       rollover,
+      useNextPlan,
       ...(isAdminActingForOther ? { actingForTelegramId: targetTelegramId } : {}),
     }),
     confirmKeyboard
@@ -748,14 +777,15 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
   });
 
   bot.callbackQuery(
-    new RegExp(`^r:p:${CONFIG_ID_CAPTURE}:(\\d+):([0-9a-f]{10})$`, 'u'),
+    new RegExp(`^r:(p|n):${CONFIG_ID_CAPTURE}:(\\d+):([0-9a-f]{10})$`, 'u'),
     async (ctx) => {
-      const config = await ownedConfig(ctx, ctx.match[1]!);
+      const mode = ctx.match[1];
+      const config = await ownedConfig(ctx, ctx.match[2]!);
       if (!config) return;
-      const packageIndex = Number(ctx.match[2]);
+      const packageIndex = Number(ctx.match[3]);
       const packages = ctx.services!.pricingService.getPackages(config.panelId, config.serviceId);
       const pkg =
-        ctx.match[3] === packageCatalogToken(packages) && Number.isSafeInteger(packageIndex)
+        ctx.match[4] === packageCatalogToken(packages) && Number.isSafeInteger(packageIndex)
           ? packages[packageIndex]
           : undefined;
       if (!pkg) {
@@ -765,7 +795,9 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         });
         return;
       }
-      await renderRenewalCheckoutForResolvedPackage(ctx, config, pkg);
+      await renderRenewalCheckoutForResolvedPackage(ctx, config, pkg, {
+        useNextPlan: mode === 'n',
+      });
     }
   );
 
@@ -833,7 +865,12 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       }),
       new InlineKeyboard().text(t(ctx, 'operation_in_progress'), 'purchase:pending')
     );
-    let result: { configUsername: string; subUrl?: string };
+    let result: {
+      configUsername: string;
+      subUrl?: string;
+      queuedAsNextPlan?: boolean;
+      nextPlansCount?: number;
+    };
     try {
       const resolvedPkg =
         typeof ctx.services.pricingService?.getPackageById === 'function'
@@ -856,6 +893,14 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         ...(resolvedPkg?.rolloverQuota !== undefined
           ? { rolloverQuota: resolvedPkg.rolloverQuota }
           : {}),
+        ...(resolvedPkg?.ipLimit !== undefined ? { ipLimit: resolvedPkg.ipLimit } : {}),
+        ...(resolvedPkg?.speedLimitKbps !== undefined
+          ? { speedLimitKbps: resolvedPkg.speedLimitKbps }
+          : {}),
+        ...(resolvedPkg?.dataLimitResetStrategy !== undefined
+          ? { dataLimitResetStrategy: resolvedPkg.dataLimitResetStrategy }
+          : {}),
+        ...(checkout.useNextPlan ? { useNextPlan: true } : {}),
         allowAdminOverride: isAdmin,
       });
     } catch (err) {
@@ -1015,7 +1060,12 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       buildUserScreen({
         emoji: '✅',
         title: t(ctx, 'renewal_success_title'),
-        subtitle: t(ctx, 'renewal_success_subtitle'),
+        subtitle: t(
+          ctx,
+          result.queuedAsNextPlan
+            ? 'renewal_next_plan_success_subtitle'
+            : 'renewal_success_subtitle'
+        ),
         sections: [
           {
             bullet: '',
@@ -1566,6 +1616,53 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     }
   );
 
+  bot.callbackQuery(new RegExp(`^config:next_plan:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const config = await ownedConfig(ctx, ctx.match[1]!);
+    if (!config) return;
+    await ctx.answerCallbackQuery();
+    await renderSubscriptionScreen(
+      ctx,
+      buildUserScreen({
+        emoji: '⚡',
+        title: t(ctx, 'subscription_activate_next_plan_title'),
+        subtitle: t(ctx, 'subscription_activate_next_plan_subtitle'),
+        primary: {
+          label: t(ctx, 'renewal_selection_service_label'),
+          value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+          inline: true,
+        },
+        footer: `⚠️ ${t(ctx, 'subscription_activate_next_plan_consequence')}`,
+      }),
+      new InlineKeyboard()
+        .text(t(ctx, 'user_confirm_button'), callbackData('config', 'next_plan_ok', config.id))
+        .row()
+        .text(t(ctx, 'menu_back'), callbackData('config', 'view', config.id))
+    );
+  });
+
+  bot.callbackQuery(new RegExp(`^config:next_plan_ok:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
+    const config = await ownedConfig(ctx, ctx.match[1]!);
+    if (!config) return;
+    if (!acquireUserActionCooldown(ctx.from.id, `next-plan:${config.id}`, 3_000)) {
+      await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress'), show_alert: true });
+      return;
+    }
+    try {
+      await ctx.services!.configService.activateNextPlan(config.configUsername, config.panelId);
+      await ctx.answerCallbackQuery({ text: t(ctx, 'subscription_activate_next_plan_success') });
+      const card = await buildSubscriptionCard(ctx, config, true);
+      await renderSubscriptionScreen(ctx, card.text, card.keyboard);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message === 'NO_NEXT_PLAN_QUEUED'
+          ? t(ctx, 'subscription_no_next_plan_queued')
+          : err instanceof RebeccaOriginDownError
+            ? t(ctx, 'config_action_panel_down')
+            : t(ctx, 'config_action_failed');
+      await ctx.answerCallbackQuery({ text: msg, show_alert: true }).catch(() => undefined);
+    }
+  });
+
   bot.callbackQuery(new RegExp(`^config:transfer:${CONFIG_ID_CAPTURE}$`, 'u'), async (ctx) => {
     const config = await ownedConfig(ctx, ctx.match[1]!);
     if (!config) return;
@@ -1857,7 +1954,8 @@ async function buildSubscriptionCard(
     snapshot.status,
     config.autoRenewEnabled,
     isDetailView,
-    resolvedBack
+    resolvedBack,
+    snapshot.nextPlansCount
   );
 
   if (!isDetailView) {
@@ -1948,6 +2046,17 @@ async function buildSubscriptionCard(
                 ? `🟢 ${t(ctx, 'ui_status_active')} · ${snapshot.autoRenewPackageName ?? t(ctx, 'auto_renew_package_unavailable')}`
                 : `⚪️ ${t(ctx, 'ui_status_inactive')}`,
             },
+            ...(snapshot.nextPlansCount > 0
+              ? [
+                  {
+                    emoji: '⏭️',
+                    label: t(ctx, 'subscription_next_plans_label'),
+                    value: t(ctx, 'subscription_next_plans_count', {
+                      count: localizedNumber(snapshot.nextPlansCount, ctx),
+                    }),
+                  },
+                ]
+              : []),
           ],
         },
       ],
@@ -2044,6 +2153,7 @@ async function buildSubscriptionSnapshot(
     createdInfo: localizedDate(new Date(remote?.created_at || config.createdAt), ctx),
     subUrl: subUrl ?? undefined,
     autoRenewPackageName,
+    nextPlansCount: Array.isArray(remote?.next_plans) ? remote.next_plans.length : 0,
   };
 }
 
@@ -2054,7 +2164,8 @@ export function buildSubscriptionActionKeyboard(
   status: string,
   autoRenewEnabled = false,
   isDetailView = false,
-  backCallback?: string
+  backCallback?: string,
+  nextPlansCount = 0
 ): InlineKeyboard {
   const keyboard = new InlineKeyboard();
 
@@ -2082,6 +2193,15 @@ export function buildSubscriptionActionKeyboard(
       callbackData('autorenew', autoRenewEnabled ? 'off' : 'on', configId)
     )
     .row();
+
+  if (nextPlansCount > 0) {
+    keyboard
+      .text(
+        t(ctx, 'subscription_activate_next_plan_button'),
+        callbackData('config', 'next_plan', configId)
+      )
+      .row();
+  }
 
   // Row 3: Service control & link actions
   // Never show a bogus [⏸ Disable] button on already expired/depleted configs.
@@ -2233,6 +2353,7 @@ export function buildRenewalCheckoutScreen(
     promoCode?: string;
     rolloverEnabled?: boolean;
     rollover?: RolloverPreview;
+    useNextPlan?: boolean;
     actingForTelegramId?: number;
   }
 ): string {
@@ -2263,6 +2384,7 @@ export function buildRenewalCheckoutScreen(
     groupDiscountAmount: input.groupDiscountAmount,
     catalogDiscount: input.catalogDiscount,
     rollover,
+    useNextPlan: input.useNextPlan,
     actingForTelegramId: input.actingForTelegramId,
     ...(input.promoCode
       ? {

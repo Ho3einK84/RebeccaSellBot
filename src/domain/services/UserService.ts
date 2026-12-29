@@ -1,4 +1,19 @@
-import { and, count, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { getDb } from '../../infra/db.js';
 import {
@@ -66,6 +81,45 @@ export type UserReceiptRecord = {
   forappCode?: string | null;
   matchedOrderId?: string | null;
   rawBody?: string | null;
+};
+
+export type GlobalAuditLogsFilter = {
+  actorTelegramId?: number;
+  targetTelegramId?: number;
+  action?: string;
+  from?: Date;
+  to?: Date;
+  page?: number;
+  limit?: number;
+};
+
+export type GlobalAuditLogEntry = typeof auditLogs.$inferSelect & {
+  actorProfile?: {
+    telegramId: number;
+    username: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  } | null;
+  targetProfile?: {
+    telegramId: number;
+    username: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  } | null;
+};
+
+export type GlobalAuditLogsResult = {
+  logs: GlobalAuditLogEntry[];
+  total: number;
+  page: number;
+  totalPages: number;
+  availableActions: string[];
+  availableActors: Array<{
+    telegramId: number;
+    username: string | null;
+    firstName: string | null;
+    lastName: string | null;
+  }>;
 };
 
 export type UserLocale = SupportedLocale;
@@ -1158,6 +1212,103 @@ export class UserService {
       .limit(safePageSize)
       .offset((safePage - 1) * safePageSize);
     return { transactions: rows, total, totalPages, page: safePage };
+  }
+
+  async listGlobalAuditLogs(filter: GlobalAuditLogsFilter = {}): Promise<GlobalAuditLogsResult> {
+    const db = getDb();
+    const safeLimit = clampPageSize(filter.limit ?? 25, 25);
+    const conds: SQL[] = [];
+    if (
+      typeof filter.actorTelegramId === 'number' &&
+      Number.isSafeInteger(filter.actorTelegramId) &&
+      filter.actorTelegramId >= 0
+    ) {
+      conds.push(eq(auditLogs.actorTelegramId, filter.actorTelegramId));
+    }
+    if (
+      typeof filter.targetTelegramId === 'number' &&
+      Number.isSafeInteger(filter.targetTelegramId) &&
+      filter.targetTelegramId > 0
+    ) {
+      conds.push(eq(auditLogs.targetTelegramId, filter.targetTelegramId));
+    }
+    const cleanAction = filter.action?.trim();
+    if (cleanAction && cleanAction !== 'all') {
+      conds.push(eq(auditLogs.action, cleanAction));
+    }
+    if (filter.from instanceof Date && !Number.isNaN(filter.from.getTime())) {
+      conds.push(gte(auditLogs.createdAt, filter.from));
+    }
+    if (filter.to instanceof Date && !Number.isNaN(filter.to.getTime())) {
+      conds.push(lte(auditLogs.createdAt, filter.to));
+    }
+    const whereClause = conds.length > 0 ? and(...conds) : undefined;
+
+    const [[countRes], distinctActionRows, distinctActorRows] = await Promise.all([
+      whereClause
+        ? db.select({ count: count() }).from(auditLogs).where(whereClause)
+        : db.select({ count: count() }).from(auditLogs),
+      db
+        .selectDistinct({ action: auditLogs.action })
+        .from(auditLogs)
+        .orderBy(auditLogs.action)
+        .limit(150),
+      db
+        .selectDistinct({ actorTelegramId: auditLogs.actorTelegramId })
+        .from(auditLogs)
+        .where(gt(auditLogs.actorTelegramId, 0))
+        .limit(50),
+    ]);
+
+    const total = Number(countRes?.count ?? 0);
+    const { safePage, totalPages } = resolvePageBounds(filter.page ?? 1, safeLimit, total);
+    const offset = (safePage - 1) * safeLimit;
+
+    const baseQuery = db
+      .select()
+      .from(auditLogs)
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(safeLimit)
+      .offset(offset);
+    const rows = whereClause ? await baseQuery.where(whereClause) : await baseQuery;
+
+    const actorIds = distinctActorRows
+      .map((r) => r.actorTelegramId)
+      .filter((id): id is number => typeof id === 'number' && id > 0);
+    const profileIds = new Set<number>(actorIds);
+    for (const row of rows) {
+      if (row.actorTelegramId !== null && row.actorTelegramId > 0) {
+        profileIds.add(row.actorTelegramId);
+      }
+      if (row.targetTelegramId && row.targetTelegramId > 0) profileIds.add(row.targetTelegramId);
+    }
+    const profiles = await this.findBasicProfilesByIds([...profileIds]);
+
+    const enrichedLogs: GlobalAuditLogEntry[] = rows.map((row) => ({
+      ...row,
+      actorProfile:
+        row.actorTelegramId !== null && row.actorTelegramId > 0
+          ? (profiles.get(row.actorTelegramId) ?? null)
+          : null,
+      targetProfile:
+        row.targetTelegramId && row.targetTelegramId > 0
+          ? (profiles.get(row.targetTelegramId) ?? null)
+          : null,
+    }));
+
+    return {
+      logs: enrichedLogs,
+      total,
+      page: safePage,
+      totalPages,
+      availableActions: distinctActionRows.map((r) => r.action),
+      availableActors: actorIds.map((id) => ({
+        telegramId: id,
+        username: profiles.get(id)?.username ?? null,
+        firstName: profiles.get(id)?.firstName ?? null,
+        lastName: profiles.get(id)?.lastName ?? null,
+      })),
+    };
   }
 
   async listUsers(

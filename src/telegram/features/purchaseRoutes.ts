@@ -352,6 +352,13 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
         ...(resolvedPkg?.startOnFirstUse !== undefined
           ? { startOnFirstUse: resolvedPkg.startOnFirstUse }
           : {}),
+        ...(resolvedPkg?.ipLimit !== undefined ? { ipLimit: resolvedPkg.ipLimit } : {}),
+        ...(resolvedPkg?.speedLimitKbps !== undefined
+          ? { speedLimitKbps: resolvedPkg.speedLimitKbps }
+          : {}),
+        ...(resolvedPkg?.dataLimitResetStrategy !== undefined
+          ? { dataLimitResetStrategy: resolvedPkg.dataLimitResetStrategy }
+          : {}),
       });
     } catch (error) {
       const isOutcomePending =

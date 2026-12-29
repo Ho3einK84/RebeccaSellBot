@@ -2450,4 +2450,23 @@ export const FA_TEXTS: Record<string, string> = {
   admin_receipt_voided_at_label: 'زمان ابطال',
   admin_receipt_void_reason_label: 'علت ابطال',
   admin_user_reports_receipts_forapp_label: 'واریزی‌های خودکار ForApp',
+
+  // v0.9.5 Rebecca native next_plans
+  renewal_next_plan_label: 'حالت تمدید',
+  renewal_next_plan_notice:
+    'رزرو برای دورهٔ بعدی (بدون ریست مصرف فعلی؛ پس از پایان دورهٔ فعلی خودکار فعال می‌شود)',
+  renewal_switch_to_next_plan_button: '⏭️ رزرو برای دورهٔ بعدی',
+  renewal_switch_to_immediate_button: '⚡ تمدید فوری (هم‌اکنون)',
+  renewal_next_plan_success_subtitle:
+    'بستهٔ جدید با موفقیت در صف دورهٔ بعدی این سرویس رزرو شد و بدون ریست مصرف فعلی پس از اتمام دورهٔ جاری فعال می‌شود.',
+  subscription_next_plans_label: 'صف دورهٔ بعدی',
+  subscription_next_plans_count: '{count} پلن رزروشده',
+  subscription_activate_next_plan_button: '⚡ فعال‌سازی پلن رزرو',
+  subscription_activate_next_plan_title: 'فعال‌سازی فوری پلن رزرو',
+  subscription_activate_next_plan_subtitle:
+    'آیا می‌خواهید اولین پلن موجود در صف دورهٔ بعدی همین حالا فعال شود؟',
+  subscription_activate_next_plan_consequence:
+    'با فعال‌سازی فوری، دورهٔ فعلی پایان می‌یابد و پلن رزروشده جایگزین آن می‌شود.',
+  subscription_activate_next_plan_success: 'پلن رزروشده با موفقیت فعال شد.',
+  subscription_no_next_plan_queued: 'در حال حاضر پلن رزروشده‌ای در صف این سرویس وجود ندارد.',
 };
