@@ -437,9 +437,7 @@ export class ReferralFraudService {
     if (!peek) return null;
 
     const outcome = await db.transaction(async (tx) => {
-      let heldIntentRow:
-        | { id: string; status: string; refundedAt: Date | null }
-        | undefined;
+      let heldIntentRow: { id: string; status: string; refundedAt: Date | null } | undefined;
       if (peek.heldIntentId) {
         const [lockedIntent] = await tx
           .select({

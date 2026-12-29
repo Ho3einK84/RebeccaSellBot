@@ -1267,10 +1267,7 @@ export class PaymentService {
         // Isolated unit tests without an initialized DB pool
         return { allowed: true, policy: null };
       }
-      logger.warn(
-        { err, telegramId },
-        'Card payment eligibility DB check failed; failing closed'
-      );
+      logger.warn({ err, telegramId }, 'Card payment eligibility DB check failed; failing closed');
       return { allowed: false, policy: null, reason: 'card_payment_blocked' };
     }
   }

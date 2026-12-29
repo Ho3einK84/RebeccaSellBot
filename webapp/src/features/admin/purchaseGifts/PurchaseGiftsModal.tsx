@@ -671,7 +671,10 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <Badge variant={gr.status === 'clawed_back' ? 'warning' : 'success'} size="xs">
+                      <Badge
+                        variant={gr.status === 'clawed_back' ? 'warning' : 'success'}
+                        size="xs"
+                      >
                         {gr.status === 'clawed_back'
                           ? t('admin.purchaseGifts.statusClawedBack')
                           : t('admin.purchaseGifts.statusGranted')}

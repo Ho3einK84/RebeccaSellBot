@@ -64,18 +64,18 @@ src/telegram/admin/
 └── adminTextsRoutes.ts + texts/                   (Bilingual FA/EN text browser, search & live preview)
 ```
 
-| Prefix                    | Scope                                                                                                                                                                                                  |
-| :------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `adm:home` · `adm:stats`  | Command Center, live KPIs/alerts, cached panel health, DB latency, SemVer badge.                                                                                                                       |
-| `adm:rcpt:*`              | Pending receipt queue, batch approve, unified approved history (incl. ForApp), voiding.                                                                                                                |
-| `adm:usr:*` · `adm:grp:*` | Paginated CRM, wallet adjustments, user groups & expiry assignment, group CRUD.                                                                                                                        |
-| `adm:sales` · `adm:pkg:*` | Packages, categories, stock/per-user caps, Custom Volume (`adm:cv`), Trial (`adm:trl`).                                                                                                                |
-| `adm:prm:*` · `adm:dsc:*` | Promo Center, flash discounts (`adm:dsc:*`), and Growth & Rewards (`adm:grw`).                                                                                                                         |
-| `adm:pnl:*` · `adm:orp:*` | Panel/service registry, `/api/v2/services` sync, unified role/quotas/telemetry & compatibility diagnostics (`panelLimitsView.ts` + `PanelLimitsDiagnostics.ts`), capacity caps, orphan reconciliation. |
-| `adm:msg` · `adm:gift:*`  | Group-filtered broadcasts, DMs, and durable Bulk Gift campaigns.                                                                                                                                       |
-| `adm:cfg:*` · `adm:bc:*`  | 8-section Settings Hub, Bank Cards, Forced Join (`adm:fj:*`), Gateways (`adm:pg:*`).                                                                                                                   |
-| `adm:txt:*`               | Bilingual bot text catalog editor with placeholder validation.                                                                                                                                         |
-| `adm:rff:*` · `tut:*`     | Referral anti-fraud inline Approve/Reject (`adm:rff:*`) and structured OS connection tutorials (`tut:menu`, `tut:os:*`, `tut:app:*`).                                                                  |
+| Prefix                    | Scope                                                                                                                                                                                                        |
+| :------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `adm:home` · `adm:stats`  | Command Center, live KPIs/alerts, cached panel health, DB latency, SemVer badge.                                                                                                                             |
+| `adm:rcpt:*`              | Pending receipt queue, batch approve, unified approved history (incl. ForApp), voiding.                                                                                                                      |
+| `adm:usr:*` · `adm:grp:*` | Paginated CRM, wallet adjustments, user groups & expiry assignment, group CRUD.                                                                                                                              |
+| `adm:sales` · `adm:pkg:*` | Packages, categories, stock/per-user caps, Custom Volume (`adm:cv`), Add-ons (`adm:add`), Trial (`adm:trl`).                                                                                                 |
+| `adm:prm:*` · `adm:dsc:*` | Promo Center, flash discounts (`adm:dsc:*`), and Growth & Rewards (`adm:grw`).                                                                                                                               |
+| `adm:pnl:*` · `adm:orp:*` | Panel/service registry, `/api/v2/services` sync, unified role/quotas/telemetry & compatibility diagnostics (`panelLimitsView.ts` + `PanelLimitsDiagnostics.ts`), capacity caps, orphan reconciliation.       |
+| `adm:msg` · `adm:gift:*`  | Group-filtered broadcasts, DMs, and durable Bulk Gift campaigns.                                                                                                                                             |
+| `adm:cfg:*` · `adm:bc:*`  | 8-section Settings Hub, Bank Cards, Forced Join (`adm:fj:*`), Gateways (`adm:pg:*`).                                                                                                                         |
+| `adm:txt:*`               | Bilingual bot text catalog editor with placeholder validation.                                                                                                                                               |
+| `adm:rff:*` · `tut:*`     | Referral anti-fraud inline Approve/Reject (`adm:rff:*`), strict Report Group allowlist (`isReportGroupSafeCallbackData`: receipt & fraud actions only, never PII admin screens), and OS tutorials (`tut:*`). |
 
 ### Admin Quick Commands (`BotCommandScopeChat`)
 

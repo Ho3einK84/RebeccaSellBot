@@ -98,7 +98,10 @@ export async function renderAddonsScreen(
       'adm:add:tg:gb'
     )
     .row()
-    .text(t(ctx, 'admin_setting_addon_extra_gb_price_per_gb'), 'adm:add:ed:addon_extra_gb_price_per_gb')
+    .text(
+      t(ctx, 'admin_setting_addon_extra_gb_price_per_gb'),
+      'adm:add:ed:addon_extra_gb_price_per_gb'
+    )
     .row()
     .text(t(ctx, 'admin_setting_addon_extra_gb_min'), 'adm:add:ed:addon_extra_gb_min')
     .text(t(ctx, 'admin_setting_addon_extra_gb_max'), 'adm:add:ed:addon_extra_gb_max')

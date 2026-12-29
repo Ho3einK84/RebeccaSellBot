@@ -307,7 +307,9 @@ export function registerUserShopRoutes(
         });
       }
 
-      const isRenewalQuote = Boolean((request.body as { isRenewal?: unknown } | undefined)?.isRenewal);
+      const isRenewalQuote = Boolean(
+        (request.body as { isRenewal?: unknown } | undefined)?.isRenewal
+      );
       const requestedPkg =
         typeof request.body?.packageId === 'string' && request.body.packageId.trim()
           ? options.pricingService.getPackageById(request.body.packageId.trim())

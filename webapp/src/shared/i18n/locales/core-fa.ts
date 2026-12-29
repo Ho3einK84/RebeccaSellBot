@@ -59,7 +59,8 @@ export const coreFa = {
     paginationPrev: 'قبلی',
     paginationNext: 'بعدی',
     paginationPage: 'صفحه {page} از {total}',
-    invalidAddonBounds: 'بازه حداقل و حداکثر افزودنی نامعتبر است (حداقل نمی‌تواند از حداکثر بیشتر باشد).',
+    invalidAddonBounds:
+      'بازه حداقل و حداکثر افزودنی نامعتبر است (حداقل نمی‌تواند از حداکثر بیشتر باشد).',
     invalidReportGroupChatId: 'شناسه عددی گروه گزارش نامعتبر است (مثال: -1001234567890).',
     invalidDailyReportTime: 'ساعت ارسال گزارش روزانه باید به فرمت HH:MM (بین 00:00 تا 23:59) باشد.',
     invalidTutorials: 'اطلاعات آموزش اتصال نامعتبر است؛ نام اپلیکیشن و مراحل را بررسی کنید.',
@@ -354,7 +355,8 @@ export const coreFa = {
       nextPlanEmptyError: 'پلن رزروشده‌ای در صف این سرویس وجود ندارد.',
       nextPlanDisabledError: 'قابلیت رزرو دورهٔ بعدی روی این سرویس یا پنل غیرفعال است.',
       nextPlanNotEligibleError: 'برای این وضعیت سرویس امکان رزرو دورهٔ بعدی وجود ندارد.',
-      configHasActiveIntentsError: 'یک سفارش یا عملیات در حال اجرا روی این سرویس وجود دارد؛ لطفاً چند لحظه بعد تلاش کنید.',
+      configHasActiveIntentsError:
+        'یک سفارش یا عملیات در حال اجرا روی این سرویس وجود دارد؛ لطفاً چند لحظه بعد تلاش کنید.',
       nextPlanToggleLabel: 'رزرو برای دورهٔ بعدی (بدون ریست حجم)',
       nextPlanToggleHint:
         'مصرف فعلی سرویس شما دست نمی‌خورد و بستهٔ جدید پس از پایان دورهٔ جاری خودکار فعال می‌شود.',

@@ -541,9 +541,7 @@ async function buildUserProfilePayload(
       onHoldDefaultEnabled: onHoldDefault,
       renewalRolloverEnabled: rolloverDefault,
       tutorialsEnabled: (() => {
-        const tutSvc =
-          options.tutorialService ??
-          (ts ? new TutorialService(ts) : null);
+        const tutSvc = options.tutorialService ?? (ts ? new TutorialService(ts) : null);
         return tutSvc ? tutSvc.hasActiveTutorials() : false;
       })(),
       customVolume: {

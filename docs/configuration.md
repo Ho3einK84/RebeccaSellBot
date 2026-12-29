@@ -103,31 +103,32 @@ Persisted in PostgreSQL `settings` and relational policy tables; updates apply l
 
 ### Storefront, Service Rules & Custom Volume (`adm:cfg:svc`, `adm:pkg:*`, `adm:cv`)
 
-| Key                                  | Default                              | Description                                                                   |
-| :----------------------------------- | :----------------------------------- | :---------------------------------------------------------------------------- |
-| `packages_json`                      | 4 starter plans                      | Fixed package catalog (`adm:pkg:p:1`).                                        |
-| `package_display_mode`               | `'specs'`                            | Storefront button label format (`'specs'` or `'name'`).                       |
-| `shop_show_out_of_stock`             | `'true'`                             | Show sold-out plans with disabled badge (`'true'`) or hide them (`'false'`).  |
-| `shop_low_stock_threshold`           | `'5'`                                | Remaining units (`1–1000`) triggering low-stock badges & capacity warnings.   |
-| `on_hold_default_enabled`            | `'false'`                            | Provision new plans in Rebecca `on_hold` (start-on-first-use).                |
-| `renewal_rollover_enabled`           | `'true'`                             | Carry remaining traffic & days into renewed subscriptions.                    |
-| `low_traffic_threshold_gb`           | `'2'`                                | Remaining GB threshold for low-traffic alerts.                                |
-| `expiry_warning_days`                | `'3'`                                | Days before expiry for near-expiry alerts.                                    |
-| `refund_window_hours`                | `'0'`                                | Unused-config self-refund window in hours (`'0'` = unlimited).                |
-| `naming_mode` / `naming_prefix`      | `'custom'` / `'rebecca'`             | Panel username strategy and `{prefix}` token.                                 |
-| `custom_naming_template`             | `'{prefix}_{telegram_id}_{counter}'` | Pattern for generated usernames.                                              |
-| `custom_service_name_enabled`        | `'false'`                            | Prompt buyers for a custom English username at checkout.                      |
-| `custom_volume_enabled`              | `'true'`                             | Enable custom GB/day ordering & renewal.                                      |
-| `price_per_gb` / `price_per_day`     | `'5000'` / `'0'`                     | Base custom-volume unit prices (Tomans).                                      |
-| `custom_default_days`                | `'30'`                               | Default custom-volume duration in days.                                       |
-| `custom_min_gb` / `max_gb`           | `'5'` / `'500'`                      | Selectable custom traffic bounds (GB).                                        |
-| `custom_volume_daily_limit`          | `'0'`                                | Daily Tehran-day cap (`0–100000`, `'0'` = unlimited).                         |
-| `volume_pricing_tiers_json`          | `'[]'`                               | Tiered per-GB pricing breakpoints JSON.                                       |
-| `custom_price_overrides_json`        | `'[]'`                               | Exact GB/day price override rules JSON.                                       |
-| `custom_volume_target_json`          | `'{}'`                               | Target `{ panelId, serviceId }` for custom-volume orders.                     |
-| `addon_extra_gb_enabled` / `price`   | `'true'` / `'5000'`                  | Non-resetting extra traffic add-on toggle, per-GB price, and `min`/`max` GB.  |
-| `addon_extra_days_enabled` / `price` | `'true'` / `'3000'`                  | Non-resetting extra validity add-on toggle, per-day price, and `min`/`max` d. |
-| `currency_price_rounding_step`       | `'1000'`                             | Toman rounding step (`100`, `1000`, `10000`) for fail-closed USDT plans.      |
+| Key                                  | Default                              | Description                                                                                    |
+| :----------------------------------- | :----------------------------------- | :--------------------------------------------------------------------------------------------- |
+| `packages_json`                      | 4 starter plans                      | Fixed package catalog (`adm:pkg:p:1`).                                                         |
+| `package_display_mode`               | `'specs'`                            | Storefront button label format (`'specs'` or `'name'`).                                        |
+| `shop_show_out_of_stock`             | `'true'`                             | Show sold-out plans with disabled badge (`'true'`) or hide them (`'false'`).                   |
+| `shop_low_stock_threshold`           | `'5'`                                | Remaining units (`1–1000`) triggering low-stock badges & capacity warnings.                    |
+| `on_hold_default_enabled`            | `'false'`                            | Provision new plans in Rebecca `on_hold` (start-on-first-use).                                 |
+| `renewal_rollover_enabled`           | `'true'`                             | Carry remaining traffic & days into renewed subscriptions.                                     |
+| `low_traffic_threshold_gb`           | `'2'`                                | Remaining GB threshold for low-traffic alerts.                                                 |
+| `expiry_warning_days`                | `'3'`                                | Days before expiry for near-expiry alerts.                                                     |
+| `refund_window_hours`                | `'0'`                                | Unused-config self-refund window in hours (`'0'` = unlimited).                                 |
+| `naming_mode` / `naming_prefix`      | `'custom'` / `'rebecca'`             | Panel username strategy and `{prefix}` token.                                                  |
+| `custom_naming_template`             | `'{prefix}_{telegram_id}_{counter}'` | Pattern for generated usernames.                                                               |
+| `custom_service_name_enabled`        | `'false'`                            | Prompt buyers for a custom English username at checkout.                                       |
+| `custom_volume_enabled`              | `'true'`                             | Enable custom GB/day ordering & renewal.                                                       |
+| `price_per_gb` / `price_per_day`     | `'5000'` / `'0'`                     | Base custom-volume unit prices (Tomans).                                                       |
+| `custom_default_days`                | `'30'`                               | Default custom-volume duration in days.                                                        |
+| `custom_min_gb` / `max_gb`           | `'5'` / `'500'`                      | Selectable custom traffic bounds (GB).                                                         |
+| `custom_volume_daily_limit`          | `'0'`                                | Daily Tehran-day cap (`0–100000`, `'0'` = unlimited).                                          |
+| `volume_pricing_tiers_json`          | `'[]'`                               | Tiered per-GB pricing breakpoints JSON.                                                        |
+| `custom_price_overrides_json`        | `'[]'`                               | Exact GB/day price override rules JSON.                                                        |
+| `custom_volume_target_json`          | `'{}'`                               | Target `{ panelId, serviceId }` for custom-volume orders.                                      |
+| `addon_extra_gb_enabled` / `price`   | `'false'` / `'5000'`                 | Non-resetting extra traffic add-on toggle, per-GB price, and `min`/`max` GB.                   |
+| `addon_extra_days_enabled` / `price` | `'false'` / `'2000'`                 | Non-resetting extra validity add-on toggle, per-day price, and `min`/`max` d.                  |
+| `next_plans_enabled`                 | `'true'`                             | Master toggle for Rebecca `next_plans` renewal queue (in addition to panel `allow_next_plan`). |
+| `currency_price_rounding_step`       | `'1000'`                             | Toman rounding step (`100`, `1000`, `10000`) for fail-closed USDT plans.                       |
 
 ### Payments, Automated Gateways & Receipt Security (`adm:cfg:pay`, `adm:bc:*`, `adm:pg:*`)
 
@@ -160,15 +161,16 @@ Persisted in PostgreSQL `settings` and relational policy tables; updates apply l
 
 ### Free Trial, Growth, Support & Backups (`adm:trl`, `adm:grw`, `adm:cfg:adm`, `adm:cfg:bak`)
 
-| Key                                          | Default                  | Description                                                                                                                                                                          |
-| :------------------------------------------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `trial_enabled` / `trial_gb` / `trial_days`  | `'true'` / `'1'` / `'3'` | One-time free trial toggle, traffic (supports `0.1+` GB), and days.                                                                                                                  |
-| `trial_daily_limit`                          | `'0'`                    | Daily trial creation cap (`0–100000`, `'0'` = unlimited).                                                                                                                            |
-| `referral_bonus_toman` / `cashback_percent`  | `'10000'` / `'5'`        | First-purchase referral bonus (Tomans) and ongoing cashback (`0–100%`).                                                                                                              |
-| `lucky_wheel_enabled`                        | `'true'`                 | Enable Lucky Wheel (`min`/`max_amount` `'1000'`/`'50000'`, `base_luck` `'50'`, `decay` `'10'`, `cooldown_hours` `'24'`, `max_spins` `'5'`).                                          |
-| `support_enabled` / `support_destination`    | `'true'` / `''`          | Toggle support button and set `@username` or `https://t.me/...` target.                                                                                                              |
-| `backup_enabled` / `backup_interval_hours`   | `'false'` / `'24'`       | Scheduled PostgreSQL snapshots (`1–720`h) sent to `backup_target_chat_id` or Report Group `backups` topic (`backup_include_env`, optional encrypted `backup_encryption_passphrase`). |
-| `referral_antifraud_enabled`                 | `'false'`                | Burst (`burst_max_signups`, `burst_window_minutes`) & Idle (`idle_min_invited`) referral anti-fraud detection.                                                                       |
-| `report_group_chat_id` / `report_topic_*`    | `''`                     | Optional Telegram supergroup & Forum Topic thread IDs (`purchases`, `renewals`, `receipts`, `errors`, `backups`, `daily_report`).                                                    |
-| `daily_report_enabled` / `daily_report_time` | `'false'` / `'00:00'`    | Timezone-aware daily business & operations report (`TIMEZONE`, HH:MM 24h format).                                                                                                    |
-| `device_tutorials_json`                      | Built-in OS presets      | Customizable Android/iOS/Windows/macOS app connection tutorials synced between Bot & Mini App.                                                                                       |
+| Key                                                                | Default                  | Description                                                                                                                                                                              |
+| :----------------------------------------------------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `trial_enabled` / `trial_gb` / `trial_days`                        | `'true'` / `'1'` / `'3'` | One-time free trial toggle, traffic (supports `0.1+` GB), and days.                                                                                                                      |
+| `trial_daily_limit`                                                | `'0'`                    | Daily trial creation cap (`0–100000`, `'0'` = unlimited).                                                                                                                                |
+| `referral_bonus_toman` / `cashback_percent`                        | `'10000'` / `'5'`        | First-purchase referral bonus (Tomans) and ongoing cashback (`0–100%`).                                                                                                                  |
+| `lucky_wheel_enabled`                                              | `'true'`                 | Enable Lucky Wheel (`min`/`max_amount` `'1000'`/`'50000'`, `base_luck` `'50'`, `decay` `'10'`, `cooldown_hours` `'24'`, `max_spins` `'5'`).                                              |
+| `support_enabled` / `support_destination`                          | `'true'` / `''`          | Toggle support button and set `@username` or `https://t.me/...` target.                                                                                                                  |
+| `backup_enabled` / `backup_interval_hours`                         | `'false'` / `'24'`       | Scheduled PostgreSQL snapshots (`1–720`h) sent to `backup_target_chat_id` or Report Group `backups` topic (`backup_include_env`, optional encrypted `backup_encryption_passphrase`).     |
+| `referral_antifraud_enabled`                                       | `'true'`                 | Burst (`burst_max_signups`, `burst_window_minutes`) & Idle (`idle_min_invited`) referral anti-fraud detection.                                                                           |
+| `report_group_enabled` / `report_group_chat_id` / `report_topic_*` | `auto` / `''`            | Master pause toggle + optional Telegram supergroup & Forum Topic thread IDs (`purchases`, `renewals`, `receipts`, `errors`, `backups`, `daily_report`), with automatic General fallback. |
+| `daily_report_enabled` / `daily_report_time`                       | `'false'` / `'00:00'`    | Timezone-aware daily business & operations report (`TIMEZONE`, HH:MM 24h format).                                                                                                        |
+| `device_tutorials_enabled` / `device_tutorials_disabled_os`        | `'true'` / `''`          | Master toggle and per-OS CSV disable list (`android,ios,windows,macos`) hiding tutorials fail-closed across Bot & Mini App.                                                              |
+| `device_tutorials_json`                                            | Built-in OS presets      | Customizable Android/iOS/Windows/macOS app connection tutorials synced between Bot & Mini App.                                                                                           |

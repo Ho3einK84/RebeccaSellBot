@@ -14,7 +14,7 @@ Major **production stabilization, P0 bugfix, Rebecca native API liberation, WebA
 ### Added
 
 - **Additive PostgreSQL 19 Schema Upgrade (`drizzle/0001_v095_upgrade.sql`, `src/infra/schema.ts`):**
-  - Added 5 additive tables (`job_leases`, `rebecca_webhook_dedupe`, `purchase_gifts`, `purchase_gift_grants`, `referral_fraud_flags`) plus additive columns (`users.card_payment_policy`, `users.referral_rewards_suspended`, `purchase_checkouts.{duration_hours,use_next_plan}`, `purchase_intents.{duration_hours,use_next_plan}`, `trial_claims.remote_user_id`), extending check constraints (`extra_gb`, `extra_days`, `purchase_gift`, `purchase_gift_clawback`).
+  - Added 5 additive tables (`job_leases`, `rebecca_webhook_dedupe`, `purchase_gifts`, `purchase_gift_grants`, `referral_fraud_flags`) plus additive columns (`users.card_payment_policy`, `users.referral_rewards_suspended`, `purchase_checkouts.{duration_hours,use_next_plan}`, `purchase_intents.{duration_hours,use_next_plan,previous_on_hold_expire_duration,expected_on_hold_expire_duration}`, `trial_claims.remote_user_id`), extending check constraints (`extra_gb`, `extra_days`, `purchase_gift`, `purchase_gift_clawback`).
 - **Global Audit Log Explorer, User Portal & Admin Dossier Parity (`AuditLogsModal.tsx`, `UserDossierModal.tsx`, `ClaimSubLinkModal.tsx`, `admin/overviewRoutes.ts`, `admin/userManagementRoutes.ts`):**
   - Added Global Audit Log Explorer (`GET /api/admin/audit-logs`, Zone 1 in `ModulesTab`) with actor/action/target-user/date filters, pagination, and shared bilingual labels (`auditFormatters.ts`).
   - Added external subscription-link binding (`POST /api/user/configs/claim` + `ClaimSubLinkModal.tsx`) in the Mini App User Portal, matching Telegram's `ConfigService.claimSubLink`.
@@ -37,7 +37,10 @@ Major **production stabilization, P0 bugfix, Rebecca native API liberation, WebA
   - Added optional supergroup routing into 6 dedicated Forum Topics (`purchases`, `renewals`, `receipts` with live synced Approve/Reject buttons, `errors` with action buttons, `backups`, `daily_report`), preserving existing direct admin DM notifications unchanged when unset.
   - Added timezone-aware automated Daily Report worker (`TIMEZONE`, default `00:00`, idempotent per local date) summarizing cash inflows by payment method with day-over-day `%` delta, new/renewal/add-on orders, top packages, new users & trials, active services, and pending action queues—plus on-demand manual dispatch.
 - **Structured Device Tutorials (`TutorialService.ts`, `tutorialRoutes.ts`, `TutorialsModal.tsx` [Admin & User Portal]):**
-  - Added OS-categorized setup guides (`Android`, `iOS`, `Windows`, `macOS`) preloaded with Happ, v2rayNG, Hiddify, Streisand, and v2rayN, download links, numbered FA/EN steps, direct SmartConnect handoff, automatic user-OS prioritization in the Mini App, and full admin CRUD + reset-to-defaults.
+  - Added OS-categorized setup guides (`Android`, `iOS`, `Windows`, `macOS`) preloaded with Happ, v2rayNG, Hiddify, Streisand, and v2rayN, download links, numbered FA/EN steps, direct SmartConnect handoff, automatic user-OS prioritization in the Mini App, full admin CRUD + reset-to-defaults, and independent global (`device_tutorials_enabled`) & per-OS (`device_tutorials_disabled_os`) fail-closed toggles.
+- **Complete Feature Toggles, Telegram Admin Parity & Pre-Release UX Polish (`FeatureSettings.ts`, `addonsRoutes.ts`, `CustomTariffsSection.tsx`, `PackageFormModal.tsx`, `ReportGroupModal.tsx`, `PurchaseGiftsModal.tsx`):**
+  - Added master pause/enable toggles for `report_group_enabled`, `next_plans_enabled`, `device_tutorials_enabled`, and per-OS `device_tutorials_disabled_os` (hiding UI entry points and rejecting API calls fail-closed when disabled).
+  - Promoted Add-ons (`extra_gb` / `extra_days`), Next-Plan Queue, and USDT Pricing controls out of the collapsed advanced drawer in `CustomTariffsSection`, added live BigInt-accurate USDT→Toman price previews + stale-rate warnings in `PackageFormModal`, added edit mode & 2-step delete confirmation in `PurchaseGiftsModal`, and brought full Telegram Admin parity (`adm:add` add-ons hub, `referral_antifraud_*` controls, `card_payment_min_account_days`, per-user `adm:usr:cp:*` card policy cycle, `next_plans_enabled`, and `device_tutorials_enabled`).
 
 ### Fixed
 
@@ -56,11 +59,15 @@ Major **production stabilization, P0 bugfix, Rebecca native API liberation, WebA
   - Added bounded exponential retry/backoff and circuit breaker protection for idempotent `GET` calls in `NowPaymentsClient`.
   - Migrated `BackupService` `RSBOTENC1` encryption from synchronous `fs.readFile` + `crypto.scryptSync` to async `crypto.scrypt` and streaming `createCipheriv` to avoid blocking the Node.js event loop and eliminate RAM spikes.
   - Distinguished transient single-hit `401` responses during Rebecca panel restarts from confirmed invalid credentials before firing admin auth-failure alerts.
+- **Pre-Release Financial, Concurrency & Operational Hardening (`WalletPurchaseSaga.ts`, `reconciler.ts`, `PricingService.ts`, `RefundService.ts`, `PurchaseGiftService.ts`, `ReferralFraudService.ts`, `BackupService.ts`, `ReportGroupService.ts`, `botRuntime.ts`, `db.ts`):**
+  - Hardened `extra_days` on `on_hold` configs (exact duration reconciliation + never-expiring guard), `extra_gb` on expired-timestamp `limited` configs, `useNextPlan` cycle-rollover reconciliation, BigInt micro-USDT Toman math + `maxStaleAgeMs` fail-closed enforcement across all callers, and `PromoService` discount support on `extra_days` (`baseGbAmount = 0`).
+  - Hardened `RefundService` (blocking self-refund after `extra_gb`/`extra_days` or redeemed gift promo codes with `gift_reward_used`, voiding open referral fraud holds on refund), `ReferralFraudService` (consistent lock order, rejecting payouts on refunded intents), `PurchaseGiftService` (config-locked panel grants & transactional clawback locks), and `BulkGiftService` (sorted lock ordering + partial-failure live verification).
+  - Fixed `BackupService` Report Group fallback scheduling (`isBackupDue`), added bounded exponential auto-reconnect for PostgreSQL `LISTEN`/`NOTIFY`, added automatic General-topic fallback & Persian digit normalization in `ReportGroupService`, cached service-scoped snapshots in `panelBulkSnapshot.ts`, and locked Report Group callbacks to a strict allowlist (`isReportGroupSafeCallbackData`) so PII admin screens never render inside group chats.
 
 ### Changed
 
 - **Targeted Domain Refactoring & Expanded Test Coverage (`ConfigService.ts`, `WalletService.ts`, `tests/domain/v095Phase*.test.ts`):**
-  - Extracted cohesive helpers from `ConfigService` (`config/configNamingAndSubUrl.ts`) and `WalletService` (`wallet/walletCreditHelpers.ts`) and expanded automated regression coverage across `AnalyticsService`, `ChannelPostService`, `UserGroupService`, `BulkGiftService`, and all `v0.9.5` Phase 1–3 workflows (`117` test files, `1,166` tests).
+  - Extracted cohesive helpers from `ConfigService` (`config/configNamingAndSubUrl.ts`) and `WalletService` (`wallet/walletCreditHelpers.ts`) and expanded automated regression coverage across `AnalyticsService`, `ChannelPostService`, `UserGroupService`, `BulkGiftService`, and all `v0.9.5` Phase 1–3 workflows & pre-release audit invariants (`118` test files, `1,177` tests).
 
 ## [0.9.1] - 2026-12-22
 

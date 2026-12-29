@@ -96,7 +96,10 @@ export async function renderGrowthScreen(
       'adm:grw:af:tg'
     )
     .row()
-    .text(t(ctx, 'admin_setting_referral_burst_max_signups'), 'adm:grw:ed:referral_burst_max_signups')
+    .text(
+      t(ctx, 'admin_setting_referral_burst_max_signups'),
+      'adm:grw:ed:referral_burst_max_signups'
+    )
     .text(
       t(ctx, 'admin_setting_referral_burst_window_minutes'),
       'adm:grw:ed:referral_burst_window_minutes'

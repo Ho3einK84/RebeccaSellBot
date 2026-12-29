@@ -741,7 +741,8 @@ export class PurchaseGiftService {
         } else if (existingExpire !== null) {
           const baseExpire = existingExpire > nowSec ? existingExpire : nowSec;
           const nextExpire = baseExpire + deltaSec;
-          if (!Number.isSafeInteger(nextExpire) || nextExpire > Number.MAX_SAFE_INTEGER) return null;
+          if (!Number.isSafeInteger(nextExpire) || nextExpire > Number.MAX_SAFE_INTEGER)
+            return null;
           const trafficExhausted =
             existingLimit !== null && existingLimit > 0 && existingUsed >= existingLimit;
           const reactivate = remote.status === 'expired' && !trafficExhausted;
@@ -788,7 +789,10 @@ export class PurchaseGiftService {
             .update(userConfigs)
             .set({
               ...(expectedLocalDataLimit !== undefined
-                ? { panelDataLimit: normalizeDataLimit(updated.data_limit) ?? expectedLocalDataLimit }
+                ? {
+                    panelDataLimit:
+                      normalizeDataLimit(updated.data_limit) ?? expectedLocalDataLimit,
+                  }
                 : {}),
               ...(expectedLocalOnHold !== undefined
                 ? {
@@ -806,10 +810,7 @@ export class PurchaseGiftService {
               updatedAt: syncedAt,
             })
             .where(
-              and(
-                eq(userConfigs.panelId, panelId),
-                eq(userConfigs.configUsername, configUsername)
-              )
+              and(eq(userConfigs.panelId, panelId), eq(userConfigs.configUsername, configUsername))
             );
           if (expectedLocalStatus !== undefined) {
             await tx

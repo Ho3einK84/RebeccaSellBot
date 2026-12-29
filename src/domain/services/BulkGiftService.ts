@@ -783,10 +783,7 @@ export class BulkGiftService {
               updatedAt: now,
             })
             .where(
-              and(
-                eq(bulkGiftItems.jobId, job.id),
-                eq(bulkGiftItems.configId, entry.item.configId)
-              )
+              and(eq(bulkGiftItems.jobId, job.id), eq(bulkGiftItems.configId, entry.item.configId))
             );
           await tx
             .update(bulkGiftJobs)
@@ -889,7 +886,14 @@ export class BulkGiftService {
                       liveExpire !== null &&
                       liveExpire >= expectedExpire - 120;
                   if (alreadyApplied) {
-                    await recordBulkApplied(entry, now, prevLimit, liveLimit, prevExpire, liveExpire);
+                    await recordBulkApplied(
+                      entry,
+                      now,
+                      prevLimit,
+                      liveLimit,
+                      prevExpire,
+                      liveExpire
+                    );
                     continue;
                   }
                 } catch {

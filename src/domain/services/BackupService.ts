@@ -372,10 +372,7 @@ export class BackupService {
   /**
    * Assess whether an automated backup should run at the specified time.
    */
-  isBackupDue(
-    now = new Date(),
-    options: { hasFallbackTarget?: boolean } = {}
-  ): boolean {
+  isBackupDue(now = new Date(), options: { hasFallbackTarget?: boolean } = {}): boolean {
     if (!backupEnabled(this.translationService)) return false;
     const target = backupTargetChatId(this.translationService);
     if (!target && !options.hasFallbackTarget) return false;

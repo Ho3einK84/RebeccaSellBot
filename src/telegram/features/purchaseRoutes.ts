@@ -116,11 +116,21 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
         ? { maxRateAgeMs: services.pricingService.getCurrencyRateMaxAgeMs() }
         : {}),
     };
-    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), pricingCtx);
+    const priced = resolvePackagePolicyPricing(
+      pkg,
+      activeDiscounts,
+      userPolicy,
+      new Date(),
+      pricingCtx
+    );
     if (priced.currencyUnavailable) {
       await renderScreen(
         ctx,
-        buildUserEmptyState('⚠️', t(ctx, 'purchase_review_title'), t(ctx, 'currency_rate_unavailable')),
+        buildUserEmptyState(
+          '⚠️',
+          t(ctx, 'purchase_review_title'),
+          t(ctx, 'currency_rate_unavailable')
+        ),
         { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'shop') }
       );
       return true;

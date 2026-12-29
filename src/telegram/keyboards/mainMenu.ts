@@ -988,7 +988,8 @@ function renderPackageButtons(
             'catalogDiscount' in livePriced
               ? livePriced.catalogDiscount
               : {
-                  originalPrice: livePriced.effectivePrice + (livePriced.catalogDiscountAmount ?? 0),
+                  originalPrice:
+                    livePriced.effectivePrice + (livePriced.catalogDiscountAmount ?? 0),
                   effectivePrice: livePriced.effectivePrice,
                   discountAmount: livePriced.catalogDiscountAmount ?? 0,
                   activeDiscountId: livePriced.activeDiscountId,

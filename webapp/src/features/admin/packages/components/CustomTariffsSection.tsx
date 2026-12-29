@@ -326,7 +326,8 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
     (policiesForm.addonExtraDaysPricePerDay ?? '2000').trim() !==
       String(policies.addonExtraDaysPricePerDay ?? 2000) ||
     (policiesForm.addonExtraDaysMin ?? '1').trim() !== String(policies.addonExtraDaysMin ?? 1) ||
-    (policiesForm.addonExtraDaysMax ?? '365').trim() !== String(policies.addonExtraDaysMax ?? 365) ||
+    (policiesForm.addonExtraDaysMax ?? '365').trim() !==
+      String(policies.addonExtraDaysMax ?? 365) ||
     (policiesForm.nextPlansEnabled ?? true) !== (policies.nextPlansEnabled !== false);
 
   return (
@@ -856,7 +857,8 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
                   />
                 </div>
               </div>
-              {(policyError('addonExtraDaysPricePerDay') || policyError('addonExtraDaysBounds')) && (
+              {(policyError('addonExtraDaysPricePerDay') ||
+                policyError('addonExtraDaysBounds')) && (
                 <p className="text-xs text-danger-fg m-0">
                   {policyError('addonExtraDaysPricePerDay') || policyError('addonExtraDaysBounds')}
                 </p>

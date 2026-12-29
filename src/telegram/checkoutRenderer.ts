@@ -133,7 +133,9 @@ export function computeRolloverPreview(input: {
       : null;
 
   const addedSec =
-    typeof input.addedHours === 'number' && Number.isFinite(input.addedHours) && input.addedHours > 0
+    typeof input.addedHours === 'number' &&
+    Number.isFinite(input.addedHours) &&
+    input.addedHours > 0
       ? input.addedHours * 3_600
       : Math.max(0, input.addedDays) * 86_400;
 

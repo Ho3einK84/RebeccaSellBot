@@ -307,7 +307,10 @@ export class RefundService {
       );
     if (
       attachedGifts.some(
-        (g) => g.rewardType === 'promo_code' && typeof g.promoCurrentUses === 'number' && g.promoCurrentUses > 0
+        (g) =>
+          g.rewardType === 'promo_code' &&
+          typeof g.promoCurrentUses === 'number' &&
+          g.promoCurrentUses > 0
       )
     ) {
       return { eligible: false, reason: 'gift_reward_used' };

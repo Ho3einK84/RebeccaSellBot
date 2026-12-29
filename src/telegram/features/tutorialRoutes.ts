@@ -112,13 +112,7 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
 async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise<void> {
   const svc = resolveTutorialService(ctx);
   const app = svc?.getTutorialById(appId);
-  if (
-    !svc ||
-    !svc.isEnabled() ||
-    !app ||
-    !app.enabled ||
-    svc.getDisabledOs().includes(app.os)
-  ) {
+  if (!svc || !svc.isEnabled() || !app || !app.enabled || svc.getDisabledOs().includes(app.os)) {
     await renderTutorialsMenu(ctx);
     return;
   }

@@ -192,6 +192,7 @@ const ADMIN_SALES_PROMOS_PREFIXES = [
   'admin_invalid_promo_',
   'admin_growth_',
   'admin_cdisc_',
+  'admin_addons_',
 ] as const;
 
 const ADMIN_SALES_PROMOS_EXACT = new Set(['admin_no_promo_codes']);

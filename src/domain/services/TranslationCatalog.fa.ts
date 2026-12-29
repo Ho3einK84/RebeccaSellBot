@@ -2528,8 +2528,7 @@ export const FA_TEXTS: Record<string, string> = {
   // v0.9.5 مدیریت‌پذیری و کلیدهای روشن/خاموش تلگرام
   admin_sales_addons_button: '🧩 حجم و زمان اضافه',
   admin_sales_addons_title: 'افزونه‌های حجم و زمان اضافه',
-  admin_sales_addons_subtitle:
-    'فعال‌سازی مستقل خرید حجم اضافه و زمان اضافه بدون ریست مصرف فعلی.',
+  admin_sales_addons_subtitle: 'فعال‌سازی مستقل خرید حجم اضافه و زمان اضافه بدون ریست مصرف فعلی.',
   admin_addons_range_label: 'بازهٔ مجاز',
   admin_addons_min_exceeds_max: 'حداقل مقدار نمی‌تواند از حداکثر فعلی بیشتر باشد.',
   admin_addons_max_below_min: 'حداکثر مقدار نمی‌تواند از حداقل فعلی کمتر باشد.',

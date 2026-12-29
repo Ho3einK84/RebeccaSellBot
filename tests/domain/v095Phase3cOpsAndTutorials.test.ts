@@ -184,9 +184,7 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
         expect.objectContaining({
           message_thread_id: 104,
           reply_markup: {
-            inline_keyboard: [
-              [expect.objectContaining({ url: 'https://t.me/demo_vpn_bot' })],
-            ],
+            inline_keyboard: [[expect.objectContaining({ url: 'https://t.me/demo_vpn_bot' })]],
           },
         })
       );

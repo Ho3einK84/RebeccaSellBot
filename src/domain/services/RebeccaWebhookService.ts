@@ -300,7 +300,11 @@ export class RebeccaWebhookService {
       (typeof this.pricingService.getPackageById === 'function'
         ? this.pricingService.getPackageById(cfg.autoRenewPackageId)
         : undefined);
-    if (!selectedPackage || selectedPackage.enabled === false || selectedPackage.forRenewal === false) {
+    if (
+      !selectedPackage ||
+      selectedPackage.enabled === false ||
+      selectedPackage.forRenewal === false
+    ) {
       return 'deferred';
     }
     if (
@@ -311,11 +315,7 @@ export class RebeccaWebhookService {
     }
 
     const now = new Date();
-    const userPolicy = await safeGetEffectiveUserPolicy(
-      this.userGroupService,
-      cfg.telegramId,
-      now
-    );
+    const userPolicy = await safeGetEffectiveUserPolicy(this.userGroupService, cfg.telegramId, now);
     const activeDiscounts = userPolicy.allowCatalogDiscounts
       ? await safeListActiveDiscounts(this.catalogDiscountService, now)
       : [];
@@ -327,10 +327,7 @@ export class RebeccaWebhookService {
 
     let effectivePrice: number;
     const isCustomPkg = /^custom_(\d+)gb_(\d+)d$/i.test(selectedPackage.id);
-    if (
-      isCustomPkg &&
-      typeof this.pricingService.resolveCustomPriceWithDiscount === 'function'
-    ) {
+    if (isCustomPkg && typeof this.pricingService.resolveCustomPriceWithDiscount === 'function') {
       effectivePrice = this.pricingService.resolveCustomPriceWithDiscount(
         selectedPackage.gbAmount,
         selectedPackage.durationDays,

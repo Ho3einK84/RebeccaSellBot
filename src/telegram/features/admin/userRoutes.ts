@@ -1802,11 +1802,7 @@ export async function renderUserProfile(
     .text(t(ctx, 'admin_user_group_button'), `adm:usr:grp:${user.telegramId}`)
     .text(
       `${t(ctx, 'admin_user_card_policy_btn')}: ${
-        user.cardPaymentPolicy === 'allow'
-          ? '✅'
-          : user.cardPaymentPolicy === 'block'
-            ? '🚫'
-            : '⚪'
+        user.cardPaymentPolicy === 'allow' ? '✅' : user.cardPaymentPolicy === 'block' ? '🚫' : '⚪'
       }`,
       `adm:usr:cp:${user.telegramId}`
     )

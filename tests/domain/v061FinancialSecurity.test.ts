@@ -336,17 +336,19 @@ describe('v0.6.1 Wave 1 — Financial, Wallet, Refund & Payment Integrity', () =
 
       const dbNotOwned = createMockDb({
         selectResults: [
-          // quote(): config, user, intents, existingRefund, referralReward, cashback
+          // quote(): config, user, intents, existingRefund, referralReward, cashback, attachedGifts
           [localCfg],
           [{ isBanned: false }],
           [freshPurchase],
           [],
           [],
           [],
-          // acquireRefundIntent tx: lockedPurchase, user, localConfig, renewal, referral, cashback
+          [],
+          // acquireRefundIntent tx: lockedPurchase, user, localConfig, renewal, referral, cashback, attachedGifts
           [freshPurchase],
           [{ isBanned: false }],
           [localCfg],
+          [],
           [],
           [],
           [],
@@ -380,9 +382,11 @@ describe('v0.6.1 Wave 1 — Financial, Wallet, Refund & Payment Integrity', () =
           [],
           [],
           [],
+          [],
           [freshPurchase],
           [{ isBanned: false }],
           [localCfg],
+          [],
           [],
           [],
           [],
@@ -432,17 +436,19 @@ describe('v0.6.1 Wave 1 — Financial, Wallet, Refund & Payment Integrity', () =
 
       const db = createMockDb({
         selectResults: [
-          // quote(): config, user, intents, existingRefund, referral, cashback
+          // quote(): config, user, intents, existingRefund, referral, cashback, attachedGifts
           [localCfg],
           [{ isBanned: false }],
           [freshPurchase],
           [],
           [],
           [],
-          // acquireRefundIntent tx: lockedPurchase, user, localConfig, renewal, referral, cashback
+          [],
+          // acquireRefundIntent tx: lockedPurchase, user, localConfig, renewal, referral, cashback, attachedGifts
           [freshPurchase],
           [{ isBanned: false }],
           [localCfg],
+          [],
           [],
           [],
           [],
