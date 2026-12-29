@@ -106,6 +106,7 @@ let activeWebhookHandle: WebhookServerHandle | null = null;
 let activeWebAppHandle: WebAppServerHandle | null = null;
 let activeRunnerHandle: PollingRunnerHandle | null = null;
 let activeBot: ReturnType<typeof setupBot> | null = null;
+let activeTranslationService: TranslationService | null = null;
 let shuttingDown = false;
 
 export interface RebeccaWebhookTarget {
@@ -362,6 +363,12 @@ async function shutdown(signal: string): Promise<void> {
     exitCode = 1;
     logger.error({ err }, 'Failed to drain background workers during shutdown');
   });
+  if (activeTranslationService) {
+    await activeTranslationService.stopAutoRefresh().catch((err) => {
+      logger.warn({ err }, 'Failed to stop translation cache auto-refresh during shutdown');
+    });
+    activeTranslationService = null;
+  }
   await flushFunnelEvents().catch(() => undefined);
   await stopHealthCheckServer().catch((err) => {
     exitCode = 1;
@@ -406,7 +413,9 @@ async function main() {
 
   setHealthPhase('services_initialization');
   const translationService = new TranslationService({ defaultLocale: config.DEFAULT_LOCALE });
+  activeTranslationService = translationService;
   await translationService.ensureDefaultSettings();
+  await translationService.startAutoRefresh();
   if (!config.PANEL_CREDENTIALS_KEY) {
     logger.warn(
       'PANEL_CREDENTIALS_KEY is unset; the bot token is being used as a legacy credential key fallback'

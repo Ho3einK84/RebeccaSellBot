@@ -19,6 +19,8 @@ import {
   RebeccaApiError,
   RebeccaOriginDownError,
   rebeccaDeleteUser,
+  rebeccaGetUser,
+  rebeccaResolveAmbiguousUsername,
   type RebeccaService,
   type RebeccaUserDetail,
 } from './RebeccaService.js';
@@ -71,6 +73,7 @@ interface PendingTrialClaim {
   panelId: string;
   serviceId: number;
   configUsername: string;
+  remoteUserId?: number | null;
   gbAmount: number;
   durationDays: number;
   status: string;
@@ -204,6 +207,7 @@ export class TrialService {
         panelId: trialClaims.panelId,
         serviceId: trialClaims.serviceId,
         configUsername: trialClaims.configUsername,
+        remoteUserId: trialClaims.remoteUserId,
         gbAmount: trialClaims.gbAmount,
         durationDays: trialClaims.durationDays,
         status: trialClaims.status,
@@ -320,6 +324,7 @@ export class TrialService {
             configUsername,
             panelId: config.panelId,
             serviceId: config.serviceId,
+            remoteUserId: null,
             gbAmount: config.gbAmount,
             durationDays: config.durationDays,
             status: 'pending',
@@ -598,18 +603,98 @@ export class TrialService {
   }
 
   private async inspectRemoteTrial(claim: PendingTrialClaim): Promise<RemoteTrialState> {
+    const service = this.panels.getService(claim.panelId);
     try {
-      return {
-        state: 'exists',
-        remote: await this.panels.getService(claim.panelId).getUser(claim.configUsername),
-      };
+      const remote = await rebeccaGetUser(service, {
+        username: claim.configUsername,
+        remoteUserId: claim.remoteUserId,
+      });
+      if (hasValidRemoteUserId(remote.id) && !hasValidRemoteUserId(claim.remoteUserId)) {
+        claim.remoteUserId = remote.id;
+        await this.persistClaimRemoteUserId(claim, remote.id);
+      }
+      return { state: 'exists', remote };
     } catch (err) {
       if (err instanceof RebeccaApiError && err.status === 404) return { state: 'absent' };
+      if (err instanceof RebeccaApiError && err.status === 409) {
+        return this.resolveAmbiguousRemoteTrial(service, claim);
+      }
       logger.warn(
         { err, panelId: claim.panelId, configUsername: claim.configUsername },
         'Unable to determine pending trial remote state'
       );
       return { state: 'unknown' };
+    }
+  }
+
+  private async resolveAmbiguousRemoteTrial(
+    service: RebeccaService,
+    claim: PendingTrialClaim
+  ): Promise<RemoteTrialState> {
+    try {
+      const matches = await rebeccaResolveAmbiguousUsername(service, claim.configUsername);
+      if (matches.length === 0) {
+        return { state: 'absent' };
+      }
+      const owned: RebeccaUserDetail[] = [];
+      for (const item of matches) {
+        let candidate: RebeccaUserDetail;
+        if (hasValidRemoteUserId(item.id) && typeof service.getUserById === 'function') {
+          candidate = await service.getUserById(item.id);
+        } else {
+          candidate = item as unknown as RebeccaUserDetail;
+        }
+        if (this.remoteBelongsToClaim(claim, candidate)) {
+          owned.push(candidate);
+        }
+      }
+      if (owned.length === 1) {
+        const resolved = owned[0]!;
+        if (hasValidRemoteUserId(resolved.id)) {
+          claim.remoteUserId = resolved.id;
+          await this.persistClaimRemoteUserId(claim, resolved.id);
+        }
+        return { state: 'exists', remote: resolved };
+      }
+      if (owned.length === 0) {
+        // Other admins own homonymous usernames, none carry our trial ownership marker.
+        return { state: 'absent' };
+      }
+      logger.warn(
+        {
+          panelId: claim.panelId,
+          configUsername: claim.configUsername,
+          ownedMatches: owned.length,
+        },
+        'Ambiguous 409 trial username matched multiple owned accounts; deferring safely'
+      );
+      return { state: 'unknown' };
+    } catch (resolveErr) {
+      logger.warn(
+        { err: resolveErr, panelId: claim.panelId, configUsername: claim.configUsername },
+        'Failed to resolve HTTP 409 ambiguous trial username'
+      );
+      return { state: 'unknown' };
+    }
+  }
+
+  private async persistClaimRemoteUserId(
+    claim: PendingTrialClaim,
+    remoteUserId: number
+  ): Promise<void> {
+    try {
+      await getDb()
+        .update(trialClaims)
+        .set({ remoteUserId, updatedAt: new Date() })
+        .where(
+          and(
+            eq(trialClaims.telegramId, claim.telegramId),
+            eq(trialClaims.panelId, claim.panelId),
+            eq(trialClaims.configUsername, claim.configUsername)
+          )
+        );
+    } catch {
+      // Best-effort backfill — never abort recovery on telemetry/cache update failure.
     }
   }
 
@@ -730,7 +815,12 @@ export class TrialService {
 
         const [completed] = await tx
           .update(trialClaims)
-          .set({ status: 'completed', subUrl, updatedAt: new Date() })
+          .set({
+            status: 'completed',
+            subUrl,
+            ...(remoteUserId !== null ? { remoteUserId } : {}),
+            updatedAt: new Date(),
+          })
           .where(
             and(eq(trialClaims.telegramId, claim.telegramId), eq(trialClaims.status, 'pending'))
           )
@@ -782,9 +872,18 @@ export class TrialService {
     remoteUserId?: number | null
   ): Promise<TrialClaimResult | undefined> {
     const db = getDb();
+    const resolvedRemoteUserId = hasValidRemoteUserId(remoteUserId)
+      ? remoteUserId
+      : hasValidRemoteUserId(claim.remoteUserId)
+        ? claim.remoteUserId
+        : null;
     const [compensating] = await db
       .update(trialClaims)
-      .set({ status: 'compensating', updatedAt: new Date() })
+      .set({
+        status: 'compensating',
+        ...(resolvedRemoteUserId !== null ? { remoteUserId: resolvedRemoteUserId } : {}),
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(trialClaims.telegramId, claim.telegramId),
@@ -821,7 +920,7 @@ export class TrialService {
       lease?.assertLeaseHeld();
       await rebeccaDeleteUser(this.panels.getService(claim.panelId), {
         username: claim.configUsername,
-        remoteUserId,
+        remoteUserId: resolvedRemoteUserId,
       });
       await this.completeCompensationAsFailed(claim);
     } catch (err) {
@@ -1057,6 +1156,7 @@ function toPendingClaim(
     panelId: string;
     serviceId: number;
     configUsername: string;
+    remoteUserId?: number | null;
     gbAmount: number;
     durationDays: number;
     status: string;
@@ -1071,6 +1171,7 @@ function toPendingClaim(
     panelId: claim.panelId,
     serviceId: claim.serviceId,
     configUsername: claim.configUsername,
+    ...(claim.remoteUserId !== undefined ? { remoteUserId: claim.remoteUserId } : {}),
     gbAmount: claim.gbAmount,
     durationDays: claim.durationDays,
     status: claim.status,

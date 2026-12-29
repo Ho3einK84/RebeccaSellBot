@@ -4,6 +4,8 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { CredentialCipher } from '../../infra/CredentialCipher.js';
 import { logger } from '../../infra/logger.js';
@@ -111,8 +113,23 @@ function isCredentialCipherEnvelope(value: string): boolean {
   }
 }
 
+function deriveBackupKeyAsync(passphrase: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(passphrase, salt, 32, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+const BACKUP_ENVELOPE_HEADER_LEN =
+  BACKUP_ENCRYPTION_MAGIC.length + BACKUP_SALT_BYTES + BACKUP_IV_BYTES + BACKUP_TAG_BYTES;
+const BACKUP_ENVELOPE_TAG_OFFSET =
+  BACKUP_ENCRYPTION_MAGIC.length + BACKUP_SALT_BYTES + BACKUP_IV_BYTES;
+
 /**
- * Encrypt a backup archive on disk using scrypt + AES-256-GCM.
+ * Encrypt a backup archive on disk using non-blocking async `crypto.scrypt` +
+ * streaming AES-256-GCM to keep Event Loop unblocked and RAM usage bounded.
  * Binary envelope: `RSBOTENC1` (9B) || salt (16B) || iv (12B) || authTag (16B) || ciphertext.
  */
 export async function encryptBackupArchive(
@@ -120,46 +137,92 @@ export async function encryptBackupArchive(
   outputPath: string,
   passphrase: string
 ): Promise<void> {
-  const plaintext = await fs.readFile(inputPath);
   const salt = crypto.randomBytes(BACKUP_SALT_BYTES);
   const iv = crypto.randomBytes(BACKUP_IV_BYTES);
-  const key = crypto.scryptSync(passphrase, salt, 32);
+  const key = await deriveBackupKeyAsync(passphrase, salt);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  const envelope = Buffer.concat([BACKUP_ENCRYPTION_MAGIC, salt, iv, authTag, ciphertext]);
-  await fs.writeFile(outputPath, envelope, { mode: 0o600 });
+  const headerPlaceholder = Buffer.concat([
+    BACKUP_ENCRYPTION_MAGIC,
+    salt,
+    iv,
+    Buffer.alloc(BACKUP_TAG_BYTES),
+  ]);
+
+  const outHandle = await fs.open(outputPath, 'w', 0o600);
+  let writePosition = headerPlaceholder.length;
+  try {
+    await outHandle.write(headerPlaceholder, 0, headerPlaceholder.length, 0);
+    const sink = new Writable({
+      write(chunk, _encoding, callback) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const pos = writePosition;
+        writePosition += buf.length;
+        outHandle
+          .write(buf, 0, buf.length, pos)
+          .then(() => callback())
+          .catch((err) => callback(err instanceof Error ? err : new Error(String(err))));
+      },
+    });
+    await pipeline(fsSync.createReadStream(inputPath), cipher, sink);
+    const authTag = cipher.getAuthTag();
+    await outHandle.write(authTag, 0, BACKUP_TAG_BYTES, BACKUP_ENVELOPE_TAG_OFFSET);
+  } catch (err) {
+    await outHandle.close().catch(() => undefined);
+    await fs.rm(outputPath, { force: true }).catch(() => undefined);
+    throw err;
+  }
+  await outHandle.close();
 }
 
-/** Decrypt a backup archive encrypted by `encryptBackupArchive`. */
+/** Decrypt a backup archive encrypted by `encryptBackupArchive` via async scrypt + streaming decipher. */
 export async function decryptBackupArchive(
   inputPath: string,
   outputPath: string,
   passphrase: string
 ): Promise<void> {
-  const envelope = await fs.readFile(inputPath);
-  const headerLen =
-    BACKUP_ENCRYPTION_MAGIC.length + BACKUP_SALT_BYTES + BACKUP_IV_BYTES + BACKUP_TAG_BYTES;
-  if (
-    envelope.length < headerLen ||
-    !envelope.subarray(0, BACKUP_ENCRYPTION_MAGIC.length).equals(BACKUP_ENCRYPTION_MAGIC)
-  ) {
+  const stats = await fs.stat(inputPath);
+  if (stats.size < BACKUP_ENVELOPE_HEADER_LEN) {
     throw new Error('BACKUP_ARCHIVE_INVALID_ENVELOPE');
   }
-  let offset = BACKUP_ENCRYPTION_MAGIC.length;
-  const salt = envelope.subarray(offset, offset + BACKUP_SALT_BYTES);
-  offset += BACKUP_SALT_BYTES;
-  const iv = envelope.subarray(offset, offset + BACKUP_IV_BYTES);
-  offset += BACKUP_IV_BYTES;
-  const authTag = envelope.subarray(offset, offset + BACKUP_TAG_BYTES);
-  offset += BACKUP_TAG_BYTES;
-  const ciphertext = envelope.subarray(offset);
 
-  const key = crypto.scryptSync(passphrase, salt, 32);
+  const headerBuf = Buffer.alloc(BACKUP_ENVELOPE_HEADER_LEN);
+  const inHandle = await fs.open(inputPath, 'r');
+  try {
+    const { bytesRead } = await inHandle.read(headerBuf, 0, BACKUP_ENVELOPE_HEADER_LEN, 0);
+    if (
+      bytesRead < BACKUP_ENVELOPE_HEADER_LEN ||
+      !headerBuf.subarray(0, BACKUP_ENCRYPTION_MAGIC.length).equals(BACKUP_ENCRYPTION_MAGIC)
+    ) {
+      throw new Error('BACKUP_ARCHIVE_INVALID_ENVELOPE');
+    }
+  } finally {
+    await inHandle.close();
+  }
+
+  let offset = BACKUP_ENCRYPTION_MAGIC.length;
+  const salt = headerBuf.subarray(offset, offset + BACKUP_SALT_BYTES);
+  offset += BACKUP_SALT_BYTES;
+  const iv = headerBuf.subarray(offset, offset + BACKUP_IV_BYTES);
+  offset += BACKUP_IV_BYTES;
+  const authTag = headerBuf.subarray(offset, offset + BACKUP_TAG_BYTES);
+
+  const key = await deriveBackupKeyAsync(passphrase, salt);
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(authTag);
-  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  await fs.writeFile(outputPath, plaintext, { mode: 0o600 });
+
+  const tmpOutPath = `${outputPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await pipeline(
+      fsSync.createReadStream(inputPath, { start: BACKUP_ENVELOPE_HEADER_LEN }),
+      decipher,
+      fsSync.createWriteStream(tmpOutPath, { mode: 0o600 })
+    );
+    await fs.rename(tmpOutPath, outputPath);
+    await fs.chmod(outputPath, 0o600);
+  } catch (err) {
+    await fs.rm(tmpOutPath, { force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 /**

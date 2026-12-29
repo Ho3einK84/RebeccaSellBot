@@ -406,6 +406,34 @@ export async function runDataPruningSweep(
         );
       },
     },
+    {
+      table: 'job_leases',
+      deleteBatch: async (limit) =>
+        extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "job_leases"
+            WHERE ctid IN (
+              SELECT ctid FROM "job_leases"
+              WHERE "lease_expires_at" < ${expiredLeaseCutoff}
+              LIMIT ${limit}
+            )
+          `)
+        ),
+    },
+    {
+      table: 'rebecca_webhook_dedupe',
+      deleteBatch: async (limit) =>
+        extractDeletedRowCount(
+          await db.execute(sql`
+            DELETE FROM "rebecca_webhook_dedupe"
+            WHERE ctid IN (
+              SELECT ctid FROM "rebecca_webhook_dedupe"
+              WHERE "expires_at" < ${now}
+              LIMIT ${limit}
+            )
+          `)
+        ),
+    },
   ];
 
   const deletedByTable: Record<string, number> = {};

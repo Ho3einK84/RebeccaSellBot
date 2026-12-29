@@ -16,9 +16,21 @@ import cron from 'node-cron';
 import { and, asc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import { trialClaims, userConfigs } from '../infra/schema.js';
-import { RebeccaApiError, RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
+import {
+  hasValidRemoteUserId,
+  RebeccaApiError,
+  RebeccaOriginDownError,
+  rebeccaGetUser,
+  rebeccaResolveAmbiguousUsername,
+  type RebeccaService,
+  type RebeccaUserDetail,
+} from '../domain/services/RebeccaService.js';
+import {
+  remoteFingerprint,
+  remoteMatchesOwnershipMarker,
+  trialOwnershipMarker,
+} from '../domain/services/RebeccaOwnership.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
-import type { RebeccaService } from '../domain/services/RebeccaService.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { ConfigService } from '../domain/services/ConfigService.js';
 import { logger } from '../infra/logger.js';
@@ -62,8 +74,12 @@ export async function sweepExpiredTrialConfigs(
     const trials = await db
       .select({
         configId: userConfigs.id,
+        telegramId: userConfigs.telegramId,
         panelId: trialClaims.panelId,
         configUsername: trialClaims.configUsername,
+        remoteUserId: userConfigs.remoteUserId,
+        trialRemoteUserId: trialClaims.remoteUserId,
+        remoteCreatedAt: userConfigs.remoteCreatedAt,
       })
       .from(trialClaims)
       .innerJoin(
@@ -85,10 +101,22 @@ export async function sweepExpiredTrialConfigs(
         const panelKey = trial.panelId ?? 'legacy';
         if (downPanels.has(panelKey)) return;
 
+        const preferredRemoteUserId = hasValidRemoteUserId(trial.remoteUserId)
+          ? trial.remoteUserId
+          : hasValidRemoteUserId(trial.trialRemoteUserId)
+            ? trial.trialRemoteUserId
+            : null;
+
         const reason = await trialExpiryReason(
           panels,
-          trial.panelId,
-          trial.configUsername,
+          {
+            configId: trial.configId,
+            telegramId: trial.telegramId,
+            panelId: trial.panelId,
+            configUsername: trial.configUsername,
+            remoteUserId: preferredRemoteUserId,
+            remoteCreatedAt: trial.remoteCreatedAt,
+          },
           graceCutoffSeconds,
           downPanels
         );
@@ -145,33 +173,93 @@ export async function sweepExpiredTrialConfigs(
   return removed;
 }
 
+interface TrialExpiryCheckTarget {
+  configId: string;
+  telegramId?: number | null;
+  panelId: string;
+  configUsername: string;
+  remoteUserId?: number | null;
+  remoteCreatedAt?: string | null;
+}
+
+function evaluateRemoteTrialExpiry(
+  remote: Pick<RebeccaUserDetail, 'status' | 'expire'>,
+  graceCutoffSeconds: number
+): 'expired' | 'deleted' | null {
+  if (remote.status === 'deleted') return 'deleted';
+  if (
+    typeof remote.expire === 'number' &&
+    remote.expire > 0 &&
+    remote.expire <= graceCutoffSeconds
+  ) {
+    return 'expired';
+  }
+  return null;
+}
+
+async function backfillTrialRemoteUserId(
+  target: TrialExpiryCheckTarget,
+  remoteUserId: number
+): Promise<void> {
+  const db = getDb();
+  const now = new Date();
+  try {
+    await db
+      .update(userConfigs)
+      .set({ remoteUserId, updatedAt: now })
+      .where(eq(userConfigs.id, target.configId));
+  } catch {
+    // Best-effort backfill
+  }
+  if (typeof target.telegramId === 'number') {
+    try {
+      await db
+        .update(trialClaims)
+        .set({ remoteUserId, updatedAt: now })
+        .where(
+          and(
+            eq(trialClaims.telegramId, target.telegramId),
+            eq(trialClaims.panelId, target.panelId),
+            eq(trialClaims.configUsername, target.configUsername)
+          )
+        );
+    } catch {
+      // Best-effort backfill
+    }
+  }
+}
+
 /**
  * Decide whether a trial has been expired for more than the grace period.
+ * Uses `remote_user_id`-first lookup and recovers from HTTP 409
+ * `ambiguous_username` by matching incarnation fingerprint / ownership marker.
  * Returns a short reason string, or null when the trial should be kept.
  */
 async function trialExpiryReason(
   panels: RebeccaPanelRegistry | RebeccaService,
-  panelId: string,
-  configUsername: string,
+  target: TrialExpiryCheckTarget,
   graceCutoffSeconds: number,
   downPanels: Set<string>
 ): Promise<'expired' | 'deleted' | null> {
+  const { panelId, configUsername, remoteUserId } = target;
   const panelKey = panelId ?? 'legacy';
+  const service = getRebeccaService(panels, panelId);
   try {
-    const remote = await getRebeccaService(panels, panelId).getUser(configUsername);
-    if (remote.status === 'deleted') return 'deleted';
-    if (
-      typeof remote.expire === 'number' &&
-      remote.expire > 0 &&
-      remote.expire <= graceCutoffSeconds
-    ) {
-      return 'expired';
+    const remote = await rebeccaGetUser(service, {
+      username: configUsername,
+      remoteUserId,
+    });
+    if (hasValidRemoteUserId(remote.id) && !hasValidRemoteUserId(remoteUserId)) {
+      await backfillTrialRemoteUserId(target, remote.id);
     }
-    return null;
+    return evaluateRemoteTrialExpiry(remote, graceCutoffSeconds);
   } catch (err) {
     if (err instanceof RebeccaApiError && err.status === 404) {
       // Already absent on the panel — the local row is stale; purge it.
       return 'deleted';
+    }
+    if (err instanceof RebeccaApiError && err.status === 409) {
+      return resolveAmbiguousTrialExpiry(service, target, graceCutoffSeconds);
     }
     if (err instanceof RebeccaOriginDownError) {
       // Panel unreachable — skip further remote checks against it in this sweep.
@@ -183,6 +271,63 @@ async function trialExpiryReason(
       return null;
     }
     logger.warn({ err, configUsername }, 'Trial cleanup deferred: remote state unavailable');
+    return null;
+  }
+}
+
+async function resolveAmbiguousTrialExpiry(
+  service: RebeccaService,
+  target: TrialExpiryCheckTarget,
+  graceCutoffSeconds: number
+): Promise<'expired' | 'deleted' | null> {
+  try {
+    const candidates = await rebeccaResolveAmbiguousUsername(service, target.configUsername);
+    if (candidates.length === 0) {
+      return 'deleted';
+    }
+    const marker =
+      typeof target.telegramId === 'number'
+        ? trialOwnershipMarker(target.telegramId, target.configUsername)
+        : null;
+    const expectedFingerprint = target.remoteCreatedAt?.trim() || null;
+
+    const matched: RebeccaUserDetail[] = [];
+    for (const item of candidates) {
+      const detail =
+        hasValidRemoteUserId(item.id) && typeof service.getUserById === 'function'
+          ? await service.getUserById(item.id)
+          : (item as unknown as RebeccaUserDetail);
+      const fingerprintMatch =
+        expectedFingerprint !== null && remoteFingerprint(detail) === expectedFingerprint;
+      const markerMatch = marker !== null && remoteMatchesOwnershipMarker(detail, marker);
+      if (fingerprintMatch || markerMatch) {
+        matched.push(detail);
+      }
+    }
+
+    if (matched.length === 1) {
+      const resolved = matched[0]!;
+      if (hasValidRemoteUserId(resolved.id)) {
+        await backfillTrialRemoteUserId(target, resolved.id);
+      }
+      return evaluateRemoteTrialExpiry(resolved, graceCutoffSeconds);
+    }
+
+    logger.warn(
+      {
+        panelId: target.panelId,
+        configUsername: target.configUsername,
+        candidates: candidates.length,
+        matched: matched.length,
+      },
+      'Trial cleanup deferred: HTTP 409 ambiguous username could not be uniquely matched'
+    );
+    return null;
+  } catch (resolveErr) {
+    logger.warn(
+      { err: resolveErr, panelId: target.panelId, configUsername: target.configUsername },
+      'Trial cleanup deferred: failed to resolve HTTP 409 ambiguous username'
+    );
     return null;
   }
 }

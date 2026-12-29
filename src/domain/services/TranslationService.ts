@@ -8,7 +8,11 @@
  * temporarily unreadable row can never make a bot handler fail.
  */
 import { eq, inArray, sql } from 'drizzle-orm';
-import { getDb } from '../../infra/db.js';
+import {
+  createPostgresNotificationListener,
+  getDb,
+  type PostgresNotificationListenerHandle,
+} from '../../infra/db.js';
 import { settings } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import {
@@ -28,10 +32,18 @@ export type TranslationServiceOptions = {
   defaultLocale?: string;
 };
 
+const SETTINGS_NOTIFY_CHANNEL = 'settings_updated';
+const DEFAULT_SETTINGS_REFRESH_INTERVAL_MS = 60_000;
+
 export class TranslationService {
   /** Only committed DB overrides live here; defaults are never mutable cache state. */
   private cache = new Map<string, string>();
   private readonly defaultLocale: SupportedLocale;
+  private reloadInFlight: Promise<boolean> | null = null;
+  private refreshTimer: NodeJS.Timeout | null = null;
+  private listenHandle: PostgresNotificationListenerHandle | null = null;
+  private notifyDebounceTimer: NodeJS.Timeout | null = null;
+  private lastLoadedAtMs: number | null = null;
 
   constructor(options: TranslationServiceOptions = {}) {
     this.defaultLocale = normalizeLocale(options.defaultLocale, DEFAULT_LOCALE);
@@ -45,20 +57,101 @@ export class TranslationService {
    * Load DB overrides into a new map and swap it in one assignment. Existing
    * readers see either the prior complete cache or the new complete cache,
    * never a transient empty/partially populated map.
+   *
+   * On transient DB errors, the last known healthy cache is preserved intact
+   * so brief database blips never silently reset runtime settings/packages/copy
+   * back to stock defaults.
    */
-  async reloadCache(): Promise<void> {
+  async reloadCache(): Promise<boolean> {
+    if (this.reloadInFlight) {
+      return this.reloadInFlight;
+    }
+    let run: Promise<boolean> | null = null;
+    run = (async (): Promise<boolean> => {
+      try {
+        const rows = await getDb().select().from(settings);
+        this.cache = new Map(rows.map((row) => [row.key, row.value]));
+        this.lastLoadedAtMs = Date.now();
+        logger.info({ overrides: this.cache.size }, 'Translation and settings cache loaded');
+        return true;
+      } catch (err) {
+        logger.error(
+          {
+            errorName: err instanceof Error ? err.name : typeof err,
+            retainedOverrides: this.cache.size,
+            hadPriorLoad: this.lastLoadedAtMs !== null,
+          },
+          'Failed to reload settings cache; preserving last known healthy cache'
+        );
+        return false;
+      } finally {
+        if (this.reloadInFlight === run) {
+          this.reloadInFlight = null;
+        }
+      }
+    })();
+    this.reloadInFlight = run;
+    return run;
+  }
+
+  /**
+   * Start safe background cache refresh (periodic fallback + optional PostgreSQL
+   * LISTEN/NOTIFY on a dedicated non-pool client) for multi-replica consistency.
+   */
+  async startAutoRefresh(
+    options: { intervalMs?: number; enableListenNotify?: boolean } = {}
+  ): Promise<void> {
+    await this.stopAutoRefresh();
+    const intervalMs = Math.max(
+      5_000,
+      Math.trunc(options.intervalMs ?? DEFAULT_SETTINGS_REFRESH_INTERVAL_MS)
+    );
+    this.refreshTimer = setInterval(() => {
+      void this.reloadCache();
+    }, intervalMs);
+    this.refreshTimer.unref?.();
+
+    if (
+      options.enableListenNotify !== false &&
+      typeof createPostgresNotificationListener === 'function'
+    ) {
+      this.listenHandle = await createPostgresNotificationListener(SETTINGS_NOTIFY_CHANNEL, () => {
+        if (this.notifyDebounceTimer) return;
+        this.notifyDebounceTimer = setTimeout(() => {
+          this.notifyDebounceTimer = null;
+          void this.reloadCache();
+        }, 150);
+        this.notifyDebounceTimer.unref?.();
+      }).catch(() => null);
+    }
+  }
+
+  async stopAutoRefresh(): Promise<void> {
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    if (this.notifyDebounceTimer) {
+      clearTimeout(this.notifyDebounceTimer);
+      this.notifyDebounceTimer = null;
+    }
+    if (this.listenHandle) {
+      const handle = this.listenHandle;
+      this.listenHandle = null;
+      await handle.close().catch(() => undefined);
+    }
+  }
+
+  private emitSettingsUpdatedNotification(payload: string): void {
     try {
-      const rows = await getDb().select().from(settings);
-      this.cache = new Map(rows.map((row) => [row.key, row.value]));
-      logger.info({ overrides: this.cache.size }, 'Translation and settings cache loaded');
-    } catch (err) {
-      // Do not retain potentially stale overrides after a failed reload. All
-      // reads now use the immutable hardcoded fallback set until DB recovery.
-      this.cache = new Map();
-      logger.error(
-        { errorName: err instanceof Error ? err.name : typeof err },
-        'Failed to load settings cache; using hardcoded defaults'
-      );
+      const db = getDb();
+      if (typeof (db as { execute?: unknown }).execute === 'function') {
+        void (db as { execute: (query: unknown) => Promise<unknown> })
+          .execute(sql`SELECT pg_notify(${SETTINGS_NOTIFY_CHANNEL}, ${payload.slice(0, 120)})`)
+          .catch(() => undefined);
+      }
+    } catch {
+      // Best-effort cross-replica cache signal; never fail persisted writes.
     }
   }
 
@@ -262,6 +355,7 @@ export class TranslationService {
     const nextCache = new Map(this.cache);
     nextCache.set(key, value);
     this.cache = nextCache;
+    this.emitSettingsUpdatedNotification(key);
     logger.info({ key }, 'Setting persisted and local cache updated');
   }
 
@@ -289,6 +383,7 @@ export class TranslationService {
     const nextCache = new Map(this.cache);
     for (const [key, value] of entries) nextCache.set(key, value);
     this.cache = nextCache;
+    this.emitSettingsUpdatedNotification(`bulk:${entries.length}`);
     logger.info({ count: entries.length }, 'Settings persisted and local cache updated');
   }
 
@@ -298,6 +393,7 @@ export class TranslationService {
     const nextCache = new Map(this.cache);
     nextCache.delete(key);
     this.cache = nextCache;
+    this.emitSettingsUpdatedNotification(`del:${key}`);
     logger.info({ key }, 'Setting override deleted and local cache updated');
   }
 

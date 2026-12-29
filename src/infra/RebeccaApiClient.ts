@@ -426,6 +426,8 @@ export interface RebeccaConnectionOptions {
   apiKey?: string;
   /** Strictly opt-in loopback allowance for env-bootstrapped same-host Rebecca API. */
   allowLocalLoopback?: boolean;
+  /** Delay before retrying a momentary HTTP 401 on idempotent GET/health checks (default: 200ms). */
+  transientAuthRetryDelayMs?: number;
 }
 
 /** Body for POST /api/user (Rebecca v0.3.0 rejects legacy inbounds/proxies fields with 400). */
@@ -816,10 +818,24 @@ export class RebeccaApiClient {
   private circuitOpenedAt = 0;
   /** Ensures only a single probe is admitted while the circuit is HALF_OPEN. */
   private halfOpenProbeInFlight = false;
-  private authFailureHook: ((details: { endpoint: string; status: number }) => void) | null = null;
+  /** Tracks consecutive 401 responses to separate momentary panel restarts from revoked keys. */
+  private consecutiveAuthFailures = 0;
+  private readonly transientAuthRetryDelayMs: number;
+  private authFailureHook:
+    | ((details: {
+        endpoint: string;
+        status: number;
+        confirmed?: boolean;
+        consecutiveFailures?: number;
+      }) => void)
+    | null = null;
 
   constructor(options: RebeccaConnectionOptions) {
     this.allowLocalLoopback = options.allowLocalLoopback === true;
+    this.transientAuthRetryDelayMs = Math.max(
+      0,
+      Math.trunc(options.transientAuthRetryDelayMs ?? 200)
+    );
     this.baseUrl = validateRebeccaBaseUrl(options.baseUrl, {
       allowLocalLoopback: this.allowLocalLoopback,
     });
@@ -828,8 +844,17 @@ export class RebeccaApiClient {
     this.apiKey = options.apiKey;
   }
 
-  /** Register a hook invoked immediately when panel authentication fails (HTTP 401). */
-  setAuthFailureHook(hook: ((details: { endpoint: string; status: number }) => void) | null): void {
+  /** Register a hook invoked when confirmed panel authentication fails (HTTP 401). */
+  setAuthFailureHook(
+    hook:
+      | ((details: {
+          endpoint: string;
+          status: number;
+          confirmed?: boolean;
+          consecutiveFailures?: number;
+        }) => void)
+      | null
+  ): void {
     this.authFailureHook = hook;
   }
 
@@ -887,12 +912,35 @@ export class RebeccaApiClient {
   }
 
   private recordSuccess(): void {
+    this.consecutiveAuthFailures = 0;
     if (
       this.circuitState !== 'CLOSED' ||
       this.consecutiveFailures > 0 ||
       this.halfOpenProbeInFlight
     ) {
       this.resetCircuitBreaker();
+    }
+  }
+
+  private recordConfirmedAuthFailure(endpoint: string, status: number, confirmed: boolean): void {
+    this.consecutiveAuthFailures += 1;
+    const isConfirmed = confirmed || this.consecutiveAuthFailures >= 2;
+    if (isConfirmed) {
+      this.authFailureHook?.({
+        endpoint,
+        status,
+        confirmed: true,
+        consecutiveFailures: this.consecutiveAuthFailures,
+      });
+    } else {
+      logger.warn(
+        {
+          endpoint: safeEndpointForLogs(endpoint),
+          status,
+          consecutiveAuthFailures: this.consecutiveAuthFailures,
+        },
+        'Observed isolated HTTP 401 from Rebecca panel (possible transient restart); holding revoked-key alert pending confirmation'
+      );
     }
   }
 
@@ -999,7 +1047,7 @@ export class RebeccaApiClient {
           throw new RebeccaOriginDownError('/api/admin/token', res.status, 1, false);
         }
         if (res.status === 401 || res.status === 403) {
-          this.authFailureHook?.({ endpoint: '/api/admin/token', status: res.status });
+          this.recordConfirmedAuthFailure('/api/admin/token', res.status, true);
         }
         throw new RebeccaApiError(res.status, '/api/admin/token', errBody);
       }
@@ -1078,6 +1126,7 @@ export class RebeccaApiClient {
       type Outcome =
         | { kind: 'ok'; data: unknown }
         | { kind: 'auth_retry' }
+        | { kind: 'transient_apikey_401_retry' }
         | { kind: 'rate_limited'; retryAfterMs: number }
         | { kind: 'retryable'; status: number | null; err: unknown; dispatched: boolean };
       let outcome: Outcome;
@@ -1116,15 +1165,22 @@ export class RebeccaApiClient {
               const body = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(
                 () => ''
               );
-              this.authFailureHook?.({ endpoint, status: 401 });
+              this.recordConfirmedAuthFailure(endpoint, 401, true);
               throw new RebeccaApiError(res.status, endpoint, body);
             }
           } else if (res.status === 401) {
-            const body = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(
-              () => ''
-            );
-            this.authFailureHook?.({ endpoint, status: 401 });
-            throw new RebeccaApiError(res.status, endpoint, body);
+            // Static API key hit 401: for idempotent GET requests, pause briefly and retry once
+            // to absorb momentary panel-restart 401s before declaring a revoked key.
+            if (method === 'GET' && !authRefreshed) {
+              await cancelResponseBody(res);
+              outcome = { kind: 'transient_apikey_401_retry' };
+            } else {
+              const body = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(
+                () => ''
+              );
+              this.recordConfirmedAuthFailure(endpoint, 401, authRefreshed);
+              throw new RebeccaApiError(res.status, endpoint, body);
+            }
           } else if (res.status === 429) {
             // 429 proves the panel is reachable; never trip the origin-down circuit breaker.
             if (this.circuitState === 'HALF_OPEN' || holdsHalfOpenProbe) {
@@ -1216,6 +1272,17 @@ export class RebeccaApiClient {
 
       if (outcome!.kind === 'auth_retry') {
         this.invalidateToken(token);
+        return await this.request(endpoint, options, attempt, requestDispatched, true);
+      }
+
+      if (outcome!.kind === 'transient_apikey_401_retry') {
+        logger.warn(
+          { endpoint: safeEndpointForLogs(endpoint) },
+          'Rebecca API returned HTTP 401 with static API key on GET; retrying once to filter transient restart'
+        );
+        if (this.transientAuthRetryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, this.transientAuthRetryDelayMs));
+        }
         return await this.request(endpoint, options, attempt, requestDispatched, true);
       }
 
@@ -1852,6 +1919,13 @@ export class RebeccaApiClient {
         this.invalidateToken(token);
         token = await this.getAuthToken(true);
         res = await probe(endpoint, token);
+      } else if (res.status === 401 && this.apiKey) {
+        // Retry once after a short pause to distinguish momentary panel restarts from a revoked key.
+        await cancelResponseBody(res);
+        if (this.transientAuthRetryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, this.transientAuthRetryDelayMs));
+        }
+        res = await probe(endpoint, token);
       }
       if (res.status === 404) {
         await cancelResponseBody(res);
@@ -1861,10 +1935,11 @@ export class RebeccaApiClient {
 
       if (res.status === 401) {
         await cancelResponseBody(res);
-        this.authFailureHook?.({ endpoint, status: 401 });
+        this.recordConfirmedAuthFailure(endpoint, 401, true);
         return false;
       }
       if (res.ok) {
+        this.consecutiveAuthFailures = 0;
         if (endpoint === primaryEndpoint) {
           // Verify admin account isn't disabled/expired when `/api/admin` returns JSON.
           const raw = await readResponseTextWithLimit(res, MAX_REBECCA_ERROR_BODY_BYTES).catch(

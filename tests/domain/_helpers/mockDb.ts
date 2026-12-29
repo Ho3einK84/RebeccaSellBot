@@ -176,6 +176,11 @@ export function createMockDb(script: MockDbScript = {}) {
       ) {
         return executeSelect().then(onfulfilled, onrejected);
       },
+      catch<TResult = never>(
+        onrejected?: ((reason: unknown) => TResult | PromiseLike<TResult>) | null
+      ) {
+        return executeSelect().catch(onrejected);
+      },
     };
     return chain;
   }

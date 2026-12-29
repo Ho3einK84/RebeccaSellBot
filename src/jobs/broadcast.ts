@@ -312,93 +312,126 @@ export async function processNextBroadcast(
     }
 
     const pendingInBatch = new Set<number>(recipients);
+    let longFloodWaitSeconds = 0;
+    const batchAbortController = new AbortController();
+    const onOuterAbort = () => batchAbortController.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) {
+        batchAbortController.abort(signal.reason);
+      } else {
+        signal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+    }
+    const batchSignal = batchAbortController.signal;
 
-    await forEachConcurrent(
-      recipients,
-      concurrency,
-      async (telegramId) => {
-        for (let attempt = 0; ; attempt += 1) {
-          if (signal?.aborted) return;
-          const waitMs = cooldownUntil - Date.now();
-          if (waitMs > 0) {
-            const continued = await sleepWithSignal(waitMs, signal);
-            if (!continued) return;
-          }
-
-          try {
-            const jobRow = current as Partial<BroadcastJob> & { message: string };
-            const hasRichOptions =
-              Boolean(jobRow.mediaFileId) ||
-              Boolean(jobRow.buttonsJson) ||
-              Boolean(jobRow.disableNotification) ||
-              Boolean(jobRow.pinMessage) ||
-              jobRow.parseMode === 'HTML' ||
-              jobRow.parseMode === 'Markdown';
-            if (hasRichOptions) {
-              await deliverRichTelegramMessage(telegramApi, telegramId, jobRow, {
-                webAppUrl: options.webAppUrl,
-              });
-            } else {
-              await telegramApi.sendMessage(telegramId, current.message);
-            }
-          } catch (err) {
-            const retryAfter = extractRetryAfterSeconds(err);
-            if (retryAfter !== undefined && attempt < BROADCAST_MAX_RATE_LIMIT_RETRIES) {
-              if (retryAfter > 60) {
-                logger.warn(
-                  { retryAfter, broadcastId: current.id, telegramId },
-                  'Broadcast retry_after exceeds 60s lock budget; releasing remaining batch'
-                );
-                return;
-              }
-              const backoffMs = retryAfter * 1000;
-              cooldownUntil = Math.max(cooldownUntil, Date.now() + backoffMs);
-              logger.warn(
-                { retryAfter, broadcastId: current.id, attempt: attempt + 1 },
-                'Broadcast rate limit reached; backing off before retry'
-              );
-              const continued = await sleepWithSignal(backoffMs, signal);
+    try {
+      await forEachConcurrent(
+        recipients,
+        concurrency,
+        async (telegramId) => {
+          for (let attempt = 0; ; attempt += 1) {
+            if (batchSignal.aborted) return;
+            const waitMs = cooldownUntil - Date.now();
+            if (waitMs > 0) {
+              const continued = await sleepWithSignal(waitMs, batchSignal);
               if (!continued) return;
-              continue;
             }
 
+            try {
+              const jobRow = current as Partial<BroadcastJob> & { message: string };
+              const hasRichOptions =
+                Boolean(jobRow.mediaFileId) ||
+                Boolean(jobRow.buttonsJson) ||
+                Boolean(jobRow.disableNotification) ||
+                Boolean(jobRow.pinMessage) ||
+                jobRow.parseMode === 'HTML' ||
+                jobRow.parseMode === 'Markdown';
+              if (hasRichOptions) {
+                await deliverRichTelegramMessage(telegramApi, telegramId, jobRow, {
+                  webAppUrl: options.webAppUrl,
+                });
+              } else {
+                await telegramApi.sendMessage(telegramId, current.message);
+              }
+            } catch (err) {
+              const retryAfter = extractRetryAfterSeconds(err);
+              if (retryAfter !== undefined && attempt < BROADCAST_MAX_RATE_LIMIT_RETRIES) {
+                if (retryAfter > 60) {
+                  longFloodWaitSeconds = Math.max(longFloodWaitSeconds, retryAfter);
+                  cooldownUntil = Math.max(cooldownUntil, Date.now() + retryAfter * 1000);
+                  logger.warn(
+                    { retryAfter, broadcastId: current.id, telegramId },
+                    'Broadcast retry_after exceeds 60s lock budget; releasing remaining batch and pausing'
+                  );
+                  batchAbortController.abort();
+                  return;
+                }
+                const backoffMs = retryAfter * 1000;
+                cooldownUntil = Math.max(cooldownUntil, Date.now() + backoffMs);
+                logger.warn(
+                  { retryAfter, broadcastId: current.id, attempt: attempt + 1 },
+                  'Broadcast rate limit reached; backing off before retry'
+                );
+                const continued = await sleepWithSignal(backoffMs, batchSignal);
+                if (!continued) return;
+                continue;
+              }
+
+              pendingInBatch.delete(telegramId);
+              await broadcastService.markRecipientFailed(current.id, telegramId, err);
+              logger.warn(
+                { err, telegramId, broadcastId: current.id },
+                'Broadcast recipient failed'
+              );
+              return;
+            }
+
+            // Separate DB status recording from Telegram send so a transient DB
+            // failure never triggers duplicate message delivery or false failure.
             pendingInBatch.delete(telegramId);
-            await broadcastService.markRecipientFailed(current.id, telegramId, err);
-            logger.warn({ err, telegramId, broadcastId: current.id }, 'Broadcast recipient failed');
+            try {
+              await broadcastService.markRecipientSent(current.id, telegramId);
+            } catch (dbErr) {
+              logger.error(
+                { err: dbErr, telegramId, broadcastId: current.id },
+                'Broadcast message delivered but failed to record sent status in DB'
+              );
+            }
             return;
           }
+        },
+        { signal: batchSignal, continueOnError: true }
+      );
+    } finally {
+      signal?.removeEventListener('abort', onOuterAbort);
+    }
 
-          // Separate DB status recording from Telegram send so a transient DB
-          // failure never triggers duplicate message delivery or false failure.
-          pendingInBatch.delete(telegramId);
-          try {
-            await broadcastService.markRecipientSent(current.id, telegramId);
-          } catch (dbErr) {
-            logger.error(
-              { err: dbErr, telegramId, broadcastId: current.id },
-              'Broadcast message delivered but failed to record sent status in DB'
-            );
-          }
-          return;
-        }
-      },
-      { signal, continueOnError: true }
-    );
-
-    // If shutdown aborted mid-batch, immediately release unprocessed claimed
-    // recipients back to `pending` instead of waiting for the 10-min stale timeout.
-    if (signal?.aborted && pendingInBatch.size > 0) {
+    // Always release any unprocessed claimed recipients back to `pending` (both on
+    // graceful shutdown AND on long FloodWait > 60s) instead of stranding them for 10 minutes.
+    if (pendingInBatch.size > 0) {
       if (typeof broadcastService.releaseClaimedRecipients === 'function') {
         await broadcastService
           .releaseClaimedRecipients(current.id, [...pendingInBatch])
           .catch((err) => {
             logger.warn(
               { err, broadcastId: current.id, count: pendingInBatch.size },
-              'Failed to release claimed broadcast recipients during shutdown'
+              'Failed to release claimed broadcast recipients'
             );
           });
       }
+    }
+
+    if (signal?.aborted) {
       return true;
+    }
+
+    if (longFloodWaitSeconds > 0) {
+      const pauseMs = Math.max(0, cooldownUntil - Date.now());
+      if (pauseMs > 0) {
+        const continued = await sleepWithSignal(pauseMs, signal);
+        if (!continued) return true;
+      }
+      continue;
     }
 
     if (interBatchDelayMs > 0) {

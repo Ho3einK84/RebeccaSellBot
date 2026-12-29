@@ -360,12 +360,13 @@ describe('TranslationService & Catalog Standards', () => {
     expect(onlyWallet.length).toBeGreaterThan(0);
     expect(onlyWallet.every((k) => k.startsWith('topup_'))).toBe(true);
 
-    // Reload failure resets stale cache to safe hardcoded fallbacks
+    // Reload failure preserves last known healthy cache instead of wiping to empty defaults
     getDbMock.mockReturnValue(
       createMockDb({ selectResults: [new Error('database unavailable')] }).db as never
     );
-    await service.reloadCache();
-    expect(service.get('main_menu', 'en')).toBe(DEFAULT_SETTINGS['en.main_menu']);
+    const reloadedOk = await service.reloadCache();
+    expect(reloadedOk).toBe(false);
+    expect(service.get('main_menu', 'en')).toBe('Admin Customized Menu');
 
     expect(CONFIGURATION_DEFAULTS.custom_min_gb).toBe('5');
     expect(CONFIGURATION_DEFAULTS.custom_max_gb).toBe('500');

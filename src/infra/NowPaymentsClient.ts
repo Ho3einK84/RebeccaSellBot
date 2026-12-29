@@ -241,11 +241,109 @@ export function verifyNowPaymentsSignature(
   return crypto.timingSafeEqual(receivedBuf, expectedBuf);
 }
 
+export class NowPaymentsCircuitOpenError extends Error {
+  constructor(endpoint: string) {
+    super(`NOWPayments API circuit breaker is open for ${endpoint}`);
+    this.name = 'NowPaymentsCircuitOpenError';
+  }
+}
+
+export interface NowPaymentsClientOptions {
+  timeoutMs?: number;
+  maxGetRetries?: number;
+  baseBackoffMs?: number;
+  circuitFailureThreshold?: number;
+  circuitOpenCooldownMs?: number;
+}
+
+const RETRYABLE_NOWPAYMENTS_STATUSES = new Set([
+  408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524,
+]);
+
 export class NowPaymentsClient {
   private readonly timeoutMs: number;
+  private readonly maxGetRetries: number;
+  private readonly baseBackoffMs: number;
+  private readonly circuitFailureThreshold: number;
+  private readonly circuitOpenCooldownMs: number;
+  private circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN' = 'CLOSED';
+  private consecutiveFailures = 0;
+  private circuitOpenedAt = 0;
+  private halfOpenProbeInFlight = false;
 
-  constructor(options: { timeoutMs?: number } = {}) {
+  constructor(options: NowPaymentsClientOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.maxGetRetries = Math.max(0, Math.min(4, Math.trunc(options.maxGetRetries ?? 2)));
+    this.baseBackoffMs = Math.max(0, Math.trunc(options.baseBackoffMs ?? 250));
+    this.circuitFailureThreshold = Math.max(1, Math.trunc(options.circuitFailureThreshold ?? 3));
+    this.circuitOpenCooldownMs = Math.max(
+      1_000,
+      Math.trunc(options.circuitOpenCooldownMs ?? 30_000)
+    );
+  }
+
+  getCircuitState(): 'CLOSED' | 'OPEN' | 'HALF_OPEN' {
+    if (
+      this.circuitState === 'OPEN' &&
+      Date.now() - this.circuitOpenedAt >= this.circuitOpenCooldownMs
+    ) {
+      return 'HALF_OPEN';
+    }
+    return this.circuitState;
+  }
+
+  isCircuitOpen(): boolean {
+    return (
+      this.circuitState === 'OPEN' && Date.now() - this.circuitOpenedAt < this.circuitOpenCooldownMs
+    );
+  }
+
+  resetCircuitBreaker(): void {
+    this.circuitState = 'CLOSED';
+    this.consecutiveFailures = 0;
+    this.circuitOpenedAt = 0;
+    this.halfOpenProbeInFlight = false;
+  }
+
+  private acquireCircuitPermit(endpoint: string): boolean {
+    if (this.circuitState === 'OPEN') {
+      if (Date.now() - this.circuitOpenedAt < this.circuitOpenCooldownMs) {
+        throw new NowPaymentsCircuitOpenError(endpoint);
+      }
+      this.circuitState = 'HALF_OPEN';
+      this.halfOpenProbeInFlight = true;
+      return true;
+    }
+    if (this.circuitState === 'HALF_OPEN') {
+      if (this.halfOpenProbeInFlight) {
+        throw new NowPaymentsCircuitOpenError(endpoint);
+      }
+      this.halfOpenProbeInFlight = true;
+      return true;
+    }
+    return false;
+  }
+
+  private recordCircuitSuccess(): void {
+    if (
+      this.circuitState !== 'CLOSED' ||
+      this.consecutiveFailures > 0 ||
+      this.halfOpenProbeInFlight
+    ) {
+      this.resetCircuitBreaker();
+    }
+  }
+
+  private recordCircuitFailure(): void {
+    this.consecutiveFailures += 1;
+    this.halfOpenProbeInFlight = false;
+    if (
+      this.consecutiveFailures >= this.circuitFailureThreshold ||
+      this.circuitState === 'HALF_OPEN'
+    ) {
+      this.circuitState = 'OPEN';
+      this.circuitOpenedAt = Date.now();
+    }
   }
 
   private resolveBaseUrl(sandbox?: boolean): string {
@@ -255,10 +353,15 @@ export class NowPaymentsClient {
   async getApiStatus(sandbox = false): Promise<{ ok: boolean; message: string }> {
     const endpoint = '/v1/status';
     const url = `${this.resolveBaseUrl(sandbox)}${endpoint}`;
-    const { response, text } = await this.fetchTextWithTimeout(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    const { response, text } = await this.fetchWithResilience(
+      endpoint,
+      url,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      true
+    );
     if (!response.ok) {
       throw new NowPaymentsApiError(response.status, endpoint, extractErrorMessage(text));
     }
@@ -281,13 +384,18 @@ export class NowPaymentsClient {
     }
     const endpoint = '/v1/currencies?fixed_rate=true';
     const url = `${this.resolveBaseUrl(sandbox)}${endpoint}`;
-    const { response, text } = await this.fetchTextWithTimeout(url, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        'x-api-key': cleanKey,
+    const { response, text } = await this.fetchWithResilience(
+      endpoint,
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'x-api-key': cleanKey,
+        },
       },
-    });
+      true
+    );
     if (!response.ok) {
       return {
         ok: false,
@@ -318,15 +426,21 @@ export class NowPaymentsClient {
       ...(params.cancelUrl ? { cancel_url: params.cancelUrl } : {}),
     };
 
-    const { response, text } = await this.fetchTextWithTimeout(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-api-key': apiKey,
+    // POST /v1/invoice is non-idempotent: protect via circuit breaker, never auto-retry.
+    const { response, text } = await this.fetchWithResilience(
+      endpoint,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-api-key': apiKey,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      false
+    );
 
     if (!response.ok) {
       logger.warn(
@@ -364,13 +478,18 @@ export class NowPaymentsClient {
     const endpoint = `/v1/payment/${encodeURIComponent(cleanId)}`;
     const url = `${this.resolveBaseUrl(sandbox)}${endpoint}`;
 
-    const { response, text } = await this.fetchTextWithTimeout(url, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        'x-api-key': cleanKey,
+    const { response, text } = await this.fetchWithResilience(
+      endpoint,
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'x-api-key': cleanKey,
+        },
       },
-    });
+      true
+    );
 
     if (!response.ok) {
       logger.warn(
@@ -402,6 +521,92 @@ export class NowPaymentsClient {
       outcomeAmount: parsed.data.outcome_amount,
       outcomeCurrency: parsed.data.outcome_currency ?? null,
     };
+  }
+
+  /**
+   * Execute HTTP request guarded by the circuit breaker, with bounded
+   * exponential retry/backoff strictly for idempotent GET requests.
+   */
+  private async fetchWithResilience(
+    endpoint: string,
+    url: string,
+    init: RequestInit,
+    idempotentGet: boolean
+  ): Promise<{ response: Response; text: string }> {
+    const holdsHalfOpenProbe = this.acquireCircuitPermit(endpoint);
+    const maxAttempts = idempotentGet ? this.maxGetRetries + 1 : 1;
+
+    try {
+      let lastNetworkError: unknown;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          const result = await this.fetchTextWithTimeout(url, init);
+          if (result.response.ok) {
+            this.recordCircuitSuccess();
+            return result;
+          }
+          const isRetryableStatus = RETRYABLE_NOWPAYMENTS_STATUSES.has(result.response.status);
+          if (idempotentGet && isRetryableStatus && attempt + 1 < maxAttempts) {
+            const backoffMs = this.computeRetryDelayMs(attempt, result.response);
+            logger.warn(
+              { status: result.response.status, endpoint, attempt: attempt + 1, backoffMs },
+              'NOWPayments idempotent GET returned retryable status; backing off'
+            );
+            if (backoffMs > 0) {
+              await new Promise((r) => setTimeout(r, backoffMs));
+            }
+            continue;
+          }
+          if (result.response.status >= 500) {
+            this.recordCircuitFailure();
+          } else {
+            // 4xx (other than 408/5xx) confirms NOWPayments is reachable.
+            this.recordCircuitSuccess();
+          }
+          return result;
+        } catch (err) {
+          lastNetworkError = err;
+          const isOversize =
+            err instanceof Error && err.message === 'NOWPAYMENTS_RESPONSE_TOO_LARGE';
+          if (isOversize) {
+            throw err;
+          }
+          if (idempotentGet && attempt + 1 < maxAttempts) {
+            const backoffMs = this.computeRetryDelayMs(attempt);
+            logger.warn(
+              { err, endpoint, attempt: attempt + 1, backoffMs },
+              'NOWPayments idempotent GET network failure; backing off'
+            );
+            if (backoffMs > 0) {
+              await new Promise((r) => setTimeout(r, backoffMs));
+            }
+            continue;
+          }
+          this.recordCircuitFailure();
+          throw err;
+        }
+      }
+      this.recordCircuitFailure();
+      throw lastNetworkError ?? new Error('NOWPAYMENTS_REQUEST_FAILED');
+    } finally {
+      if (holdsHalfOpenProbe) {
+        this.halfOpenProbeInFlight = false;
+      }
+    }
+  }
+
+  private computeRetryDelayMs(attempt: number, response?: Response): number {
+    const retryAfterHeader = response?.headers?.get?.('retry-after')?.trim();
+    if (retryAfterHeader) {
+      const seconds = Number(retryAfterHeader);
+      if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.min(3_000, Math.round(seconds * 1_000));
+      }
+    }
+    if (this.baseBackoffMs <= 0) return 0;
+    const exp = Math.min(2_000, this.baseBackoffMs * 2 ** attempt);
+    const jitter = Math.floor(Math.random() * Math.min(100, exp));
+    return exp + jitter;
   }
 
   /**

@@ -135,7 +135,7 @@ describe('NowPaymentsClient & Signature Verification', () => {
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 403 })
       )
-      .mockRejectedValueOnce(new Error('network timeout'));
+      .mockRejectedValue(new Error('network timeout'));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = new NowPaymentsClient();

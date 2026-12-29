@@ -99,7 +99,135 @@ export class PostgresAdvisoryJobLockProvider implements JobLockProvider {
   }
 }
 
-/** Local single-flight plus cross-replica advisory-lock execution with AbortSignal support. */
+export const DEFAULT_JOB_LEASE_MS = 60_000;
+export const DEFAULT_JOB_LEASE_HEARTBEAT_MS = 20_000;
+
+export interface PostgresLeaseJobLockOptions {
+  leaseMs?: number;
+  heartbeatMs?: number;
+}
+
+/**
+ * Row-based PostgreSQL job lease provider backed by `job_leases`.
+ *
+ * Unlike session-scoped `pg_try_advisory_lock`, each acquire/heartbeat/release
+ * executes a single short query on `getPool()` and releases the socket
+ * immediately, so 14+ concurrent background workers can never pin or exhaust
+ * the primary database connection pool (keeping `/api/health` and live user
+ * queries responsive under load).
+ */
+export class PostgresLeaseJobLockProvider implements JobLockProvider {
+  private readonly leaseMs: number;
+  private readonly heartbeatMs: number;
+
+  constructor(options: PostgresLeaseJobLockOptions = {}) {
+    this.leaseMs = Math.max(5_000, Math.trunc(options.leaseMs ?? DEFAULT_JOB_LEASE_MS));
+    this.heartbeatMs = Math.max(
+      1_000,
+      Math.min(
+        Math.trunc(options.heartbeatMs ?? DEFAULT_JOB_LEASE_HEARTBEAT_MS),
+        Math.floor(this.leaseMs / 2)
+      )
+    );
+  }
+
+  async tryAcquire(
+    name: string,
+    options?: JobLockAcquireOptions
+  ): Promise<(() => Promise<void>) | null> {
+    const pool = getPool();
+    const ownerId = crypto.randomUUID();
+
+    const acquired = await pool.query<{ owner_id: string }>(
+      `INSERT INTO "job_leases" ("job_name", "owner_id", "acquired_at", "lease_expires_at")
+       VALUES ($1, $2, now(), now() + ($3::bigint * interval '1 millisecond'))
+       ON CONFLICT ("job_name") DO UPDATE
+       SET "owner_id" = EXCLUDED."owner_id",
+           "acquired_at" = now(),
+           "lease_expires_at" = EXCLUDED."lease_expires_at"
+       WHERE "job_leases"."lease_expires_at" <= now()
+       RETURNING "owner_id"`,
+      [name, ownerId, this.leaseMs]
+    );
+
+    if (acquired.rows[0]?.owner_id !== ownerId) {
+      return null;
+    }
+
+    let released = false;
+    let renewing = false;
+    let leaseLost = false;
+    let lastRenewedAt = Date.now();
+
+    const markLost = (reason: string) => {
+      if (released || leaseLost) return;
+      leaseLost = true;
+      clearInterval(heartbeat);
+      const err = new Error(`Job lease lost for "${name}" (${reason})`);
+      logger.error(
+        { err, job: name, reason },
+        'PostgreSQL job lease lost; aborting in-flight job to prevent split-brain'
+      );
+      try {
+        options?.onLost?.(err);
+      } catch {
+        // never throw inside heartbeat handler
+      }
+    };
+
+    const heartbeat = setInterval(() => {
+      if (released || renewing || leaseLost) return;
+      renewing = true;
+      void pool
+        .query<{ owner_id: string }>(
+          `UPDATE "job_leases"
+           SET "lease_expires_at" = now() + ($3::bigint * interval '1 millisecond')
+           WHERE "job_name" = $1 AND "owner_id" = $2 AND "lease_expires_at" > now()
+           RETURNING "owner_id"`,
+          [name, ownerId, this.leaseMs]
+        )
+        .then((res) => {
+          if (released) return;
+          const updated = Array.isArray(res.rows)
+            ? res.rows.length
+            : typeof res.rowCount === 'number'
+              ? res.rowCount
+              : 0;
+          if (updated === 0) {
+            markLost('heartbeat_zero_rows_updated');
+            return;
+          }
+          lastRenewedAt = Date.now();
+        })
+        .catch((err: unknown) => {
+          logger.warn({ err, job: name }, 'Failed to renew PostgreSQL job lease');
+          if (Date.now() - lastRenewedAt >= this.leaseMs) {
+            markLost('heartbeat_renewal_expired');
+          }
+        })
+        .finally(() => {
+          renewing = false;
+        });
+    }, this.heartbeatMs);
+    heartbeat.unref?.();
+
+    return async () => {
+      if (released) return;
+      released = true;
+      clearInterval(heartbeat);
+      try {
+        await pool.query(`DELETE FROM "job_leases" WHERE "job_name" = $1 AND "owner_id" = $2`, [
+          name,
+          ownerId,
+        ]);
+      } catch (err) {
+        logger.error({ err, job: name }, 'Failed to release PostgreSQL job lease');
+      }
+    };
+  }
+}
+
+/** Local single-flight plus cross-replica distributed-lock execution with AbortSignal support. */
 export class JobRunner {
   private readonly running = new Set<string>();
   private readonly activeControllers = new Map<string, AbortController>();
@@ -109,7 +237,7 @@ export class JobRunner {
   private shutdownAborted = false;
 
   constructor(
-    private readonly lockProvider: JobLockProvider = new PostgresAdvisoryJobLockProvider()
+    private readonly lockProvider: JobLockProvider = new PostgresLeaseJobLockProvider()
   ) {}
 
   registerObserver(observer: JobLifecycleObserver): () => void {

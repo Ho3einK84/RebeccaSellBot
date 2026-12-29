@@ -18,7 +18,7 @@
 import crypto from 'node:crypto';
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { observedConfigLifecycle } from '../domain/services/ConfigLifecycle.js';
 import type { ConfigService } from '../domain/services/ConfigService.js';
 import {
@@ -30,12 +30,10 @@ import {
   expiredCleanupWarnDays,
   type SettingReader,
 } from '../domain/services/FeatureSettings.js';
-import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
 import {
   RebeccaApiError,
   RebeccaOriginDownError,
-  rebeccaGetUser,
   type RebeccaService,
   type RebeccaUserDetail,
 } from '../domain/services/RebeccaService.js';
@@ -55,9 +53,11 @@ import { localizedNumberForLocale, tForLocale, tmForLocale } from '../telegram/l
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../telegram/rendering.js';
 import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { jobRunner } from './workerRuntime.js';
+import { PanelBulkSnapshotLoader } from './panelBulkSnapshot.js';
 import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
 
 const MS_PER_DAY = 86_400_000;
+const EXPIRED_CLEANUP_PAGE_SIZE = 200;
 
 export const CLEANUP_WARNING_TYPES = [
   'expired_cleanup_warn_first',
@@ -69,6 +69,7 @@ export interface ExpiredConfigCandidate {
   id: string;
   telegramId: number;
   panelId: string;
+  serviceId?: number | null;
   configUsername: string;
   remoteUserId?: number | null;
   remoteCreatedAt?: string | null;
@@ -114,6 +115,12 @@ export interface ExpiredCleanupAuditEntry {
 export interface ExpiredConfigCleanupStore {
   listExpiredCandidates(
     now: Date,
+    options?: { includeLimited?: boolean }
+  ): Promise<ExpiredConfigCandidate[]>;
+  listExpiredCandidatesPage?(
+    now: Date,
+    afterId: string | null,
+    limit: number,
     options?: { includeLimited?: boolean }
   ): Promise<ExpiredConfigCandidate[]>;
   syncLocalConfigCache(
@@ -183,6 +190,29 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
     now: Date,
     options?: { includeLimited?: boolean }
   ): Promise<ExpiredConfigCandidate[]> {
+    const all: ExpiredConfigCandidate[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await this.listExpiredCandidatesPage(
+        now,
+        cursor,
+        EXPIRED_CLEANUP_PAGE_SIZE,
+        options
+      );
+      if (page.length === 0) break;
+      all.push(...page);
+      if (page.length < EXPIRED_CLEANUP_PAGE_SIZE) break;
+      cursor = page[page.length - 1]!.id;
+    }
+    return all;
+  }
+
+  async listExpiredCandidatesPage(
+    now: Date,
+    afterId: string | null,
+    limit: number,
+    options?: { includeLimited?: boolean }
+  ): Promise<ExpiredConfigCandidate[]> {
     const nowSec = Math.floor(now.getTime() / 1000);
     const includeLimited = options?.includeLimited === true;
     const rows = await getDb()
@@ -190,6 +220,7 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
         id: userConfigs.id,
         telegramId: userConfigs.telegramId,
         panelId: userConfigs.panelId,
+        serviceId: userConfigs.serviceId,
         configUsername: userConfigs.configUsername,
         remoteUserId: userConfigs.remoteUserId,
         remoteCreatedAt: userConfigs.remoteCreatedAt,
@@ -219,9 +250,12 @@ export class PostgresExpiredConfigCleanupStore implements ExpiredConfigCleanupSt
               lte(userConfigs.panelExpire, nowSec),
               or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
             )
-          )
+          ),
+          ...(afterId ? [gt(userConfigs.id, afterId)] : [])
         )
-      );
+      )
+      .orderBy(asc(userConfigs.id))
+      .limit(limit);
 
     return rows.map(({ locale, groupId, groupExpiresAt, groupIsDefault, ...row }) => {
       const hasActiveVipGroup =
@@ -433,68 +467,238 @@ export async function runExpiredConfigCleanupCycle(
   const nowMs = now.getTime();
   const nowSec = Math.floor(nowMs / 1000);
 
-  let candidates: ExpiredConfigCandidate[];
-  try {
-    candidates = await store.listExpiredCandidates(now, { includeLimited });
-  } catch (err) {
-    logger.error({ err }, 'Expired cleanup: failed to query candidate configs from DB');
-    throw err;
-  }
-
-  if (excludeVip) {
-    candidates = candidates.filter((c) => !c.isVipGroup);
-  }
-
   const downPanels = new Set<string>();
+  const snapshotLoader = new PanelBulkSnapshotLoader(deps.panels, downPanels);
+  const usePagination = typeof store.listExpiredCandidatesPage === 'function';
+  let cursor: string | null = null;
+  let fetchedAllLegacy = false;
 
-  for (const candidate of candidates) {
+  for (;;) {
     if (signal?.aborted) break;
-    if (downPanels.has(candidate.panelId)) {
-      summary.skippedErrors += 1;
-      continue;
-    }
 
-    summary.checked += 1;
-
-    // Live verification against Rebecca BEFORE every warning or deletion.
-    let remote: RebeccaUserDetail | null = null;
-    let remoteMissing = false;
+    let rawPage: ExpiredConfigCandidate[];
     try {
-      remote = await rebeccaGetUser(getRebeccaService(deps.panels, candidate.panelId), {
-        username: candidate.configUsername,
-        remoteUserId: candidate.remoteUserId,
-      });
-      if (remote.status === 'deleted') {
-        remoteMissing = true;
+      if (usePagination) {
+        rawPage = await store.listExpiredCandidatesPage!(now, cursor, EXPIRED_CLEANUP_PAGE_SIZE, {
+          includeLimited,
+        });
+      } else {
+        if (fetchedAllLegacy) break;
+        rawPage = await store.listExpiredCandidates(now, { includeLimited });
+        fetchedAllLegacy = true;
       }
     } catch (err) {
-      if (err instanceof RebeccaApiError && err.status === 404) {
-        remoteMissing = true;
-      } else if (err instanceof RebeccaOriginDownError) {
-        downPanels.add(candidate.panelId);
-        summary.skippedErrors += 1;
-        logger.warn(
-          { panelId: candidate.panelId, configUsername: candidate.configUsername },
-          'Expired cleanup: Rebecca panel origin down, skipping remaining configs for panel'
-        );
-        continue;
-      } else {
-        summary.skippedErrors += 1;
-        logger.warn(
-          { err, panelId: candidate.panelId, configUsername: candidate.configUsername },
-          'Expired cleanup: live remote verification failed, skipping safely'
-        );
-        continue;
-      }
+      logger.error({ err }, 'Expired cleanup: failed to query candidate configs from DB');
+      throw err;
     }
 
-    if (remoteMissing) {
+    if (rawPage.length === 0) break;
+
+    const candidates = excludeVip ? rawPage.filter((c) => !c.isVipGroup) : rawPage;
+
+    const candidatesByPanel = new Map<string, ExpiredConfigCandidate[]>();
+    for (const candidate of candidates) {
+      const bucket = candidatesByPanel.get(candidate.panelId) ?? [];
+      bucket.push(candidate);
+      candidatesByPanel.set(candidate.panelId, bucket);
+    }
+
+    const pageSnapshots = new Map<
+      string,
+      Awaited<ReturnType<PanelBulkSnapshotLoader['loadForPanelPage']>>
+    >();
+    for (const [panelId, panelCandidates] of candidatesByPanel) {
+      if (signal?.aborted) break;
+      if (downPanels.has(panelId)) continue;
+      pageSnapshots.set(
+        panelId,
+        await snapshotLoader.loadForPanelPage(panelId, panelCandidates, signal)
+      );
+    }
+
+    for (const candidate of candidates) {
+      if (signal?.aborted) break;
+      if (downPanels.has(candidate.panelId)) {
+        summary.skippedErrors += 1;
+        continue;
+      }
+
+      summary.checked += 1;
+
+      // Live / bulk-snapshot verification against Rebecca BEFORE every warning or deletion.
+      // Any candidate absent from a bulk snapshot still receives a direct live `rebeccaGetUser`
+      // call so 404/remote-missing is never inferred from a partial listing.
+      let remote: RebeccaUserDetail | null = null;
+      let remoteMissing = false;
       try {
-        const deleted = await deps.configService.deleteConfigCompletely(
-          candidate.configUsername,
-          candidate.panelId
+        remote = await snapshotLoader.resolveCandidate(
+          candidate,
+          pageSnapshots.get(candidate.panelId) ?? null
         );
-        if (deleted) {
+        if (remote.status === 'deleted') {
+          remoteMissing = true;
+        }
+      } catch (err) {
+        if (err instanceof RebeccaApiError && err.status === 404) {
+          remoteMissing = true;
+        } else if (err instanceof RebeccaOriginDownError) {
+          downPanels.add(candidate.panelId);
+          summary.skippedErrors += 1;
+          logger.warn(
+            { panelId: candidate.panelId, configUsername: candidate.configUsername },
+            'Expired cleanup: Rebecca panel origin down, skipping remaining configs for panel'
+          );
+          continue;
+        } else {
+          summary.skippedErrors += 1;
+          logger.warn(
+            { err, panelId: candidate.panelId, configUsername: candidate.configUsername },
+            'Expired cleanup: live remote verification failed, skipping safely'
+          );
+          continue;
+        }
+      }
+
+      if (remoteMissing) {
+        try {
+          const deleted = await deps.configService.deleteConfigCompletely(
+            candidate.configUsername,
+            candidate.panelId
+          );
+          if (deleted) {
+            if (store.deactivateNotifications) {
+              await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
+                logger.warn(
+                  {
+                    err: deactivateErr,
+                    configId: candidate.id,
+                    configUsername: candidate.configUsername,
+                  },
+                  'Expired cleanup: failed to deactivate notification deliveries after remote-missing purge'
+                );
+              });
+            }
+            await store.recordCleanupAudit({
+              configId: candidate.id,
+              telegramId: candidate.telegramId,
+              panelId: candidate.panelId,
+              configUsername: candidate.configUsername,
+              panelExpire: candidate.panelExpire,
+              graceDays,
+              reason: 'remote_missing',
+              now,
+            });
+            summary.deleted += 1;
+            logger.info(
+              { configId: candidate.id, configUsername: candidate.configUsername },
+              'Expired cleanup: purged stale local config already missing on panel'
+            );
+          }
+        } catch (err) {
+          summary.skippedErrors += 1;
+          logger.warn(
+            { err, configId: candidate.id, configUsername: candidate.configUsername },
+            'Expired cleanup: failed to purge remote-missing config'
+          );
+        }
+        continue;
+      }
+
+      if (!remote) {
+        continue;
+      }
+
+      const isLimitedEligible = includeLimited && remote.status === 'limited';
+      const remoteExpireSec =
+        typeof remote.expire === 'number' && remote.expire > 0 ? remote.expire : null;
+      const isUnexpiredLive =
+        !isLimitedEligible &&
+        ((remoteExpireSec !== null && remoteExpireSec > nowSec) ||
+          (remoteExpireSec === null &&
+            (remote.status === 'active' || remote.status === 'on_hold')));
+
+      if (isUnexpiredLive) {
+        // Config was renewed or is still active/on-hold: NEVER delete or warn.
+        try {
+          await store.syncLocalConfigCache(candidate.id, remote, now);
+          await store.clearWarnings(candidate, now);
+          summary.renewedResynced += 1;
+        } catch (err) {
+          summary.skippedErrors += 1;
+          logger.warn(
+            { err, configId: candidate.id, configUsername: candidate.configUsername },
+            'Expired cleanup: failed to refresh local cache for unexpired config'
+          );
+        }
+        continue;
+      }
+
+      // Never fall back to stale local `candidate.panelExpire` when `remote` was retrieved:
+      // `remoteExpireSec === null` (0 or null) means unlimited expiry even when disabled.
+      const limitedAnchor = candidate.limitedSince ?? candidate.updatedAt;
+      const effectiveExpireSec = isLimitedEligible
+        ? Math.floor((limitedAnchor?.getTime() ?? nowMs) / 1000)
+        : remoteExpireSec;
+      if (
+        effectiveExpireSec === null ||
+        effectiveExpireSec <= 0 ||
+        (!isLimitedEligible && effectiveExpireSec > nowSec)
+      ) {
+        continue;
+      }
+
+      const { deleteAtMs, daysRemaining } = computeCleanupSchedule({
+        panelExpireSec: effectiveExpireSec,
+        enabledAt,
+        cleanupHoldUntil: candidate.cleanupHoldUntil,
+        graceDays,
+        nowMs,
+      });
+
+      const locale = candidate.locale ?? deps.translationService.resolveLocale();
+      const trimmedLabel = candidate.userLabel?.trim();
+      const labelPrimary = trimmedLabel
+        ? {
+            primary: {
+              emoji: '🏷️',
+              label: tForLocale(deps.translationService, locale, 'subscription_label_field'),
+              value: escapeTelegramMarkdown(trimmedLabel),
+              inline: true,
+            },
+          }
+        : {};
+
+      // Stage 3: Grace period elapsed -> permanent deletion + audit log + best-effort notice.
+      if (nowMs >= deleteAtMs) {
+        try {
+          const deleted = await deps.configService.deleteConfigCompletely(
+            candidate.configUsername,
+            candidate.panelId,
+            {
+              checkActiveIntents: true,
+              abortIfLocal: (local) =>
+                Boolean(local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > nowMs),
+              abortIfRemote: (live) => {
+                if (live.status === 'deleted') return false;
+                if (includeLimited && live.status === 'limited') return false;
+                const liveExp =
+                  typeof live.expire === 'number' && live.expire > 0 ? live.expire : null;
+                if (live.status === 'active' || live.status === 'on_hold') return true;
+                if (liveExp === null) return true;
+                const recomputed = computeCleanupSchedule({
+                  panelExpireSec: liveExp,
+                  enabledAt,
+                  cleanupHoldUntil: candidate.cleanupHoldUntil,
+                  graceDays,
+                  nowMs,
+                });
+                return nowMs < recomputed.deleteAtMs;
+              },
+            }
+          );
+          if (!deleted) {
+            continue;
+          }
           if (store.deactivateNotifications) {
             await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
               logger.warn(
@@ -503,7 +707,7 @@ export async function runExpiredConfigCleanupCycle(
                   configId: candidate.id,
                   configUsername: candidate.configUsername,
                 },
-                'Expired cleanup: failed to deactivate notification deliveries after remote-missing purge'
+                'Expired cleanup: failed to deactivate notification deliveries after deletion'
               );
             });
           }
@@ -512,160 +716,70 @@ export async function runExpiredConfigCleanupCycle(
             telegramId: candidate.telegramId,
             panelId: candidate.panelId,
             configUsername: candidate.configUsername,
-            panelExpire: candidate.panelExpire,
+            panelExpire: effectiveExpireSec,
             graceDays,
-            reason: 'remote_missing',
+            reason: 'expired_grace_elapsed',
             now,
           });
           summary.deleted += 1;
           logger.info(
-            { configId: candidate.id, configUsername: candidate.configUsername },
-            'Expired cleanup: purged stale local config already missing on panel'
-          );
-        }
-      } catch (err) {
-        summary.skippedErrors += 1;
-        logger.warn(
-          { err, configId: candidate.id, configUsername: candidate.configUsername },
-          'Expired cleanup: failed to purge remote-missing config'
-        );
-      }
-      continue;
-    }
-
-    if (!remote) {
-      continue;
-    }
-
-    const isLimitedEligible = includeLimited && remote.status === 'limited';
-    const remoteExpireSec =
-      typeof remote.expire === 'number' && remote.expire > 0 ? remote.expire : null;
-    const isUnexpiredLive =
-      !isLimitedEligible &&
-      ((remoteExpireSec !== null && remoteExpireSec > nowSec) ||
-        (remoteExpireSec === null && (remote.status === 'active' || remote.status === 'on_hold')));
-
-    if (isUnexpiredLive) {
-      // Config was renewed or is still active/on-hold: NEVER delete or warn.
-      try {
-        await store.syncLocalConfigCache(candidate.id, remote, now);
-        await store.clearWarnings(candidate, now);
-        summary.renewedResynced += 1;
-      } catch (err) {
-        summary.skippedErrors += 1;
-        logger.warn(
-          { err, configId: candidate.id, configUsername: candidate.configUsername },
-          'Expired cleanup: failed to refresh local cache for unexpired config'
-        );
-      }
-      continue;
-    }
-
-    // Never fall back to stale local `candidate.panelExpire` when `remote` was retrieved:
-    // `remoteExpireSec === null` (0 or null) means unlimited expiry even when disabled.
-    const limitedAnchor = candidate.limitedSince ?? candidate.updatedAt;
-    const effectiveExpireSec = isLimitedEligible
-      ? Math.floor((limitedAnchor?.getTime() ?? nowMs) / 1000)
-      : remoteExpireSec;
-    if (
-      effectiveExpireSec === null ||
-      effectiveExpireSec <= 0 ||
-      (!isLimitedEligible && effectiveExpireSec > nowSec)
-    ) {
-      continue;
-    }
-
-    const { deleteAtMs, daysRemaining } = computeCleanupSchedule({
-      panelExpireSec: effectiveExpireSec,
-      enabledAt,
-      cleanupHoldUntil: candidate.cleanupHoldUntil,
-      graceDays,
-      nowMs,
-    });
-
-    const locale = candidate.locale ?? deps.translationService.resolveLocale();
-    const trimmedLabel = candidate.userLabel?.trim();
-    const labelPrimary = trimmedLabel
-      ? {
-          primary: {
-            emoji: '🏷️',
-            label: tForLocale(deps.translationService, locale, 'subscription_label_field'),
-            value: escapeTelegramMarkdown(trimmedLabel),
-            inline: true,
-          },
-        }
-      : {};
-
-    // Stage 3: Grace period elapsed -> permanent deletion + audit log + best-effort notice.
-    if (nowMs >= deleteAtMs) {
-      try {
-        const deleted = await deps.configService.deleteConfigCompletely(
-          candidate.configUsername,
-          candidate.panelId,
-          {
-            checkActiveIntents: true,
-            abortIfLocal: (local) =>
-              Boolean(local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > nowMs),
-            abortIfRemote: (live) => {
-              if (live.status === 'deleted') return false;
-              if (includeLimited && live.status === 'limited') return false;
-              const liveExp =
-                typeof live.expire === 'number' && live.expire > 0 ? live.expire : null;
-              if (live.status === 'active' || live.status === 'on_hold') return true;
-              if (liveExp === null) return true;
-              const recomputed = computeCleanupSchedule({
-                panelExpireSec: liveExp,
-                enabledAt,
-                cleanupHoldUntil: candidate.cleanupHoldUntil,
-                graceDays,
-                nowMs,
-              });
-              return nowMs < recomputed.deleteAtMs;
+            {
+              configId: candidate.id,
+              telegramId: candidate.telegramId,
+              panelId: candidate.panelId,
+              configUsername: candidate.configUsername,
+              graceDays,
             },
-          }
-        );
-        if (!deleted) {
+            'Expired cleanup: permanently deleted expired config after grace period'
+          );
+        } catch (err) {
+          summary.skippedErrors += 1;
+          logger.error(
+            { err, configId: candidate.id, configUsername: candidate.configUsername },
+            'Expired cleanup: failed to delete expired config'
+          );
           continue;
         }
-        if (store.deactivateNotifications) {
-          await store.deactivateNotifications(candidate, now).catch((deactivateErr) => {
-            logger.warn(
-              {
-                err: deactivateErr,
-                configId: candidate.id,
-                configUsername: candidate.configUsername,
-              },
-              'Expired cleanup: failed to deactivate notification deliveries after deletion'
-            );
-          });
+
+        if (candidate.isBanned) {
+          continue;
         }
-        await store.recordCleanupAudit({
-          configId: candidate.id,
-          telegramId: candidate.telegramId,
-          panelId: candidate.panelId,
-          configUsername: candidate.configUsername,
-          panelExpire: effectiveExpireSec,
-          graceDays,
-          reason: 'expired_grace_elapsed',
-          now,
-        });
-        summary.deleted += 1;
-        logger.info(
-          {
-            configId: candidate.id,
-            telegramId: candidate.telegramId,
-            panelId: candidate.panelId,
-            configUsername: candidate.configUsername,
-            graceDays,
-          },
-          'Expired cleanup: permanently deleted expired config after grace period'
-        );
-      } catch (err) {
-        summary.skippedErrors += 1;
-        logger.error(
-          { err, configId: candidate.id, configUsername: candidate.configUsername },
-          'Expired cleanup: failed to delete expired config'
-        );
+
+        try {
+          const deletedText = buildUserScreen({
+            emoji: '🗑️',
+            title: tForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_deleted_title'
+            ),
+            ...labelPrimary,
+            footer: tmForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_deleted_body',
+              {
+                username: sanitizeTelegramInlineCode(candidate.configUsername),
+              }
+            ),
+            direction: locale === 'fa' ? 'rtl' : 'ltr',
+          });
+          const sent = await withUiMessageRole('notification', () =>
+            deps.telegramApi.sendMessage(candidate.telegramId, deletedText, {
+              parse_mode: 'Markdown',
+            })
+          );
+          registerDurablePushMessage(candidate.telegramId, sent?.message_id);
+        } catch (err) {
+          logger.warn(
+            {
+              errorName: err instanceof Error ? err.name : typeof err,
+              telegramId: candidate.telegramId,
+              configUsername: candidate.configUsername,
+            },
+            'Expired cleanup: failed to send deletion notice to user'
+          );
+        }
         continue;
       }
 
@@ -673,192 +787,158 @@ export async function runExpiredConfigCleanupCycle(
         continue;
       }
 
-      try {
-        const deletedText = buildUserScreen({
-          emoji: '🗑️',
-          title: tForLocale(deps.translationService, locale, 'subscription_cleanup_deleted_title'),
-          ...labelPrimary,
-          footer: tmForLocale(
-            deps.translationService,
-            locale,
-            'subscription_cleanup_deleted_body',
+      // Stage 2: Final warning window (daysRemaining <= lastWarnDays).
+      if (daysRemaining <= warnDays.lastWarnDays) {
+        let reserved: boolean;
+        try {
+          reserved = await store.reserveWarning(candidate, 'expired_cleanup_warn_last', now);
+        } catch (err) {
+          summary.skippedErrors += 1;
+          logger.warn(
+            { err, configId: candidate.id, configUsername: candidate.configUsername },
+            'Expired cleanup: failed to reserve last warning'
+          );
+          continue;
+        }
+        if (!reserved) continue;
+
+        try {
+          const text = buildUserScreen({
+            emoji: '🚨',
+            title: tForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_warn_last_title'
+            ),
+            ...labelPrimary,
+            footer: tmForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_warn_last_body',
+              {
+                username: sanitizeTelegramInlineCode(candidate.configUsername),
+                days: localizedNumberForLocale(daysRemaining, locale),
+              }
+            ),
+            direction: locale === 'fa' ? 'rtl' : 'ltr',
+          });
+          const keyboard = new InlineKeyboard().text(
+            tForLocale(deps.translationService, locale, 'subscription_cleanup_renew_button'),
+            callbackData('renew', 'open', candidate.id)
+          );
+          const sent = await withUiMessageRole('notification', () =>
+            deps.telegramApi.sendMessage(candidate.telegramId, text, {
+              parse_mode: 'Markdown',
+              reply_markup: keyboard,
+            })
+          );
+          registerDurablePushMessage(candidate.telegramId, sent?.message_id);
+          summary.lastWarningsSent += 1;
+        } catch (err) {
+          const permanent = isPermanentTelegramDeliveryError(err);
+          if (!permanent) {
+            await store
+              .releaseWarning(candidate, 'expired_cleanup_warn_last', now)
+              .catch((relErr) => {
+                logger.warn(
+                  { err: relErr, configId: candidate.id, configUsername: candidate.configUsername },
+                  'Expired cleanup: failed to release last warning reservation'
+                );
+              });
+          }
+          summary.skippedErrors += 1;
+          logger.warn(
             {
-              username: sanitizeTelegramInlineCode(candidate.configUsername),
-            }
-          ),
-          direction: locale === 'fa' ? 'rtl' : 'ltr',
-        });
-        const sent = await withUiMessageRole('notification', () =>
-          deps.telegramApi.sendMessage(candidate.telegramId, deletedText, {
-            parse_mode: 'Markdown',
-          })
-        );
-        registerDurablePushMessage(candidate.telegramId, sent?.message_id);
-      } catch (err) {
-        logger.warn(
-          {
-            errorName: err instanceof Error ? err.name : typeof err,
-            telegramId: candidate.telegramId,
-            configUsername: candidate.configUsername,
-          },
-          'Expired cleanup: failed to send deletion notice to user'
-        );
-      }
-      continue;
-    }
-
-    if (candidate.isBanned) {
-      continue;
-    }
-
-    // Stage 2: Final warning window (daysRemaining <= lastWarnDays).
-    if (daysRemaining <= warnDays.lastWarnDays) {
-      let reserved: boolean;
-      try {
-        reserved = await store.reserveWarning(candidate, 'expired_cleanup_warn_last', now);
-      } catch (err) {
-        summary.skippedErrors += 1;
-        logger.warn(
-          { err, configId: candidate.id, configUsername: candidate.configUsername },
-          'Expired cleanup: failed to reserve last warning'
-        );
+              errorName: err instanceof Error ? err.name : typeof err,
+              telegramId: candidate.telegramId,
+              configUsername: candidate.configUsername,
+              permanent,
+            },
+            permanent
+              ? 'Expired cleanup: permanent Telegram delivery error on last warning; keeping reservation'
+              : 'Expired cleanup: last warning delivery failed; reservation released'
+          );
+        }
         continue;
       }
-      if (!reserved) continue;
 
-      try {
-        const text = buildUserScreen({
-          emoji: '🚨',
-          title: tForLocale(
-            deps.translationService,
-            locale,
-            'subscription_cleanup_warn_last_title'
-          ),
-          ...labelPrimary,
-          footer: tmForLocale(
-            deps.translationService,
-            locale,
-            'subscription_cleanup_warn_last_body',
-            {
-              username: sanitizeTelegramInlineCode(candidate.configUsername),
-              days: localizedNumberForLocale(daysRemaining, locale),
-            }
-          ),
-          direction: locale === 'fa' ? 'rtl' : 'ltr',
-        });
-        const keyboard = new InlineKeyboard().text(
-          tForLocale(deps.translationService, locale, 'subscription_cleanup_renew_button'),
-          callbackData('renew', 'open', candidate.id)
-        );
-        const sent = await withUiMessageRole('notification', () =>
-          deps.telegramApi.sendMessage(candidate.telegramId, text, {
-            parse_mode: 'Markdown',
-            reply_markup: keyboard,
-          })
-        );
-        registerDurablePushMessage(candidate.telegramId, sent?.message_id);
-        summary.lastWarningsSent += 1;
-      } catch (err) {
-        const permanent = isPermanentTelegramDeliveryError(err);
-        if (!permanent) {
-          await store
-            .releaseWarning(candidate, 'expired_cleanup_warn_last', now)
-            .catch((relErr) => {
-              logger.warn(
-                { err: relErr, configId: candidate.id, configUsername: candidate.configUsername },
-                'Expired cleanup: failed to release last warning reservation'
-              );
-            });
+      // Stage 1: First warning window (lastWarnDays < daysRemaining <= firstWarnDays).
+      if (daysRemaining <= warnDays.firstWarnDays) {
+        let reserved: boolean;
+        try {
+          reserved = await store.reserveWarning(candidate, 'expired_cleanup_warn_first', now);
+        } catch (err) {
+          summary.skippedErrors += 1;
+          logger.warn(
+            { err, configId: candidate.id, configUsername: candidate.configUsername },
+            'Expired cleanup: failed to reserve first warning'
+          );
+          continue;
         }
-        summary.skippedErrors += 1;
-        logger.warn(
-          {
-            errorName: err instanceof Error ? err.name : typeof err,
-            telegramId: candidate.telegramId,
-            configUsername: candidate.configUsername,
-            permanent,
-          },
-          permanent
-            ? 'Expired cleanup: permanent Telegram delivery error on last warning; keeping reservation'
-            : 'Expired cleanup: last warning delivery failed; reservation released'
-        );
+        if (!reserved) continue;
+
+        try {
+          const text = buildUserScreen({
+            emoji: '⏳',
+            title: tForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_warn_first_title'
+            ),
+            ...labelPrimary,
+            footer: tmForLocale(
+              deps.translationService,
+              locale,
+              'subscription_cleanup_warn_first_body',
+              {
+                username: sanitizeTelegramInlineCode(candidate.configUsername),
+                days: localizedNumberForLocale(daysRemaining, locale),
+              }
+            ),
+            direction: locale === 'fa' ? 'rtl' : 'ltr',
+          });
+          const keyboard = new InlineKeyboard().text(
+            tForLocale(deps.translationService, locale, 'subscription_cleanup_renew_button'),
+            callbackData('renew', 'open', candidate.id)
+          );
+          const sent = await withUiMessageRole('notification', () =>
+            deps.telegramApi.sendMessage(candidate.telegramId, text, {
+              parse_mode: 'Markdown',
+              reply_markup: keyboard,
+            })
+          );
+          registerDurablePushMessage(candidate.telegramId, sent?.message_id);
+          summary.firstWarningsSent += 1;
+        } catch (err) {
+          const permanent = isPermanentTelegramDeliveryError(err);
+          if (!permanent) {
+            await store
+              .releaseWarning(candidate, 'expired_cleanup_warn_first', now)
+              .catch((relErr) => {
+                logger.warn(
+                  { err: relErr, configId: candidate.id, configUsername: candidate.configUsername },
+                  'Expired cleanup: failed to release first warning reservation'
+                );
+              });
+          }
+          summary.skippedErrors += 1;
+          logger.warn(
+            {
+              errorName: err instanceof Error ? err.name : typeof err,
+              telegramId: candidate.telegramId,
+              configUsername: candidate.configUsername,
+              permanent,
+            },
+            permanent
+              ? 'Expired cleanup: permanent Telegram delivery error on first warning; keeping reservation'
+              : 'Expired cleanup: first warning delivery failed; reservation released'
+          );
+        }
       }
-      continue;
     }
 
-    // Stage 1: First warning window (lastWarnDays < daysRemaining <= firstWarnDays).
-    if (daysRemaining <= warnDays.firstWarnDays) {
-      let reserved: boolean;
-      try {
-        reserved = await store.reserveWarning(candidate, 'expired_cleanup_warn_first', now);
-      } catch (err) {
-        summary.skippedErrors += 1;
-        logger.warn(
-          { err, configId: candidate.id, configUsername: candidate.configUsername },
-          'Expired cleanup: failed to reserve first warning'
-        );
-        continue;
-      }
-      if (!reserved) continue;
-
-      try {
-        const text = buildUserScreen({
-          emoji: '⏳',
-          title: tForLocale(
-            deps.translationService,
-            locale,
-            'subscription_cleanup_warn_first_title'
-          ),
-          ...labelPrimary,
-          footer: tmForLocale(
-            deps.translationService,
-            locale,
-            'subscription_cleanup_warn_first_body',
-            {
-              username: sanitizeTelegramInlineCode(candidate.configUsername),
-              days: localizedNumberForLocale(daysRemaining, locale),
-            }
-          ),
-          direction: locale === 'fa' ? 'rtl' : 'ltr',
-        });
-        const keyboard = new InlineKeyboard().text(
-          tForLocale(deps.translationService, locale, 'subscription_cleanup_renew_button'),
-          callbackData('renew', 'open', candidate.id)
-        );
-        const sent = await withUiMessageRole('notification', () =>
-          deps.telegramApi.sendMessage(candidate.telegramId, text, {
-            parse_mode: 'Markdown',
-            reply_markup: keyboard,
-          })
-        );
-        registerDurablePushMessage(candidate.telegramId, sent?.message_id);
-        summary.firstWarningsSent += 1;
-      } catch (err) {
-        const permanent = isPermanentTelegramDeliveryError(err);
-        if (!permanent) {
-          await store
-            .releaseWarning(candidate, 'expired_cleanup_warn_first', now)
-            .catch((relErr) => {
-              logger.warn(
-                { err: relErr, configId: candidate.id, configUsername: candidate.configUsername },
-                'Expired cleanup: failed to release first warning reservation'
-              );
-            });
-        }
-        summary.skippedErrors += 1;
-        logger.warn(
-          {
-            errorName: err instanceof Error ? err.name : typeof err,
-            telegramId: candidate.telegramId,
-            configUsername: candidate.configUsername,
-            permanent,
-          },
-          permanent
-            ? 'Expired cleanup: permanent Telegram delivery error on first warning; keeping reservation'
-            : 'Expired cleanup: first warning delivery failed; reservation released'
-        );
-      }
-    }
+    if (!usePagination || rawPage.length < EXPIRED_CLEANUP_PAGE_SIZE) break;
+    cursor = rawPage[rawPage.length - 1]!.id;
   }
 
   logger.info(summary, 'Expired config cleanup cycle complete');

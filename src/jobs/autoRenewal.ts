@@ -4,23 +4,19 @@
  */
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, asc, desc, eq, gte, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNull, ne, or } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import { purchaseIntents, userConfigs, users } from '../infra/schema.js';
 import { logger } from '../infra/logger.js';
 import { jobRunner, scheduleColdStartRun } from './workerRuntime.js';
+import { PanelBulkSnapshotLoader } from './panelBulkSnapshot.js';
 import { isPermanentTelegramDeliveryError } from './telegramErrors.js';
-import {
-  RebeccaApiError,
-  RebeccaOriginDownError,
-  rebeccaGetUser,
-} from '../domain/services/RebeccaService.js';
+import { RebeccaApiError, RebeccaOriginDownError } from '../domain/services/RebeccaService.js';
 import {
   RebeccaPanelNotConfiguredError,
   type RebeccaPanelRegistry,
 } from '../domain/services/RebeccaPanelRegistry.js';
 import type { RebeccaService } from '../domain/services/RebeccaService.js';
-import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import {
   PurchaseInProgressError,
   PurchaseOutcomePendingError,
@@ -55,6 +51,7 @@ export type AutoRenewalCandidate = ConfigNotificationRecipient & {
 
 export interface AutoRenewalCandidateStore {
   listEnabledConfigs(): Promise<AutoRenewalCandidate[]>;
+  listEnabledConfigsPage?(cursorId: string | null, limit: number): Promise<AutoRenewalCandidate[]>;
   disableAutoRenew?(
     candidate: Pick<AutoRenewalCandidate, 'configId' | 'panelId' | 'configUsername'>
   ): Promise<void>;
@@ -71,9 +68,28 @@ export interface AutoRenewalCandidateStore {
 
 const AUTO_RENEWAL_RECENT_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 const AUTO_RENEW_BYTES_PER_GB = 1024 * 1024 * 1024;
+const AUTO_RENEWAL_PAGE_SIZE = 200;
 
 export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateStore {
   async listEnabledConfigs(): Promise<AutoRenewalCandidate[]> {
+    const all: AutoRenewalCandidate[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await this.listEnabledConfigsPage(cursor, AUTO_RENEWAL_PAGE_SIZE);
+      if (page.length === 0) break;
+      all.push(...page);
+      if (page.length < AUTO_RENEWAL_PAGE_SIZE) break;
+      cursor = page[page.length - 1]!.configId ?? null;
+      if (!cursor) break;
+    }
+    return all;
+  }
+
+  async listEnabledConfigsPage(
+    cursorId: string | null,
+    limit = AUTO_RENEWAL_PAGE_SIZE
+  ): Promise<AutoRenewalCandidate[]> {
+    const safeLimit = Math.max(1, Math.min(Math.floor(limit), 500));
     const rows = await getDb()
       .select({
         configId: userConfigs.id,
@@ -93,10 +109,12 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
         and(
           eq(userConfigs.autoRenewEnabled, true),
           eq(users.isBanned, false),
-          or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted'))
+          or(isNull(userConfigs.panelStatus), ne(userConfigs.panelStatus, 'deleted')),
+          ...(cursorId ? [gt(userConfigs.id, cursorId)] : [])
         )
       )
-      .orderBy(sql`${userConfigs.panelExpire} ASC NULLS LAST`, asc(userConfigs.id));
+      .orderBy(asc(userConfigs.id))
+      .limit(safeLimit);
 
     return rows.map(({ locale, ...candidate }) => ({
       ...candidate,
@@ -272,7 +290,6 @@ export async function runAutoRenewalSweep(
   policyDeps?: AutoRenewalPolicyDeps,
   signal?: AbortSignal
 ): Promise<AutoRenewalSweepSummary> {
-  const configs = await candidateStore.listEnabledConfigs();
   const activeCatalogDiscounts = policyDeps?.catalogDiscountService
     ? await safeListActiveDiscounts(policyDeps.catalogDiscountService, now)
     : [];
@@ -285,473 +302,551 @@ export async function runAutoRenewalSweep(
   const summary: AutoRenewalSweepSummary = { checked: 0, renewed: 0, skipped: 0 };
   const downPanels = new Set<string>();
 
-  for (const config of configs) {
+  const snapshotLoader = new PanelBulkSnapshotLoader(panels, downPanels);
+
+  const usePagination = typeof candidateStore.listEnabledConfigsPage === 'function';
+  let cursor: string | null = null;
+  let fetchedAllLegacy = false;
+
+  for (;;) {
     if (signal?.aborted) break;
-    if (downPanels.has(config.panelId)) {
-      summary.checked += 1;
-      summary.skipped += 1;
-      continue;
+    let configs: AutoRenewalCandidate[];
+    if (usePagination) {
+      configs = await candidateStore.listEnabledConfigsPage!(cursor, AUTO_RENEWAL_PAGE_SIZE);
+    } else {
+      if (fetchedAllLegacy) break;
+      configs = await candidateStore.listEnabledConfigs();
+      fetchedAllLegacy = true;
     }
-    if (
-      'getPanel' in panels &&
-      typeof panels.getPanel === 'function' &&
-      panels.getPanel(config.panelId)?.enabled === false
-    ) {
-      downPanels.add(config.panelId);
-      summary.checked += 1;
-      summary.skipped += 1;
-      continue;
+    if (configs.length === 0) break;
+
+    const configsByPanel = new Map<string, AutoRenewalCandidate[]>();
+    for (const cfg of configs) {
+      if (
+        'getPanel' in panels &&
+        typeof panels.getPanel === 'function' &&
+        panels.getPanel(cfg.panelId)?.enabled === false
+      ) {
+        downPanels.add(cfg.panelId);
+        continue;
+      }
+      const list = configsByPanel.get(cfg.panelId) ?? [];
+      list.push(cfg);
+      configsByPanel.set(cfg.panelId, list);
     }
-    summary.checked += 1;
-    try {
-      const apiUser = await rebeccaGetUser(getRebeccaService(panels, config.panelId), {
-        username: config.configUsername,
-        remoteUserId: config.remoteUserId,
-      });
-      if (apiUser.status === 'deleted') {
-        if (candidateStore.disableAutoRenew) {
-          await candidateStore.disableAutoRenew(config).catch(() => undefined);
-        }
-        summary.skipped += 1;
-        continue;
-      }
-      // Never auto-renew unactivated on_hold configs before first use.
-      if (apiUser.status === 'on_hold' && apiUser.used_traffic <= 0) {
-        summary.skipped += 1;
-        continue;
-      }
 
-      const assessment = assessNotificationConditions(apiUser, {
-        thresholdGb,
-        expiryWarningDays,
-        now,
-      });
-      const isExpiredOrExhausted =
-        apiUser.status === 'expired' ||
-        apiUser.status === 'limited' ||
-        (assessment.secondsToExpiry !== null && assessment.secondsToExpiry <= 0);
-
-      // Cap effective low-traffic trigger relative to the config's own data_limit
-      // so packages smaller than `low_traffic_threshold_gb` do not re-trigger hourly.
-      const effectiveLowTraffic =
-        assessment.lowTraffic &&
-        typeof apiUser.data_limit === 'number' &&
-        apiUser.data_limit > 0 &&
-        assessment.remainingBytes !== null &&
-        assessment.remainingBytes <=
-          Math.min(thresholdGb * AUTO_RENEW_BYTES_PER_GB, Math.floor(apiUser.data_limit * 0.5)) &&
-        (apiUser.used_traffic > 0 || assessment.remainingBytes <= 0);
-
-      if (
-        !assessment.renewable ||
-        (!effectiveLowTraffic && !assessment.nearExpiry && !isExpiredOrExhausted)
-      ) {
-        await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
-        await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
-        summary.skipped += 1;
-        continue;
-      }
-
-      const availablePackages =
-        pricingService.getPackages?.(config.panelId, config.serviceId, false) ?? [];
-      let selectedPackage = availablePackages.find((pkg) => pkg.id === config.autoRenewPackageId);
-
-      // Check fallback via getPackageById:
-      // - Static packages: must be enabled and match panel/service.
-      // - Custom packages (`custom_XXgb_YYd`): allowed only when custom volume is enabled
-      //   and bounds still hold; price ceiling is still enforced below.
-      if (!selectedPackage && pricingService.getPackageById && config.autoRenewPackageId) {
-        const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(config.autoRenewPackageId);
-        if (customMatch) {
-          const cvEnabled =
-            typeof translationService.getSetting === 'function'
-              ? translationService
-                  .getSetting('custom_volume_enabled', 'true')
-                  .trim()
-                  .toLowerCase() !== 'false' &&
-                translationService
-                  .getSetting('custom_volume_enabled', 'true')
-                  .trim()
-                  .toLowerCase() !== '0'
-              : true;
-          const gb = Number(customMatch[1]);
-          const days = Number(customMatch[2]);
-          const minGb =
-            typeof translationService.getSettingNum === 'function'
-              ? translationService.getSettingNum('custom_min_gb', 5)
-              : 5;
-          const maxGb =
-            typeof translationService.getSettingNum === 'function'
-              ? translationService.getSettingNum('custom_max_gb', 500)
-              : 500;
-          const minDays =
-            typeof translationService.getSettingNum === 'function'
-              ? Math.max(1, translationService.getSettingNum('custom_min_days', 1))
-              : 1;
-          const maxDays =
-            typeof translationService.getSettingNum === 'function'
-              ? Math.min(
-                  365,
-                  Math.max(minDays, translationService.getSettingNum('custom_max_days', 365))
-                )
-              : 365;
-          if (cvEnabled && gb >= minGb && gb <= maxGb && days >= minDays && days <= maxDays) {
-            const candidatePkg = pricingService.getPackageById(config.autoRenewPackageId);
-            if (candidatePkg && candidatePkg.enabled !== false) {
-              selectedPackage = candidatePkg;
-            }
-          }
-        } else {
-          const candidatePkg = pricingService.getPackageById(config.autoRenewPackageId);
-          if (
-            candidatePkg &&
-            candidatePkg.enabled !== false &&
-            (candidatePkg.panelId === undefined || candidatePkg.panelId === config.panelId) &&
-            (candidatePkg.serviceId === undefined || candidatePkg.serviceId === config.serviceId)
-          ) {
-            selectedPackage = candidatePkg;
-          }
-        }
-      }
-
-      const userPolicy = await safeGetEffectiveUserPolicy(
-        policyDeps?.userGroupService,
-        config.telegramId,
-        now
-      );
-
-      let effectivePrice = selectedPackage?.price ?? 0;
-      if (selectedPackage) {
-        const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(selectedPackage.id);
-        if (customMatch && typeof pricingService.resolveCustomPriceWithDiscount === 'function') {
-          effectivePrice = pricingService.resolveCustomPriceWithDiscount(
-            selectedPackage.gbAmount,
-            selectedPackage.durationDays,
-            activeCatalogDiscounts,
-            now,
-            userPolicy
-          ).effectivePrice;
-        } else if (typeof pricingService.resolvePackagePrice === 'function') {
-          effectivePrice = pricingService.resolvePackagePrice(
-            selectedPackage,
-            activeCatalogDiscounts,
-            now,
-            userPolicy
-          ).effectivePrice;
-        }
-      }
-
-      const ceilingPrice = config.autoRenewPrice;
-      const isPriceExceeded =
-        Boolean(selectedPackage) &&
-        (typeof ceilingPrice !== 'number' ||
-          !Number.isFinite(ceilingPrice) ||
-          effectivePrice > ceilingPrice);
-
-      if (!selectedPackage || isPriceExceeded) {
-        const reserved = await deliveryStore.reserve(config, 'auto_renew_package_missing', now);
-        if (reserved) {
-          try {
-            const locale = config.locale ?? translationService.resolveLocale();
-            const titleKey = isPriceExceeded
-              ? 'auto_renew_price_changed_title'
-              : 'auto_renew_package_unavailable_title';
-            const subtitleKey = isPriceExceeded
-              ? 'auto_renew_price_changed_subtitle'
-              : 'auto_renew_package_unavailable_subtitle';
-            const footerKey = isPriceExceeded
-              ? 'auto_renew_price_changed'
-              : 'auto_renew_package_unavailable';
-
-            const sent = await withUiMessageRole('notification', () =>
-              telegramApi.sendMessage(
-                config.telegramId,
-                buildUserScreen({
-                  emoji: '⚠️',
-                  title: tForLocale(translationService, locale, titleKey),
-                  subtitle: tForLocale(translationService, locale, subtitleKey),
-                  primary: {
-                    label: tForLocale(translationService, locale, 'auto_renew_service_label'),
-                    value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-                    inline: true,
-                  },
-                  footer: tForLocale(translationService, locale, footerKey),
-                }),
-                {
-                  parse_mode: 'Markdown',
-                  reply_markup: new InlineKeyboard().text(
-                    tForLocale(translationService, locale, 'subscription_view_detail'),
-                    config.configId ? `config:view:${config.configId}` : 'subs:page:1'
-                  ),
-                }
-              )
-            );
-            registerDurablePushMessage(config.telegramId, sent?.message_id);
-          } catch (err) {
-            if (!isPermanentTelegramDeliveryError(err)) {
-              await deliveryStore.release(config, ['auto_renew_package_missing'], now);
-            }
-            logger.warn(
-              { err, configUsername: config.configUsername },
-              'Auto-renewal missing package notice delivery failed'
-            );
-          }
-        }
-        // Disable auto-renew unconditionally once the package is unavailable or
-        // exceeds the approved price ceiling, even if notice delivery was
-        // skipped (deduped) or blocked by the user.
-        if (candidateStore.disableAutoRenew) {
-          await candidateStore.disableAutoRenew(config).catch((disableErr) => {
-            logger.warn(
-              { err: disableErr, configUsername: config.configUsername },
-              'Failed to disable auto-renew after package/price check'
-            );
-          });
-        }
-        summary.skipped += 1;
-        continue;
-      }
-
-      const balance =
-        typeof walletService.getAvailableBalance === 'function'
-          ? await walletService.getAvailableBalance(config.telegramId)
-          : await walletService.getBalance(config.telegramId);
-      const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
-      if (purchasingPower < effectivePrice) {
-        const reserved = await deliveryStore.reserve(config, 'auto_renew_low_balance', now);
-        if (reserved) {
-          try {
-            const locale = config.locale ?? translationService.resolveLocale();
-            const sent = await withUiMessageRole('notification', () =>
-              telegramApi.sendMessage(
-                config.telegramId,
-                buildUserScreen({
-                  emoji: '💳',
-                  title: tForLocale(translationService, locale, 'auto_renew_low_balance_title'),
-                  subtitle: tForLocale(
-                    translationService,
-                    locale,
-                    'auto_renew_low_balance_subtitle'
-                  ),
-                  primary: {
-                    label: tForLocale(translationService, locale, 'auto_renew_required_label'),
-                    value: formatAutoRenewalCurrency(effectivePrice, translationService, locale),
-                    emphasizeValue: true,
-                  },
-                  sections: [
-                    {
-                      fields: [
-                        {
-                          label: tForLocale(translationService, locale, 'auto_renew_service_label'),
-                          value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-                        },
-                        {
-                          label: tForLocale(translationService, locale, 'auto_renew_balance_label'),
-                          value: formatAutoRenewalCurrency(
-                            userPolicy.creditLimit > 0 ? purchasingPower : balance,
-                            translationService,
-                            locale
-                          ),
-                        },
-                      ],
-                    },
-                  ],
-                }),
-                {
-                  parse_mode: 'Markdown',
-                  reply_markup: new InlineKeyboard().text(
-                    tForLocale(translationService, locale, 'menu_top_up'),
-                    'nav:wallet'
-                  ),
-                }
-              )
-            );
-            registerDurablePushMessage(config.telegramId, sent?.message_id);
-          } catch (err) {
-            if (!isPermanentTelegramDeliveryError(err)) {
-              await deliveryStore.release(config, ['auto_renew_low_balance'], now);
-            }
-            logger.warn(
-              { err, configUsername: config.configUsername },
-              'Auto-renewal low-balance notice delivery failed'
-            );
-          }
-        }
-        summary.skipped += 1;
-        continue;
-      }
-
-      // Cap effective near-expiry trigger relative to selectedPackage.durationDays
-      // so short packages (<= expiry_warning_days) do not drain the wallet hourly.
-      if (
-        selectedPackage &&
-        !isExpiredOrExhausted &&
-        !effectiveLowTraffic &&
-        assessment.nearExpiry &&
-        assessment.secondsToExpiry !== null
-      ) {
-        const effectiveNearExpirySec = Math.min(
-          expiryWarningDays * 86_400,
-          Math.floor(Math.max(1, selectedPackage.durationDays) * 86_400 * 0.5)
+    const pageSnapshots = new Map<
+      string,
+      Awaited<ReturnType<PanelBulkSnapshotLoader['loadForPanelPage']>>
+    >();
+    for (const [panelId, panelConfigs] of configsByPanel) {
+      if (signal?.aborted) break;
+      if (downPanels.has(panelId)) continue;
+      try {
+        pageSnapshots.set(
+          panelId,
+          await snapshotLoader.loadForPanelPage(panelId, panelConfigs, signal)
         );
-        if (assessment.secondsToExpiry > effectiveNearExpirySec) {
+      } catch (err) {
+        if (
+          err instanceof RebeccaPanelNotConfiguredError ||
+          err instanceof RebeccaOriginDownError
+        ) {
+          downPanels.add(panelId);
+        }
+        pageSnapshots.set(panelId, null);
+      }
+    }
+
+    for (const config of configs) {
+      if (signal?.aborted) break;
+      if (downPanels.has(config.panelId)) {
+        summary.checked += 1;
+        summary.skipped += 1;
+        continue;
+      }
+      if (
+        'getPanel' in panels &&
+        typeof panels.getPanel === 'function' &&
+        panels.getPanel(config.panelId)?.enabled === false
+      ) {
+        downPanels.add(config.panelId);
+        summary.checked += 1;
+        summary.skipped += 1;
+        continue;
+      }
+      summary.checked += 1;
+      try {
+        const apiUser = await snapshotLoader.resolveCandidate(
+          config,
+          pageSnapshots.get(config.panelId) ?? null
+        );
+        if (apiUser.status === 'deleted') {
+          if (candidateStore.disableAutoRenew) {
+            await candidateStore.disableAutoRenew(config).catch(() => undefined);
+          }
+          summary.skipped += 1;
+          continue;
+        }
+        // Never auto-renew unactivated on_hold configs before first use.
+        if (apiUser.status === 'on_hold' && apiUser.used_traffic <= 0) {
+          summary.skipped += 1;
+          continue;
+        }
+
+        const assessment = assessNotificationConditions(apiUser, {
+          thresholdGb,
+          expiryWarningDays,
+          now,
+        });
+        const isExpiredOrExhausted =
+          apiUser.status === 'expired' ||
+          apiUser.status === 'limited' ||
+          (assessment.secondsToExpiry !== null && assessment.secondsToExpiry <= 0);
+
+        // Cap effective low-traffic trigger relative to the config's own data_limit
+        // so packages smaller than `low_traffic_threshold_gb` do not re-trigger hourly.
+        const effectiveLowTraffic =
+          assessment.lowTraffic &&
+          typeof apiUser.data_limit === 'number' &&
+          apiUser.data_limit > 0 &&
+          assessment.remainingBytes !== null &&
+          assessment.remainingBytes <=
+            Math.min(thresholdGb * AUTO_RENEW_BYTES_PER_GB, Math.floor(apiUser.data_limit * 0.5)) &&
+          (apiUser.used_traffic > 0 || assessment.remainingBytes <= 0);
+
+        if (
+          !assessment.renewable ||
+          (!effectiveLowTraffic && !assessment.nearExpiry && !isExpiredOrExhausted)
+        ) {
           await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
           await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
           summary.skipped += 1;
           continue;
         }
-      }
 
-      if (candidateStore.verifyStillEligible) {
-        const stillEligible = await candidateStore.verifyStillEligible(config, {
-          now,
-          requireRecentRenewalCooldown: !isExpiredOrExhausted,
-        });
-        if (!stillEligible) {
+        const availablePackages =
+          pricingService.getPackages?.(config.panelId, config.serviceId, false) ?? [];
+        let selectedPackage = availablePackages.find((pkg) => pkg.id === config.autoRenewPackageId);
+
+        // Check fallback via getPackageById:
+        // - Static packages: must be enabled and match panel/service.
+        // - Custom packages (`custom_XXgb_YYd`): allowed only when custom volume is enabled
+        //   and bounds still hold; price ceiling is still enforced below.
+        if (!selectedPackage && pricingService.getPackageById && config.autoRenewPackageId) {
+          const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(config.autoRenewPackageId);
+          if (customMatch) {
+            const cvEnabled =
+              typeof translationService.getSetting === 'function'
+                ? translationService
+                    .getSetting('custom_volume_enabled', 'true')
+                    .trim()
+                    .toLowerCase() !== 'false' &&
+                  translationService
+                    .getSetting('custom_volume_enabled', 'true')
+                    .trim()
+                    .toLowerCase() !== '0'
+                : true;
+            const gb = Number(customMatch[1]);
+            const days = Number(customMatch[2]);
+            const minGb =
+              typeof translationService.getSettingNum === 'function'
+                ? translationService.getSettingNum('custom_min_gb', 5)
+                : 5;
+            const maxGb =
+              typeof translationService.getSettingNum === 'function'
+                ? translationService.getSettingNum('custom_max_gb', 500)
+                : 500;
+            const minDays =
+              typeof translationService.getSettingNum === 'function'
+                ? Math.max(1, translationService.getSettingNum('custom_min_days', 1))
+                : 1;
+            const maxDays =
+              typeof translationService.getSettingNum === 'function'
+                ? Math.min(
+                    365,
+                    Math.max(minDays, translationService.getSettingNum('custom_max_days', 365))
+                  )
+                : 365;
+            if (cvEnabled && gb >= minGb && gb <= maxGb && days >= minDays && days <= maxDays) {
+              const candidatePkg = pricingService.getPackageById(config.autoRenewPackageId);
+              if (candidatePkg && candidatePkg.enabled !== false) {
+                selectedPackage = candidatePkg;
+              }
+            }
+          } else {
+            const candidatePkg = pricingService.getPackageById(config.autoRenewPackageId);
+            if (
+              candidatePkg &&
+              candidatePkg.enabled !== false &&
+              (candidatePkg.panelId === undefined || candidatePkg.panelId === config.panelId) &&
+              (candidatePkg.serviceId === undefined || candidatePkg.serviceId === config.serviceId)
+            ) {
+              selectedPackage = candidatePkg;
+            }
+          }
+        }
+
+        const userPolicy = await safeGetEffectiveUserPolicy(
+          policyDeps?.userGroupService,
+          config.telegramId,
+          now
+        );
+
+        let effectivePrice = selectedPackage?.price ?? 0;
+        if (selectedPackage) {
+          const customMatch = /^custom_(\d+)gb_(\d+)d$/i.exec(selectedPackage.id);
+          if (customMatch && typeof pricingService.resolveCustomPriceWithDiscount === 'function') {
+            effectivePrice = pricingService.resolveCustomPriceWithDiscount(
+              selectedPackage.gbAmount,
+              selectedPackage.durationDays,
+              activeCatalogDiscounts,
+              now,
+              userPolicy
+            ).effectivePrice;
+          } else if (typeof pricingService.resolvePackagePrice === 'function') {
+            effectivePrice = pricingService.resolvePackagePrice(
+              selectedPackage,
+              activeCatalogDiscounts,
+              now,
+              userPolicy
+            ).effectivePrice;
+          }
+        }
+
+        const ceilingPrice = config.autoRenewPrice;
+        const isPriceExceeded =
+          Boolean(selectedPackage) &&
+          (typeof ceilingPrice !== 'number' ||
+            !Number.isFinite(ceilingPrice) ||
+            effectivePrice > ceilingPrice);
+
+        if (!selectedPackage || isPriceExceeded) {
+          const reserved = await deliveryStore.reserve(config, 'auto_renew_package_missing', now);
+          if (reserved) {
+            try {
+              const locale = config.locale ?? translationService.resolveLocale();
+              const titleKey = isPriceExceeded
+                ? 'auto_renew_price_changed_title'
+                : 'auto_renew_package_unavailable_title';
+              const subtitleKey = isPriceExceeded
+                ? 'auto_renew_price_changed_subtitle'
+                : 'auto_renew_package_unavailable_subtitle';
+              const footerKey = isPriceExceeded
+                ? 'auto_renew_price_changed'
+                : 'auto_renew_package_unavailable';
+
+              const sent = await withUiMessageRole('notification', () =>
+                telegramApi.sendMessage(
+                  config.telegramId,
+                  buildUserScreen({
+                    emoji: '⚠️',
+                    title: tForLocale(translationService, locale, titleKey),
+                    subtitle: tForLocale(translationService, locale, subtitleKey),
+                    primary: {
+                      label: tForLocale(translationService, locale, 'auto_renew_service_label'),
+                      value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+                      inline: true,
+                    },
+                    footer: tForLocale(translationService, locale, footerKey),
+                  }),
+                  {
+                    parse_mode: 'Markdown',
+                    reply_markup: new InlineKeyboard().text(
+                      tForLocale(translationService, locale, 'subscription_view_detail'),
+                      config.configId ? `config:view:${config.configId}` : 'subs:page:1'
+                    ),
+                  }
+                )
+              );
+              registerDurablePushMessage(config.telegramId, sent?.message_id);
+            } catch (err) {
+              if (!isPermanentTelegramDeliveryError(err)) {
+                await deliveryStore.release(config, ['auto_renew_package_missing'], now);
+              }
+              logger.warn(
+                { err, configUsername: config.configUsername },
+                'Auto-renewal missing package notice delivery failed'
+              );
+            }
+          }
+          // Disable auto-renew unconditionally once the package is unavailable or
+          // exceeds the approved price ceiling, even if notice delivery was
+          // skipped (deduped) or blocked by the user.
+          if (candidateStore.disableAutoRenew) {
+            await candidateStore.disableAutoRenew(config).catch((disableErr) => {
+              logger.warn(
+                { err: disableErr, configUsername: config.configUsername },
+                'Failed to disable auto-renew after package/price check'
+              );
+            });
+          }
           summary.skipped += 1;
           continue;
         }
-      }
 
-      await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
-      await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
-      let sagaResult: Awaited<ReturnType<WalletService['executePurchaseSaga']>>;
-      try {
-        sagaResult = await walletService.executePurchaseSaga({
-          telegramId: config.telegramId,
-          amount: effectivePrice,
-          type: 'renew_config',
-          configUsername: config.configUsername,
-          gbAmount: selectedPackage.gbAmount,
-          durationDays: selectedPackage.durationDays,
-          panelId: config.panelId,
-          serviceId: config.serviceId,
-          packageId: selectedPackage.id,
-          packageName: selectedPackage.name,
-          ...(selectedPackage.rolloverQuota !== undefined
-            ? { rolloverQuota: selectedPackage.rolloverQuota }
-            : {}),
-        });
-      } catch (err) {
-        if (err instanceof PurchaseOutcomePendingError || err instanceof PurchaseInProgressError) {
-          logger.info(
-            { errorName: err.name, configUsername: config.configUsername },
-            'Auto-renewal deferred to purchase reconciliation'
+        // Cap effective near-expiry trigger relative to selectedPackage duration
+        // BEFORE checking wallet balance so short packages (<= expiry_warning_days)
+        // never emit premature `auto_renew_low_balance` alerts or drain the wallet hourly.
+        if (
+          selectedPackage &&
+          !isExpiredOrExhausted &&
+          !effectiveLowTraffic &&
+          assessment.nearExpiry &&
+          assessment.secondsToExpiry !== null
+        ) {
+          const pkgDurationSec =
+            typeof (selectedPackage as { durationHours?: number }).durationHours === 'number' &&
+            (selectedPackage as { durationHours?: number }).durationHours! > 0
+              ? (selectedPackage as { durationHours?: number }).durationHours! * 3_600
+              : Math.max(1, selectedPackage.durationDays) * 86_400;
+          const effectiveNearExpirySec = Math.min(
+            expiryWarningDays * 86_400,
+            Math.floor(pkgDurationSec * 0.5)
           );
-        } else if (err instanceof InventoryUnavailableError) {
-          logger.info(
-            {
-              reason: err.reason,
-              packageId: selectedPackage.id,
-              configUsername: config.configUsername,
-            },
-            'Auto-renewal skipped because package inventory is unavailable'
-          );
-        } else {
-          logger.warn({ err, configUsername: config.configUsername }, 'Auto-renewal saga failed');
+          if (assessment.secondsToExpiry > effectiveNearExpirySec) {
+            await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
+            await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
+            summary.skipped += 1;
+            continue;
+          }
         }
-        summary.skipped += 1;
-        continue;
-      }
 
-      summary.renewed += 1;
-      try {
-        const locale = config.locale ?? translationService.resolveLocale();
-        const expireAt =
-          typeof sagaResult?.newExpire === 'number' &&
-          Number.isFinite(sagaResult.newExpire) &&
-          sagaResult.newExpire > 0
-            ? new Date(sagaResult.newExpire * 1000)
-            : new Date(now.getTime() + selectedPackage.durationDays * 86_400_000);
-        const sent = await withUiMessageRole('notification', () =>
-          telegramApi.sendMessage(
-            config.telegramId,
-            buildUserScreen({
-              emoji: '✅',
-              title: tForLocale(translationService, locale, 'auto_renew_success_title'),
-              subtitle: tForLocale(translationService, locale, 'auto_renew_success_subtitle'),
-              primary: {
-                label: tForLocale(translationService, locale, 'auto_renew_service_label'),
-                value: formatTelegramConfigRef(config.configUsername, config.userLabel),
-                inline: true,
-              },
-              sections: [
-                {
-                  fields: [
-                    {
-                      label: tForLocale(translationService, locale, 'auto_renew_package_label'),
-                      value: escapeTelegramMarkdown(
-                        formatAutoRenewalPackageName(
-                          translationService,
-                          locale,
-                          selectedPackage.id,
-                          selectedPackage.name
-                        )
-                      ),
+        const balance =
+          typeof walletService.getAvailableBalance === 'function'
+            ? await walletService.getAvailableBalance(config.telegramId)
+            : await walletService.getBalance(config.telegramId);
+        const purchasingPower = Math.max(0, balance + userPolicy.creditLimit);
+        if (purchasingPower < effectivePrice) {
+          const reserved = await deliveryStore.reserve(config, 'auto_renew_low_balance', now);
+          if (reserved) {
+            try {
+              const locale = config.locale ?? translationService.resolveLocale();
+              const sent = await withUiMessageRole('notification', () =>
+                telegramApi.sendMessage(
+                  config.telegramId,
+                  buildUserScreen({
+                    emoji: '💳',
+                    title: tForLocale(translationService, locale, 'auto_renew_low_balance_title'),
+                    subtitle: tForLocale(
+                      translationService,
+                      locale,
+                      'auto_renew_low_balance_subtitle'
+                    ),
+                    primary: {
+                      label: tForLocale(translationService, locale, 'auto_renew_required_label'),
+                      value: formatAutoRenewalCurrency(effectivePrice, translationService, locale),
+                      emphasizeValue: true,
                     },
-                    {
-                      label: tForLocale(translationService, locale, 'auto_renew_quota_label'),
-                      value: `${formatAutoRenewalNumber(selectedPackage.gbAmount, locale)} ${tForLocale(translationService, locale, 'traffic_unit_gb')}`,
-                    },
-                    {
-                      label: tForLocale(translationService, locale, 'auto_renew_expiry_label'),
-                      value: expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US'),
-                    },
-                  ],
-                },
-              ],
-            }),
-            {
-              parse_mode: 'Markdown',
-              reply_markup: new InlineKeyboard().text(
-                tForLocale(translationService, locale, 'subscription_view_detail'),
-                config.configId ? `config:view:${config.configId}` : 'subs:page:1'
-              ),
+                    sections: [
+                      {
+                        fields: [
+                          {
+                            label: tForLocale(
+                              translationService,
+                              locale,
+                              'auto_renew_service_label'
+                            ),
+                            value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+                          },
+                          {
+                            label: tForLocale(
+                              translationService,
+                              locale,
+                              'auto_renew_balance_label'
+                            ),
+                            value: formatAutoRenewalCurrency(
+                              userPolicy.creditLimit > 0 ? purchasingPower : balance,
+                              translationService,
+                              locale
+                            ),
+                          },
+                        ],
+                      },
+                    ],
+                  }),
+                  {
+                    parse_mode: 'Markdown',
+                    reply_markup: new InlineKeyboard().text(
+                      tForLocale(translationService, locale, 'menu_top_up'),
+                      'nav:wallet'
+                    ),
+                  }
+                )
+              );
+              registerDurablePushMessage(config.telegramId, sent?.message_id);
+            } catch (err) {
+              if (!isPermanentTelegramDeliveryError(err)) {
+                await deliveryStore.release(config, ['auto_renew_low_balance'], now);
+              }
+              logger.warn(
+                { err, configUsername: config.configUsername },
+                'Auto-renewal low-balance notice delivery failed'
+              );
             }
-          )
-        );
-        registerDurablePushMessage(config.telegramId, sent?.message_id);
-      } catch (err) {
-        logger.warn(
-          { err, configUsername: config.configUsername },
-          'Auto-renewal confirmation delivery failed'
-        );
-      }
-    } catch (err) {
-      summary.skipped += 1;
-      if (err instanceof RebeccaApiError && err.status === 404) {
-        if (candidateStore.disableAutoRenew) {
-          await candidateStore.disableAutoRenew(config).catch((disableErr) => {
-            logger.warn(
-              { err: disableErr, configUsername: config.configUsername },
-              'Failed to disable auto-renew after panel 404'
-            );
-          });
+          }
+          summary.skipped += 1;
+          continue;
         }
-        logger.info(
-          { panelId: config.panelId, configUsername: config.configUsername },
-          'Auto-renewal disabled automatically: config no longer exists on panel (404)'
-        );
-        continue;
+
+        if (candidateStore.verifyStillEligible) {
+          const stillEligible = await candidateStore.verifyStillEligible(config, {
+            now,
+            requireRecentRenewalCooldown: !isExpiredOrExhausted,
+          });
+          if (!stillEligible) {
+            summary.skipped += 1;
+            continue;
+          }
+        }
+
+        await deliveryStore.deactivate(config, 'auto_renew_low_balance', now);
+        await deliveryStore.deactivate(config, 'auto_renew_package_missing', now);
+        let sagaResult: Awaited<ReturnType<WalletService['executePurchaseSaga']>>;
+        try {
+          sagaResult = await walletService.executePurchaseSaga({
+            telegramId: config.telegramId,
+            amount: effectivePrice,
+            type: 'renew_config',
+            configUsername: config.configUsername,
+            gbAmount: selectedPackage.gbAmount,
+            durationDays: selectedPackage.durationDays,
+            panelId: config.panelId,
+            serviceId: config.serviceId,
+            packageId: selectedPackage.id,
+            packageName: selectedPackage.name,
+            ...(selectedPackage.rolloverQuota !== undefined
+              ? { rolloverQuota: selectedPackage.rolloverQuota }
+              : {}),
+          });
+        } catch (err) {
+          if (
+            err instanceof PurchaseOutcomePendingError ||
+            err instanceof PurchaseInProgressError
+          ) {
+            logger.info(
+              { errorName: err.name, configUsername: config.configUsername },
+              'Auto-renewal deferred to purchase reconciliation'
+            );
+          } else if (err instanceof InventoryUnavailableError) {
+            logger.info(
+              {
+                reason: err.reason,
+                packageId: selectedPackage.id,
+                configUsername: config.configUsername,
+              },
+              'Auto-renewal skipped because package inventory is unavailable'
+            );
+          } else {
+            logger.warn({ err, configUsername: config.configUsername }, 'Auto-renewal saga failed');
+          }
+          summary.skipped += 1;
+          continue;
+        }
+
+        summary.renewed += 1;
+        try {
+          const locale = config.locale ?? translationService.resolveLocale();
+          const expireAt =
+            typeof sagaResult?.newExpire === 'number' &&
+            Number.isFinite(sagaResult.newExpire) &&
+            sagaResult.newExpire > 0
+              ? new Date(sagaResult.newExpire * 1000)
+              : new Date(now.getTime() + selectedPackage.durationDays * 86_400_000);
+          const sent = await withUiMessageRole('notification', () =>
+            telegramApi.sendMessage(
+              config.telegramId,
+              buildUserScreen({
+                emoji: '✅',
+                title: tForLocale(translationService, locale, 'auto_renew_success_title'),
+                subtitle: tForLocale(translationService, locale, 'auto_renew_success_subtitle'),
+                primary: {
+                  label: tForLocale(translationService, locale, 'auto_renew_service_label'),
+                  value: formatTelegramConfigRef(config.configUsername, config.userLabel),
+                  inline: true,
+                },
+                sections: [
+                  {
+                    fields: [
+                      {
+                        label: tForLocale(translationService, locale, 'auto_renew_package_label'),
+                        value: escapeTelegramMarkdown(
+                          formatAutoRenewalPackageName(
+                            translationService,
+                            locale,
+                            selectedPackage.id,
+                            selectedPackage.name
+                          )
+                        ),
+                      },
+                      {
+                        label: tForLocale(translationService, locale, 'auto_renew_quota_label'),
+                        value: `${formatAutoRenewalNumber(selectedPackage.gbAmount, locale)} ${tForLocale(translationService, locale, 'traffic_unit_gb')}`,
+                      },
+                      {
+                        label: tForLocale(translationService, locale, 'auto_renew_expiry_label'),
+                        value: expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US'),
+                      },
+                    ],
+                  },
+                ],
+              }),
+              {
+                parse_mode: 'Markdown',
+                reply_markup: new InlineKeyboard().text(
+                  tForLocale(translationService, locale, 'subscription_view_detail'),
+                  config.configId ? `config:view:${config.configId}` : 'subs:page:1'
+                ),
+              }
+            )
+          );
+          registerDurablePushMessage(config.telegramId, sent?.message_id);
+        } catch (err) {
+          logger.warn(
+            { err, configUsername: config.configUsername },
+            'Auto-renewal confirmation delivery failed'
+          );
+        }
+      } catch (err) {
+        summary.skipped += 1;
+        if (err instanceof RebeccaApiError && err.status === 404) {
+          if (candidateStore.disableAutoRenew) {
+            await candidateStore.disableAutoRenew(config).catch((disableErr) => {
+              logger.warn(
+                { err: disableErr, configUsername: config.configUsername },
+                'Failed to disable auto-renew after panel 404'
+              );
+            });
+          }
+          logger.info(
+            { panelId: config.panelId, configUsername: config.configUsername },
+            'Auto-renewal disabled automatically: config no longer exists on panel (404)'
+          );
+          continue;
+        }
+        if (err instanceof RebeccaPanelNotConfiguredError) {
+          downPanels.add(config.panelId);
+          logger.debug(
+            { panelId: config.panelId, configUsername: config.configUsername },
+            'Auto-renewal config skipped: panel is disabled or not configured'
+          );
+          continue;
+        }
+        if (err instanceof RebeccaOriginDownError) {
+          downPanels.add(config.panelId);
+          logger.warn(
+            { panelId: config.panelId, configUsername: config.configUsername },
+            'Auto-renewal config skipped: its Rebecca panel origin is down'
+          );
+          continue;
+        }
+        logger.warn({ err, configUsername: config.configUsername }, 'Auto-renewal config skipped');
       }
-      if (err instanceof RebeccaPanelNotConfiguredError) {
-        downPanels.add(config.panelId);
-        logger.debug(
-          { panelId: config.panelId, configUsername: config.configUsername },
-          'Auto-renewal config skipped: panel is disabled or not configured'
-        );
-        continue;
-      }
-      if (err instanceof RebeccaOriginDownError) {
-        downPanels.add(config.panelId);
-        logger.warn(
-          { panelId: config.panelId, configUsername: config.configUsername },
-          'Auto-renewal config skipped: its Rebecca panel origin is down'
-        );
-        continue;
-      }
-      logger.warn({ err, configUsername: config.configUsername }, 'Auto-renewal config skipped');
     }
+
+    if (!usePagination || configs.length < AUTO_RENEWAL_PAGE_SIZE) break;
+    cursor = configs[configs.length - 1]!.configId ?? null;
+    if (!cursor) break;
   }
 
   logger.info(summary, 'Auto-renewal sweep complete');

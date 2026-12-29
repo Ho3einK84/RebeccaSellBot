@@ -475,12 +475,16 @@ describe('Rebecca API v0.3.0 Infra Upgrade (v0.7.0)', () => {
       'https://panel.example.com:2087/api/users?offset=0&limit=1'
     );
 
-    // checkHealth() -> 401 fires authFailureHook and returns false without tripping circuit breaker
+    // checkHealth() -> confirmed 401 (persisting past transient restart retry) fires authFailureHook without tripping circuit breaker
     const authHook = vi.fn();
     client.setAuthFailureHook(authHook);
-    fetchMock.mockResolvedValueOnce(mockResponse(401, { detail: 'Invalid API key' }));
+    fetchMock
+      .mockResolvedValueOnce(mockResponse(401, { detail: 'Invalid API key' }))
+      .mockResolvedValueOnce(mockResponse(401, { detail: 'Invalid API key' }));
     expect(await client.checkHealth()).toBe(false);
-    expect(authHook).toHaveBeenCalledWith({ endpoint: '/api/admin', status: 401 });
+    expect(authHook).toHaveBeenCalledWith(
+      expect.objectContaining({ endpoint: '/api/admin', status: 401, confirmed: true })
+    );
     expect(client.getCircuitState()).toBe('CLOSED');
   });
 

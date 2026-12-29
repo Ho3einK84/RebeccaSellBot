@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { and, eq, or, sql } from 'drizzle-orm';
-import { getDb } from '../../infra/db.js';
+import { getDb, getPool, isDatabaseInitialized } from '../../infra/db.js';
 import { userConfigs, users } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import type { TranslationService, SupportedLocale } from './TranslationService.js';
@@ -11,6 +11,7 @@ import type { ConfigReconciliationService } from './ConfigReconciliationService.
 import { hasValidRemoteUserId } from './RebeccaService.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import { formatTelegramConfigRef, formatWebhookAlertScreen } from './TelegramFormatting.js';
+import { normalizeDataLimit } from './TrafficLimit.js';
 
 export interface WebhookInlineButton {
   text: string;
@@ -114,12 +115,36 @@ export class RebeccaWebhookService {
     return crypto.timingSafeEqual(expected, actual);
   }
 
-  private isDuplicate(key: string, now: number): boolean {
+  private isDuplicateLocal(key: string, now: number): boolean {
     const lastSent = this.recentAlertTimestamps.get(key);
     return lastSent !== undefined && now - lastSent < this.dedupeWindowMs;
   }
 
-  private markAlertSent(key: string, now: number): void {
+  private async isDuplicate(key: string, now: number): Promise<boolean> {
+    if (this.isDuplicateLocal(key, now)) {
+      return true;
+    }
+    try {
+      if (typeof isDatabaseInitialized === 'function' && isDatabaseInitialized()) {
+        const pool = getPool();
+        const res = await pool.query<{ expires_at: Date | string }>(
+          `SELECT "expires_at" FROM "rebecca_webhook_dedupe"
+           WHERE "dedupe_key" = $1 AND "expires_at" > $2
+           LIMIT 1`,
+          [key, new Date(now)]
+        );
+        if (res.rows.length > 0) {
+          this.markAlertSentLocal(key, now);
+          return true;
+        }
+      }
+    } catch {
+      // Fallback to L1 cache when pool/table is unavailable transiently.
+    }
+    return false;
+  }
+
+  private markAlertSentLocal(key: string, now: number): void {
     // Refresh insertion order so eviction always removes the oldest timestamp.
     this.recentAlertTimestamps.delete(key);
     this.recentAlertTimestamps.set(key, now);
@@ -135,6 +160,216 @@ export class RebeccaWebhookService {
         if (oldestKey === undefined) break;
         this.recentAlertTimestamps.delete(oldestKey);
       }
+    }
+  }
+
+  private async markAlertSent(key: string, now: number): Promise<void> {
+    this.markAlertSentLocal(key, now);
+    try {
+      if (typeof isDatabaseInitialized === 'function' && isDatabaseInitialized()) {
+        const pool = getPool();
+        const expiresAt = new Date(now + this.dedupeWindowMs);
+        await pool.query(
+          `INSERT INTO "rebecca_webhook_dedupe" ("dedupe_key", "expires_at", "created_at")
+           VALUES ($1, $2, $3)
+           ON CONFLICT ("dedupe_key") DO UPDATE SET "expires_at" = EXCLUDED."expires_at"`,
+          [key, expiresAt, new Date(now)]
+        );
+      }
+    } catch {
+      // L1 cache still enforces dedupe if L2 upsert fails transiently.
+    }
+  }
+
+  private async syncLocalPanelStatus(
+    cfg: {
+      configId: string;
+      panelId: string;
+      configUsername: string;
+      panelStatus: string | null;
+    },
+    action: RebeccaWebhookAction,
+    payloadUser: Record<string, unknown> | undefined,
+    now: number
+  ): Promise<string | null> {
+    const mappedStatus =
+      action === 'user_limited'
+        ? 'limited'
+        : action === 'user_expired'
+          ? 'expired'
+          : action === 'user_disabled'
+            ? 'disabled'
+            : action === 'user_enabled'
+              ? 'active'
+              : null;
+    if (!mappedStatus) return null;
+
+    const observedAt = new Date(now);
+    const updateFields: Record<string, unknown> = {
+      panelStatus: mappedStatus,
+      lastSyncedAt: observedAt,
+      updatedAt: observedAt,
+    };
+    if (mappedStatus === 'limited' && cfg.panelStatus !== 'limited') {
+      updateFields.limitedSince = observedAt;
+    } else if (mappedStatus === 'active') {
+      updateFields.limitedSince = null;
+      updateFields.disabledReason = null;
+    }
+
+    if (payloadUser && typeof payloadUser === 'object') {
+      if (
+        typeof payloadUser.used_traffic === 'number' &&
+        Number.isFinite(payloadUser.used_traffic) &&
+        payloadUser.used_traffic >= 0
+      ) {
+        updateFields.panelUsedTraffic = Math.min(
+          Math.trunc(payloadUser.used_traffic),
+          Number.MAX_SAFE_INTEGER
+        );
+      }
+      if (payloadUser.data_limit === null || typeof payloadUser.data_limit === 'number') {
+        updateFields.panelDataLimit = normalizeDataLimit(payloadUser.data_limit) ?? null;
+      }
+      if (
+        payloadUser.expire === null ||
+        (typeof payloadUser.expire === 'number' && Number.isFinite(payloadUser.expire))
+      ) {
+        updateFields.panelExpire =
+          payloadUser.expire === null || payloadUser.expire <= 0
+            ? null
+            : Math.trunc(payloadUser.expire);
+      }
+    }
+
+    try {
+      await getDb().update(userConfigs).set(updateFields).where(eq(userConfigs.id, cfg.configId));
+      return mappedStatus;
+    } catch (err) {
+      logger.warn(
+        { err, configId: cfg.configId, mappedStatus },
+        'Failed to sync local panelStatus on Rebecca webhook'
+      );
+      return null;
+    }
+  }
+
+  private async evaluateAutoRenewOnWebhook(
+    cfg: {
+      configId: string;
+      panelId: string;
+      serviceId: number;
+      configUsername: string;
+      userLabel: string | null;
+      telegramId: number;
+      autoRenewPackageId: string | null;
+      autoRenewPrice: number | null;
+    },
+    locale: SupportedLocale
+  ): Promise<'renewed' | 'deferred'> {
+    if (!this.walletService || !this.pricingService) {
+      return 'deferred';
+    }
+    if (
+      typeof this.panels?.getPanel === 'function' &&
+      this.panels.getPanel(cfg.panelId)?.enabled === false
+    ) {
+      return 'deferred';
+    }
+    if (!cfg.autoRenewPackageId) {
+      return 'deferred';
+    }
+
+    const availablePackages =
+      typeof this.pricingService.getPackages === 'function'
+        ? this.pricingService.getPackages(cfg.panelId, cfg.serviceId, false)
+        : [];
+    const selectedPackage =
+      availablePackages.find((pkg) => pkg.id === cfg.autoRenewPackageId) ??
+      (typeof this.pricingService.getPackageById === 'function'
+        ? this.pricingService.getPackageById(cfg.autoRenewPackageId)
+        : undefined);
+    if (!selectedPackage || selectedPackage.enabled === false) {
+      return 'deferred';
+    }
+    if (
+      (selectedPackage.panelId !== undefined && selectedPackage.panelId !== cfg.panelId) ||
+      (selectedPackage.serviceId !== undefined && selectedPackage.serviceId !== cfg.serviceId)
+    ) {
+      return 'deferred';
+    }
+
+    const effectivePrice = selectedPackage.price;
+    if (
+      typeof cfg.autoRenewPrice !== 'number' ||
+      !Number.isFinite(cfg.autoRenewPrice) ||
+      effectivePrice > cfg.autoRenewPrice
+    ) {
+      return 'deferred';
+    }
+
+    try {
+      const availableBalance =
+        typeof this.walletService.getAvailableBalance === 'function'
+          ? await this.walletService.getAvailableBalance(cfg.telegramId)
+          : await this.walletService.getBalance(cfg.telegramId);
+      if (availableBalance < effectivePrice) {
+        return 'deferred';
+      }
+
+      await this.walletService.executePurchaseSaga({
+        telegramId: cfg.telegramId,
+        amount: effectivePrice,
+        type: 'renew_config',
+        configUsername: cfg.configUsername,
+        gbAmount: selectedPackage.gbAmount,
+        durationDays: selectedPackage.durationDays,
+        panelId: cfg.panelId,
+        serviceId: cfg.serviceId,
+        packageId: selectedPackage.id,
+        packageName: selectedPackage.name,
+        ...(selectedPackage.rolloverQuota !== undefined
+          ? { rolloverQuota: selectedPackage.rolloverQuota }
+          : {}),
+      });
+
+      const screen = formatWebhookAlertScreen({
+        emoji: '✅',
+        title: this.translationService.get('auto_renew_success_title', locale),
+        subtitle: this.translationService.get('auto_renew_success_subtitle', locale),
+        primary: {
+          emoji: '📱',
+          label: this.translationService.get('webhook_service_label', locale),
+          value: formatTelegramConfigRef(cfg.configUsername, cfg.userLabel),
+        },
+      });
+      await this.telegramApi
+        .sendMessage(cfg.telegramId, screen, {
+          parse_mode: 'Markdown',
+          reply_markup: {
+            inline_keyboard: [
+              [
+                {
+                  text: this.translationService.get('subscription_view_detail', locale),
+                  callback_data: `config:view:${cfg.configId}`,
+                },
+              ],
+            ],
+          },
+        })
+        .catch((err) => {
+          logger.warn(
+            { err, configId: cfg.configId, telegramId: cfg.telegramId },
+            'Webhook auto-renewal confirmation delivery failed'
+          );
+        });
+      return 'renewed';
+    } catch (err) {
+      logger.info(
+        { err, configId: cfg.configId, configUsername: cfg.configUsername },
+        'Webhook-triggered auto-renewal deferred to scheduled sweep'
+      );
+      return 'deferred';
     }
   }
 
@@ -362,10 +597,32 @@ export class RebeccaWebhookService {
           ? cfg.locale
           : this.translationService.resolveLocale();
 
+      if (
+        action === 'user_limited' ||
+        action === 'user_expired' ||
+        action === 'user_disabled' ||
+        action === 'user_enabled'
+      ) {
+        await this.syncLocalPanelStatus(cfg, action, payload.user, now);
+      }
+
       if (action === 'user_limited' || action === 'user_expired') {
         const dedupeKey = `${cfg.panelId}:${cfg.telegramId}:${cfg.configUsername}:${action}`;
-        if (this.isDuplicate(dedupeKey, now)) {
+        if (await this.isDuplicate(dedupeKey, now)) {
           logger.debug({ dedupeKey }, 'Duplicate Rebecca webhook event suppressed');
+          continue;
+        }
+
+        // Suppress duplicate manual renewal prompts when auto-renew is enabled,
+        // and attempt an immediate auto-renewal evaluation right away.
+        if (cfg.autoRenewEnabled === true) {
+          await this.markAlertSent(dedupeKey, now);
+          const outcome = await this.evaluateAutoRenewOnWebhook(cfg, locale);
+          actionsPerformed.push(
+            outcome === 'renewed'
+              ? `auto_renewed_${action}:${cfg.configId}`
+              : `suppressed_manual_alert_auto_renew:${cfg.configId}`
+          );
           continue;
         }
 
@@ -400,7 +657,7 @@ export class RebeccaWebhookService {
             parse_mode: 'Markdown',
             reply_markup: replyMarkup,
           });
-          this.markAlertSent(dedupeKey, now);
+          await this.markAlertSent(dedupeKey, now);
           actionsPerformed.push(`notified_user_${action}:${cfg.configId}`);
         } catch (sendErr) {
           logger.warn(
@@ -408,6 +665,8 @@ export class RebeccaWebhookService {
             'Failed to deliver Rebecca webhook notification to user'
           );
         }
+      } else if (action === 'user_disabled' || action === 'user_enabled') {
+        actionsPerformed.push(`synced_status_${action}:${cfg.configId}`);
       } else if (action === 'user_deleted') {
         actionsPerformed.push(`recorded_remote_deletion:${cfg.configId}`);
         logger.info(
@@ -423,11 +682,6 @@ export class RebeccaWebhookService {
     if (shouldScanDeleted) {
       this.triggerReconciliationScan();
     }
-
-    // Reference optional services to preserve extensible lifecycle access
-    void this.panels;
-    void this.walletService;
-    void this.pricingService;
 
     return {
       matched: matchingConfigs.length,
