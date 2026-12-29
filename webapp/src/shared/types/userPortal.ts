@@ -736,7 +736,7 @@ export interface UserBootstrapResponse {
 
 export type UserTutorialOs = 'android' | 'ios' | 'windows' | 'macos';
 export type UserTutorialSmartConnectId =
-  'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | null;
+  'happ' | 'v2rayng' | 'hiddify' | 'karing' | 'streisand' | 'v2box' | null;
 
 export interface UserDeviceTutorialDto {
   id: string;

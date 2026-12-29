@@ -291,6 +291,11 @@ const AUDIT_LABELS: Record<string, { fa: string; en: string; tone: AuditTone }> 
     en: 'Report Group Updated',
     tone: 'brand',
   },
+  admin_auto_create_report_topics: {
+    fa: 'ساخت خودکار تاپیک‌های گروه گزارش',
+    en: 'Report Group Topics Auto-Created',
+    tone: 'ok',
+  },
   admin_send_daily_report_now: {
     fa: 'ارسال فوری گزارش روزانه',
     en: 'Daily Report Sent Now',
@@ -304,6 +309,16 @@ const AUDIT_LABELS: Record<string, { fa: string; en: string; tone: AuditTone }> 
   admin_reset_tutorials: {
     fa: 'بازنشانی آموزش‌های اتصال به پیش‌فرض',
     en: 'Device Tutorials Reset to Defaults',
+    tone: 'warn',
+  },
+  admin_update_bot_text: {
+    fa: 'ویرایش متن یا دکمه ربات',
+    en: 'Bot Text / Button Updated',
+    tone: 'brand',
+  },
+  admin_reset_bot_text: {
+    fa: 'بازگردانی متن یا دکمه ربات به پیش‌فرض',
+    en: 'Bot Text / Button Reset to Default',
     tone: 'warn',
   },
 };

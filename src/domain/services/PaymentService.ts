@@ -1273,6 +1273,21 @@ export class PaymentService {
   }
 
   /**
+   * Returns true if the given card is in the public pool OR scoped to the user's active VIP group.
+   */
+  async isCardAllowedForUser(
+    card: BankCardConfig,
+    telegramId: number,
+    now = new Date()
+  ): Promise<boolean> {
+    if (!Array.isArray(card.allowedGroupIds) || card.allowedGroupIds.length === 0) {
+      return true;
+    }
+    const groupId = await this.resolveActiveUserGroupId(telegramId, now);
+    return Boolean(groupId && card.allowedGroupIds.includes(groupId));
+  }
+
+  /**
    * Async variant of `selectCardForTopup` that hydrates today's usage from PostgreSQL
    * before evaluating `dailyCapToman`, and automatically scopes VIP group cards when
    * `telegramId` is provided without an explicit `userGroupId`.

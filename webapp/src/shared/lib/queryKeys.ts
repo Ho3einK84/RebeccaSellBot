@@ -68,6 +68,7 @@ export const queryKeys = {
     ['admin', 'referralFraud', { status: status ?? 'open', page: page ?? 1 }] as const,
   reportGroup: ['admin', 'reportGroup'] as const,
   adminTutorials: ['admin', 'tutorials'] as const,
+  adminBotTexts: (params?: Record<string, unknown>) => ['admin', 'botTexts', params ?? {}] as const,
   user: {
     // Dedicated top-level key so `invalidateQueries({ queryKey: ['user'] })`
     // never double-fetches `/api/user/bootstrap` concurrently alongside

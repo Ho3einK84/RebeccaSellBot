@@ -52,6 +52,7 @@ export function registerAdminReportGroupAndTutorialRoutes(
       topics?: Partial<Record<ReportTopicKey, number | null>>;
       dailyReportEnabled?: boolean;
       dailyReportTime?: string;
+      autoCreateTopics?: boolean;
     };
   }>('/api/admin/report-group', async (request, reply) => {
     const svc = resolveReportGroup();
@@ -59,24 +60,98 @@ export function registerAdminReportGroupAndTutorialRoutes(
       return reply.code(503).send({ error: 'Report group service unavailable' });
     }
     try {
-      const updated = await svc.updateConfig(request.body ?? {});
+      const body = request.body ?? {};
+      const before = svc.getConfig();
+      const updated = await svc.updateConfig(body);
+
+      let finalConfig = updated;
+      let autoCreate:
+        | {
+            ok: boolean;
+            error?: string;
+            created: Partial<Record<ReportTopicKey, number>>;
+            skipped: ReportTopicKey[];
+            failed: Array<{ topic: ReportTopicKey; error: string }>;
+          }
+        | undefined;
+
+      const hasExplicitTopicIds =
+        body.topics !== undefined &&
+        Object.values(body.topics).some((v) => typeof v === 'number' && v > 0);
+      const hasAnyTopicConfigured = Object.values(updated.topics).some((v) => v !== null);
+      const chatChangedToNewGroup = Boolean(updated.chatId) && updated.chatId !== before.chatId;
+      const shouldAutoCreate =
+        Boolean(updated.chatId) &&
+        (body.autoCreateTopics === true ||
+          (body.autoCreateTopics !== false &&
+            chatChangedToNewGroup &&
+            !hasAnyTopicConfigured &&
+            !hasExplicitTopicIds &&
+            svc.canAutoCreateTopics()));
+
+      if (shouldAutoCreate) {
+        const res = await svc.autoCreateTopics();
+        finalConfig = res.config;
+        autoCreate = {
+          ok: res.ok,
+          ...(res.error ? { error: res.error } : {}),
+          created: res.created,
+          skipped: res.skipped,
+          failed: res.failed,
+        };
+      }
+
       await services.userService.recordAdminAction({
         actorTelegramId: request.userSession!.telegramId,
         action: 'admin_update_report_group',
         entityType: 'report_group',
-        entityId: updated.chatId || 'disabled',
+        entityId: finalConfig.chatId || 'disabled',
         metadata: {
-          enabled: updated.enabled,
-          configured: Boolean(updated.chatId),
-          dailyReportEnabled: updated.dailyReportEnabled,
-          dailyReportTime: updated.dailyReportTime,
+          enabled: finalConfig.enabled,
+          configured: Boolean(finalConfig.chatId),
+          dailyReportEnabled: finalConfig.dailyReportEnabled,
+          dailyReportTime: finalConfig.dailyReportTime,
+          ...(autoCreate ? { autoCreatedCount: Object.keys(autoCreate.created).length } : {}),
         },
       });
-      return reply.code(200).send({ config: updated });
+      return reply.code(200).send({
+        config: finalConfig,
+        ...(autoCreate ? { autoCreate } : {}),
+      });
     } catch (err) {
       const code = err instanceof Error ? err.message : 'INVALID_REPORT_GROUP_CONFIG';
       return reply.code(400).send({ error: code, code });
     }
+  });
+
+  adminScope.post<{
+    Body?: { forceRecreate?: boolean; locale?: 'fa' | 'en' };
+  }>('/api/admin/report-group/auto-create-topics', async (request, reply) => {
+    const svc = resolveReportGroup();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Report group service unavailable' });
+    }
+    const forceRecreate = request.body?.forceRecreate === true;
+    const locale =
+      request.body?.locale === 'en' ? 'en' : request.body?.locale === 'fa' ? 'fa' : undefined;
+    const res = await svc.autoCreateTopics({
+      forceRecreate,
+      ...(locale ? { locale } : {}),
+    });
+    await services.userService.recordAdminAction({
+      actorTelegramId: request.userSession!.telegramId,
+      action: 'admin_auto_create_report_topics',
+      entityType: 'report_group',
+      entityId: res.config.chatId || 'unconfigured',
+      metadata: {
+        ok: res.ok,
+        createdCount: Object.keys(res.created).length,
+        skippedCount: res.skipped.length,
+        failedCount: res.failed.length,
+        ...(res.error ? { error: res.error } : {}),
+      },
+    });
+    return reply.code(res.ok ? 200 : 400).send(res);
   });
 
   adminScope.post<{

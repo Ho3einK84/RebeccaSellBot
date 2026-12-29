@@ -128,11 +128,15 @@ import type {
   AdminReferralFraudResponse,
   AdminReferralFraudSettingsDto,
   AdminReportGroupConfigDto,
+  AdminReportGroupAutoCreateResult,
   AdminReportTopicKey,
   UpdateAdminReportGroupPayload,
   DeviceTutorialAppDto,
   AdminTutorialsResponse,
   UpdateAdminTutorialsPayload,
+  AdminBotTextsQueryParams,
+  AdminBotTextsResponse,
+  BotTextItemDto,
 } from '@/shared/types/admin.js';
 import type {
   UserBootstrapResponse,
@@ -1960,6 +1964,7 @@ export const api = {
   quotePromo: (payload: {
     code: string;
     packageId?: string;
+    isRenewal?: boolean;
     custom?: { gb: number; days: number };
   }): Promise<PromoQuoteResponse> =>
     request<PromoQuoteResponse>('/api/user/promo/quote', {
@@ -1979,10 +1984,25 @@ export const api = {
 
   updateAdminReportGroup: (
     payload: UpdateAdminReportGroupPayload
-  ): Promise<{ config: AdminReportGroupConfigDto }> =>
-    request<{ config: AdminReportGroupConfigDto }>('/api/admin/report-group', {
+  ): Promise<{
+    config: AdminReportGroupConfigDto;
+    autoCreate?: Omit<AdminReportGroupAutoCreateResult, 'config'>;
+  }> =>
+    request<{
+      config: AdminReportGroupConfigDto;
+      autoCreate?: Omit<AdminReportGroupAutoCreateResult, 'config'>;
+    }>('/api/admin/report-group', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  autoCreateAdminReportGroupTopics: (
+    payload: { forceRecreate?: boolean; locale?: 'fa' | 'en' } = {}
+  ): Promise<AdminReportGroupAutoCreateResult> =>
+    request<AdminReportGroupAutoCreateResult>('/api/admin/report-group/auto-create-topics', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 30_000,
     }),
 
   testAdminReportGroupTopic: (
@@ -2017,4 +2037,42 @@ export const api = {
 
   getUserTutorials: (): Promise<UserTutorialsResponse> =>
     request<UserTutorialsResponse>('/api/user/tutorials'),
+
+  // ── v0.9.6 Bot Texts & Buttons Editor ──
+  getAdminBotTexts: (params: AdminBotTextsQueryParams = {}): Promise<AdminBotTextsResponse> => {
+    const qs = new URLSearchParams();
+    if (params.locale) qs.set('locale', params.locale);
+    if (params.kind) qs.set('kind', params.kind);
+    if (params.audience) qs.set('audience', params.audience);
+    if (params.category) qs.set('category', params.category);
+    if (params.filter) qs.set('filter', params.filter);
+    if (params.search?.trim()) qs.set('search', params.search.trim());
+    if (params.page && params.page > 1) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return request<AdminBotTextsResponse>(`/api/admin/bot-texts${query ? `?${query}` : ''}`);
+  },
+
+  updateAdminBotText: (
+    key: string,
+    payload: { locale: 'fa' | 'en'; value: string }
+  ): Promise<{ ok: boolean; item: BotTextItemDto }> =>
+    request<{ ok: boolean; item: BotTextItemDto }>(
+      `/api/admin/bot-texts/${encodeURIComponent(key)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  resetAdminBotText: (
+    key: string,
+    locale: 'fa' | 'en'
+  ): Promise<{ ok: boolean; item: BotTextItemDto }> =>
+    request<{ ok: boolean; item: BotTextItemDto }>(
+      `/api/admin/bot-texts/${encodeURIComponent(key)}?locale=${encodeURIComponent(locale)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 };

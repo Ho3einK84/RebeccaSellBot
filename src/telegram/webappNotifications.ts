@@ -73,6 +73,7 @@ export async function sendWebAppConfigArtifact(
     subUrl?: string;
     gbAmount?: number;
     durationDays?: number;
+    durationHours?: number;
     startOnFirstUse?: boolean;
     webAppUrl?: string;
   }
@@ -130,7 +131,14 @@ export async function sendWebAppConfigArtifact(
         value: `${localizedNumberForLocale(params.gbAmount, locale)} ${gbUnit}`,
       });
     }
-    if (params.durationDays && params.durationDays > 0) {
+    if (params.durationHours && params.durationHours > 0) {
+      const hoursUnit = currencyAwareFa ? 'ساعت' : 'hours';
+      fields.push({
+        emoji: '⏳',
+        label: currencyAwareFa ? 'مدت' : 'Duration',
+        value: `${localizedNumberForLocale(params.durationHours, locale)} ${hoursUnit}`,
+      });
+    } else if (params.durationDays && params.durationDays > 0) {
       const daysUnit = canTranslate
         ? tForLocale(ts, locale, 'days_unit')
         : currencyAwareFa

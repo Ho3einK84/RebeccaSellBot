@@ -2,7 +2,6 @@ import { InlineKeyboard } from 'grammy';
 import {
   DEFAULT_SETTINGS,
   templatePlaceholders,
-  validateTranslationOverrideDetailed,
   type SupportedLocale,
 } from '../../domain/services/TranslationService.js';
 import { localizedNumber, resolveContextLocale, stripLeadingEmoji, t } from '../locale.js';
@@ -12,7 +11,6 @@ import {
   sanitizeTelegramInlineCode,
 } from '../rendering.js';
 import {
-  buildAdminEmptyState,
   buildAdminPromptScreen,
   buildAdminScreen,
   buildBreadcrumb,
@@ -22,12 +20,23 @@ import {
 import type { AdminTextsNavState, MenuContext } from '../types.js';
 import {
   alternateLocale,
-  ESSENTIAL_USER_TEXTS,
+  classifyTextAudience,
+  classifyTextKind,
+  countTranslationKeysByBucket,
+  filterTranslationKeys,
+  getCategoriesForAudience,
+  getEssentialButtonItem,
   getEssentialTextItem,
+  getSamplePlaceholderValues,
   getTextCategory,
   localeDisplayLabel,
+  matchesTranslationKeyFilter,
+  MAX_BUTTON_LABEL_LENGTH,
   TEXT_CATEGORIES,
-  getSamplePlaceholderValues,
+  validateBotTextOverride,
+  type TextAudience,
+  type TextCategoryId,
+  type TextItemKind,
 } from './texts/catalog.js';
 import {
   formatKeyListButtonLabels,
@@ -35,11 +44,7 @@ import {
   KEYS_PER_PAGE,
   type KeyListEntry,
 } from './texts/presentation.js';
-import {
-  composeLivePreviewPayload,
-  formatValidationError,
-  validateTemplateMarkdown,
-} from './texts/actions.js';
+import { composeLivePreviewPayload, formatValidationError } from './texts/actions.js';
 import {
   appendAdminFooterNav,
   appendAdminPagination,
@@ -67,52 +72,204 @@ function setTextsState(ctx: MenuContext, next: AdminTextsNavState): AdminTextsNa
   return next;
 }
 
+function sectionCode(kind: TextItemKind, audience: TextAudience): string {
+  const k = kind === 'button' ? 'btn' : 'msg';
+  const a = audience === 'admin' ? 'adm' : 'usr';
+  return `adm:txt:sec:${k}:${a}`;
+}
+
+function sectionLabel(ctx: MenuContext, kind?: TextItemKind, audience?: TextAudience): string {
+  if (!kind || !audience) return t(ctx, 'admin_text_mode_title');
+  const kLabel = stripLeadingEmoji(
+    t(ctx, kind === 'button' ? 'admin_text_kind_button_label' : 'admin_text_kind_message_label')
+  );
+  const aLabel = stripLeadingEmoji(
+    t(
+      ctx,
+      audience === 'admin' ? 'admin_text_audience_admin_label' : 'admin_text_audience_user_label'
+    )
+  );
+  return `${kLabel} · ${aLabel}`;
+}
+
+function keyMetaLabel(ctx: MenuContext, key: string): string | undefined {
+  const essText = getEssentialTextItem(key);
+  if (essText) return t(ctx, essText.labelKey);
+  const essBtn = getEssentialButtonItem(key);
+  if (essBtn) {
+    return resolveContextLocale(ctx) === 'en' ? essBtn.labelEn : essBtn.labelFa;
+  }
+  return undefined;
+}
+
+function keyMetaDescription(ctx: MenuContext, key: string): string | undefined {
+  const essText = getEssentialTextItem(key);
+  if (essText) return t(ctx, essText.descKey);
+  const essBtn = getEssentialButtonItem(key);
+  if (essBtn) {
+    return resolveContextLocale(ctx) === 'en' ? essBtn.descEn : essBtn.descFa;
+  }
+  return undefined;
+}
+
+function extraSearchTermsForKey(key: string): string[] | undefined {
+  const essText = getEssentialTextItem(key);
+  if (essText) {
+    return [
+      DEFAULT_SETTINGS[`fa.${essText.labelKey}`] ?? '',
+      DEFAULT_SETTINGS[`fa.${essText.descKey}`] ?? '',
+      DEFAULT_SETTINGS[`en.${essText.labelKey}`] ?? '',
+      DEFAULT_SETTINGS[`en.${essText.descKey}`] ?? '',
+    ];
+  }
+  const essBtn = getEssentialButtonItem(key);
+  if (essBtn) {
+    return [essBtn.labelFa, essBtn.labelEn, essBtn.descFa, essBtn.descEn];
+  }
+  return undefined;
+}
+
+function readRawTemplate(
+  ts: NonNullable<MenuContext['services']>['translationService'],
+  key: string,
+  locale: SupportedLocale
+): string {
+  if (typeof ts.getRawTemplate === 'function') {
+    return ts.getRawTemplate(key, locale);
+  }
+  return ts.get(`${locale}.${key}`, locale);
+}
+
+function readCustomizedKeys(
+  ts: NonNullable<MenuContext['services']>['translationService'],
+  locale: SupportedLocale
+): string[] {
+  if (typeof ts.getCustomizedKeys === 'function') {
+    return ts.getCustomizedKeys(locale);
+  }
+  return [];
+}
+
+function readTranslationKeys(
+  ts: NonNullable<MenuContext['services']>['translationService']
+): string[] {
+  if (typeof ts.getTranslationKeys === 'function') {
+    const keys = ts.getTranslationKeys();
+    if (keys.length > 0) return keys;
+  }
+  return Object.keys(DEFAULT_SETTINGS)
+    .filter((k) => k.startsWith('fa.'))
+    .map((k) => k.slice(3))
+    .sort();
+}
+
 function resolveListKeys(ctx: MenuContext, state: AdminTextsNavState): string[] {
   const ts = ctx.services?.translationService;
   if (!ts) return [];
-  const allKeys = ts.getTranslationKeys();
+  const allKeys = readTranslationKeys(ts);
+  const customizedSet = new Set(readCustomizedKeys(ts, state.locale));
+
   if (state.mode === 'essential') {
-    return ESSENTIAL_USER_TEXTS.map((i) => i.key).filter((k) =>
+    const kind = state.kind ?? 'message';
+    return filterTranslationKeys(allKeys, {
+      kind,
+      audience: state.audience ?? 'user',
+      onlyEssential: true,
+    }).filter((k) =>
       Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, `${state.locale}.${k}`)
     );
   }
+
   if (state.mode === 'customized') {
-    return ts.getCustomizedKeys(state.locale);
+    return filterTranslationKeys(readCustomizedKeys(ts, state.locale), {
+      kind: state.kind,
+      audience: state.audience,
+      onlyCustomized: true,
+      customizedSet,
+    });
   }
+
+  if (state.mode === 'all') {
+    return filterTranslationKeys(allKeys, {
+      kind: state.kind,
+      audience: state.audience,
+    });
+  }
+
   if (state.mode === 'category' && state.categoryId) {
     const cat = getTextCategory(state.categoryId);
     if (!cat) return [];
-    const base = allKeys.filter((k) => cat.matches(k));
+    const matcher = (key: string) =>
+      matchesTranslationKeyFilter(key, {
+        kind: state.kind,
+        audience: state.audience,
+        categoryId: cat.id,
+      });
     if (state.query?.trim()) {
-      return ts.searchTranslations(state.query.trim(), state.locale, { filter: cat.matches });
+      return ts.searchTranslations(state.query.trim(), state.locale, {
+        filter: matcher,
+        extraText: extraSearchTermsForKey,
+      });
     }
-    return base;
+    return allKeys.filter(matcher);
   }
+
   if (state.mode === 'search' && state.query?.trim()) {
+    const matcher =
+      state.kind || state.audience
+        ? (key: string) =>
+            matchesTranslationKeyFilter(key, {
+              kind: state.kind,
+              audience: state.audience,
+            })
+        : undefined;
     return ts.searchTranslations(state.query.trim(), state.locale, {
-      extraText: (key) => {
-        const ess = getEssentialTextItem(key);
-        if (!ess) return undefined;
-        return [
-          DEFAULT_SETTINGS[`fa.${ess.labelKey}`] ?? '',
-          DEFAULT_SETTINGS[`fa.${ess.descKey}`] ?? '',
-          DEFAULT_SETTINGS[`en.${ess.labelKey}`] ?? '',
-          DEFAULT_SETTINGS[`en.${ess.descKey}`] ?? '',
-        ];
-      },
+      filter: matcher,
+      extraText: extraSearchTermsForKey,
     });
   }
-  return allKeys;
+
+  return filterTranslationKeys(allKeys, {
+    kind: state.kind,
+    audience: state.audience,
+  });
 }
 
 function listBackRoute(state: AdminTextsNavState): string {
   if (state.mode === 'category' && state.categoryId) {
     return `adm:txt:cat:${state.categoryId}:${state.page}`;
   }
-  if (state.mode === 'essential' || state.mode === 'customized' || state.mode === 'search') {
+  if (
+    state.mode === 'essential' ||
+    state.mode === 'customized' ||
+    state.mode === 'search' ||
+    state.mode === 'all'
+  ) {
     return `adm:txt:list:${state.mode}:${state.page}`;
   }
+  if (state.kind && state.audience) {
+    return sectionCode(state.kind, state.audience);
+  }
   return 'adm:txt:hub';
+}
+
+function listParentBackTarget(
+  ctx: MenuContext,
+  state: AdminTextsNavState
+): {
+  callback: string;
+  label: string;
+} {
+  if (state.kind && state.audience) {
+    return {
+      callback: sectionCode(state.kind, state.audience),
+      label: `‹ ${sectionLabel(ctx, state.kind, state.audience)}`,
+    };
+  }
+  if (state.mode === 'category') {
+    return { callback: 'adm:txt:cats', label: t(ctx, 'admin_text_back_categories') };
+  }
+  return { callback: 'adm:txt:hub', label: t(ctx, 'admin_text_back_to_menu') };
 }
 
 export async function renderTextsHubScreen(
@@ -122,14 +279,22 @@ export async function renderTextsHubScreen(
   if (!ctx.services) return;
   markAdminContext(ctx);
   const state = setTextsState(ctx, {
-    ...getTextsState(ctx),
+    locale: getTextsState(ctx).locale,
     mode: 'hub',
-    page: 1,
+    kind: undefined,
+    audience: undefined,
+    categoryId: undefined,
     query: undefined,
+    page: 1,
   });
   const ts = ctx.services.translationService;
-  const customizedCount = ts.getCustomizedKeys(state.locale).length;
+  const allKeys = readTranslationKeys(ts);
+  const customizedSet = new Set(readCustomizedKeys(ts, state.locale));
+  const counts = countTranslationKeysByBucket(allKeys, customizedSet);
   const targetLang = localeDisplayLabel(alternateLocale(state.locale));
+
+  const customMsgCount = counts.customizedMessageUser + counts.customizedMessageAdmin;
+  const customBtnCount = counts.customizedButtonUser + counts.customizedButtonAdmin;
 
   const text = buildAdminScreen({
     emoji: '📝',
@@ -141,22 +306,65 @@ export async function renderTextsHubScreen(
     ),
     subtitle: t(ctx, 'admin_text_current_lang', { lang: localeDisplayLabel(state.locale) }),
     notice,
+    sections: [
+      {
+        fields: [
+          {
+            label: t(ctx, 'admin_text_kind_message_label'),
+            value: `${localizedNumber(counts.messageUser + counts.messageAdmin, ctx)} (${localizedNumber(customMsgCount, ctx)} ✏️)`,
+          },
+          {
+            label: t(ctx, 'admin_text_kind_button_label'),
+            value: `${localizedNumber(counts.buttonUser + counts.buttonAdmin, ctx)} (${localizedNumber(customBtnCount, ctx)} ✏️)`,
+          },
+        ],
+      },
+    ],
     footer: t(ctx, 'admin_text_mode_subtitle'),
   });
 
   const kb = new InlineKeyboard()
-    .text(t(ctx, 'admin_text_mode_essential'), 'adm:txt:list:essential:1')
-    .row()
-    .text(t(ctx, 'admin_text_mode_categories'), 'adm:txt:cats')
+    // Row 1: Messages (User vs Admin)
     .text(
-      t(ctx, 'admin_text_mode_customized', { count: localizedNumber(customizedCount, ctx) }),
+      t(ctx, 'admin_text_sec_msg_user_button', {
+        count: localizedNumber(counts.messageUser, ctx),
+      }),
+      'adm:txt:sec:msg:usr'
+    )
+    .text(
+      t(ctx, 'admin_text_sec_msg_admin_button', {
+        count: localizedNumber(counts.messageAdmin, ctx),
+      }),
+      'adm:txt:sec:msg:adm'
+    )
+    .row()
+    // Row 2: Buttons (User vs Admin)
+    .text(
+      t(ctx, 'admin_text_sec_btn_user_button', {
+        count: localizedNumber(counts.buttonUser, ctx),
+      }),
+      'adm:txt:sec:btn:usr'
+    )
+    .text(
+      t(ctx, 'admin_text_sec_btn_admin_button', {
+        count: localizedNumber(counts.buttonAdmin, ctx),
+      }),
+      'adm:txt:sec:btn:adm'
+    )
+    .row()
+    // Row 3: Quick global search + edited items
+    .text(t(ctx, 'admin_text_mode_search'), 'adm:txt:search')
+    .text(
+      t(ctx, 'admin_text_mode_customized', {
+        count: localizedNumber(counts.customizedTotal, ctx),
+      }),
       'adm:txt:list:customized:1'
     )
     .row()
-    .text(t(ctx, 'admin_text_mode_search'), 'adm:txt:search')
-    .row()
+    // Row 4: Language switcher
     .text(t(ctx, 'admin_text_switch_lang', { lang: targetLang }), 'adm:txt:lang')
     .row();
+
   appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:cfg',
     backLabel: t(ctx, 'admin_cfg_back_settings'),
@@ -166,9 +374,98 @@ export async function renderTextsHubScreen(
   await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
 }
 
+export async function renderTextsSectionScreen(
+  ctx: MenuContext,
+  kind: TextItemKind,
+  audience: TextAudience,
+  notice?: AdminScreenNotice
+): Promise<void> {
+  if (!ctx.services) return;
+  markAdminContext(ctx);
+  const cur = getTextsState(ctx);
+  const state = setTextsState(ctx, {
+    locale: cur.locale,
+    mode: 'section',
+    kind,
+    audience,
+    categoryId: undefined,
+    query: undefined,
+    page: 1,
+  });
+
+  const ts = ctx.services.translationService;
+  const allKeys = readTranslationKeys(ts);
+  const customizedSet = new Set(readCustomizedKeys(ts, state.locale));
+  const scopeKeys = filterTranslationKeys(allKeys, { kind, audience });
+  const scopeCustomCount = scopeKeys.filter((k) => customizedSet.has(k)).length;
+  const categories = getCategoriesForAudience(audience);
+  const targetLang = localeDisplayLabel(alternateLocale(state.locale));
+  const title = sectionLabel(ctx, kind, audience);
+
+  const text = buildAdminScreen({
+    emoji: kind === 'button' ? '🔘' : '💬',
+    title,
+    breadcrumb: buildBreadcrumb(t(ctx, 'admin_text_mode_title'), title),
+    subtitle: `${localeDisplayLabel(state.locale)} · ${localizedNumber(scopeKeys.length, ctx)} · ✏️ ${localizedNumber(scopeCustomCount, ctx)}`,
+    notice,
+    footer: t(ctx, 'admin_text_categories_subtitle'),
+  });
+
+  const kb = new InlineKeyboard();
+  // Quick picks for User side (messages OR buttons)
+  if (audience === 'user') {
+    kb.text(
+      t(
+        ctx,
+        kind === 'button' ? 'admin_text_sec_essential_btn_button' : 'admin_text_mode_essential'
+      ),
+      'adm:txt:list:essential:1'
+    ).row();
+  }
+
+  kb.text(
+    t(ctx, 'admin_text_sec_all_button', { count: localizedNumber(scopeKeys.length, ctx) }),
+    'adm:txt:list:all:1'
+  ).row();
+
+  // 4 clean sub-categories for this audience (2x2 grid)
+  const visibleCats = categories.map((cat) => ({
+    cat,
+    count: filterTranslationKeys(scopeKeys, { categoryId: cat.id as TextCategoryId }).length,
+  }));
+  visibleCats.forEach(({ cat, count }, idx) => {
+    kb.text(`${t(ctx, cat.labelKey)} (${localizedNumber(count, ctx)})`, `adm:txt:cat:${cat.id}:1`);
+    if (idx % 2 === 1) kb.row();
+  });
+  if (visibleCats.length % 2 === 1) kb.row();
+
+  kb.text(t(ctx, 'admin_text_search_button'), 'adm:txt:search')
+    .text(
+      t(ctx, 'admin_text_mode_customized', { count: localizedNumber(scopeCustomCount, ctx) }),
+      'adm:txt:list:customized:1'
+    )
+    .row()
+    .text(t(ctx, 'admin_text_switch_lang', { lang: targetLang }), 'adm:txt:lang')
+    .row();
+
+  appendAdminFooterNav(kb, ctx, {
+    backCallback: 'adm:txt:hub',
+    backLabel: t(ctx, 'admin_text_back_to_menu'),
+    showHome: true,
+  });
+
+  await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+}
+
 export async function renderTextsCategoriesScreen(ctx: MenuContext): Promise<void> {
   markAdminContext(ctx);
-  const state = setTextsState(ctx, { ...getTextsState(ctx), mode: 'categories', page: 1 });
+  const state = setTextsState(ctx, {
+    ...getTextsState(ctx),
+    mode: 'categories',
+    kind: undefined,
+    audience: undefined,
+    page: 1,
+  });
   const text = buildAdminScreen({
     emoji: '📂',
     title: t(ctx, 'admin_text_categories_title'),
@@ -196,17 +493,6 @@ export async function renderTextsCategoriesScreen(ctx: MenuContext): Promise<voi
   await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
 }
 
-function readRawTemplate(
-  ts: NonNullable<MenuContext['services']>['translationService'],
-  key: string,
-  locale: SupportedLocale
-): string {
-  if (typeof ts.getRawTemplate === 'function') {
-    return ts.getRawTemplate(key, locale);
-  }
-  return ts.get(`${locale}.${key}`, locale);
-}
-
 export async function renderTextsListScreen(
   ctx: MenuContext,
   nextState: AdminTextsNavState,
@@ -225,27 +511,33 @@ export async function renderTextsListScreen(
   const cat = state.categoryId ? getTextCategory(state.categoryId) : undefined;
   const title =
     state.mode === 'essential'
-      ? stripLeadingEmoji(t(ctx, 'admin_text_mode_essential'))
+      ? stripLeadingEmoji(
+          t(
+            ctx,
+            state.kind === 'button'
+              ? 'admin_text_sec_essential_btn_button'
+              : 'admin_text_mode_essential'
+          )
+        )
       : state.mode === 'customized'
         ? stripLeadingEmoji(
             t(ctx, 'admin_text_mode_customized', { count: localizedNumber(allKeys.length, ctx) })
           )
         : state.mode === 'search'
           ? t(ctx, 'admin_text_search_title')
-          : cat
-            ? stripLeadingEmoji(t(ctx, cat.labelKey))
-            : t(ctx, 'admin_text_mode_title');
+          : state.mode === 'all'
+            ? sectionLabel(ctx, state.kind, state.audience)
+            : cat
+              ? stripLeadingEmoji(t(ctx, cat.labelKey))
+              : t(ctx, 'admin_text_mode_title');
 
-  const customizedSet = new Set(ts.getCustomizedKeys(state.locale));
-  const entries: KeyListEntry[] = pageKeys.map((key) => {
-    const ess = getEssentialTextItem(key);
-    return {
-      key,
-      activeText: readRawTemplate(ts, key, state.locale),
-      isCustomized: customizedSet.has(key),
-      essentialLabel: ess ? t(ctx, ess.labelKey) : undefined,
-    };
-  });
+  const customizedSet = new Set(readCustomizedKeys(ts, state.locale));
+  const entries: KeyListEntry[] = pageKeys.map((key) => ({
+    key,
+    activeText: readRawTemplate(ts, key, state.locale),
+    isCustomized: customizedSet.has(key),
+    essentialLabel: keyMetaLabel(ctx, key),
+  }));
 
   const kb = new InlineKeyboard();
   const labels = formatKeyListButtonLabels(entries, state.locale);
@@ -266,28 +558,24 @@ export async function renderTextsListScreen(
     kb.text(t(ctx, 'admin_text_search_button'), 'adm:txt:search')
       .text(t(ctx, 'admin_text_search_clear'), 'adm:txt:clear')
       .row();
-  } else if (state.mode === 'category') {
+  } else {
     kb.text(t(ctx, 'admin_text_search_button'), 'adm:txt:search').row();
   }
 
+  const backTarget = listParentBackTarget(ctx, state);
   appendAdminFooterNav(kb, ctx, {
-    backCallback: state.mode === 'category' ? 'adm:txt:cats' : 'adm:txt:hub',
-    backLabel:
-      state.mode === 'category'
-        ? t(ctx, 'admin_text_back_categories')
-        : t(ctx, 'admin_text_back_to_menu'),
+    backCallback: backTarget.callback,
+    backLabel: backTarget.label,
     showHome: true,
   });
 
+  const scopeBadge =
+    state.kind && state.audience ? ` · ${sectionLabel(ctx, state.kind, state.audience)}` : '';
   const text = buildAdminScreen({
-    emoji: state.mode === 'search' ? '🔍' : '📝',
+    emoji: state.mode === 'search' ? '🔍' : state.kind === 'button' ? '🔘' : '💬',
     title,
-    breadcrumb: buildBreadcrumb(
-      t(ctx, 'admin_menu_settings'),
-      t(ctx, 'admin_text_mode_title'),
-      title
-    ),
-    subtitle: `${localeDisplayLabel(state.locale)} · ${localizedNumber(allKeys.length, ctx)}`,
+    breadcrumb: buildBreadcrumb(t(ctx, 'admin_text_mode_title'), title),
+    subtitle: `${localeDisplayLabel(state.locale)}${scopeBadge} · ${localizedNumber(allKeys.length, ctx)}`,
     notice,
     footer: entries.length === 0 ? t(ctx, 'admin_text_no_keys_found') : undefined,
   });
@@ -314,15 +602,28 @@ export async function renderTextDetailScreen(
   const qualifiedKey = `${state.locale}.${key}`;
   const defaultValue = DEFAULT_SETTINGS[qualifiedKey] ?? '';
   const currentValue = readRawTemplate(ts, key, state.locale);
-  const isCustomized = new Set(ts.getCustomizedKeys(state.locale)).has(key);
+  const isCustomized = new Set(readCustomizedKeys(ts, state.locale)).has(key);
   const placeholders = templatePlaceholders(defaultValue);
   const uiLocale: SupportedLocale = resolveContextLocale(ctx);
-  const ess = getEssentialTextItem(key);
-  const title = ess ? stripLeadingEmoji(t(ctx, ess.labelKey)) : t(ctx, 'admin_text_detail_title');
+  const keyKind = classifyTextKind(key);
+  const keyAudience = classifyTextAudience(key);
+  const metaLabel = keyMetaLabel(ctx, key);
+  const metaDesc = keyMetaDescription(ctx, key);
+  const title = metaLabel ? stripLeadingEmoji(metaLabel) : t(ctx, 'admin_text_detail_title');
 
   const sections = [
+    ...(metaDesc
+      ? [
+          {
+            emoji: 'ℹ️',
+            title: sectionLabel(ctx, keyKind, keyAudience),
+            bullet: '',
+            fields: [{ value: escapeTelegramMarkdown(metaDesc) }],
+          },
+        ]
+      : []),
     {
-      emoji: '💬',
+      emoji: keyKind === 'button' ? '🔘' : '💬',
       title: t(ctx, 'admin_text_current_value_label'),
       bullet: '',
       fields: [{ value: escapeTelegramMarkdown(currentValue.slice(0, 1_400)) }],
@@ -350,9 +651,12 @@ export async function renderTextDetailScreen(
   ];
 
   const text = buildAdminScreen({
-    emoji: '📝',
+    emoji: keyKind === 'button' ? '🔘' : '📝',
     title,
-    breadcrumb: buildBreadcrumb(t(ctx, 'admin_text_mode_title'), key),
+    breadcrumb: buildBreadcrumb(
+      t(ctx, 'admin_text_mode_title'),
+      sectionLabel(ctx, keyKind, keyAudience)
+    ),
     subtitle: `\`${sanitizeTelegramInlineCode(key)}\` · ${localeDisplayLabel(state.locale)} · ${
       isCustomized
         ? `✏️ ${t(ctx, 'admin_text_status_customized')}`
@@ -385,19 +689,30 @@ export async function renderTextDetailScreen(
 export function registerAdminTextsRoutes(): void {
   registerAdminRoute('adm:txt:hub', async (ctx, _m, notice) => renderTextsHubScreen(ctx, notice));
 
+  registerAdminRoute(/^adm:txt:sec:(msg|btn):(usr|adm)$/u, async (ctx, match, notice) => {
+    const kind: TextItemKind = match![1] === 'btn' ? 'button' : 'message';
+    const audience: TextAudience = match![2] === 'adm' ? 'admin' : 'user';
+    await renderTextsSectionScreen(ctx, kind, audience, notice);
+  });
+
   registerAdminRoute('adm:txt:lang', async (ctx) => {
     const cur = getTextsState(ctx);
-    setTextsState(ctx, { ...cur, locale: alternateLocale(cur.locale) });
+    const nextLocale = alternateLocale(cur.locale);
+    setTextsState(ctx, { ...cur, locale: nextLocale });
+    if (cur.mode === 'section' && cur.kind && cur.audience) {
+      await renderTextsSectionScreen(ctx, cur.kind, cur.audience);
+      return;
+    }
     await renderTextsHubScreen(ctx);
   });
 
   registerAdminRoute('adm:txt:cats', async (ctx) => renderTextsCategoriesScreen(ctx));
 
   registerAdminRoute(
-    /^adm:txt:list:(essential|customized|search):(\d+)$/u,
+    /^adm:txt:list:(essential|customized|search|all):(\d+)$/u,
     async (ctx, match, notice) => {
       const cur = getTextsState(ctx);
-      const mode = match![1] as 'essential' | 'customized' | 'search';
+      const mode = match![1] as 'essential' | 'customized' | 'search' | 'all';
       await renderTextsListScreen(
         ctx,
         { ...cur, mode, categoryId: undefined, page: Number(match![2]) || 1 },
@@ -421,18 +736,24 @@ export function registerAdminTextsRoutes(): void {
       await renderTextsListScreen(ctx, { ...cur, query: undefined, page: 1 });
       return;
     }
+    if (cur.kind && cur.audience) {
+      await renderTextsSectionScreen(ctx, cur.kind, cur.audience);
+      return;
+    }
     await renderTextsHubScreen(ctx);
   });
 
   registerAdminRoute('adm:txt:search', async (ctx) => {
     const cur = getTextsState(ctx);
+    const scopeHint =
+      cur.kind && cur.audience ? ` · ${sectionLabel(ctx, cur.kind, cur.audience)}` : '';
     await startAdminInput(ctx, {
       kind: 'txt:search',
       returnRoute: listBackRoute(cur),
       promptText: buildAdminPromptScreen({
         emoji: '🔍',
         title: t(ctx, 'admin_text_search_title'),
-        subtitle: localeDisplayLabel(cur.locale),
+        subtitle: `${localeDisplayLabel(cur.locale)}${scopeHint}`,
         body: t(ctx, 'admin_text_search_prompt'),
       }),
     });
@@ -462,9 +783,18 @@ export function registerAdminTextsRoutes(): void {
   registerAdminRoute(/^adm:txt:open:([a-z0-9_]+)$/u, async (ctx, match) => {
     const targetKey = match![1]!;
     const cur = getTextsState(ctx);
+    const keyKind = classifyTextKind(targetKey);
+    const keyAudience = classifyTextAudience(targetKey);
+
+    // Prefer essential list when it's an essential key, otherwise open in its exact 2x2 section list
+    const isEssential = Boolean(
+      getEssentialTextItem(targetKey) ?? getEssentialButtonItem(targetKey)
+    );
     const nextState = setTextsState(ctx, {
       ...cur,
-      mode: 'essential',
+      kind: keyKind,
+      audience: keyAudience,
+      mode: isEssential ? 'essential' : 'all',
       categoryId: undefined,
       query: undefined,
       page: 1,
@@ -499,6 +829,7 @@ export function registerAdminTextsRoutes(): void {
       await renderTextsHubScreen(ctx);
       return;
     }
+    const keyKind = classifyTextKind(key);
     const sampleValues = getSamplePlaceholderValues(state.locale);
     const renderedSample = ctx.services.translationService.get(
       `${state.locale}.${key}`,
@@ -506,11 +837,25 @@ export function registerAdminTextsRoutes(): void {
       sampleValues
     );
     const payload = composeLivePreviewPayload(ctx, key, state.locale, renderedSample);
-    const kb = new InlineKeyboard()
-      .text(t(ctx, 'admin_text_preview_close'), `adm:txt:v:${idx}`)
-      .text(t(ctx, 'admin_nav_root_short'), 'adm:home');
+    const kb = new InlineKeyboard();
+    if (keyKind === 'button') {
+      // Show a genuine Telegram button preview with the exact rendered label
+      const previewLabel =
+        [...renderedSample.replace(/[\r\n]+/gu, ' ')].slice(0, 64).join('') || key;
+      kb.text(previewLabel, `adm:txt:v:${idx}`).row();
+    }
+    kb.text(t(ctx, 'admin_text_preview_close'), `adm:txt:v:${idx}`).text(
+      t(ctx, 'admin_nav_root_short'),
+      'adm:home'
+    );
+
+    const previewText =
+      keyKind === 'button'
+        ? `${payload.text}\n\n_${escapeTelegramMarkdown(t(ctx, 'admin_text_preview_button_hint'))}_`
+        : payload.text;
+
     try {
-      await renderScreen(ctx, payload.text, {
+      await renderScreen(ctx, previewText, {
         parse_mode: payload.parseMode,
         reply_markup: kb,
       });
@@ -576,6 +921,14 @@ export function registerAdminTextsRoutes(): void {
     const currentValue = readRawTemplate(ctx.services.translationService, key, state.locale);
     const placeholders = templatePlaceholders(defaultValue);
     const uiLocale = resolveContextLocale(ctx);
+    const keyKind = classifyTextKind(key);
+
+    const promptInstruction =
+      keyKind === 'button'
+        ? t(ctx, 'admin_text_edit_button_prompt', {
+            max: localizedNumber(MAX_BUTTON_LABEL_LENGTH, ctx),
+          })
+        : t(ctx, 'admin_text_edit_prompt');
 
     const bodyParts = [
       `*${t(ctx, 'admin_text_current_label')}:*\n${escapeTelegramMarkdown(currentValue.slice(0, 1_200))}`,
@@ -584,7 +937,7 @@ export function registerAdminTextsRoutes(): void {
             `*${t(ctx, 'admin_text_placeholders_label')}:*\n${formatPlaceholderLines(placeholders, uiLocale)}`,
           ]
         : []),
-      t(ctx, 'admin_text_edit_prompt'),
+      promptInstruction,
     ];
 
     await startAdminInput(ctx, {
@@ -592,7 +945,7 @@ export function registerAdminTextsRoutes(): void {
       payload: { idx, key, locale: state.locale },
       returnRoute: `adm:txt:v:${idx}`,
       promptText: buildAdminPromptScreen({
-        emoji: '✍️',
+        emoji: keyKind === 'button' ? '🔘' : '✍️',
         title: t(ctx, 'admin_text_edit_title'),
         subtitle: `\`${sanitizeTelegramInlineCode(key)}\` · ${localeDisplayLabel(state.locale)}`,
         body: bodyParts.join('\n\n'),
@@ -608,37 +961,26 @@ export function registerAdminTextsRoutes(): void {
     const qualifiedKey = `${editLocale}.${key}`;
     const defaultValue = DEFAULT_SETTINGS[qualifiedKey] ?? '';
     const newText = rawText.trim();
+    const keyKind = classifyTextKind(key);
+    const promptInstruction =
+      keyKind === 'button'
+        ? t(ctx, 'admin_text_edit_button_prompt', {
+            max: localizedNumber(MAX_BUTTON_LABEL_LENGTH, ctx),
+          })
+        : t(ctx, 'admin_text_edit_prompt');
 
-    const validation = validateTranslationOverrideDetailed(newText, defaultValue);
+    const validation = validateBotTextOverride(key, newText, defaultValue);
     if (!validation.valid) {
       return {
         status: 'retry',
         promptText: buildAdminPromptScreen({
-          emoji: '✍️',
+          emoji: keyKind === 'button' ? '🔘' : '✍️',
           title: t(ctx, 'admin_text_edit_title'),
           subtitle: `\`${sanitizeTelegramInlineCode(key)}\` · ${localeDisplayLabel(editLocale)}`,
-          body: t(ctx, 'admin_text_edit_prompt'),
+          body: promptInstruction,
           error: formatValidationError(validation, ctx),
         }),
       };
-    }
-
-    if (validateTemplateMarkdown(defaultValue).valid) {
-      const md = validateTemplateMarkdown(newText);
-      if (!md.valid) {
-        return {
-          status: 'retry',
-          promptText: buildAdminPromptScreen({
-            emoji: '✍️',
-            title: t(ctx, 'admin_text_edit_title'),
-            subtitle: `\`${sanitizeTelegramInlineCode(key)}\` · ${localeDisplayLabel(editLocale)}`,
-            body: t(ctx, 'admin_text_edit_prompt'),
-            error: t(ctx, 'admin_text_invalid_markdown', {
-              error: escapeTelegramMarkdown(md.error ?? ''),
-            }),
-          }),
-        };
-      }
     }
 
     await ctx.services.translationService.updateSetting(qualifiedKey, newText);
@@ -648,6 +990,4 @@ export function registerAdminTextsRoutes(): void {
       notice: { tone: 'success', text: t(ctx, 'admin_text_saved') },
     };
   });
-
-  void buildAdminEmptyState;
 }

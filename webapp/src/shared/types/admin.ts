@@ -1670,6 +1670,14 @@ export interface AdminModulesSummaryResponse {
     totalCount: number;
     enabledCount: number;
   };
+  botTexts?: {
+    totalKeys: number;
+    customizedFaCount: number;
+    customizedEnCount: number;
+    customizedTotalCount: number;
+    messageCount: number;
+    buttonCount: number;
+  };
 }
 
 // ── v0.8.0 Native Promo & Gift Codes + Seasonal / Catalog Discounts ──
@@ -1935,11 +1943,21 @@ export interface UpdateAdminReportGroupPayload {
   topics?: Partial<Record<AdminReportTopicKey, number | null>>;
   dailyReportEnabled?: boolean;
   dailyReportTime?: string;
+  autoCreateTopics?: boolean;
+}
+
+export interface AdminReportGroupAutoCreateResult {
+  ok: boolean;
+  error?: string;
+  config: AdminReportGroupConfigDto;
+  created: Partial<Record<AdminReportTopicKey, number>>;
+  skipped: AdminReportTopicKey[];
+  failed: Array<{ topic: AdminReportTopicKey; error: string }>;
 }
 
 export type DeviceTutorialOs = 'android' | 'ios' | 'windows' | 'macos';
 export type DeviceTutorialSmartConnectId =
-  'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | null;
+  'happ' | 'v2rayng' | 'hiddify' | 'karing' | 'streisand' | 'v2box' | null;
 
 export interface DeviceTutorialAppDto {
   id: string;
@@ -1963,4 +1981,87 @@ export interface UpdateAdminTutorialsPayload {
   enabled?: boolean;
   disabledOs?: DeviceTutorialOs[];
   tutorials?: DeviceTutorialAppDto[];
+}
+
+// ── v0.9.6 Bot Texts & Buttons Editor ──
+
+export type BotTextKind = 'message' | 'button';
+export type BotTextAudience = 'user' | 'admin';
+export type BotTextCategoryId =
+  | 'user_home_nav'
+  | 'user_shop_offers'
+  | 'user_wallet'
+  | 'user_services'
+  | 'admin_users_receipts'
+  | 'admin_sales_promos'
+  | 'admin_panels_infra'
+  | 'admin_system_texts';
+
+export interface BotTextPlaceholderDto {
+  name: string;
+  descFa: string;
+  descEn: string;
+  sampleFa: string;
+  sampleEn: string;
+}
+
+export interface BotTextItemDto {
+  key: string;
+  kind: BotTextKind;
+  audience: BotTextAudience;
+  categoryId: BotTextCategoryId | null;
+  isEssential: boolean;
+  labelFa: string | null;
+  labelEn: string | null;
+  descFa: string | null;
+  descEn: string | null;
+  currentValue: string;
+  defaultValue: string;
+  otherLocaleValue: string;
+  otherLocaleCustomized: boolean;
+  isCustomized: boolean;
+  maxLength: number;
+  placeholders: BotTextPlaceholderDto[];
+}
+
+export interface BotTextBucketCountsDto {
+  messageUser: number;
+  messageAdmin: number;
+  buttonUser: number;
+  buttonAdmin: number;
+  customizedMessageUser: number;
+  customizedMessageAdmin: number;
+  customizedButtonUser: number;
+  customizedButtonAdmin: number;
+  customizedTotal: number;
+}
+
+export interface AdminBotTextsQueryParams {
+  locale?: 'fa' | 'en';
+  kind?: BotTextKind;
+  audience?: BotTextAudience;
+  category?: BotTextCategoryId;
+  filter?: 'all' | 'essential' | 'customized';
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface AdminBotTextsResponse {
+  locale: 'fa' | 'en';
+  kind: BotTextKind | 'all';
+  audience: BotTextAudience | 'all';
+  counts: BotTextBucketCountsDto;
+  categories: Array<{
+    id: BotTextCategoryId;
+    count: number;
+    customizedCount: number;
+  }>;
+  items: BotTextItemDto[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }

@@ -524,7 +524,7 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
     expect(listServiceUsers).toHaveBeenCalledWith(7, expect.objectContaining({ offset: 0 }));
   });
 
-  it('7) ModulesTab Zone 2 remains completely untouched (6 deferred modules, zero Support/Tickets module)', async () => {
+  it('7) ModulesTab Zone 2 retains deferred bot-only modules (zero Support/Tickets module, Bot Texts & Audit Explorer in Zone 1)', async () => {
     const modulesPath = path.resolve(
       process.cwd(),
       'webapp/src/features/admin/modules/ModulesTab.tsx'
@@ -541,14 +541,15 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
       "id: 'wheel'",
       "id: 'general-settings'",
       "id: 'backups'",
-      "id: 'bot-texts'",
       "id: 'admins-support'",
     ]) {
       expect(zone2Block).toContain(id);
     }
-    // Audit Explorer must live in Zone 1, NEVER in Zone 2
+    // Audit Explorer & Bot Texts Editor must live in Zone 1, NEVER in Zone 2
     expect(zone2Block).not.toContain('audit-explorer');
+    expect(zone2Block).not.toContain("id: 'bot-texts'");
     expect(source.slice(0, zone2Start)).toContain("id: 'audit-explorer'");
+    expect(source.slice(0, zone2Start)).toContain("id: 'bot-texts'");
     // No Support/Tickets module anywhere in ModulesTab
     expect(source).not.toMatch(/tickets|support-tickets|supportDesk/iu);
   });

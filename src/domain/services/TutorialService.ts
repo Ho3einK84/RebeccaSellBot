@@ -2,7 +2,8 @@ import type { TranslationService } from './TranslationService.js';
 import { deviceTutorialsDisabledOs, deviceTutorialsEnabled } from './FeatureSettings.js';
 
 export type TutorialOs = 'android' | 'ios' | 'windows' | 'macos';
-export type SmartConnectAppId = 'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | null;
+export type SmartConnectAppId =
+  'happ' | 'v2rayng' | 'hiddify' | 'karing' | 'streisand' | 'v2box' | null;
 
 export const TUTORIAL_OS_LIST: readonly TutorialOs[] = ['android', 'ios', 'windows', 'macos'];
 
@@ -21,8 +22,20 @@ export interface DeviceTutorialApp {
 export const DEVICE_TUTORIALS_SETTING_KEY = 'device_tutorials_json';
 export const MAX_DEVICE_TUTORIALS = 40;
 
-const VALID_SMART_CONNECT_IDS = new Set(['happ', 'v2rayng', 'hiddify', 'streisand', 'v2box']);
+const VALID_SMART_CONNECT_IDS = new Set([
+  'happ',
+  'v2rayng',
+  'hiddify',
+  'karing',
+  'streisand',
+  'v2box',
+]);
 
+/**
+ * Verified Aurora-aligned recommended VPN clients & direct download links.
+ * NOTE: Happ is NOT available on Google Play (`com.happproxy` is 404); Android uses the
+ * official GitHub universal APK, and desktop platforms use official GitHub releases.
+ */
 export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
   // Android
   {
@@ -30,16 +43,36 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     os: 'android',
     appName: 'Happ',
     smartConnectAppId: 'happ',
-    installUrl: 'https://play.google.com/store/apps/details?id=com.happproxy',
+    installUrl: 'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk',
     stepsFa: [
-      'برنامهٔ Happ را از Google Play نصب کنید.',
+      'فایل نصب رسمی Happ (نسخهٔ APK از گیت‌هاب) را دانلود و نصب کنید (در صورت نمایش پیام مرورگر، مجوز نصب برنامه از منبع ناشناس را تأیید کنید).',
       'دکمهٔ «اتصال مستقیم» را بزنید یا لینک اشتراک را از بخش سرویس‌های من کپی کنید.',
       'در Happ آیکون + بالا را زده و «Paste from Clipboard» را انتخاب کنید، سپس دکمهٔ اتصال را بزنید.',
     ],
     stepsEn: [
-      'Install Happ from Google Play.',
+      'Download and install the official Happ APK from GitHub (allow installing apps from unknown sources if prompted).',
       'Tap Smart Connect below or copy your subscription link from My Services.',
       'In Happ, tap + and choose Paste from Clipboard, then press Connect.',
+    ],
+    recommended: true,
+    enabled: true,
+  },
+  {
+    id: 'android_hiddify',
+    os: 'android',
+    appName: 'Hiddify',
+    smartConnectAppId: 'hiddify',
+    installUrl:
+      'https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk',
+    stepsFa: [
+      'فایل نصب Hiddify (نسخهٔ Universal APK) را دانلود، نصب و باز کنید.',
+      'دکمهٔ «پروفایل جدید» (+) را زده و «افزودن از کلیپ‌بورد» را انتخاب کنید (یا از اتصال مستقیم استفاده کنید).',
+      'دکمهٔ بزرگ اتصال در صفحهٔ اصلی را لمس کنید.',
+    ],
+    stepsEn: [
+      'Download, install, and open the universal Hiddify Android APK.',
+      'Tap New Profile (+) and select Add from Clipboard (or use Smart Connect).',
+      'Tap the large Connect button on the home screen.',
     ],
     recommended: true,
     enabled: true,
@@ -51,35 +84,35 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     smartConnectAppId: 'v2rayng',
     installUrl: 'https://github.com/2dust/v2rayNG/releases/latest',
     stepsFa: [
-      'آخرین نسخهٔ v2rayNG را نصب کنید.',
-      'لینک اشتراک سرویس خود را کپی کنید (یا از دکمهٔ اتصال هوشمند استفاده کنید).',
-      'از منوی برنامه وارد «Subscription group setting» شوید، لینک را ثبت و «Update subscription» بزنید.',
+      'آخرین نسخهٔ رسمی v2rayNG (فایل arm64-v8a یا universal) را از گیت‌هاب دانلود و نصب کنید.',
+      'لینک اشتراک سرویس خود را کپی کنید یا از دکمهٔ اتصال مستقیم استفاده کنید.',
+      'از منوی برنامه وارد «Subscription group setting» شوید، لینک را ثبت کرده، از منوی سه‌نقطه «Update subscription» بزنید و متصل شوید.',
     ],
     stepsEn: [
-      'Install the latest release of v2rayNG.',
-      'Copy your subscription link (or use Smart Connect).',
-      'Open Subscription group setting, add the URL, tap Update subscription, and connect.',
+      'Download and install the latest v2rayNG APK (arm64-v8a or universal) from GitHub.',
+      'Copy your subscription link or tap Smart Connect.',
+      'Open Subscription group setting, add the URL, tap Update subscription from the menu, and connect.',
     ],
-    recommended: false,
+    recommended: true,
     enabled: true,
   },
   {
-    id: 'android_hiddify',
+    id: 'android_karing',
     os: 'android',
-    appName: 'Hiddify',
-    smartConnectAppId: 'hiddify',
-    installUrl: 'https://github.com/hiddify/hiddify-app/releases/latest',
+    appName: 'Karing',
+    smartConnectAppId: 'karing',
+    installUrl: 'https://github.com/KaringX/karing/releases/latest',
     stepsFa: [
-      'اپلیکیشن Hiddify را نصب و باز کنید.',
-      'دکمهٔ «پروفایل جدید» (+) را زده و «افزودن از کلیپ‌بورد» را انتخاب کنید.',
-      'دکمهٔ بزرگ اتصال در صفحهٔ اصلی را لمس کنید.',
+      'آخرین فایل APK برنامهٔ Karing را از صفحهٔ رسمی گیت‌هاب دانلود و نصب کنید.',
+      'لینک اشتراک را کپی کنید یا دکمهٔ اتصال مستقیم را بزنید.',
+      'در Karing وارد بخش «Add Profile» شده و لینک اشتراک را ثبت کنید، سپس کلید اتصال را فعال نمایید.',
     ],
     stepsEn: [
-      'Install and open Hiddify.',
-      'Tap New Profile (+) and select Add from Clipboard.',
-      'Tap the large Connect button on the home screen.',
+      'Download and install the latest Karing Android APK from GitHub.',
+      'Copy your subscription link or tap Smart Connect.',
+      'Open Add Profile in Karing, import your subscription link, and toggle Connect.',
     ],
-    recommended: false,
+    recommended: true,
     enabled: true,
   },
   // iOS
@@ -118,7 +151,7 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
       'Copy your subscription link, tap + in Streisand and choose Import from Clipboard.',
       'Select a server and toggle Connect.',
     ],
-    recommended: false,
+    recommended: true,
     enabled: true,
   },
   {
@@ -137,6 +170,44 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
       'Tap + and choose Add from Clipboard to import your subscription.',
       'Press Connect and confirm the iOS VPN prompt.',
     ],
+    recommended: true,
+    enabled: true,
+  },
+  {
+    id: 'ios_karing',
+    os: 'ios',
+    appName: 'Karing',
+    smartConnectAppId: 'karing',
+    installUrl: 'https://apps.apple.com/app/karing/id6472431552',
+    stepsFa: [
+      'برنامهٔ Karing را از App Store نصب کنید.',
+      'لینک اشتراک را کپی کنید یا از دکمهٔ اتصال مستقیم استفاده کنید.',
+      'در Karing گزینهٔ «Add Profile» را انتخاب کرده، مجوز VPN را تأیید و متصل شوید.',
+    ],
+    stepsEn: [
+      'Install Karing from the App Store.',
+      'Copy your subscription link or use Smart Connect.',
+      'Choose Add Profile in Karing, allow the VPN configuration, and connect.',
+    ],
+    recommended: true,
+    enabled: true,
+  },
+  {
+    id: 'ios_v2box',
+    os: 'ios',
+    appName: 'V2Box',
+    smartConnectAppId: 'v2box',
+    installUrl: 'https://apps.apple.com/app/v2box-v2ray-client/id6446814690',
+    stepsFa: [
+      'برنامهٔ V2Box را از App Store نصب کنید.',
+      'در تب Configs علامت + بالا را بزنید و «Add Subscription» یا «Import v2ray uri from clipboard» را انتخاب کنید.',
+      'یکی از سرورها را لمس کرده و کلید اتصال را در صفحهٔ اصلی فعال کنید.',
+    ],
+    stepsEn: [
+      'Install V2Box from the App Store.',
+      'In the Configs tab tap + and select Add Subscription (or use Smart Connect).',
+      'Select a server and slide to connect on the home screen.',
+    ],
     recommended: false,
     enabled: true,
   },
@@ -146,14 +217,15 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     os: 'windows',
     appName: 'Happ Desktop',
     smartConnectAppId: 'happ',
-    installUrl: 'https://github.com/Happ-proxy/happ-desktop/releases/latest',
+    installUrl:
+      'https://github.com/Happ-proxy/happ-desktop/releases/latest/download/setup-Happ.x64.exe',
     stepsFa: [
-      'فایل نصب Happ Desktop برای ویندوز را دانلود و اجرا کنید.',
+      'فایل نصب رسمی Happ Desktop برای ویندوز (x64) را دانلود و اجرا کنید.',
       'لینک اشتراک را کپی کرده و در برنامه با گزینهٔ Import Subscription اضافه کنید.',
       'حالت System Proxy یا TUN را فعال کرده و دکمهٔ Connect را بزنید.',
     ],
     stepsEn: [
-      'Download and install Happ Desktop for Windows.',
+      'Download and install the official Happ Desktop (x64) installer for Windows.',
       'Copy your subscription link and import it into Happ Desktop.',
       'Enable System Proxy or TUN mode and click Connect.',
     ],
@@ -165,18 +237,19 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     os: 'windows',
     appName: 'Hiddify',
     smartConnectAppId: 'hiddify',
-    installUrl: 'https://github.com/hiddify/hiddify-app/releases/latest',
+    installUrl:
+      'https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe',
     stepsFa: [
-      'نسخهٔ Windows برنامهٔ Hiddify را دانلود و نصب کنید.',
+      'فایل نصب Hiddify برای ویندوز (x64) را دانلود و نصب کنید.',
       'روی «New Profile» کلیک کرده و «Add from Clipboard» را بزنید.',
       'دکمهٔ اتصال را بزنید تا پروکسی سیستم خودکار تنظیم شود.',
     ],
     stepsEn: [
-      'Download and install Hiddify for Windows.',
+      'Download and install Hiddify (x64) for Windows.',
       'Click New Profile and select Add from Clipboard.',
       'Click Connect to configure your proxy automatically.',
     ],
-    recommended: false,
+    recommended: true,
     enabled: true,
   },
   {
@@ -184,18 +257,37 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     os: 'windows',
     appName: 'v2rayN',
     smartConnectAppId: null,
-    installUrl: 'https://github.com/2dust/v2rayN/releases/latest',
+    installUrl: 'https://github.com/2dust/v2rayN/releases/latest/download/v2rayN-windows-64.zip',
     stepsFa: [
-      'نسخهٔ v2rayN-windows-64-SelfContained را دانلود و استخراج کنید.',
-      'از منوی Subscription group لینک اشتراک را ثبت کرده و Update subscription بزنید.',
-      'سرور دلخواه را انتخاب و پایین پنجره گزینهٔ «Set system proxy» را فعال کنید.',
+      'فایل v2rayN-windows-64.zip را دانلود و در یک پوشه استخراج کنید، سپس v2rayN.exe را اجرا نمایید.',
+      'از منوی Subscription group لینک اشتراک را ثبت کرده و «Update subscription without proxy» را بزنید.',
+      'سرور دلخواه را انتخاب و پایین پنجره گزینهٔ «Set system proxy» (یا Enable Tun) را فعال کنید.',
     ],
     stepsEn: [
-      'Download and extract v2rayN-windows-64-SelfContained.',
-      'Add your subscription link under Subscription group and click Update subscription.',
-      'Select a server and enable Set system proxy at the bottom bar.',
+      'Download and extract v2rayN-windows-64.zip, then launch v2rayN.exe.',
+      'Add your subscription link under Subscription group and click Update subscription without proxy.',
+      'Select a server and enable Set system proxy (or Enable Tun) at the bottom bar.',
     ],
-    recommended: false,
+    recommended: true,
+    enabled: true,
+  },
+  {
+    id: 'windows_karing',
+    os: 'windows',
+    appName: 'Karing',
+    smartConnectAppId: 'karing',
+    installUrl: 'https://github.com/KaringX/karing/releases/latest',
+    stepsFa: [
+      'نسخهٔ ویندوز (windows_x64.exe) برنامهٔ Karing را از گیت‌هاب دانلود و نصب کنید.',
+      'لینک اشتراک را کپی کنید و در Karing از بخش Add Profile اضافه کنید.',
+      'حالت TUN یا System Proxy را روشن کرده و متصل شوید.',
+    ],
+    stepsEn: [
+      'Download and install Karing for Windows (windows_x64.exe) from GitHub.',
+      'Copy your subscription link and import it via Add Profile in Karing.',
+      'Enable System Proxy or TUN mode and click Connect.',
+    ],
+    recommended: true,
     enabled: true,
   },
   // macOS
@@ -204,14 +296,15 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     os: 'macos',
     appName: 'Happ',
     smartConnectAppId: 'happ',
-    installUrl: 'https://apps.apple.com/app/happ-proxy-utility/id6504287215',
+    installUrl:
+      'https://github.com/Happ-proxy/happ-desktop/releases/latest/download/Happ.macOS.universal.dmg',
     stepsFa: [
-      'اپلیکیشن Happ را روی macOS نصب کنید.',
-      'لینک اشتراک خود را کپی کرده یا از دکمهٔ اتصال هوشمند استفاده کنید.',
+      'فایل DMG یونیورسال Happ را دانلود و به پوشهٔ Applications منتقل کنید (برای مک‌های Apple Silicon از App Store نیز در دسترس است).',
+      'لینک اشتراک خود را کپی کرده یا از دکمهٔ اتصال مستقیم استفاده کنید.',
       'پروفایل را وارد کرده و کلید اتصال را فعال کنید.',
     ],
     stepsEn: [
-      'Install Happ on macOS.',
+      'Download the universal Happ macOS DMG and move it to Applications (also available on the App Store for Apple Silicon).',
       'Copy your subscription link or click Smart Connect.',
       'Import the profile and press Connect.',
     ],
@@ -223,7 +316,7 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
     os: 'macos',
     appName: 'Hiddify',
     smartConnectAppId: 'hiddify',
-    installUrl: 'https://github.com/hiddify/hiddify-app/releases/latest',
+    installUrl: 'https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg',
     stepsFa: [
       'فایل DMG برنامهٔ Hiddify را دانلود و در پوشه Applications کپی کنید.',
       'با گزینهٔ + لینک اشتراک را از کلیپ‌بورد اضافه کنید.',
@@ -234,7 +327,7 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
       'Click + to import your subscription link from clipboard.',
       'Click Connect to start the tunnel.',
     ],
-    recommended: false,
+    recommended: true,
     enabled: true,
   },
   {
@@ -253,8 +346,62 @@ export const DEFAULT_DEVICE_TUTORIALS: readonly DeviceTutorialApp[] = [
       'Copy your subscription link and choose Import from Clipboard.',
       'Select a server and toggle Connect.',
     ],
+    recommended: true,
+    enabled: true,
+  },
+  {
+    id: 'macos_karing',
+    os: 'macos',
+    appName: 'Karing',
+    smartConnectAppId: 'karing',
+    installUrl: 'https://github.com/KaringX/karing/releases/latest',
+    stepsFa: [
+      'فایل DMG یونیورسال Karing را از گیت‌هاب دانلود و نصب کنید (یا از App Store دریافت نمایید).',
+      'لینک اشتراک را کپی کرده و در بخش Add Profile وارد کنید.',
+      'سرور را انتخاب و کلید اتصال را فعال کنید.',
+    ],
+    stepsEn: [
+      'Download and install the universal Karing macOS DMG from GitHub (or install from the App Store).',
+      'Copy your subscription link and import it under Add Profile.',
+      'Select a server and toggle Connect.',
+    ],
+    recommended: true,
+    enabled: true,
+  },
+  {
+    id: 'macos_v2rayn',
+    os: 'macos',
+    appName: 'v2rayN',
+    smartConnectAppId: null,
+    installUrl: 'https://github.com/2dust/v2rayN/releases/latest/download/v2rayN-macos-arm64.dmg',
+    stepsFa: [
+      'فایل DMG برنامهٔ v2rayN (Apple Silicon) را دانلود و نصب کنید.',
+      'از منوی Subscription group لینک اشتراک را اضافه کرده و Update subscription بزنید.',
+      'سرور را انتخاب کرده و گزینهٔ Set system proxy را فعال نمایید.',
+    ],
+    stepsEn: [
+      'Download and install the v2rayN macOS DMG (Apple Silicon).',
+      'Add your subscription link under Subscription group and update subscriptions.',
+      'Select a server and enable Set system proxy.',
+    ],
     recommended: false,
     enabled: true,
+  },
+];
+
+const DEAD_TUTORIAL_URL_REPLACEMENTS: ReadonlyArray<{
+  match: RegExp;
+  replacement: string;
+}> = [
+  {
+    // Happ was removed from Google Play (returns HTTP 404)
+    match: /^https?:\/\/play\.google\.com\/store\/apps\/details\?id=com\.happproxy\b/iu,
+    replacement: 'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk',
+  },
+  {
+    // happ.su/main/download returns HTTP 404
+    match: /^https?:\/\/(?:www\.)?happ\.su\/main\/download\/?$/iu,
+    replacement: 'https://github.com/Happ-proxy/happ-desktop/releases/latest',
   },
 ];
 
@@ -262,6 +409,11 @@ function sanitizeTutorialUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  for (const rule of DEAD_TUTORIAL_URL_REPLACEMENTS) {
+    if (rule.match.test(trimmed)) {
+      return rule.replacement;
+    }
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {

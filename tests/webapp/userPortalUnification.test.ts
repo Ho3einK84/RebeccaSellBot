@@ -802,7 +802,24 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         expect(happRes.body).toContain(
           'href="happ://add/https://inter.net-highway.ir:2087/sub/tok123"'
         );
-        expect(happRes.body).toContain('play.google.com/store/apps/details?id=com.happproxy');
+        expect(happRes.body).toContain(
+          'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk'
+        );
+        expect(happRes.body).not.toContain('com.happproxy');
+
+        // Valid Happ handoff (Windows UA)
+        const winRes = await app.inject({
+          method: 'GET',
+          url: `/open?app=happ&t=${encodeURIComponent(happTok)}&lang=en`,
+          headers: {
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0',
+          },
+        });
+        expect(winRes.statusCode).toBe(200);
+        expect(winRes.body).toContain(
+          'https://github.com/Happ-proxy/happ-desktop/releases/latest/download/setup-Happ.x64.exe'
+        );
+        expect(winRes.body).not.toContain('happ.su');
 
         // Valid Happ handoff (iOS UA, English)
         const iosTok = seal('https://sub.example.com/abc');
@@ -817,15 +834,28 @@ describe('User Portal Unification (Phases 0-4): P0/P1 Fixes, Wheel, Trial, Nativ
         expect(iosRes.body).toContain('dir="ltr"');
         expect(iosRes.body).toContain('apps.apple.com/app/happ-proxy-utility/id6504287215');
 
-        // Valid v2rayNG, Hiddify, Streisand, V2Box handoffs
+        // Valid v2rayNG, Karing, Hiddify, Streisand, V2Box handoffs
         const v2rayRes = await app.inject({
           method: 'GET',
           url: `/open?app=v2rayng&t=${encodeURIComponent(iosTok)}`,
         });
         expect(v2rayRes.statusCode).toBe(200);
         expect(v2rayRes.body).toContain(
-          'href="v2rayng://install-config?url=https%3A%2F%2Fsub.example.com%2Fabc"'
+          'href="v2rayng://install-sub?url=https%3A%2F%2Fsub.example.com%2Fabc"'
         );
+
+        const karingRes = await app.inject({
+          method: 'GET',
+          url: `/open?app=karing&t=${encodeURIComponent(iosTok)}`,
+          headers: {
+            'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)',
+          },
+        });
+        expect(karingRes.statusCode).toBe(200);
+        expect(karingRes.body).toContain(
+          'href="karing://install-config?url=https%3A%2F%2Fsub.example.com%2Fabc"'
+        );
+        expect(karingRes.body).toContain('apps.apple.com/app/karing/id6472431552');
 
         const hiddifyTok = seal('https://sub.example.com/abc', 'srv1');
         const hiddifyRes = await app.inject({

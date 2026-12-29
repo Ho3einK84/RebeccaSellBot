@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { sealSmartConnectToken } from '../connectRedirectRoutes.js';
 import { normalizeCustomServiceName } from '../../../../domain/services/ConfigService.js';
+import { normalizeDataLimit } from '../../../../domain/services/TrafficLimit.js';
 import { PromoValidationError } from '../../../../domain/services/PromoService.js';
 import {
   applyGroupDiscount,
@@ -783,13 +784,20 @@ export function registerUserShopRoutes(
           });
         }
         if (kind === 'extra_gb') {
-          if (renewConfig!.panelStatus === 'expired') {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const isExpiredByTime =
+            renewConfig!.panelStatus !== 'on_hold' &&
+            typeof renewConfig!.panelExpire === 'number' &&
+            renewConfig!.panelExpire > 0 &&
+            renewConfig!.panelExpire <= nowSec;
+          if (renewConfig!.panelStatus === 'expired' || isExpiredByTime) {
             return reply.code(409).send({
               error: 'Expired config cannot add extra traffic',
               code: 'CONFIG_EXPIRED_CANNOT_ADD_GB',
             });
           }
-          if (!renewConfig!.panelDataLimit || renewConfig!.panelDataLimit <= 0) {
+          const normalizedLimit = normalizeDataLimit(renewConfig!.panelDataLimit);
+          if (!normalizedLimit || normalizedLimit <= 0) {
             return reply.code(409).send({
               error: 'Unlimited config cannot add extra traffic',
               code: 'CONFIG_UNLIMITED_CANNOT_ADD_GB',
@@ -1129,6 +1137,7 @@ export function registerUserShopRoutes(
               enabled: rolloverEnabled,
               addedGb: finalGb,
               addedDays: checkout.durationDays,
+              ...(checkout.durationHours ? { addedHours: checkout.durationHours } : {}),
               dataLimitBytes: renewConfig.panelDataLimit,
               usedTrafficBytes: renewConfig.panelUsedTraffic,
               expireTimestampSec: renewConfig.panelExpire,
@@ -1517,6 +1526,7 @@ export function registerUserShopRoutes(
               subUrl: result.subUrl,
               gbAmount: artifactGbAmount,
               durationDays: checkout.durationDays,
+              ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
               startOnFirstUse,
               webAppUrl: options.webAppUrl,
             }

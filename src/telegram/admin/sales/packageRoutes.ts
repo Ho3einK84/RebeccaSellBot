@@ -2,9 +2,12 @@ import { InlineKeyboard } from 'grammy';
 import {
   generatePackageId,
   hasDuplicatePackageName,
+  MAX_DURATION_HOURS,
+  MAX_GB_AMOUNT,
   MAX_PACKAGE_COUNT,
   type PackageOption,
 } from '../../../domain/services/PricingService.js';
+import type { RebeccaDataLimitResetStrategy } from '../../../domain/services/RebeccaService.js';
 import {
   onHoldDefaultEnabled,
   renewalRolloverEnabled,
@@ -12,7 +15,7 @@ import {
 } from '../../../domain/services/FeatureSettings.js';
 import { MAX_INVENTORY_VALUE } from '../../../domain/services/InventoryService.js';
 import { callbackData } from '../../callbackData.js';
-import { localizedNumber, normalizeInputDigits, t } from '../../locale.js';
+import { localizedNumber, normalizeInputDigits, resolveContextLocale, t } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   buildAdminPromptScreen,
@@ -249,6 +252,25 @@ export async function renderPackageDetailScreen(
       : t(ctx, 'unlimited');
   const soldDisplay = localizedNumber(inv?.soldCount ?? 0, ctx);
 
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const visibilityMode =
+    pkg.forPurchase === false
+      ? isFa
+        ? 'فقط تمدید'
+        : 'Renewal Only'
+      : pkg.forRenewal === false
+        ? isFa
+          ? 'فقط خرید جدید'
+          : 'Purchase Only'
+        : isFa
+          ? 'خرید و تمدید'
+          : 'Purchase & Renewal';
+  const resetStrategyLabel = pkg.dataLimitResetStrategy ?? 'no_reset';
+  const priceDisplay =
+    pkg.priceCurrency === 'USDT' && typeof pkg.currencyPrice === 'number'
+      ? `$${pkg.currencyPrice} USDT (${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')})`
+      : `${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')}`;
+
   const text = buildAdminScreen({
     emoji: '📦',
     title: escapeTelegramMarkdown(pkg.name),
@@ -273,11 +295,38 @@ export async function renderPackageDetailScreen(
           },
           {
             label: t(ctx, 'admin_pkg_days_label'),
-            value: `${localizedNumber(pkg.durationDays, ctx)} ${t(ctx, 'days_unit')}`,
+            value:
+              pkg.durationHours && pkg.durationHours > 0
+                ? `${localizedNumber(pkg.durationHours, ctx)} ${isFa ? 'ساعت (ساعتی)' : 'h (Hourly)'}`
+                : `${localizedNumber(pkg.durationDays, ctx)} ${t(ctx, 'days_unit')}`,
           },
           {
             label: t(ctx, 'admin_pkg_price_label'),
-            value: `${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')}`,
+            value: priceDisplay,
+          },
+          ...(pkg.firstPurchasePrice !== undefined
+            ? [
+                {
+                  label: isFa ? 'قیمت خرید اول' : 'First-Purchase Price',
+                  value: `${localizedNumber(pkg.firstPurchasePrice, ctx)} ${t(ctx, 'currency_toman')}`,
+                },
+              ]
+            : []),
+          {
+            label: isFa ? 'نمایش در فروشگاه' : 'Catalog Visibility',
+            value: visibilityMode,
+          },
+          ...(pkg.checkoutNote
+            ? [
+                {
+                  label: isFa ? 'یادداشت چک‌اوت' : 'Checkout Note',
+                  value: escapeTelegramMarkdown(pkg.checkoutNote.slice(0, 120)),
+                },
+              ]
+            : []),
+          {
+            label: isFa ? 'محدودیت IP / سرعت / ریست' : 'IP / Speed / Reset',
+            value: `${pkg.ipLimit ? `${localizedNumber(pkg.ipLimit, ctx)} IP` : '∞'} · ${pkg.speedLimitKbps ? `${localizedNumber(pkg.speedLimitKbps, ctx)} Kbps` : '∞'} · \`${resetStrategyLabel}\``,
           },
           {
             label: t(ctx, 'admin_pkg_stock_label'),
@@ -328,6 +377,32 @@ export async function renderPackageDetailScreen(
     .row()
     .text(t(ctx, 'admin_pkg_edit_days_btn'), callbackData('adm', 'pkg', 'ed', 'days', token))
     .text(t(ctx, 'admin_pkg_edit_price_btn'), callbackData('adm', 'pkg', 'ed', 'price', token))
+    .row()
+    .text(
+      isFa ? '⭐ قیمت خرید اول' : '⭐ 1st-Buy Price',
+      callbackData('adm', 'pkg', 'ed', 'fp', token)
+    )
+    .text(
+      isFa ? '💲 ارز (IRT/USDT)' : '💲 Currency (USDT)',
+      callbackData('adm', 'pkg', 'ed', 'cur', token)
+    )
+    .row()
+    .text(
+      isFa ? `👁️ ${visibilityMode}` : `👁️ ${visibilityMode}`,
+      callbackData('adm', 'pkg', 'vis', token)
+    )
+    .text(isFa ? '⏱️ مدت ساعتی' : '⏱️ Hourly Plan', callbackData('adm', 'pkg', 'ed', 'hrs', token))
+    .row()
+    .text(
+      isFa ? '📝 یادداشت چک‌اوت' : '📝 Checkout Note',
+      callbackData('adm', 'pkg', 'ed', 'note', token)
+    )
+    .text(isFa ? '⚙️ IP/سرعت' : '⚙️ IP/Speed', callbackData('adm', 'pkg', 'ed', 'net', token))
+    .row()
+    .text(
+      isFa ? `♻️ ریست حجم: ${resetStrategyLabel}` : `♻️ Reset: ${resetStrategyLabel}`,
+      callbackData('adm', 'pkg', 'rst', token)
+    )
     .row()
     .text(t(ctx, 'admin_pkg_edit_stock_btn'), callbackData('adm', 'pkg', 'ed', 'stk', token))
     .text(t(ctx, 'admin_pkg_edit_user_limit_btn'), callbackData('adm', 'pkg', 'ed', 'lim', token))
@@ -433,6 +508,58 @@ export function registerPackageSalesRoutes(): void {
       const nextVal = p.rolloverQuota === undefined ? true : p.rolloverQuota ? false : undefined;
       return { ...p, rolloverQuota: nextVal };
     });
+    await savePackages(ctx, next);
+    await renderPackageDetailScreen(ctx, pkg.id, {
+      tone: 'success',
+      text: t(ctx, 'admin_setting_saved_title'),
+    });
+  });
+
+  // Cycle forPurchase / forRenewal visibility: both -> purchase_only -> renewal_only -> both
+  registerAdminRoute(/^adm:pkg:vis:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const { pkg, packages } = resolved;
+    const next = packages.map((p) => {
+      if (p.id !== pkg.id) return p;
+      if (p.forPurchase !== false && p.forRenewal !== false) {
+        return { ...p, forPurchase: true, forRenewal: false };
+      }
+      if (p.forRenewal === false) {
+        return { ...p, forPurchase: false, forRenewal: true };
+      }
+      return { ...p, forPurchase: true, forRenewal: true };
+    });
+    await savePackages(ctx, next);
+    await renderPackageDetailScreen(ctx, pkg.id, {
+      tone: 'success',
+      text: t(ctx, 'admin_setting_saved_title'),
+    });
+  });
+
+  // Cycle native Rebecca dataLimitResetStrategy
+  registerAdminRoute(/^adm:pkg:rst:([a-zA-Z0-9_-]{1,48})$/u, async (ctx, match) => {
+    const resolved = resolvePackageByToken(ctx, match![1]!);
+    if (!resolved) {
+      await renderPackagesListScreen(ctx, 1);
+      return;
+    }
+    const order: readonly RebeccaDataLimitResetStrategy[] = [
+      'no_reset',
+      'day',
+      'week',
+      'month',
+      'year',
+    ];
+    const { pkg, packages } = resolved;
+    const curIdx = order.indexOf(pkg.dataLimitResetStrategy ?? 'no_reset');
+    const nextStrategy = order[(curIdx + 1) % order.length]!;
+    const next = packages.map((p) =>
+      p.id === pkg.id ? { ...p, dataLimitResetStrategy: nextStrategy } : p
+    );
     await savePackages(ctx, next);
     await renderPackageDetailScreen(ctx, pkg.id, {
       tone: 'success',
@@ -578,6 +705,32 @@ export function registerPackageSalesRoutes(): void {
     field: string,
     currentOverride?: string
   ): string => {
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    if (field === 'fp') {
+      return isFa
+        ? `مبلغ قیمت خرید اول (تومان) را ارسال کنید، یا \`0\` برای حذف قیمت ویژه خرید اول.\nمقدار فعلی: ${pkg.firstPurchasePrice !== undefined ? localizedNumber(pkg.firstPurchasePrice, ctx) : '—'}`
+        : `Send first-purchase price in Toman, or \`0\` to clear.\nCurrent: ${pkg.firstPurchasePrice ?? '—'}`;
+    }
+    if (field === 'hrs') {
+      return isFa
+        ? `مدت ساعتی بسته را بین \`1\` تا \`${MAX_DURATION_HOURS}\` ساعت وارد کنید، یا \`0\` برای غیرفعال‌سازی حالت ساعتی.\nمقدار فعلی: ${pkg.durationHours ?? '—'}`
+        : `Send hourly duration (\`1\`–\`${MAX_DURATION_HOURS}\` hours), or \`0\` to use daily duration.\nCurrent: ${pkg.durationHours ?? '—'}`;
+    }
+    if (field === 'note') {
+      return isFa
+        ? 'متن یادداشت چک‌اوت (حداکثر ۵۰۰ کاراکتر) را ارسال کنید، یا `-` برای حذف یادداشت.'
+        : 'Send the pre-checkout note (max 500 chars), or `-` to clear it.';
+    }
+    if (field === 'cur') {
+      return isFa
+        ? 'برای قیمت‌گذاری دلاری مقدار USDT را ارسال کنید (مثلاً `3.5` یا `USDT 3.5`)، یا کلمه `IRT` را برای بازگشت به تومان بفرستید.'
+        : 'Send the USDT price (e.g. `3.5` or `USDT 3.5`), or send `IRT` to switch back to Toman pricing.';
+    }
+    if (field === 'net') {
+      return isFa
+        ? `محدودیت IP هم‌زمان و محدودیت سرعت (Kbps) را با \`|\` ارسال کنید (۰ = نامحدود).\nمثال: \`2 | 20480\`\nفعلی: \`${pkg.ipLimit ?? 0} | ${pkg.speedLimitKbps ?? 0}\``
+        : `Send \`ipLimit | speedLimitKbps\` (\`0\` = unlimited).\nExample: \`2 | 20480\`\nCurrent: \`${pkg.ipLimit ?? 0} | ${pkg.speedLimitKbps ?? 0}\``;
+    }
     const promptKeyMap: Record<string, string> = {
       name: 'admin_pkg_name_prompt',
       gb: 'admin_pkg_gb_prompt',
@@ -599,7 +752,7 @@ export function registerPackageSalesRoutes(): void {
   };
 
   registerAdminRoute(
-    /^adm:pkg:ed:(name|gb|days|price|stk|lim):([a-zA-Z0-9_-]{1,48})$/u,
+    /^adm:pkg:ed:(name|gb|days|price|stk|lim|fp|hrs|note|cur|net):([a-zA-Z0-9_-]{1,48})$/u,
     async (ctx, match) => {
       const field = match![1]!;
       const resolved = resolvePackageByToken(ctx, match![2]!);
@@ -676,7 +829,7 @@ export function registerPackageSalesRoutes(): void {
       );
     } else if (field === 'gb') {
       const val = parsePosInt(text);
-      if (val === undefined || val > 100_000) return retry(t(ctx, 'admin_setting_invalid'));
+      if (val === undefined || val > MAX_GB_AMOUNT) return retry(t(ctx, 'admin_setting_invalid'));
       await savePackages(
         ctx,
         pkgs.map((p) => (p.id === id ? { ...p, gbAmount: val } : p))
@@ -689,11 +842,125 @@ export function registerPackageSalesRoutes(): void {
         pkgs.map((p) => (p.id === id ? { ...p, durationDays: val } : p))
       );
     } else if (field === 'price') {
-      const val = parseNonNegInt(text);
-      if (val === undefined) return retry(t(ctx, 'admin_setting_invalid'));
+      const val = pkg.priceCurrency === 'USDT' ? parseNonNegInt(text) : parsePosInt(text);
+      if (val === undefined || val > 1_000_000_000) return retry(t(ctx, 'admin_setting_invalid'));
       await savePackages(
         ctx,
         pkgs.map((p) => (p.id === id ? { ...p, price: val } : p))
+      );
+    } else if (field === 'fp') {
+      const norm = normalizeInputDigits(text.trim());
+      if (norm === '0' || norm === '-') {
+        await savePackages(
+          ctx,
+          pkgs.map((p) => {
+            if (p.id !== id) return p;
+            const next = { ...p };
+            delete next.firstPurchasePrice;
+            return next;
+          })
+        );
+      } else {
+        const val = parsePosInt(norm);
+        if (val === undefined || val > 1_000_000_000) return retry(t(ctx, 'admin_setting_invalid'));
+        await savePackages(
+          ctx,
+          pkgs.map((p) => (p.id === id ? { ...p, firstPurchasePrice: val } : p))
+        );
+      }
+    } else if (field === 'hrs') {
+      const norm = normalizeInputDigits(text.trim());
+      if (norm === '0' || norm === '-') {
+        await savePackages(
+          ctx,
+          pkgs.map((p) => {
+            if (p.id !== id) return p;
+            const next = { ...p };
+            delete next.durationHours;
+            return next;
+          })
+        );
+      } else {
+        const val = parsePosInt(norm);
+        if (val === undefined || val > MAX_DURATION_HOURS) {
+          return retry(t(ctx, 'admin_setting_invalid'));
+        }
+        await savePackages(
+          ctx,
+          pkgs.map((p) => (p.id === id ? { ...p, durationHours: val } : p))
+        );
+      }
+    } else if (field === 'note') {
+      const trimmed = text.trim();
+      if (trimmed === '-' || trimmed === '') {
+        await savePackages(
+          ctx,
+          pkgs.map((p) => {
+            if (p.id !== id) return p;
+            const next = { ...p };
+            delete next.checkoutNote;
+            return next;
+          })
+        );
+      } else if (trimmed.length > 500) {
+        return retry(t(ctx, 'admin_setting_invalid'));
+      } else {
+        await savePackages(
+          ctx,
+          pkgs.map((p) => (p.id === id ? { ...p, checkoutNote: trimmed } : p))
+        );
+      }
+    } else if (field === 'cur') {
+      const norm = normalizeInputDigits(text.trim());
+      if (/^irt$/iu.test(norm)) {
+        await savePackages(
+          ctx,
+          pkgs.map((p) => {
+            if (p.id !== id) return p;
+            const next: PackageOption = {
+              ...p,
+              priceCurrency: 'IRT',
+              price: p.price > 0 ? p.price : 10_000,
+            };
+            delete next.currencyPrice;
+            return next;
+          })
+        );
+      } else {
+        const cleanedUsdt = norm
+          .replace(/^usdt\s*/iu, '')
+          .replace(/\$/gu, '')
+          .trim();
+        const parsedUsdt = Number(cleanedUsdt);
+        if (!Number.isFinite(parsedUsdt) || parsedUsdt <= 0 || parsedUsdt > 100_000) {
+          return retry(t(ctx, 'admin_setting_invalid'));
+        }
+        const roundedUsdt = Math.round(parsedUsdt * 10_000) / 10_000;
+        await savePackages(
+          ctx,
+          pkgs.map((p) =>
+            p.id === id ? { ...p, priceCurrency: 'USDT', currencyPrice: roundedUsdt } : p
+          )
+        );
+      }
+    } else if (field === 'net') {
+      const parts = normalizeInputDigits(text.trim())
+        .split('|')
+        .map((s) => s.trim());
+      if (parts.length !== 2) return retry(t(ctx, 'admin_setting_invalid'));
+      const ipLimit = parseNonNegInt(parts[0]!);
+      const speedLimitKbps = parseNonNegInt(parts[1]!);
+      if (
+        ipLimit === undefined ||
+        ipLimit > 100 ||
+        speedLimitKbps === undefined ||
+        speedLimitKbps > 10_000_000
+      ) {
+        return retry(t(ctx, 'admin_setting_invalid'));
+      }
+      await savePackages(
+        ctx,
+        pkgs.map((p) => (p.id === id ? { ...p, ipLimit, speedLimitKbps } : p))
       );
     } else if (field === 'stk') {
       const norm = normalizeInputDigits(text.trim()).toLowerCase();
@@ -944,7 +1211,7 @@ export function registerPackageSalesRoutes(): void {
 
     if (step === 'gb') {
       const gb = parsePosInt(rawText);
-      if (gb === undefined || gb > 100_000)
+      if (gb === undefined || gb > MAX_GB_AMOUNT)
         return retry('admin_pkg_gb_prompt', 'admin_setting_invalid');
       draft.gbAmount = gb;
       if (ctx.session) ctx.session.adminDraft = draft as unknown as Record<string, unknown>;
@@ -980,8 +1247,10 @@ export function registerPackageSalesRoutes(): void {
       return { status: 'handled' };
     }
 
-    const price = parseNonNegInt(rawText);
-    if (price === undefined) return retry('admin_pkg_price_prompt', 'admin_setting_invalid');
+    const price = parsePosInt(rawText);
+    if (price === undefined || price > 1_000_000_000) {
+      return retry('admin_pkg_price_prompt', 'admin_setting_invalid');
+    }
     const created: PackageOption = {
       id: capGeneratedPackageId(generatePackageId(draft.name ?? 'package', pkgs), pkgs),
       name: draft.name ?? 'Package',

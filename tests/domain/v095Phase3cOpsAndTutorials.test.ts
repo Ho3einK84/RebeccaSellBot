@@ -432,7 +432,8 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
               os: 'android',
               appName: 'Happ',
               smartConnectAppId: 'happ',
-              installUrl: 'https://play.google.com/store/apps/details?id=com.happproxy',
+              installUrl:
+                'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk',
               stepsFa: ['نصب', 'اتصال'],
               stepsEn: ['Install', 'Connect'],
               recommended: true,
@@ -493,6 +494,188 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
       );
 
       await app.close();
+    });
+
+    it('auto-creates all 6 Forum topics, skips existing ones, and handles non-forum/permission errors', async () => {
+      const ts = makeTranslationMock({ report_group_chat_id: '-1001122334455' });
+      const svc = new ReportGroupService(ts);
+      let nextThread = 10;
+      const createForumTopic = vi.fn(async (_chatId: string | number, name: string) => ({
+        message_thread_id: nextThread++,
+        name,
+      }));
+      const getChat = vi.fn(async () => ({ is_forum: true, type: 'supergroup' }));
+      svc.attachTransport({
+        sendMessage: vi.fn(async () => ({ message_id: 1 })),
+        createForumTopic,
+        getChat,
+      });
+
+      const first = await svc.autoCreateTopics({ locale: 'fa' });
+      expect(first.ok).toBe(true);
+      expect(Object.keys(first.created)).toHaveLength(6);
+      expect(first.skipped).toEqual([]);
+      expect(first.failed).toEqual([]);
+      expect(first.config.topics.purchases).toBe(10);
+      expect(first.config.topics.daily_report).toBe(15);
+
+      // Re-running skips all 6 already-configured topics
+      const second = await svc.autoCreateTopics({ locale: 'fa' });
+      expect(second.ok).toBe(true);
+      expect(Object.keys(second.created)).toHaveLength(0);
+      expect(second.skipped).toHaveLength(6);
+      expect(createForumTopic).toHaveBeenCalledTimes(6);
+
+      // Non-forum supergroup returns typed REPORT_GROUP_NOT_FORUM error
+      const nonForumTs = makeTranslationMock({ report_group_chat_id: '-100999000111' });
+      const nonForumSvc = new ReportGroupService(nonForumTs);
+      nonForumSvc.attachTransport({
+        sendMessage: vi.fn(async () => ({})),
+        createForumTopic: vi.fn(async () => ({ message_thread_id: 1 })),
+        getChat: vi.fn(async () => ({ is_forum: false, type: 'supergroup' })),
+      });
+      const nonForumRes = await nonForumSvc.autoCreateTopics();
+      expect(nonForumRes.ok).toBe(false);
+      expect(nonForumRes.error).toBe('REPORT_GROUP_NOT_FORUM');
+
+      // Missing Manage Topics permission stops cleanly with MISSING_MANAGE_TOPICS_PERMISSION
+      const noPermTs = makeTranslationMock({ report_group_chat_id: '-100888777666' });
+      const noPermSvc = new ReportGroupService(noPermTs);
+      noPermSvc.attachTransport({
+        sendMessage: vi.fn(async () => ({})),
+        createForumTopic: vi.fn(async () => {
+          throw new Error('Bad Request: not enough rights to create a topic');
+        }),
+        getChat: vi.fn(async () => ({ is_forum: true, type: 'supergroup' })),
+      });
+      const noPermRes = await noPermSvc.autoCreateTopics();
+      expect(noPermRes.ok).toBe(false);
+      expect(noPermRes.error).toBe('MISSING_MANAGE_TOPICS_PERMISSION');
+    });
+
+    it('supports WebApp POST /api/admin/report-group/auto-create-topics and admin config transfer via recipient', async () => {
+      const ts = makeTranslationMock();
+      const reportGroupService = new ReportGroupService(ts);
+      let tid = 200;
+      reportGroupService.attachTransport({
+        sendMessage: vi.fn(async () => ({ message_id: 1 })),
+        createForumTopic: vi.fn(async (_c, name) => ({ message_thread_id: tid++, name })),
+        getChat: vi.fn(async () => ({ is_forum: true, type: 'supergroup' })),
+      });
+
+      const base = createMockUserServices();
+      const transferSpy = vi.fn(async (input: { toTelegramId: number }) => ({
+        configUsername: 'u_demo_1',
+        fromTelegramId: 777001,
+        toTelegramId: input.toTelegramId,
+      }));
+      Object.assign(base.mockServices, {
+        translationService: ts,
+        reportGroupService,
+        configTransferService: { transfer: transferSpy },
+      });
+      Object.assign(base.mockConfigService, {
+        getOwnedConfigByUsername: vi.fn(async () => ({
+          id: 'cfg_1',
+          telegramId: 777001,
+          configUsername: 'u_demo_1',
+          panelId: 'main',
+        })),
+      });
+      Object.assign(base.mockUserService, {
+        recordAdminAction: vi.fn(async () => undefined),
+        findTransferRecipient: vi.fn(async (raw: string) =>
+          raw === '@new_owner' ? { telegramId: 888002 } : null
+        ),
+      });
+
+      const { Store } = createResettableRateLimitStore();
+      const app = withWebAppClientHeaders(
+        await createWebAppServer(createTestConfig({ ADMIN_IDS: [12345] }), base.mockServices, {
+          serveStatic: false,
+          rateLimitStore: Store,
+          probeDatabase: async () => undefined,
+        })
+      );
+
+      const authRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/telegram-validate',
+        payload: { initData: createSignedInitData({ userId: 12345, botToken: TEST_BOT_TOKEN }) },
+      });
+      const token = (authRes.json() as { token: string }).token;
+      const authHeaders = { authorization: `Bearer ${token}` };
+
+      // Saving a brand-new Chat ID with blank topics auto-creates all 6 topics automatically
+      const putAuto = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/report-group',
+        headers: authHeaders,
+        payload: { chatId: '-100333444555', enabled: true },
+      });
+      expect(putAuto.statusCode).toBe(200);
+      const putBody = putAuto.json() as {
+        config: { topics: Record<string, number | null> };
+        autoCreate?: { ok: boolean; created: Record<string, number> };
+      };
+      expect(putBody.autoCreate?.ok).toBe(true);
+      expect(Object.keys(putBody.autoCreate?.created ?? {})).toHaveLength(6);
+      expect(putBody.config.topics.purchases).toBe(200);
+
+      // Explicit POST /api/admin/report-group/auto-create-topics succeeds idempotently
+      const postAuto = await app.inject({
+        method: 'POST',
+        url: '/api/admin/report-group/auto-create-topics',
+        headers: authHeaders,
+        payload: { locale: 'en' },
+      });
+      expect(postAuto.statusCode).toBe(200);
+      expect((postAuto.json() as { skipped: string[] }).skipped).toHaveLength(6);
+
+      // Admin transfer with `recipient: '@new_owner'` resolves recipient cleanly (regression fix)
+      const transferRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/users/777001/configs/u_demo_1/transfer',
+        headers: authHeaders,
+        payload: { recipient: '@new_owner', panelId: 'main' },
+      });
+      expect(transferRes.statusCode).toBe(200);
+      expect(transferSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromTelegramId: 777001,
+          toTelegramId: 888002,
+          allowAdminOverride: true,
+        })
+      );
+
+      await app.close();
+    });
+
+    it('aligns default device tutorials with Aurora (no dead Google Play Happ URL) and heals legacy saved URLs', () => {
+      for (const item of DEFAULT_DEVICE_TUTORIALS) {
+        expect(item.installUrl).not.toContain('com.happproxy');
+        expect(item.installUrl).not.toContain('happ.su/main/download');
+      }
+      expect(
+        DEFAULT_DEVICE_TUTORIALS.some((t) => t.os === 'android' && t.smartConnectAppId === 'karing')
+      ).toBe(true);
+      expect(
+        DEFAULT_DEVICE_TUTORIALS.some((t) => t.os === 'ios' && t.smartConnectAppId === 'v2box')
+      ).toBe(true);
+
+      // Legacy saved broken Play Store Happ URL is auto-healed to the official GitHub APK
+      const healed = normalizeDeviceTutorialItem({
+        id: 'android_happ',
+        os: 'android',
+        appName: 'Happ',
+        smartConnectAppId: 'happ',
+        installUrl: 'https://play.google.com/store/apps/details?id=com.happproxy',
+        stepsFa: ['نصب'],
+        stepsEn: ['Install'],
+      });
+      expect(healed?.installUrl).toBe(
+        'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk'
+      );
     });
   });
 });

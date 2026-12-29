@@ -60,7 +60,10 @@ export interface AdminInputState {
 
 export interface AdminTextsNavState {
   locale: SupportedLocale;
-  mode: 'hub' | 'categories' | 'essential' | 'category' | 'customized' | 'search';
+  mode:
+    'hub' | 'section' | 'categories' | 'essential' | 'all' | 'category' | 'customized' | 'search';
+  kind?: 'message' | 'button';
+  audience?: 'user' | 'admin';
   categoryId?: string;
   query?: string;
   page: number;

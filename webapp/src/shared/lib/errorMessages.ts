@@ -80,10 +80,36 @@ export function mapApiErrorToMessage(
         return t('common.invalidAddonBounds');
       case 'INVALID_REPORT_GROUP_CHAT_ID':
         return t('common.invalidReportGroupChatId');
+      case 'REPORT_GROUP_NOT_CONFIGURED':
+        return t('admin.reportGroup.errorNotConfigured');
+      case 'REPORT_GROUP_NOT_FORUM':
+        return t('admin.reportGroup.errorNotForum');
+      case 'MISSING_MANAGE_TOPICS_PERMISSION':
+        return t('admin.reportGroup.errorMissingPermission');
+      case 'REPORT_GROUP_UNREACHABLE':
+        return t('admin.reportGroup.errorUnreachable');
+      case 'VIP_BANK_CARD_RESTRICTED':
+        return t('user.wallet.cardBlockedDesc');
       case 'INVALID_DAILY_REPORT_TIME':
         return t('common.invalidDailyReportTime');
       case 'INVALID_TUTORIALS':
         return t('common.invalidTutorials');
+      case 'BOT_TEXT_KEY_NOT_FOUND':
+        return t('admin.botTexts.errorNotFound');
+      case 'EMPTY':
+        return t('admin.botTexts.errorEmpty');
+      case 'TOO_LONG':
+        return t('admin.botTexts.errorTooLong');
+      case 'BUTTON_MULTILINE':
+        return t('admin.botTexts.errorButtonMultiline');
+      case 'BUTTON_TOO_LONG':
+        return t('admin.botTexts.errorButtonTooLong');
+      case 'MISSING_PLACEHOLDERS':
+        return t('admin.botTexts.errorMissingPlaceholders');
+      case 'EXTRA_PLACEHOLDERS':
+        return t('admin.botTexts.errorExtraPlaceholders');
+      case 'INVALID_MARKDOWN':
+        return t('admin.botTexts.errorInvalidMarkdown');
       default:
         break;
     }

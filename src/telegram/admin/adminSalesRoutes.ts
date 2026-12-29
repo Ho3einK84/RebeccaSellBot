@@ -9,13 +9,22 @@ import { registerGrowthRoutes } from './sales/growthRoutes.js';
 import { registerPackageSalesRoutes } from './sales/packageRoutes.js';
 import { registerCategorySalesRoutes } from './sales/categoryRoutes.js';
 import { registerDiscountSalesRoutes } from './sales/discountRoutes.js';
+import { registerPurchaseGiftsRoutes } from './sales/purchaseGiftsRoutes.js';
 
 export { renderCustomVolumeScreen, renderTrialScreen } from './sales/customVolumeAndTrialRoutes.js';
 export { renderAddonsScreen } from './sales/addonsRoutes.js';
-export { renderGrowthScreen, renderLuckyWheelScreen } from './sales/growthRoutes.js';
+export {
+  renderGrowthScreen,
+  renderLuckyWheelScreen,
+  renderReferralFraudQueueScreen,
+} from './sales/growthRoutes.js';
 export { renderPackageDetailScreen, renderPackagesListScreen } from './sales/packageRoutes.js';
 export { renderCategoriesListScreen, renderCategoryDetailScreen } from './sales/categoryRoutes.js';
 export { renderDiscountDetailScreen, renderDiscountsListScreen } from './sales/discountRoutes.js';
+export {
+  renderPurchaseGiftDetailScreen,
+  renderPurchaseGiftsListScreen,
+} from './sales/purchaseGiftsRoutes.js';
 
 export function registerAdminSalesRoutes(): void {
   registerSalesSettingInputHandler();
@@ -25,4 +34,5 @@ export function registerAdminSalesRoutes(): void {
   registerPackageSalesRoutes();
   registerCategorySalesRoutes();
   registerDiscountSalesRoutes();
+  registerPurchaseGiftsRoutes();
 }

@@ -18,6 +18,26 @@ import type { TranslationService } from './TranslationService.js';
 export type ReportTopicKey =
   'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
 
+export const REPORT_TOPIC_KEYS: readonly ReportTopicKey[] = [
+  'purchases',
+  'renewals',
+  'receipts',
+  'errors',
+  'backups',
+  'daily_report',
+];
+
+export type ReportForumIconColor = 0x6fb9f0 | 0xffd67e | 0xcb86db | 0x8eee98 | 0xff93b2 | 0xfb6f5f;
+
+export interface AutoCreateTopicsResult {
+  ok: boolean;
+  error?: string;
+  config: ReportGroupConfigDto;
+  created: Partial<Record<ReportTopicKey, number>>;
+  skipped: ReportTopicKey[];
+  failed: Array<{ topic: ReportTopicKey; error: string }>;
+}
+
 export interface ReportGroupConfigDto {
   enabled: boolean;
   chatId: string;
@@ -67,6 +87,14 @@ export interface ReportGroupTransport {
       reply_markup?: { inline_keyboard: ReportInlineButton[][] };
     }
   ): Promise<unknown>;
+  createForumTopic?(
+    chatId: string | number,
+    name: string,
+    options?: {
+      icon_color?: ReportForumIconColor;
+    }
+  ): Promise<{ message_thread_id: number; name?: string }>;
+  getChat?(chatId: string | number): Promise<{ is_forum?: boolean; title?: string; type?: string }>;
 }
 
 export interface DailyReportMetrics {
@@ -117,6 +145,36 @@ const TOPIC_SETTING_KEYS: Record<ReportTopicKey, string> = {
   backups: 'report_topic_backups',
   daily_report: 'report_topic_daily_report',
 };
+
+const FORUM_TOPIC_PRESETS: Record<
+  ReportTopicKey,
+  { nameFa: string; nameEn: string; iconColor: ReportForumIconColor }
+> = {
+  purchases: { nameFa: '🛍️ خریدها', nameEn: '🛍️ Purchases', iconColor: 0x8eee98 },
+  renewals: {
+    nameFa: '🔄 تمدید و افزونه‌ها',
+    nameEn: '🔄 Renewals & Add-ons',
+    iconColor: 0x6fb9f0,
+  },
+  receipts: { nameFa: '🧾 فیش‌های واریزی', nameEn: '🧾 Payment Receipts', iconColor: 0xffd67e },
+  errors: { nameFa: '🚨 خطاها و بررسی دستی', nameEn: '🚨 Errors & Alerts', iconColor: 0xfb6f5f },
+  backups: { nameFa: '💾 بکاپ دیتابیس', nameEn: '💾 Backups', iconColor: 0xcb86db },
+  daily_report: { nameFa: '📊 گزارش روزانه', nameEn: '📊 Daily Report', iconColor: 0xff93b2 },
+};
+
+function classifyForumTopicError(err: unknown): { code: string; fatal: boolean } {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/not enough rights|can_manage_topics|chat_admin_required|administrator rights/iu.test(msg)) {
+    return { code: 'MISSING_MANAGE_TOPICS_PERMISSION', fatal: true };
+  }
+  if (/not a forum|forum_not_enabled|topics are not enabled|chat_not_modified/iu.test(msg)) {
+    return { code: 'REPORT_GROUP_NOT_FORUM', fatal: true };
+  }
+  if (/chat not found|bot was kicked|forbidden|chat_write_forbidden/iu.test(msg)) {
+    return { code: 'REPORT_GROUP_UNREACHABLE', fatal: true };
+  }
+  return { code: msg || 'TOPIC_CREATE_FAILED', fatal: false };
+}
 
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
 
@@ -284,6 +342,120 @@ export class ReportGroupService {
   isConfigured(): boolean {
     const cfg = this.getConfig();
     return cfg.enabled && cfg.chatId.length > 0;
+  }
+
+  canAutoCreateTopics(): boolean {
+    return Boolean(this.transport?.createForumTopic);
+  }
+
+  async autoCreateTopics(
+    options: { forceRecreate?: boolean; locale?: 'fa' | 'en' } = {}
+  ): Promise<AutoCreateTopicsResult> {
+    const cfg = this.getConfig();
+    if (!cfg.chatId) {
+      return {
+        ok: false,
+        error: 'REPORT_GROUP_NOT_CONFIGURED',
+        config: cfg,
+        created: {},
+        skipped: [],
+        failed: [],
+      };
+    }
+    if (!this.transport?.createForumTopic) {
+      return {
+        ok: false,
+        error: 'TRANSPORT_UNAVAILABLE',
+        config: cfg,
+        created: {},
+        skipped: [],
+        failed: [],
+      };
+    }
+
+    if (this.transport.getChat) {
+      try {
+        const chat = await this.transport.getChat(cfg.chatId);
+        if (chat && chat.is_forum !== true) {
+          return {
+            ok: false,
+            error: 'REPORT_GROUP_NOT_FORUM',
+            config: cfg,
+            created: {},
+            skipped: [],
+            failed: [],
+          };
+        }
+      } catch (err) {
+        const classified = classifyForumTopicError(err);
+        return {
+          ok: false,
+          error: classified.code,
+          config: cfg,
+          created: {},
+          skipped: [],
+          failed: [],
+        };
+      }
+    }
+
+    const locale: 'fa' | 'en' =
+      options.locale ??
+      (typeof this.translationService.getDefaultLocale === 'function' &&
+      this.translationService.getDefaultLocale() === 'en'
+        ? 'en'
+        : 'fa');
+
+    const created: Partial<Record<ReportTopicKey, number>> = {};
+    const skipped: ReportTopicKey[] = [];
+    const failed: Array<{ topic: ReportTopicKey; error: string }> = [];
+    let fatalError: string | undefined;
+
+    for (const topic of REPORT_TOPIC_KEYS) {
+      if (!options.forceRecreate && cfg.topics[topic] !== null) {
+        skipped.push(topic);
+        continue;
+      }
+      const preset = FORUM_TOPIC_PRESETS[topic];
+      const topicName = locale === 'en' ? preset.nameEn : preset.nameFa;
+      try {
+        const result = await this.transport.createForumTopic(cfg.chatId, topicName, {
+          icon_color: preset.iconColor,
+        });
+        const threadId = result?.message_thread_id;
+        if (typeof threadId === 'number' && Number.isSafeInteger(threadId) && threadId > 0) {
+          created[topic] = threadId;
+        } else {
+          failed.push({ topic, error: 'INVALID_THREAD_ID_RETURNED' });
+        }
+      } catch (err) {
+        const classified = classifyForumTopicError(err);
+        logger.warn({ err, topic, chatId: cfg.chatId }, 'Failed to auto-create Report Group topic');
+        failed.push({ topic, error: classified.code });
+        if (classified.fatal) {
+          fatalError = classified.code;
+          break;
+        }
+      }
+    }
+
+    let finalConfig = cfg;
+    if (Object.keys(created).length > 0) {
+      finalConfig = await this.updateConfig({ topics: created });
+    }
+
+    return {
+      ok: failed.length === 0,
+      ...(fatalError
+        ? { error: fatalError }
+        : failed.length > 0
+          ? { error: failed[0]!.error }
+          : {}),
+      config: finalConfig,
+      created,
+      skipped,
+      failed,
+    };
   }
 
   getBackupTarget(): { chatId: string; messageThreadId?: number } | null {

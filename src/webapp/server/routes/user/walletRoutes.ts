@@ -486,6 +486,17 @@ export function registerUserWalletRoutes(
               code: 'INVALID_BANK_CARD',
             });
           }
+          if (
+            Array.isArray(matchedCard.allowedGroupIds) &&
+            matchedCard.allowedGroupIds.length > 0 &&
+            typeof options.paymentService?.isCardAllowedForUser === 'function' &&
+            !(await options.paymentService.isCardAllowedForUser(matchedCard, telegramId))
+          ) {
+            return reply.code(403).send({
+              error: 'Selected bank card is restricted to specific user groups',
+              code: 'VIP_BANK_CARD_RESTRICTED',
+            });
+          }
           cardId = matchedCard.id;
           normalizedCardNumber = matchedCard.cardNumber;
         } else if (rawCardNumber) {
@@ -496,6 +507,17 @@ export function registerUserWalletRoutes(
             return reply.code(400).send({
               error: 'Selected bank card is not valid or inactive',
               code: 'INVALID_BANK_CARD',
+            });
+          }
+          if (
+            Array.isArray(matchedByNum.allowedGroupIds) &&
+            matchedByNum.allowedGroupIds.length > 0 &&
+            typeof options.paymentService?.isCardAllowedForUser === 'function' &&
+            !(await options.paymentService.isCardAllowedForUser(matchedByNum, telegramId))
+          ) {
+            return reply.code(403).send({
+              error: 'Selected bank card is restricted to specific user groups',
+              code: 'VIP_BANK_CARD_RESTRICTED',
             });
           }
           cardId = matchedByNum.id;

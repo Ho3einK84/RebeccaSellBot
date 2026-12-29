@@ -78,7 +78,8 @@ export async function sendAdminNewReceiptNotification(
     typeof ts.getSettingBool === 'function'
       ? ts.getSettingBool('receipt_notify_enabled', true)
       : true;
-  if (!notifyEnabled) {
+  const reportGroupConfigured = Boolean(services.reportGroupService?.isConfigured?.());
+  if (!notifyEnabled && !reportGroupConfigured) {
     logger.info(
       { receiptId: params.receiptId },
       'Admin receipt notification skipped (disabled in settings)'
@@ -90,8 +91,8 @@ export async function sendAdminNewReceiptNotification(
     typeof ts.getSetting === 'function' ? ts.getSetting('receipt_notify_admins', '').trim() : '';
   const liveAdminIds = services.adminIds ?? [];
   const liveAdminSet = new Set(liveAdminIds);
-  let targetAdminIds = liveAdminIds;
-  if (notifyAdminsSetting && notifyAdminsSetting !== 'all') {
+  let targetAdminIds = notifyEnabled ? liveAdminIds : [];
+  if (notifyEnabled && notifyAdminsSetting && notifyAdminsSetting !== 'all') {
     const configuredIds = notifyAdminsSetting
       .split(',')
       .map((id) => Number(id.trim()))

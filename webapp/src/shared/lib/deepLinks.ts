@@ -73,7 +73,7 @@ export function parseWebAppDeepLink(
 }
 
 export interface ClientConnectLink {
-  id: 'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | 'browser';
+  id: 'happ' | 'v2rayng' | 'hiddify' | 'karing' | 'streisand' | 'v2box' | 'browser';
   name: string;
   url: string;
   recommended: boolean;
@@ -107,17 +107,24 @@ export function buildClientConnectLinks(
       platformTag: 'all',
     },
     {
-      id: 'v2rayng',
-      name: 'v2rayNG',
-      url: `v2rayng://install-config?url=${encoded}`,
-      recommended: isAndroid,
-      platformTag: 'android',
-    },
-    {
       id: 'hiddify',
       name: 'Hiddify',
       url: `hiddify://import/${cleanUrl}#${label}`,
       recommended: !isIos && !isAndroid,
+      platformTag: 'all',
+    },
+    {
+      id: 'v2rayng',
+      name: 'v2rayNG',
+      url: `v2rayng://install-sub?url=${encoded}`,
+      recommended: isAndroid,
+      platformTag: 'android',
+    },
+    {
+      id: 'karing',
+      name: 'Karing',
+      url: `karing://install-config?url=${encoded}`,
+      recommended: isIos || isAndroid,
       platformTag: 'all',
     },
     {

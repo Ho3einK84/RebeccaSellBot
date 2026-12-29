@@ -21,6 +21,7 @@ import type { PurchaseGiftService } from '../../../../domain/services/PurchaseGi
 import type { ReferralFraudService } from '../../../../domain/services/ReferralFraudService.js';
 import { ReportGroupService } from '../../../../domain/services/ReportGroupService.js';
 import { TutorialService } from '../../../../domain/services/TutorialService.js';
+import { countTranslationKeysByBucket } from '../../../../domain/services/TranslationTextCatalog.js';
 import type { TranslationService } from '../../../../domain/services/TranslationService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
 import { referralAntiFraudEnabled } from '../../../../domain/services/FeatureSettings.js';
@@ -283,6 +284,24 @@ export function registerAdminModulesSummaryRoute(
         enabledCount: activeTutorials.length,
       };
 
+      const allTextKeys =
+        typeof ts?.getTranslationKeys === 'function' ? ts.getTranslationKeys() : [];
+      const faCustomSet = new Set(
+        typeof ts?.getCustomizedKeys === 'function' ? ts.getCustomizedKeys('fa') : []
+      );
+      const enCustomSet = new Set(
+        typeof ts?.getCustomizedKeys === 'function' ? ts.getCustomizedKeys('en') : []
+      );
+      const faBuckets = countTranslationKeysByBucket(allTextKeys, faCustomSet);
+      const botTexts = {
+        totalKeys: allTextKeys.length,
+        customizedFaCount: faCustomSet.size,
+        customizedEnCount: enCustomSet.size,
+        customizedTotalCount: faCustomSet.size + enCustomSet.size,
+        messageCount: faBuckets.messageUser + faBuckets.messageAdmin,
+        buttonCount: faBuckets.buttonUser + faBuckets.buttonAdmin,
+      };
+
       return reply.code(200).send({
         bankCards,
         gateways,
@@ -299,6 +318,7 @@ export function registerAdminModulesSummaryRoute(
         referralFraud,
         reportGroup,
         tutorials,
+        botTexts,
       });
     });
   });

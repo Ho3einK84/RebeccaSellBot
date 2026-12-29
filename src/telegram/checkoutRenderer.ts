@@ -314,13 +314,23 @@ export function buildUnifiedCheckoutScreen(
         );
       }
       if (hasNumericDays) {
-        parts.push(
-          t(ctx, 'renewal_rollover_preview_days', {
-            current: localizedNumber(input.rollover.currentRemainingDays!, ctx),
-            added: localizedNumber(input.durationDays, ctx),
-            total: localizedNumber(input.rollover.projectedTotalDays!, ctx),
-          })
-        );
+        if (input.durationHours && input.durationHours > 0) {
+          const isFa = resolveContextLocale(ctx) === 'fa';
+          const hVal = localizedNumber(input.durationHours, ctx);
+          parts.push(
+            isFa
+              ? `${localizedNumber(input.rollover.currentRemainingDays!, ctx)} روز + ${hVal} ساعت`
+              : `${localizedNumber(input.rollover.currentRemainingDays!, ctx)}d + ${hVal}h`
+          );
+        } else {
+          parts.push(
+            t(ctx, 'renewal_rollover_preview_days', {
+              current: localizedNumber(input.rollover.currentRemainingDays!, ctx),
+              added: localizedNumber(input.durationDays, ctx),
+              total: localizedNumber(input.rollover.projectedTotalDays!, ctx),
+            })
+          );
+        }
       }
       packageFields.push({
         emoji: '♻️',

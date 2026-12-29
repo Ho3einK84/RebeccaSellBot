@@ -111,6 +111,9 @@ function stripCardStatus(card: BankCardStatus): BankCardConfig {
     enabled: card.enabled,
     dailyCapToman: card.dailyCapToman ?? null,
     ...(card.bankName ? { bankName: card.bankName } : {}),
+    ...(Array.isArray(card.allowedGroupIds) && card.allowedGroupIds.length > 0
+      ? { allowedGroupIds: [...card.allowedGroupIds] }
+      : {}),
   };
 }
 
@@ -224,6 +227,20 @@ export async function renderBankCardDetailScreen(
   }
   const card = cards[idx]!;
   const bankLabel = card.bankName || card.detectedBankName || '—';
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const allGroups = (await ctx.services.userGroupService?.listGroups?.().catch(() => [])) ?? [];
+  const allowedGroupIds = Array.isArray(card.allowedGroupIds) ? card.allowedGroupIds : [];
+  const vipGroupsLabel =
+    allowedGroupIds.length === 0
+      ? isFa
+        ? 'عمومی (همهٔ کاربران)'
+        : 'Public (all users)'
+      : allowedGroupIds
+          .map((gid) => {
+            const g = allGroups.find((row) => row.id === gid);
+            return g ? g.name : gid;
+          })
+          .join('، ');
 
   const text = buildAdminScreen({
     emoji: '💳',
@@ -268,6 +285,10 @@ export async function renderBankCardDetailScreen(
             label: t(ctx, 'admin_bank_cards_daily_usage_label'),
             value: `${localizedNumber(card.dailyUsageToman, ctx)} ${t(ctx, 'currency_toman')}`,
           },
+          {
+            label: isFa ? 'گروه‌های مجاز (VIP)' : 'Allowed VIP Groups',
+            value: escapeTelegramMarkdown(vipGroupsLabel),
+          },
         ],
       },
     ],
@@ -286,6 +307,8 @@ export async function renderBankCardDetailScreen(
     .row()
     .text(t(ctx, 'admin_bank_cards_edit_bank_button'), `adm:bc:ed:bnk:${card.id}`)
     .text(t(ctx, 'admin_bank_cards_edit_cap_button'), `adm:bc:ed:cap:${card.id}`)
+    .row()
+    .text(isFa ? '👑 گروه‌های VIP مجاز' : '👑 VIP Allowed Groups', `adm:bc:grp:${card.id}`)
     .row();
 
   if (idx > 0) kb.text(t(ctx, 'admin_bank_cards_move_up_button'), `adm:bc:mv:up:${card.id}`);
@@ -489,6 +512,9 @@ export function registerBankCardsRoutes(): void {
         cardHolder: c.cardHolder,
         enabled: c.enabled,
         dailyCapToman: c.dailyCapToman ?? null,
+        ...(Array.isArray(c.allowedGroupIds) && c.allowedGroupIds.length > 0
+          ? { allowedGroupIds: [...c.allowedGroupIds] }
+          : {}),
       };
       if (autoBank) updated.bankName = autoBank;
       return updated;
@@ -565,6 +591,9 @@ export function registerBankCardsRoutes(): void {
             cardHolder: c.cardHolder,
             enabled: c.enabled,
             dailyCapToman: c.dailyCapToman ?? null,
+            ...(Array.isArray(c.allowedGroupIds) && c.allowedGroupIds.length > 0
+              ? { allowedGroupIds: [...c.allowedGroupIds] }
+              : {}),
           };
           if (bank) updated.bankName = bank;
           return updated;
@@ -591,6 +620,114 @@ export function registerBankCardsRoutes(): void {
       redirectRoute: `adm:bc:v:${id}`,
       notice: { tone: 'success', text: t(ctx, 'admin_setting_saved_title') },
     };
+  });
+
+  registerAdminRoute(/^adm:bc:grp:([a-zA-Z0-9_-]{1,40})$/u, async (ctx, match, notice) => {
+    const id = match![1]!;
+    if (!ctx.services) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const { cards } = await loadBankCardsSnapshot(ctx);
+    const card = cards.find((c) => c.id === id);
+    if (!card) {
+      await renderBankCardsListScreen(ctx, 1);
+      return;
+    }
+    const groups = (await ctx.services.userGroupService?.listGroups?.().catch(() => [])) ?? [];
+    const selected = new Set(card.allowedGroupIds ?? []);
+    const text = buildAdminScreen({
+      emoji: '👑',
+      title: isFa ? 'گروه‌های VIP مجاز کارت' : 'VIP Allowed Groups for Card',
+      breadcrumb: buildBreadcrumb(
+        t(ctx, 'admin_sales_bank_cards_title'),
+        maskCardNumberShort(card.cardNumber),
+        'VIP'
+      ),
+      notice,
+      sections: [
+        {
+          fields: [
+            {
+              label: isFa ? 'وضعیت فعلی' : 'Current Scope',
+              value:
+                selected.size === 0
+                  ? isFa
+                    ? '🌐 استخر عمومی (برای همهٔ کاربران قابل استفاده)'
+                    : '🌐 Public pool (available to all users)'
+                  : isFa
+                    ? `👑 اختصاصی برای ${localizedNumber(selected.size, ctx)} گروه انتخاب‌شده`
+                    : `👑 Restricted to ${selected.size} selected group(s)`,
+            },
+          ],
+        },
+      ],
+      footer: isFa
+        ? 'با انتخاب یک یا چند گروه، این کارت فقط برای اعضای همان گروه‌ها نمایش داده می‌شود.'
+        : 'Selecting groups restricts this card exclusively to members of those groups.',
+    });
+    const kb = new InlineKeyboard();
+    groups.forEach((g, gIdx) => {
+      const active = selected.has(g.id);
+      kb.text(
+        `${active ? '✅' : '⬜'} ${truncateButtonLabel(g.name, 22)}`,
+        `adm:bc:gt:${id}:${gIdx}`
+      );
+      if (gIdx % 2 === 1 || gIdx === groups.length - 1) kb.row();
+    });
+    if (selected.size > 0) {
+      kb.text(
+        isFa ? '🌐 تبدیل به کارت عمومی (حذف محدودیت)' : '🌐 Make Public (Clear Groups)',
+        `adm:bc:gclr:${id}`
+      ).row();
+    }
+    appendAdminFooterNav(kb, ctx, {
+      backCallback: `adm:bc:v:${id}`,
+      backLabel: isFa ? 'بازگشت به کارت' : 'Back to Card',
+      showHome: true,
+    });
+    await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+  });
+
+  registerAdminRoute(/^adm:bc:gt:([a-zA-Z0-9_-]{1,40}):(\d+)$/u, async (ctx, match) => {
+    const id = match![1]!;
+    const gIdx = Number(match![2] ?? -1);
+    if (!ctx.services) return;
+    const groups = (await ctx.services.userGroupService?.listGroups?.().catch(() => [])) ?? [];
+    const targetGroup = groups[gIdx];
+    const { cards } = await loadBankCardsSnapshot(ctx);
+    if (targetGroup) {
+      const nextCards = cards.map(stripCardStatus).map((c) => {
+        if (c.id !== id) return c;
+        const set = new Set(c.allowedGroupIds ?? []);
+        if (set.has(targetGroup.id)) set.delete(targetGroup.id);
+        else set.add(targetGroup.id);
+        const arr = Array.from(set);
+        const next: BankCardConfig = { ...c };
+        if (arr.length > 0) next.allowedGroupIds = arr;
+        else delete next.allowedGroupIds;
+        return next;
+      });
+      await persistBankCards(ctx, nextCards);
+    }
+    await renderBankCardDetailScreen(ctx, id, {
+      tone: 'success',
+      text: t(ctx, 'admin_setting_saved_title'),
+    });
+  });
+
+  registerAdminRoute(/^adm:bc:gclr:([a-zA-Z0-9_-]{1,40})$/u, async (ctx, match) => {
+    const id = match![1]!;
+    const { cards } = await loadBankCardsSnapshot(ctx);
+    const nextCards = cards.map(stripCardStatus).map((c) => {
+      if (c.id !== id) return c;
+      const next: BankCardConfig = { ...c };
+      delete next.allowedGroupIds;
+      return next;
+    });
+    await persistBankCards(ctx, nextCards);
+    await renderBankCardDetailScreen(ctx, id, {
+      tone: 'success',
+      text: t(ctx, 'admin_setting_saved_title'),
+    });
   });
 
   // Add new bank card via non-blocking draft + adminInput

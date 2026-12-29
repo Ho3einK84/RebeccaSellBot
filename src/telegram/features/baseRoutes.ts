@@ -49,6 +49,12 @@ const ADMIN_DEEP_LINK_ROUTES: Readonly<Record<string, string>> = {
   adm_backup: 'adm:cfg:bak',
   adm_texts: 'adm:txt:hub',
   adm_admins: 'adm:cfg:adm',
+  adm_report_group: 'adm:rg:m',
+  adm_daily_report: 'adm:rg:m',
+  adm_tutorials: 'adm:tut:m',
+  adm_audit_logs: 'adm:aud:p:1',
+  adm_purchase_gifts: 'adm:pgft:m',
+  adm_referral_fraud: 'adm:rff:q:1',
 };
 
 export async function handleStartCommand(

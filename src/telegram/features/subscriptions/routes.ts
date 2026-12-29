@@ -695,6 +695,7 @@ async function renderRenewalCheckoutForResolvedPackage(
     enabled: rolloverEnabled,
     addedGb: pkg.gbAmount,
     addedDays: pkg.durationDays,
+    ...(pkg.durationHours ? { addedHours: pkg.durationHours } : {}),
     dataLimitBytes: remote?.data_limit ?? config.panelDataLimit,
     usedTrafficBytes: remote?.used_traffic ?? config.panelUsedTraffic,
     expireTimestampSec: remote?.expire ?? config.panelExpire,
@@ -2056,9 +2057,12 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
 
   bot.callbackQuery(/^addon:confirm:(co_[A-Za-z0-9_-]{8,32})$/u, async (ctx) => {
     if (!ctx.services) return;
+    const isAdmin = typeof ctx.services.isAdmin === 'function' && ctx.services.isAdmin(ctx.from.id);
     let checkout;
     try {
-      checkout = await ctx.services.purchaseCheckoutService.claim(ctx.match[1]!, ctx.from.id);
+      checkout = await ctx.services.purchaseCheckoutService.claim(ctx.match[1]!, ctx.from.id, {
+        allowAdminOverride: isAdmin,
+      });
     } catch (error) {
       await ctx.answerCallbackQuery({
         text: t(
@@ -2086,7 +2090,9 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       return;
     }
     const config = checkout.configId
-      ? await ctx.services.configService.getOwnedConfigById(ctx.from.id, checkout.configId)
+      ? isAdmin
+        ? await ctx.services.configService.getConfigById(checkout.configId)
+        : await ctx.services.configService.getOwnedConfigById(ctx.from.id, checkout.configId)
       : undefined;
     if (!config || config.panelId !== checkout.panelId) {
       await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
@@ -2109,6 +2115,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
+        ...(isAdmin ? { allowAdminOverride: true } : {}),
       });
       await recordCheckoutCompleted(ctx.services.purchaseCheckoutService, checkout.id);
       void ctx.services.reportGroupService
@@ -2188,12 +2195,31 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     await ctx.answerCallbackQuery({ text: t(ctx, 'operation_in_progress') });
     const isFa = resolveContextLocale(ctx) === 'fa';
     try {
-      const [remote, ipsRes] = await Promise.all([
+      const [remote, ipsRes, usageRes] = await Promise.all([
         ctx.services!.configService.getRemoteConfigDetail(config),
         typeof ctx.services!.configService.getRemoteConfigOnlineIps === 'function'
           ? ctx.services!.configService.getRemoteConfigOnlineIps(config).catch(() => ({ ips: [] }))
           : Promise.resolve({ ips: [] as string[] }),
+        typeof ctx.services!.configService.getRemoteConfigUsage === 'function'
+          ? ctx.services!.configService.getRemoteConfigUsage(config).catch(() => null)
+          : Promise.resolve(null),
       ]);
+      const nodeUsageRows = Array.isArray(usageRes?.usages)
+        ? usageRes.usages
+            .filter((u) => Number(u.used_traffic ?? 0) > 0)
+            .sort((a, b) => Number(b.used_traffic ?? 0) - Number(a.used_traffic ?? 0))
+            .slice(0, 12)
+        : [];
+      const nodeUsageBodyHtml = nodeUsageRows
+        .map((u) => {
+          const bytes = Number(u.used_traffic ?? 0);
+          const formattedTraffic =
+            bytes >= 1024 ** 3
+              ? `${localizedNumber(Number((bytes / 1024 ** 3).toFixed(2)), ctx)} GB`
+              : `${localizedNumber(Number((bytes / 1024 ** 2).toFixed(1)), ctx)} MB`;
+          return `• <b>${escapeTelegramHtml(u.node_name || 'Master')}</b>: <code>${escapeTelegramHtml(formattedTraffic)}</code>`;
+        })
+        .join('\n');
       const allOnlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
       const MAX_INLINE_IPS = 10;
       const visibleIps = allOnlineIps.slice(0, MAX_INLINE_IPS);
@@ -2263,6 +2289,18 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
           rawHtmlValue: true,
         },
         sections: [
+          ...(nodeUsageRows.length > 0
+            ? [
+                {
+                  emoji: '📊',
+                  title: isFa
+                    ? `مصرف به تفکیک هر نود (${localizedNumber(nodeUsageRows.length, ctx)})`
+                    : `Per-Node Traffic (${localizedNumber(nodeUsageRows.length, ctx)})`,
+                  expandable: nodeUsageRows.length > 4,
+                  bodyHtml: nodeUsageBodyHtml,
+                },
+              ]
+            : []),
           ...(links.length > 0
             ? [
                 {

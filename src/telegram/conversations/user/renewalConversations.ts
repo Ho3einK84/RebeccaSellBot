@@ -3,7 +3,11 @@ import type { ConversationContext, MyConversation } from '../../types.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
 import { purchaseFailureMessage } from '../../purchaseFeedback.js';
 import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
-import { sanitizeTelegramInlineCode } from '../../rendering.js';
+import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
+import {
+  computeRemainingDaysBeforeExpiry,
+  formatPurchaseGiftRewardLabel,
+} from '../../../domain/services/PurchaseGiftService.js';
 import {
   buildUserEmptyState,
   buildUserScreen,
@@ -178,7 +182,7 @@ export async function renewConfigConversation(
     .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
 
   let checkout: PurchaseCheckout;
-  let res: { configUsername: string; subUrl?: string };
+  let res: { configUsername: string; subUrl?: string; intentId?: string };
   try {
     checkout = await conversation.external((outsideCtx) =>
       outsideCtx.services!.purchaseCheckoutService.create({
@@ -301,6 +305,11 @@ export async function renewConfigConversation(
       ? `admin:user:subscriptions:${targetTelegramId}:1`
       : 'subs:page:1';
 
+  const remainingDaysBeforeRenewal = computeRemainingDaysBeforeExpiry(
+    config.panelExpire,
+    config.panelStatus
+  );
+
   try {
     // This is the authoritative last check: no awaited work may occur between
     // it and entering the purchase saga.
@@ -379,6 +388,38 @@ export async function renewConfigConversation(
     await conversation.external((outsideCtx) => clearPendingPromo(outsideCtx));
   }
 
+  await conversation.external(async (outsideCtx) => {
+    void outsideCtx.services?.reportGroupService
+      ?.notifyRenewalOrAddon({
+        telegramId: targetTelegramId,
+        configUsername: config.configUsername,
+        kind: 'renew_config',
+        packageName: checkout.packageName,
+        amount: checkout.quotedAmount,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        source: 'telegram',
+      })
+      .catch(() => {});
+  });
+
+  const grantedRenewalGifts = await conversation.external(async (outsideCtx) => {
+    const pgs = outsideCtx.services?.purchaseGiftService;
+    if (!res.intentId || typeof pgs?.grantForCompletedPurchase !== 'function') return [];
+    return pgs
+      .grantForCompletedPurchase({
+        purchaseIntentId: res.intentId,
+        telegramId: targetTelegramId,
+        kind: 'renew_config',
+        packageId: checkout.packageId,
+        categoryId: null,
+        configUsername: config.configUsername,
+        panelId: checkout.panelId,
+        remainingDaysBeforeRenewal,
+      })
+      .catch(() => []);
+  });
+
   const currency = t(ctx, 'currency_toman');
   const balanceAfter = await conversation.external(async (outsideCtx) => {
     const ws = (outsideCtx?.services ?? ctx.services)?.walletService;
@@ -445,6 +486,26 @@ export async function renewConfigConversation(
       );
     });
   }
+  const renewalGiftLocale = resolveContextLocale(ctx);
+  const renewalGiftFields = grantedRenewalGifts.map((gift) => {
+    const base = formatPurchaseGiftRewardLabel(
+      {
+        rewardType: gift.rewardType,
+        rewardValue: gift.rewardValue,
+        promoDiscountType: gift.promoDiscountType ?? null,
+      },
+      renewalGiftLocale
+    );
+    const val = gift.generatedPromoCode
+      ? `${base} — \`${sanitizeTelegramInlineCode(gift.generatedPromoCode)}\``
+      : base;
+    return {
+      emoji: '🎁',
+      label: escapeTelegramMarkdown(gift.title),
+      value: val,
+    };
+  });
+
   const renewalSuccessText = buildUserScreen({
     emoji: '✅',
     title: t(ctx, 'renewal_success_title'),
@@ -481,6 +542,7 @@ export async function renewConfigConversation(
             label: t(ctx, 'renewal_success_balance_label'),
             value: `${localizedNumber(balanceAfter, ctx)} ${currency}`,
           },
+          ...renewalGiftFields,
         ],
       },
     ],

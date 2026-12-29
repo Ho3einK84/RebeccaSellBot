@@ -2,18 +2,24 @@
  * Validation and safe live-preview helpers for the stateless Admin Bot Texts editor (`adm:txt:*`).
  */
 import type { ConversationContext } from '../../types.js';
-import type {
-  SupportedLocale,
-  validateTranslationOverrideDetailed,
-} from '../../../domain/services/TranslationService.js';
-import { ensureEnglishLineDirection, ensurePersianLineDirection, t } from '../../locale.js';
+import type { SupportedLocale } from '../../../domain/services/TranslationService.js';
+import {
+  ensureEnglishLineDirection,
+  ensurePersianLineDirection,
+  localizedNumber,
+  t,
+} from '../../locale.js';
 import { sanitizeTelegramInlineCode, validateTelegramMarkdown } from '../../rendering.js';
-import { localeDisplayLabel } from './catalog.js';
+import {
+  localeDisplayLabel,
+  MAX_BUTTON_LABEL_LENGTH,
+  type BotTextValidationResult,
+} from './catalog.js';
 
 const MAX_LIVE_PREVIEW_CHARS = 3_400;
 
 export function formatValidationError(
-  validation: ReturnType<typeof validateTranslationOverrideDetailed>,
+  validation: BotTextValidationResult,
   ctx: ConversationContext
 ): string {
   if (validation.errorReason === 'EMPTY') {
@@ -21,6 +27,19 @@ export function formatValidationError(
   }
   if (validation.errorReason === 'TOO_LONG') {
     return t(ctx, 'admin_text_error_too_long');
+  }
+  if (validation.errorReason === 'BUTTON_MULTILINE') {
+    return t(ctx, 'admin_text_error_button_multiline');
+  }
+  if (validation.errorReason === 'BUTTON_TOO_LONG') {
+    return t(ctx, 'admin_text_error_button_too_long', {
+      max: localizedNumber(MAX_BUTTON_LABEL_LENGTH, ctx),
+    });
+  }
+  if (validation.errorReason === 'INVALID_MARKDOWN') {
+    return t(ctx, 'admin_text_invalid_markdown', {
+      error: validation.markdownError ?? '',
+    });
   }
 
   const lines: string[] = [];

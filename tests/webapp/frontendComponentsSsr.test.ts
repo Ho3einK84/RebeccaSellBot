@@ -957,7 +957,7 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
       expect(discountsHtml).toContain(loc === 'fa' ? 'کمپین جدید' : 'New Campaign');
     }
 
-    // 2. ModulesTab promotes Promos & Discounts to Zone 1 and leaves 6 modules in Zone 2
+    // 2. ModulesTab promotes Bot Texts & Buttons to Zone 1 (17 active tools) and leaves 5 modules in Zone 2
     const modulesFaHtml = renderWithProviders(
       React.createElement(ModulesTab, {
         botUsername: 'rebecca_test_bot',
@@ -967,8 +967,8 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
       'fa'
     );
     expect(modulesFaHtml).toContain('فروش و کمپین‌ها');
-    expect(modulesFaHtml).toContain('۱۶ ابزار فعال');
-    expect(modulesFaHtml).toContain('۶ بخش در ربات');
+    expect(modulesFaHtml).toContain('۱۷ ابزار فعال');
+    expect(modulesFaHtml).toContain('۵ بخش در ربات');
 
     // 3. Modern Web Guidance & v0.8.0 invariants on Modal, CSS, deferred glass, and CleanupModal
     const modalSrc = fs.readFileSync(

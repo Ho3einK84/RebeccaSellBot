@@ -1114,6 +1114,28 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
       return;
     }
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const actorTag = ctx.from.username
+      ? `@${escapeTelegramMarkdown(ctx.from.username)}`
+      : `\`${ctx.from.id}\``;
+    const appendResolutionLine = async (line: string) => {
+      const existingText =
+        ctx.callbackQuery?.message && 'text' in ctx.callbackQuery.message
+          ? ctx.callbackQuery.message.text
+          : undefined;
+      if (existingText) {
+        try {
+          await ctx.editMessageText(`${existingText}\n\n${line}`, {
+            parse_mode: 'Markdown',
+            reply_markup: undefined,
+          });
+          return;
+        } catch {
+          // fall back to clearing inline buttons
+        }
+      }
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+    };
     try {
       if (action === 'ok') {
         const res = await rff.approveFlag(flagId, ctx.from.id, { unsuspendReferrer: true });
@@ -1125,7 +1147,9 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
           ? t(ctx, 'admin_user_rff_approved')
           : t(ctx, 'admin_user_rff_already_resolved');
         await ctx.answerCallbackQuery({ text: statusText, show_alert: true });
-        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+        await appendResolutionLine(
+          isFa ? `✅ *تأیید و رفع تعلیق توسط* ${actorTag}` : `✅ *Approved by* ${actorTag}`
+        );
       } else {
         const res = await rff.rejectFlag(flagId, ctx.from.id);
         if (!res) {
@@ -1136,7 +1160,9 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
           ? t(ctx, 'admin_user_rff_rejected')
           : t(ctx, 'admin_user_rff_already_resolved');
         await ctx.answerCallbackQuery({ text: statusText, show_alert: true });
-        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+        await appendResolutionLine(
+          isFa ? `❌ *رد شد توسط* ${actorTag}` : `❌ *Rejected by* ${actorTag}`
+        );
       }
     } catch {
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
@@ -2000,8 +2026,32 @@ function getAuditActionEmoji(action: string): string {
     case 'config_transferred_out':
     case 'subscription_transferred':
     case 'config_transferred_in':
+    case 'admin_config_transferred':
     case 'wallet_transfer':
       return '🔁';
+    case 'admin_activate_next_plan':
+      return '⏭️';
+    case 'admin_update_report_group':
+    case 'admin_send_daily_report_now':
+      return '📣';
+    case 'admin_auto_create_report_topics':
+      return '✨';
+    case 'admin_update_tutorials':
+    case 'admin_reset_tutorials':
+      return '📖';
+    case 'admin_update_bot_text':
+    case 'admin_reset_bot_text':
+      return '📝';
+    case 'admin_create_purchase_gift':
+    case 'admin_update_purchase_gift':
+    case 'admin_delete_purchase_gift':
+      return '🎁';
+    case 'admin_approve_referral_fraud_flag':
+      return '✅';
+    case 'admin_reject_referral_fraud_flag':
+      return '🚫';
+    case 'admin_set_card_payment_policy':
+      return '🛡️';
     case 'refund_processed':
     case 'subscription_refunded_deleted':
       return '↩️';
@@ -2199,6 +2249,64 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
       return t(ctx, 'admin_user_audit_action_update_catalog_discount');
     case 'admin_delete_catalog_discount':
       return t(ctx, 'admin_user_audit_action_delete_catalog_discount');
+    case 'admin_activate_next_plan':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'فعال‌سازی فوری پلن رزرو'
+        : 'Queued Next Plan Activated';
+    case 'admin_config_transferred':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'انتقال سرویس توسط ادمین'
+        : 'Service Transferred by Admin';
+    case 'admin_create_purchase_gift':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ساخت پیشنهاد هدیه خرید'
+        : 'Purchase Gift Created';
+    case 'admin_update_purchase_gift':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ویرایش پیشنهاد هدیه خرید'
+        : 'Purchase Gift Updated';
+    case 'admin_delete_purchase_gift':
+      return resolveContextLocale(ctx) === 'fa' ? 'حذف پیشنهاد هدیه خرید' : 'Purchase Gift Deleted';
+    case 'admin_approve_referral_fraud_flag':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'تأیید گزارش ضدتقلب رفرال'
+        : 'Referral Fraud Flag Approved';
+    case 'admin_reject_referral_fraud_flag':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'رد گزارش ضدتقلب رفرال'
+        : 'Referral Fraud Flag Rejected';
+    case 'admin_set_card_payment_policy':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'تغییر سیاست کارت‌به‌کارت کاربر'
+        : 'User Card Policy Updated';
+    case 'admin_update_report_group':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ویرایش تنظیمات گروه گزارش'
+        : 'Report Group Updated';
+    case 'admin_auto_create_report_topics':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ساخت خودکار تاپیک‌های گزارش'
+        : 'Report Topics Auto-Created';
+    case 'admin_send_daily_report_now':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ارسال فوری گزارش روزانه'
+        : 'Daily Report Sent Now';
+    case 'admin_update_tutorials':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ویرایش آموزش‌های اتصال'
+        : 'Device Tutorials Updated';
+    case 'admin_reset_tutorials':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'بازنشانی آموزش‌های اتصال'
+        : 'Device Tutorials Reset';
+    case 'admin_update_bot_text':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ویرایش متن/دکمه ربات'
+        : 'Bot Text/Button Updated';
+    case 'admin_reset_bot_text':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'بازنشانی متن/دکمه ربات'
+        : 'Bot Text/Button Reset';
     default:
       return escapeTelegramMarkdown(action.replace(/_/g, ' '));
   }
@@ -2530,10 +2638,19 @@ export async function renderUserReportsOrders(
     breadcrumb,
     subtitle: t(ctx, 'admin_user_audit_subtitle', { telegram_id: targetId }),
     sections: result.orders.map((order) => {
+      const isFa = resolveContextLocale(ctx) === 'fa';
       const typeLabel =
         order.type === 'renew_config'
           ? t(ctx, 'admin_user_order_type_renew')
-          : t(ctx, 'admin_user_order_type_new');
+          : order.type === 'extra_gb'
+            ? isFa
+              ? '➕ خرید حجم اضافه'
+              : '➕ Extra GB Add-on'
+            : order.type === 'extra_days'
+              ? isFa
+                ? '📅 خرید زمان اضافه'
+                : '📅 Extra Days Add-on'
+              : t(ctx, 'admin_user_order_type_new');
 
       let statusEmoji = '🟢';
       let statusLabel = t(ctx, 'admin_user_order_status_completed');
@@ -2551,6 +2668,18 @@ export async function renderUserReportsOrders(
         statusLabel = t(ctx, 'admin_user_order_status_refunded');
       }
 
+      const specValue =
+        order.gbAmount && order.durationDays
+          ? tm(ctx, 'admin_user_order_package_spec', {
+              gb: localizedNumber(order.gbAmount, ctx),
+              days: localizedNumber(order.durationDays, ctx),
+            })
+          : order.type === 'extra_gb' && order.gbAmount
+            ? `+${localizedNumber(order.gbAmount, ctx)} ${t(ctx, 'traffic_unit_gb')}`
+            : order.type === 'extra_days' && order.durationDays
+              ? `+${localizedNumber(order.durationDays, ctx)} ${t(ctx, 'days_unit')}`
+              : null;
+
       return {
         emoji: statusEmoji,
         title: `${typeLabel} · ${localizedDateTime(new Date(order.createdAt), ctx)}`,
@@ -2559,14 +2688,11 @@ export async function renderUserReportsOrders(
             label: t(ctx, 'checkout_total_label'),
             value: `${localizedNumber(order.amount, ctx)} ${t(ctx, 'currency_toman')}`,
           },
-          ...(order.gbAmount && order.durationDays
+          ...(specValue
             ? [
                 {
                   label: t(ctx, 'checkout_package_section'),
-                  value: tm(ctx, 'admin_user_order_package_spec', {
-                    gb: localizedNumber(order.gbAmount, ctx),
-                    days: localizedNumber(order.durationDays, ctx),
-                  }),
+                  value: specValue,
                 },
               ]
             : []),

@@ -645,13 +645,25 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   </div>
                   <div className="flex flex-col gap-1">
                     {usageData.nextPlans.slice(0, 3).map((plan, idx) => {
-                      const planDays =
+                      const rawSec =
                         typeof plan.duration === 'number' && plan.duration > 0
-                          ? Math.max(1, Math.round(plan.duration / 86_400))
+                          ? plan.duration
                           : typeof plan.onHoldExpireDuration === 'number' &&
                               plan.onHoldExpireDuration > 0
-                            ? Math.max(1, Math.round(plan.onHoldExpireDuration / 86_400))
+                            ? plan.onHoldExpireDuration
                             : null;
+                      const durationBadge =
+                        rawSec === null
+                          ? null
+                          : rawSec < 86_400
+                            ? t('user.shop.hoursUnit').replace(
+                                '{hours}',
+                                formatNumber(Math.max(1, Math.round(rawSec / 3_600)))
+                              )
+                            : t('user.shop.daysUnit').replace(
+                                '{days}',
+                                formatNumber(Math.max(1, Math.round(rawSec / 86_400)))
+                              );
                       return (
                         <div
                           key={plan.id ?? idx}
@@ -663,10 +675,8 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                               ? formatBytes(plan.dataLimit)
                               : t('user.services.unlimited')}
                           </span>
-                          {planDays !== null && (
-                            <span className="text-ink-muted">
-                              {t('user.shop.daysUnit').replace('{days}', formatNumber(planDays))}
-                            </span>
+                          {durationBadge !== null && (
+                            <span className="text-ink-muted">{durationBadge}</span>
                           )}
                         </div>
                       );
@@ -916,12 +926,16 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   const mapAddonReason = (reason: string | null): string | null => {
                     switch (reason) {
                       case 'expired':
+                      case 'config_expired':
                         return t('user.services.addonUnavailableExpired');
                       case 'unlimited':
+                      case 'config_unlimited':
                         return t('user.services.addonUnavailableUnlimited');
                       case 'never_expires':
+                      case 'config_never_expires':
                         return t('user.services.addonUnavailableNeverExpires');
                       case 'disabled':
+                      case 'config_disabled':
                         return t('user.services.addonUnavailableDisabled');
                       default:
                         return null;
@@ -975,7 +989,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                     const rawTotal = qtyValid ? parsedQty * baseUnitPrice : 0;
                     const groupDiscPct = Math.max(
                       0,
-                      Math.min(100, Math.floor(addonOptions.groupDiscountPercent ?? 0))
+                      Math.min(90, Math.floor(addonOptions.groupDiscountPercent ?? 0))
                     );
                     const totalPrice = qtyValid
                       ? Math.max(0, rawTotal - Math.floor((rawTotal * groupDiscPct) / 100))

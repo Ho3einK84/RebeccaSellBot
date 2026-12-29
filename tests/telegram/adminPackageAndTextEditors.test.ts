@@ -12,12 +12,18 @@ import {
 } from '../../src/domain/services/TranslationService.js';
 import { getSettingGroup, SETTING_GROUPS } from '../../src/telegram/admin/settings/catalog.js';
 import {
+  classifyTextAudience,
+  classifyTextKind,
   classifyTranslationKey,
+  countTranslationKeysByBucket,
+  ESSENTIAL_USER_BUTTONS,
   ESSENTIAL_USER_TEXTS,
   getSamplePlaceholderValues,
+  MAX_BUTTON_LABEL_LENGTH,
   PLACEHOLDER_DESCRIPTIONS,
   PLACEHOLDER_METADATA,
   TEXT_CATEGORIES,
+  validateBotTextOverride,
 } from '../../src/telegram/admin/texts/catalog.js';
 import { formatKeyListButtonLabels } from '../../src/telegram/admin/texts/presentation.js';
 import {
@@ -258,12 +264,27 @@ describe('Stateless Admin Texts Editor (adm:txt:*) & translation catalog coverag
     await harness.sendCallback('adm:txt:rst:0', { userId: 1 });
     await harness.sendCallback('adm:txt:rst_ok:0', { userId: 1 });
     expect(deleteSetting).toHaveBeenCalledWith('fa.onboarding_welcome');
+
+    // Navigate separated 2x2 User Buttons section, reject multiline button edit, accept clean button edit
+    await harness.sendCallback('adm:txt:sec:btn:usr', { userId: 1 });
+    await harness.sendCallback('adm:txt:list:essential:1', { userId: 1 });
+    await harness.sendCallback('adm:txt:v:0', { userId: 1 });
+    await harness.sendCallback('adm:txt:prev:0', { userId: 1 });
+    await harness.sendCallback('adm:txt:edit:0', { userId: 1 });
+    await harness.sendText('خط اول\nخط دوم', { userId: 1 });
+    expect(updateSetting).not.toHaveBeenCalledWith('fa.menu_buy_subscription', 'خط اول\nخط دوم');
+    await harness.sendText('🛒 خرید فوری سرویس', { userId: 1 });
+    expect(updateSetting).toHaveBeenCalledWith('fa.menu_buy_subscription', '🛒 خرید فوری سرویس');
+
+    // Navigate Admin Messages & Admin Buttons sections
+    await harness.sendCallback('adm:txt:sec:msg:adm', { userId: 1 });
+    await harness.sendCallback('adm:txt:sec:btn:adm', { userId: 1 });
   });
 
   it('enforces 100% mutually exclusive & exhaustive TEXT_CATEGORIES, valid ESSENTIAL_USER_TEXTS, full placeholder metadata, and zero Iran flag emojis', () => {
     const IRAN_FLAG = '\u{1F1EE}\u{1F1F7}';
 
-    // 1. ESSENTIAL_USER_TEXTS integrity
+    // 1. ESSENTIAL_USER_TEXTS & ESSENTIAL_USER_BUTTONS integrity
     const essentialIds = ESSENTIAL_USER_TEXTS.map((item) => item.id);
     const essentialKeys = ESSENTIAL_USER_TEXTS.map((item) => item.key);
     expect(new Set(essentialIds).size).toBe(ESSENTIAL_USER_TEXTS.length);
@@ -276,7 +297,60 @@ describe('Stateless Admin Texts Editor (adm:txt:*) & translation catalog coverag
       expect(EN_TEXTS[item.labelKey], `Missing EN labelKey ${item.labelKey}`).toBeDefined();
       expect(FA_TEXTS[item.descKey], `Missing FA descKey ${item.descKey}`).toBeDefined();
       expect(EN_TEXTS[item.descKey], `Missing EN descKey ${item.descKey}`).toBeDefined();
+      expect(classifyTextAudience(item.key)).toBe('user');
+      expect(classifyTextKind(item.key)).toBe('message');
     }
+
+    const essentialBtnKeys = ESSENTIAL_USER_BUTTONS.map((item) => item.key);
+    expect(new Set(essentialBtnKeys).size).toBe(ESSENTIAL_USER_BUTTONS.length);
+    for (const item of ESSENTIAL_USER_BUTTONS) {
+      expect(FA_TEXTS[item.key], `Missing FA button key ${item.key}`).toBeDefined();
+      expect(EN_TEXTS[item.key], `Missing EN button key ${item.key}`).toBeDefined();
+      expect(item.labelFa.trim().length).toBeGreaterThan(0);
+      expect(item.labelEn.trim().length).toBeGreaterThan(0);
+      expect(classifyTextAudience(item.key)).toBe('user');
+      expect(classifyTextKind(item.key)).toBe('button');
+    }
+
+    // 1b. Every button across the full catalog is single-line and within button length cap
+    const bucketCounts = countTranslationKeysByBucket(Object.keys(FA_TEXTS));
+    expect(
+      bucketCounts.messageUser +
+        bucketCounts.messageAdmin +
+        bucketCounts.buttonUser +
+        bucketCounts.buttonAdmin
+    ).toBe(Object.keys(FA_TEXTS).length);
+    expect(bucketCounts.messageUser).toBeGreaterThan(500);
+    expect(bucketCounts.buttonUser).toBeGreaterThan(70);
+    expect(bucketCounts.messageAdmin).toBeGreaterThan(900);
+    expect(bucketCounts.buttonAdmin).toBeGreaterThan(250);
+
+    for (const key of Object.keys(FA_TEXTS)) {
+      if (classifyTextKind(key) === 'button') {
+        expect(FA_TEXTS[key], `FA button ${key} has newline`).not.toMatch(/[\r\n]/u);
+        expect(EN_TEXTS[key], `EN button ${key} has newline`).not.toMatch(/[\r\n]/u);
+        expect([...FA_TEXTS[key]!].length, `FA button ${key} too long`).toBeLessThanOrEqual(
+          MAX_BUTTON_LABEL_LENGTH
+        );
+        expect([...EN_TEXTS[key]!].length, `EN button ${key} too long`).toBeLessThanOrEqual(
+          MAX_BUTTON_LABEL_LENGTH
+        );
+      }
+    }
+
+    expect(
+      validateBotTextOverride('menu_wallet', 'خط ۱\nخط ۲', FA_TEXTS.menu_wallet).errorReason
+    ).toBe('BUTTON_MULTILINE');
+    expect(
+      validateBotTextOverride(
+        'menu_wallet',
+        'الف'.repeat(MAX_BUTTON_LABEL_LENGTH + 1),
+        FA_TEXTS.menu_wallet
+      ).errorReason
+    ).toBe('BUTTON_TOO_LONG');
+    expect(
+      validateBotTextOverride('menu_wallet', '💳 کیف پول من', FA_TEXTS.menu_wallet).valid
+    ).toBe(true);
 
     // 2. TEXT_CATEGORIES: unique IDs, valid labels/descriptions, non-empty, 100% exhaustive, ZERO overlap
     const catIds = TEXT_CATEGORIES.map((cat) => cat.id);

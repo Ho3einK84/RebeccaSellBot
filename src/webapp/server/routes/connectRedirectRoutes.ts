@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { isBlockedSsrfHost } from '../../../infra/rebeccaBaseUrl.js';
 
-export type SmartConnectAppId = 'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box';
+export type SmartConnectAppId = 'happ' | 'v2rayng' | 'hiddify' | 'karing' | 'streisand' | 'v2box';
 
 export interface ConnectRedirectRoutesOptions {
   /** WebApp session secret used to derive the AES-256-GCM sealing key for `/open?t=...`. */
@@ -71,10 +71,13 @@ function stripControlChars(value: string): string {
   return out;
 }
 
-function detectPlatformFromUa(userAgent: string): 'android' | 'ios' | 'macos' | 'other' {
+function detectPlatformFromUa(
+  userAgent: string
+): 'android' | 'ios' | 'windows' | 'macos' | 'other' {
   const ua = userAgent.toLowerCase();
   if (ua.includes('android')) return 'android';
   if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod')) return 'ios';
+  if (ua.includes('windows') || ua.includes('win64') || ua.includes('win32')) return 'windows';
   if (ua.includes('macintosh') || ua.includes('mac os x')) return 'macos';
   return 'other';
 }
@@ -87,18 +90,24 @@ const CLIENT_APP_DESCRIPTORS: Record<SmartConnectAppId, ClientAppDescriptor> = {
     getDownloadUrl: (ua) => {
       const platform = detectPlatformFromUa(ua);
       if (platform === 'android') {
-        return 'https://play.google.com/store/apps/details?id=com.happproxy';
+        return 'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk';
       }
-      if (platform === 'ios' || platform === 'macos') {
+      if (platform === 'ios') {
         return 'https://apps.apple.com/app/happ-proxy-utility/id6504287215';
       }
-      return 'https://happ.su/main/download';
+      if (platform === 'windows') {
+        return 'https://github.com/Happ-proxy/happ-desktop/releases/latest/download/setup-Happ.x64.exe';
+      }
+      if (platform === 'macos') {
+        return 'https://github.com/Happ-proxy/happ-desktop/releases/latest/download/Happ.macOS.universal.dmg';
+      }
+      return 'https://github.com/Happ-proxy/happ-desktop/releases/latest';
     },
   },
   v2rayng: {
     id: 'v2rayng',
     displayName: 'v2rayNG',
-    buildDeepLink: (cleanUrl) => `v2rayng://install-config?url=${encodeURIComponent(cleanUrl)}`,
+    buildDeepLink: (cleanUrl) => `v2rayng://install-sub?url=${encodeURIComponent(cleanUrl)}`,
     getDownloadUrl: () => 'https://github.com/2dust/v2rayNG/releases/latest',
   },
   hiddify: {
@@ -107,10 +116,31 @@ const CLIENT_APP_DESCRIPTORS: Record<SmartConnectAppId, ClientAppDescriptor> = {
     buildDeepLink: (cleanUrl, label) => `hiddify://import/${cleanUrl}#${encodeURIComponent(label)}`,
     getDownloadUrl: (ua) => {
       const platform = detectPlatformFromUa(ua);
-      if (platform === 'ios' || platform === 'macos') {
+      if (platform === 'android') {
+        return 'https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Android-universal.apk';
+      }
+      if (platform === 'ios') {
         return 'https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532';
       }
+      if (platform === 'windows') {
+        return 'https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-Windows-Setup-x64.exe';
+      }
+      if (platform === 'macos') {
+        return 'https://github.com/hiddify/hiddify-app/releases/latest/download/Hiddify-MacOS.dmg';
+      }
       return 'https://github.com/hiddify/hiddify-app/releases/latest';
+    },
+  },
+  karing: {
+    id: 'karing',
+    displayName: 'Karing',
+    buildDeepLink: (cleanUrl) => `karing://install-config?url=${encodeURIComponent(cleanUrl)}`,
+    getDownloadUrl: (ua) => {
+      const platform = detectPlatformFromUa(ua);
+      if (platform === 'ios') {
+        return 'https://apps.apple.com/app/karing/id6472431552';
+      }
+      return 'https://github.com/KaringX/karing/releases/latest';
     },
   },
   streisand: {

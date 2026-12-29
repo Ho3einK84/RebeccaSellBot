@@ -1306,10 +1306,15 @@ async function promptReceiptReview(
     ],
     footer: t(ctx, 'admin_receipt_approve_consequence'),
   });
-  const keyboard = buildAdminConfirmKeyboard(ctx, {
-    confirmCallback: callbackData('rcpt', 'ac', receipt.id, page),
-    cancelCallback: callbackData('adm', 'rcpt', 'v', receipt.id, page),
-  });
+  const isPrivateChat = !ctx.chat || ctx.chat.type === 'private';
+  const keyboard = isPrivateChat
+    ? buildAdminConfirmKeyboard(ctx, {
+        confirmCallback: callbackData('rcpt', 'ac', receipt.id, page),
+        cancelCallback: callbackData('adm', 'rcpt', 'v', receipt.id, page),
+      })
+    : new InlineKeyboard()
+        .text(t(ctx, 'admin_receipt_approve'), callbackData('rcpt', 'ac', receipt.id, page))
+        .text(t(ctx, 'admin_receipt_reject'), `receipt:reject_prompt:${receipt.id}`);
   await renderReceiptCaptionOrText(ctx, text, keyboard);
 }
 

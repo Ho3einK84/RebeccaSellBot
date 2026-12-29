@@ -780,6 +780,13 @@ async function main() {
       sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
       sendPhoto: (chatId, fileId, opts) => bot.api.sendPhoto(chatId, fileId, opts),
       sendDocument: (chatId, fileId, opts) => bot.api.sendDocument(chatId, fileId, opts),
+      createForumTopic: (chatId, name, opts) => bot.api.createForumTopic(chatId, name, opts),
+      getChat: (chatId) =>
+        bot.api.getChat(chatId).then((chat) => ({
+          is_forum: 'is_forum' in chat ? Boolean(chat.is_forum) : false,
+          title: 'title' in chat ? chat.title : undefined,
+          type: chat.type,
+        })),
     },
     { botUsername: bot.botInfo.username }
   );
@@ -832,6 +839,7 @@ async function main() {
       attempts: alert.retryCount,
       reason: alert.reason,
     });
+    const safeReason = alert.reason.slice(0, 300).replace(/([_*`[\]])/gu, '\\$1');
     void reportGroupService
       .notifyErrorOrManualReview({
         title: 'نیاز به بررسی دستی تراکنش',
@@ -840,7 +848,7 @@ async function main() {
           `• شناسه: \`${alert.intentId}\`\n` +
           `• کاربر: \`${alert.telegramId}\`\n` +
           `• سرویس: \`${alert.configUsername ?? '—'}\`\n` +
-          `• دلیل: ${alert.reason}`,
+          `• دلیل: ${safeReason}`,
         telegramId: alert.telegramId,
       })
       .catch(() => {});
@@ -849,10 +857,11 @@ async function main() {
   backupService.registerAlertHooks({
     onFailure: async (errMsg) => {
       await adminAlertService.notifyBackupFailure(errMsg);
+      const safeErr = errMsg.slice(0, 220).replace(/`/gu, "'");
       void reportGroupService
         .notifyErrorOrManualReview({
           title: 'خطا در بکاپ خودکار',
-          body: `\`${errMsg.slice(0, 220)}\``,
+          body: `\`${safeErr}\``,
         })
         .catch(() => {});
     },

@@ -63,6 +63,7 @@ interface ModulesTabProps {
   onOpenReferralFraud?: () => void;
   onOpenReportGroup?: () => void;
   onOpenTutorials?: () => void;
+  onOpenBotTexts?: () => void;
 }
 
 interface StatusPill {
@@ -135,6 +136,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenReferralFraud,
   onOpenReportGroup,
   onOpenTutorials,
+  onOpenBotTexts,
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
@@ -518,6 +520,19 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     });
   }
 
+  const botTextsPills: StatusPill[] = [];
+  if (summary?.botTexts) {
+    const editedCount = summary.botTexts.customizedTotalCount;
+    botTextsPills.push({
+      label:
+        editedCount > 0
+          ? t('admin.modules.statusBotTextsEdited', { count: formatNumber(editedCount) })
+          : t('admin.modules.statusBotTextsDefault'),
+      variant: editedCount > 0 ? 'warning' : 'neutral',
+      dot: true,
+    });
+  }
+
   // Zone 1: Categorized Live WebApp Settings (Apple Settings Inset Grouped Style)
   const activeToolGroups: ActiveToolGroup[] = [
     {
@@ -676,6 +691,15 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           pills: tutorialsPills,
           onOpen: onOpenTutorials,
         },
+        {
+          id: 'bot-texts',
+          icon: FileText,
+          tone: 'accent',
+          title: t('admin.modules.botTexts'),
+          desc: t('admin.modules.botTextsSub'),
+          pills: botTextsPills,
+          onOpen: onOpenBotTexts,
+        },
       ],
     },
     {
@@ -753,14 +777,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           title: t('admin.modules.backups'),
           desc: t('admin.modules.backupsSub'),
           deepLink: 'adm_backup',
-        },
-        {
-          id: 'bot-texts',
-          icon: FileText,
-          tone: 'neutral',
-          title: t('admin.modules.botTexts'),
-          desc: t('admin.modules.botTextsSub'),
-          deepLink: 'adm_texts',
         },
         {
           id: 'admins-support',

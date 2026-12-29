@@ -529,9 +529,12 @@ export function registerWebAppAndBackupRoutes(): void {
   // ── Backup send now (`adm:cfg:bak:send`) ──
   registerAdminRoute('adm:cfg:bak:send', async (ctx) => {
     if (!ctx.services) return;
-    const targetChatId = ctx.services.translationService
+    const configuredChatId = ctx.services.translationService
       .getSetting('backup_target_chat_id', '')
       .trim();
+    const fallbackTarget = ctx.services.reportGroupService?.getBackupTarget?.() ?? null;
+    const targetChatId = configuredChatId || fallbackTarget?.chatId || '';
+    const messageThreadId = !configuredChatId ? fallbackTarget?.messageThreadId : undefined;
     if (!targetChatId) {
       await renderBackupScreen(ctx, {
         tone: 'warning',
@@ -547,7 +550,18 @@ export function registerWebAppAndBackupRoutes(): void {
       const result = await services.backupService.sendBackupToChat(api, targetChatId, {
         label: 'manual_backup',
         locale,
+        ...(messageThreadId ? { messageThreadId } : {}),
       });
+      if (services.reportGroupService?.notifyBackupSummary) {
+        void services.reportGroupService
+          .notifyBackupSummary({
+            success: Boolean(result.success),
+            ...(result.fileName ? { fileName: result.fileName } : {}),
+            ...(result.sizeBytes ? { sizeBytes: result.sizeBytes } : {}),
+            ...(result.error ? { error: result.error } : {}),
+          })
+          .catch(() => {});
+      }
       const screen = buildBackupScreenPayload(renderCtx, {
         tone: result.success ? 'success' : 'error',
         text: result.success

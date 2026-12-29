@@ -30,6 +30,7 @@ import {
   safeListActiveDiscounts,
 } from '../../../domain/services/CatalogDiscountService.js';
 import { resolvePackagePolicyPricing } from '../../../domain/services/PricingService.js';
+import { formatPurchaseGiftRewardLabel } from '../../../domain/services/PurchaseGiftService.js';
 import {
   formatUserGroupDisplayLabel,
   safeGetEffectiveUserPolicy,
@@ -293,7 +294,7 @@ async function executePurchaseFlow(
     outsideCtx.services!.pricingService.getCustomVolumeTarget()
   );
   let checkout: PurchaseCheckout;
-  let res: { configUsername: string; subUrl?: string };
+  let res: { configUsername: string; subUrl?: string; intentId?: string };
   try {
     checkout = await conversation.external((outsideCtx) =>
       outsideCtx.services!.purchaseCheckoutService.create({
@@ -401,6 +402,12 @@ async function executePurchaseFlow(
     }
   );
 
+  const prePurchaseHadPaidOrder = await conversation.external(async (outsideCtx) => {
+    const ws = outsideCtx.services?.walletService;
+    if (typeof ws?.hasCompletedPaidPurchase !== 'function') return true;
+    return ws.hasCompletedPaidPurchase(telegramId).catch(() => true);
+  });
+
   try {
     const configName = await conversation.external((outsideCtx) =>
       checkout.requestedUsername
@@ -486,6 +493,37 @@ async function executePurchaseFlow(
     await conversation.external((outsideCtx) => clearPendingPromo(outsideCtx));
   }
 
+  await conversation.external(async (outsideCtx) => {
+    void outsideCtx.services?.reportGroupService
+      ?.notifyPurchase({
+        telegramId,
+        configUsername: res.configUsername,
+        packageName: checkout.packageName,
+        amount: checkout.quotedAmount,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        source: 'telegram',
+      })
+      .catch(() => {});
+  });
+
+  const grantedCustomGifts = await conversation.external(async (outsideCtx) => {
+    const pgs = outsideCtx.services?.purchaseGiftService;
+    if (!res.intentId || typeof pgs?.grantForCompletedPurchase !== 'function') return [];
+    return pgs
+      .grantForCompletedPurchase({
+        purchaseIntentId: res.intentId,
+        telegramId,
+        kind: 'new_config',
+        packageId: checkout.packageId,
+        categoryId: null,
+        configUsername: res.configUsername,
+        panelId: checkout.panelId,
+        isFirstPurchase: !prePurchaseHadPaidOrder,
+      })
+      .catch(() => []);
+  });
+
   const createdConfig = await conversation.external(async (outsideCtx) => {
     const cs = outsideCtx.services?.configService;
     if (typeof cs?.getOwnedConfigByUsername !== 'function') return undefined;
@@ -494,6 +532,26 @@ async function executePurchaseFlow(
     } catch {
       return undefined;
     }
+  });
+
+  const customGiftLocale = resolveContextLocale(ctx);
+  const customGiftFields = grantedCustomGifts.map((gift) => {
+    const base = formatPurchaseGiftRewardLabel(
+      {
+        rewardType: gift.rewardType,
+        rewardValue: gift.rewardValue,
+        promoDiscountType: gift.promoDiscountType ?? null,
+      },
+      customGiftLocale
+    );
+    const val = gift.generatedPromoCode
+      ? `${base} — \`${sanitizeTelegramInlineCode(gift.generatedPromoCode)}\``
+      : base;
+    return {
+      emoji: '🎁',
+      label: escapeTelegramMarkdown(gift.title),
+      value: val,
+    };
   });
 
   const successText = buildUserScreen({
@@ -517,6 +575,7 @@ async function executePurchaseFlow(
             label: t(ctx, 'purchase_success_package_label'),
             value: escapeTelegramMarkdown(packageNameStr),
           },
+          ...customGiftFields,
         ],
       },
     ],
@@ -802,6 +861,8 @@ export async function buyPackageCustomNameConversation(
       effectivePkg: freshEffectivePkg,
       displayedPrice: freshDisplayed,
       promoCode: freshPromo.promoCode,
+      originalPrice: priced.originalPrice,
+      firstPurchaseApplied: priced.firstPurchaseApplied,
     };
   });
 
@@ -880,9 +941,16 @@ export async function buyPackageCustomNameConversation(
     packageName: localizedPackageName(ctx, pkg.id, pkg.name),
     gbAmount: pkg.gbAmount,
     durationDays: pkg.durationDays,
+    ...(livePricing.effectivePkg.durationHours
+      ? { durationHours: livePricing.effectivePkg.durationHours }
+      : {}),
+    ...(livePricing.effectivePkg.checkoutNote
+      ? { checkoutNote: livePricing.effectivePkg.checkoutNote }
+      : {}),
+    ...(livePricing.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
     finalAmount: displayedPrice,
-    originalPrice: pkg.price,
-    effectivePrice: catalogDiscount.effectivePrice,
+    originalPrice: livePricing.originalPrice,
+    effectivePrice: livePricing.effectivePkg.price,
     walletAvailableBalance: balance,
     creditLimit: userPolicy.creditLimit,
     groupLabel: formatUserGroupDisplayLabel(userPolicy),

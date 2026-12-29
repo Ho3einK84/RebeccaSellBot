@@ -31,8 +31,9 @@ const OS_LIST: readonly DeviceTutorialOs[] = ['android', 'ios', 'windows', 'maco
 const SMART_CONNECT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: '', label: '' },
   { value: 'happ', label: 'Happ' },
-  { value: 'v2rayng', label: 'v2rayNG' },
   { value: 'hiddify', label: 'Hiddify' },
+  { value: 'v2rayng', label: 'v2rayNG' },
+  { value: 'karing', label: 'Karing' },
   { value: 'streisand', label: 'Streisand' },
   { value: 'v2box', label: 'V2Box' },
 ];

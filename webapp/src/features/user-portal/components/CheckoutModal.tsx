@@ -481,6 +481,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       const isCustom = effectivePkg.id === 'custom' || effectivePkg.id.startsWith('custom');
       const quote = await api.quotePromo({
         code: trimmed,
+        ...(isRenewal ? { isRenewal: true } : {}),
         ...(isCustom
           ? { custom: { gb: effectivePkg.gbAmount, days: effectivePkg.durationDays } }
           : { packageId: effectivePkg.id }),

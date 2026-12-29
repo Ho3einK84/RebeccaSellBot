@@ -1473,6 +1473,8 @@ export function registerAdminUserManagementRoutes(
       });
     }
 
+    const useNextPlan =
+      (request.body as { useNextPlan?: boolean } | undefined)?.useNextPlan === true;
     let checkoutId: string | undefined;
     if (services.purchaseCheckoutService) {
       let createdCheckoutId: string | undefined;
@@ -1492,6 +1494,7 @@ export function registerAdminUserManagementRoutes(
           panelId: config.panelId,
           serviceId: targetServiceId,
           quotedAmount: finalAmount,
+          ...(useNextPlan ? { useNextPlan: true } : {}),
         });
         createdCheckoutId = created.id;
         await services.purchaseCheckoutService.claim(created.id, adminId, {
@@ -1533,14 +1536,29 @@ export function registerAdminUserManagementRoutes(
         ...(selectedPackage?.dataLimitResetStrategy !== undefined
           ? { dataLimitResetStrategy: selectedPackage.dataLimitResetStrategy }
           : {}),
-        ...((request.body as { useNextPlan?: boolean } | undefined)?.useNextPlan === true
-          ? { useNextPlan: true }
-          : {}),
+        ...(useNextPlan ? { useNextPlan: true } : {}),
         allowAdminOverride: true,
       });
 
       if (checkoutId && services.purchaseCheckoutService) {
         await services.purchaseCheckoutService.complete(checkoutId).catch(() => undefined);
+      }
+
+      if (services.reportGroupService?.isConfigured?.()) {
+        void services.reportGroupService
+          .notifyRenewalOrAddon({
+            telegramId,
+            configUsername: config.configUsername,
+            kind: 'renew_config',
+            packageName,
+            amount: finalAmount,
+            gbAmount,
+            durationDays,
+            ...(durationHours !== undefined ? { durationHours } : {}),
+            queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
+            source: 'webapp',
+          })
+          .catch(() => undefined);
       }
 
       const balanceAfter =
@@ -1744,7 +1762,7 @@ export function registerAdminUserManagementRoutes(
   // POST /api/admin/users/:id/configs/:configUsername/transfer — admin ownership transfer
   adminScope.post<{
     Params: { id: string; configUsername: string };
-    Body: { toTelegramId: number; panelId?: string };
+    Body: { toTelegramId?: number | string; recipient?: string; panelId?: string };
   }>('/api/admin/users/:id/configs/:configUsername/transfer', async (request, reply) => {
     const fromTelegramId = Number(request.params.id);
     if (!Number.isSafeInteger(fromTelegramId) || fromTelegramId <= 0) {
@@ -1755,12 +1773,36 @@ export function registerAdminUserManagementRoutes(
         .code(503)
         .send({ error: 'Transfer service unavailable', code: 'SERVICE_UNAVAILABLE' });
     }
+    let toTelegramId: number | undefined;
     const rawTarget = request.body?.toTelegramId;
-    const toTelegramId = typeof rawTarget === 'number' ? Math.trunc(rawTarget) : Number(rawTarget);
-    if (!Number.isSafeInteger(toTelegramId) || toTelegramId <= 0) {
-      return reply
-        .code(400)
-        .send({ error: 'Valid recipient Telegram ID is required', code: 'INVALID_RECIPIENT' });
+    if (rawTarget !== undefined && rawTarget !== null && String(rawTarget).trim() !== '') {
+      const parsed =
+        typeof rawTarget === 'number' ? Math.trunc(rawTarget) : Number(String(rawTarget).trim());
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        toTelegramId = parsed;
+      }
+    }
+    if (!toTelegramId && typeof request.body?.recipient === 'string') {
+      const rawRecipient = request.body.recipient.trim();
+      if (rawRecipient) {
+        if (typeof services.userService.findTransferRecipient === 'function') {
+          const target = await services.userService.findTransferRecipient(rawRecipient);
+          if (!target) {
+            return reply
+              .code(404)
+              .send({ error: 'Recipient user not found', code: 'TRANSFER_TARGET_NOT_FOUND' });
+          }
+          toTelegramId = target.telegramId;
+        } else if (/^\d{5,20}$/u.test(rawRecipient)) {
+          toTelegramId = Number(rawRecipient);
+        }
+      }
+    }
+    if (!toTelegramId || !Number.isSafeInteger(toTelegramId) || toTelegramId <= 0) {
+      return reply.code(400).send({
+        error: 'Valid recipient Telegram ID or username is required',
+        code: 'INVALID_RECIPIENT',
+      });
     }
     if (toTelegramId === fromTelegramId) {
       return reply

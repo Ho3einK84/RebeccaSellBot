@@ -112,12 +112,12 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
     if (
       !Number.isSafeInteger(bMax) ||
       bMax < 2 ||
-      bMax > 100 ||
+      bMax > 500 ||
       !Number.isSafeInteger(bWin) ||
-      bWin < 5 ||
+      bWin < 1 ||
       bWin > 1440 ||
       !Number.isSafeInteger(iMin) ||
-      iMin < 3 ||
+      iMin < 2 ||
       iMin > 1000
     ) {
       setThresholdError(t('admin.referralFraud.validationThresholds'));

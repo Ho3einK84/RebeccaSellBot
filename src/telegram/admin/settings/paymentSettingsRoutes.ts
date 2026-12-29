@@ -2,14 +2,17 @@ import { InlineKeyboard } from 'grammy';
 import { parseBankCardsJson } from '../../../domain/services/PaymentService.js';
 import {
   cardPaymentMinAccountDays,
+  currencyPriceRoundingStep,
+  currencyRateMaxAgeMinutes,
   forappEnabled,
   nowpaymentsEnabled,
   paymentMessageAutoDeleteHours,
   uniqueTopupAmountEnabled,
 } from '../../../domain/services/FeatureSettings.js';
-import { localizedNumber, t } from '../../locale.js';
+import { localizedNumber, normalizeInputDigits, resolveContextLocale, t } from '../../locale.js';
 import { escapeTelegramMarkdown } from '../../rendering.js';
 import {
+  buildAdminPromptScreen,
   buildAdminScreen,
   buildBreadcrumb,
   buildStatusBadge,
@@ -19,6 +22,11 @@ import {
 import type { MenuContext } from '../../types.js';
 import { appendAdminFooterNav, markAdminContext } from '../adminNav.js';
 import { registerAdminRoute } from '../adminRouter.js';
+import {
+  adminInputCancelKeyboard,
+  registerAdminInputHandler,
+  startAdminInput,
+} from '../adminInput.js';
 import { displayAdminSettingValue, truncateButtonLabel } from './presentation.js';
 
 export async function renderPaymentSettingsScreen(
@@ -51,6 +59,9 @@ export async function renderPaymentSettingsScreen(
   const notifyCount = isAllAdmins ? 0 : notifyAdminsRaw.split(',').filter(Boolean).length;
   const forappOn = forappEnabled(ts);
   const nowpaymentsOn = nowpaymentsEnabled(ts);
+  const usdtRoundingStep = currencyPriceRoundingStep(ts, 1_000);
+  const usdtMaxAgeMin = currencyRateMaxAgeMinutes(ts, 60);
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const unmatchedCount =
     (await ctx.services.automatedPaymentService?.getForAppUnmatchedCount?.().catch(() => 0)) ?? 0;
 
@@ -106,6 +117,14 @@ export async function renderPaymentSettingsScreen(
           {
             label: t(ctx, 'admin_nowpayments_title'),
             value: buildStatusBadge(ctx, nowpaymentsOn ? 'active' : 'inactive'),
+          },
+          {
+            label: isFa ? 'رُندینگ قیمت USDT' : 'USDT Toman Rounding',
+            value: `${localizedNumber(usdtRoundingStep, ctx)} ${t(ctx, 'currency_toman')}`,
+          },
+          {
+            label: isFa ? 'حداکثر عمر نرخ USDT (fail-closed)' : 'Max USDT Rate Age',
+            value: `${localizedNumber(usdtMaxAgeMin, ctx)} ${isFa ? 'دقیقه' : 'min'}`,
           },
         ],
       },
@@ -175,6 +194,19 @@ export async function renderPaymentSettingsScreen(
     .row()
     .text(`${t(ctx, 'admin_forapp_button')}${unmatchedBadge}`, 'adm:pg:fa')
     .text(t(ctx, 'admin_nowpayments_button'), 'adm:pg:np')
+    .row()
+    .text(
+      isFa
+        ? `💲 رُندینگ USDT: ${localizedNumber(usdtRoundingStep, ctx)}`
+        : `💲 USDT Round: ${usdtRoundingStep}`,
+      'adm:cfg:pay:rnd'
+    )
+    .text(
+      isFa
+        ? `⏱️ عمر نرخ USDT: ${localizedNumber(usdtMaxAgeMin, ctx)}m`
+        : `⏱️ Rate TTL: ${usdtMaxAgeMin}m`,
+      'adm:cfg:pay:age'
+    )
     .row()
     .text(
       `${t(ctx, 'admin_setting_unique_topup_amount_enabled')}: ${uniqueOn ? '🟢' : '⚪'}`,
@@ -378,6 +410,67 @@ export function registerPaymentSettingsRoutes(): void {
       set.size === 0 ? '' : Array.from(set).join(',')
     );
     await renderReceiptNotifyAdminsScreen(ctx);
+  });
+
+  registerAdminRoute('adm:cfg:pay:rnd', async (ctx) => {
+    if (!ctx.services) return;
+    const cur = currencyPriceRoundingStep(ctx.services.translationService, 1_000);
+    const next = cur === 100 ? 1_000 : cur === 1_000 ? 10_000 : 100;
+    await ctx.services.translationService.updateSetting(
+      'currency_price_rounding_step',
+      String(next)
+    );
+    await renderPaymentSettingsScreen(ctx, {
+      tone: 'success',
+      text: t(ctx, 'admin_setting_saved_title'),
+    });
+  });
+
+  registerAdminRoute('adm:cfg:pay:age', async (ctx) => {
+    if (!ctx.services) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const cur = currencyRateMaxAgeMinutes(ctx.services.translationService, 60);
+    await startAdminInput(ctx, {
+      kind: 'pay:usdt_age',
+      returnRoute: 'adm:cfg:pay',
+      promptText: buildAdminPromptScreen({
+        emoji: '⏱️',
+        title: isFa ? 'حداکثر عمر مجاز نرخ USDT (دقیقه)' : 'Max USDT Exchange Rate Age (minutes)',
+        currentValue: `${localizedNumber(cur, ctx)} ${isFa ? 'دقیقه' : 'min'}`,
+        body: isFa
+          ? 'عددی بین `5` تا `1440` دقیقه ارسال کنید. اگر نرخ USDT از این مقدار قدیمی‌تر شود، خرید بسته‌های دلاری به‌صورت fail-closed متوقف می‌شود.'
+          : 'Send an integer between `5` and `1440` minutes. Stale rates fail closed for USDT packages.',
+      }),
+    });
+  });
+
+  registerAdminInputHandler('pay:usdt_age', async (ctx, rawText) => {
+    if (!ctx.services) return { status: 'done', redirectRoute: 'adm:cfg:pay' };
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const cleaned = normalizeInputDigits(rawText).trim();
+    const parsed = Number(cleaned);
+    if (!/^\d+$/u.test(cleaned) || !Number.isSafeInteger(parsed) || parsed < 5 || parsed > 1440) {
+      return {
+        status: 'retry',
+        promptText: buildAdminPromptScreen({
+          emoji: '⚠️',
+          title: isFa ? 'مقدار نامعتبر' : 'Invalid Value',
+          body: isFa
+            ? 'یک عدد صحیح بین `5` تا `1440` دقیقه ارسال کنید.'
+            : 'Send an integer between `5` and `1440`.',
+        }),
+        keyboard: adminInputCancelKeyboard(ctx),
+      };
+    }
+    await ctx.services.translationService.updateSetting(
+      'currency_rate_max_age_minutes',
+      String(parsed)
+    );
+    return {
+      status: 'done',
+      redirectRoute: 'adm:cfg:pay',
+      notice: { tone: 'success', text: t(ctx, 'admin_setting_saved_title') },
+    };
   });
 
   // Service Rules: refresh naming preview, display mode, mode picker, template presets

@@ -476,6 +476,7 @@ export async function renderAdminAnalyticsReportScreen(
 
 /** Build the symmetric 3×2 Sales & Storefront Hub keyboard. */
 export function buildAdminSalesHubKeyboard(ctx: MenuContext): InlineKeyboard {
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const kb = new InlineKeyboard()
     .text(t(ctx, 'admin_sales_packages_button'), 'adm:pkg:p:1')
     .text(t(ctx, 'admin_sales_custom_volume_button'), 'adm:cv')
@@ -488,6 +489,8 @@ export function buildAdminSalesHubKeyboard(ctx: MenuContext): InlineKeyboard {
     .row()
     .text(t(ctx, 'admin_sales_addons_button'), 'adm:add')
     .text(t(ctx, 'admin_groups_button'), 'adm:grp:l')
+    .row()
+    .text(isFa ? '🎁 هدیه خرید و تمدید' : '🎁 Purchase & Renewal Gifts', 'adm:pgft:m')
     .row();
   return appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:home',
@@ -542,8 +545,9 @@ export async function renderAdminSalesHub(
   });
 }
 
-/** Build the unified 8-item Settings Hub keyboard. */
+/** Build the unified Settings Hub keyboard. */
 export function buildAdminSettingsHubKeyboard(ctx: MenuContext): InlineKeyboard {
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const kb = new InlineKeyboard()
     .text(t(ctx, 'admin_cfg_general_button'), 'adm:cfg:gen')
     .text(t(ctx, 'admin_cfg_payment_button'), 'adm:cfg:pay')
@@ -551,16 +555,17 @@ export function buildAdminSettingsHubKeyboard(ctx: MenuContext): InlineKeyboard 
     .text(t(ctx, 'admin_cfg_service_button'), 'adm:cfg:svc')
     .text(t(ctx, 'admin_menu_texts'), 'adm:txt:hub')
     .row()
+    .text(isFa ? '📣 گروه گزارش و گزارش روزانه' : '📣 Report Group & Daily', 'adm:rg:m')
+    .text(isFa ? '📖 آموزش اتصال دستگاه‌ها' : '📖 Device Tutorials', 'adm:tut:m')
+    .row()
     .text(t(ctx, 'admin_menu_webapp_settings'), 'adm:cfg:web')
     .text(t(ctx, 'admin_menu_backup'), 'adm:cfg:bak')
     .row()
     .text(t(ctx, 'admin_fj_menu_button'), 'adm:cfg:fj')
     .text(t(ctx, 'admin_cfg_admins_support_button'), 'adm:cfg:adm')
     .row()
-    .text(
-      resolveContextLocale(ctx) === 'fa' ? '🧹 مرکز پاکسازی و نگهداری' : '🧹 Cleanup Center',
-      'adm:cln'
-    )
+    .text(isFa ? '📋 لاگ ممیزی سراسری' : '📋 Global Audit Log', 'adm:aud:p:1')
+    .text(isFa ? '🧹 پاکسازی و نگهداری' : '🧹 Cleanup Center', 'adm:cln')
     .row();
   return appendAdminFooterNav(kb, ctx, {
     backCallback: 'adm:home',
@@ -575,10 +580,12 @@ export async function renderAdminSettingsHub(
 ): Promise<void> {
   markAdminContext(ctx);
   const ts = ctx.services?.translationService;
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const botEnabled = ts?.getSettingBool?.('bot_enabled', true) ?? true;
   const backupOn = ts?.getSettingBool?.('backup_enabled', false) ?? false;
   const webAppActive = Boolean(ctx.services?.webAppUrl);
   const fjScope = ctx.services?.forcedJoinService?.getScope?.() ?? 'off';
+  const reportGroupConfigured = ctx.services?.reportGroupService?.isConfigured?.() ?? false;
 
   const text = buildAdminScreen({
     emoji: '⚙️',
@@ -591,6 +598,10 @@ export async function renderAdminSettingsHub(
           {
             label: t(ctx, 'admin_setting_bot_enabled'),
             value: buildStatusBadge(ctx, botEnabled ? 'active' : 'inactive'),
+          },
+          {
+            label: isFa ? 'گروه گزارش (Audit)' : 'Report Group',
+            value: buildStatusBadge(ctx, reportGroupConfigured ? 'active' : 'inactive'),
           },
           {
             label: t(ctx, 'admin_fj_title'),

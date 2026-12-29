@@ -44,7 +44,9 @@ export function detectUserTutorialOs(): UserTutorialOs {
   if (tgPlatform === 'macos') return 'macos';
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
   if (/iphone|ipad|ipod/u.test(ua)) return 'ios';
+  if (/macintosh/u.test(ua) && maxTouchPoints > 1) return 'ios';
   if (/android/u.test(ua)) return 'android';
   if (/macintosh|mac os x/u.test(ua)) return 'macos';
   if (/windows|win32|win64/u.test(ua)) return 'windows';

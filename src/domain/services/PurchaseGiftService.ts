@@ -16,6 +16,13 @@ import {
   type PurchaseGiftRow,
   type PurchaseGiftTriggerType,
 } from '../../infra/schema.js';
+
+export type {
+  PurchaseGiftGrantRow,
+  PurchaseGiftRewardType,
+  PurchaseGiftRow,
+  PurchaseGiftTriggerType,
+};
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
 import { activeConfigCountSql, normalizeDataLimit } from './ConfigLifecycle.js';

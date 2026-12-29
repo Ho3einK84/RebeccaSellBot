@@ -101,6 +101,9 @@ const ReportGroupModal = lazy(() =>
 const TutorialsModal = lazy(() =>
   import('./tutorials/TutorialsModal.js').then((m) => ({ default: m.TutorialsModal }))
 );
+const BotTextsModal = lazy(() =>
+  import('./botTexts/BotTextsModal.js').then((m) => ({ default: m.BotTextsModal }))
+);
 
 interface AdminLayoutProps {
   user: TelegramWebAppUser;
@@ -144,6 +147,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isReferralFraudModalOpen, setIsReferralFraudModalOpen] = useState(false);
   const [isReportGroupModalOpen, setIsReportGroupModalOpen] = useState(false);
   const [isTutorialsModalOpen, setIsTutorialsModalOpen] = useState(false);
+  const [isBotTextsModalOpen, setIsBotTextsModalOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   useEffect(() => {
@@ -456,6 +460,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 onOpenReferralFraud={() => setIsReferralFraudModalOpen(true)}
                 onOpenReportGroup={() => setIsReportGroupModalOpen(true)}
                 onOpenTutorials={() => setIsTutorialsModalOpen(true)}
+                onOpenBotTexts={() => setIsBotTextsModalOpen(true)}
               />
             </div>
           )}
@@ -579,6 +584,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <TutorialsModal
             isOpen={isTutorialsModalOpen}
             onClose={() => closeModuleModal(() => setIsTutorialsModalOpen(false))}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isBotTextsModalOpen && (
+          <BotTextsModal
+            isOpen={isBotTextsModalOpen}
+            onClose={() => closeModuleModal(() => setIsBotTextsModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
