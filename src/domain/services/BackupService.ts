@@ -372,10 +372,13 @@ export class BackupService {
   /**
    * Assess whether an automated backup should run at the specified time.
    */
-  isBackupDue(now = new Date()): boolean {
+  isBackupDue(
+    now = new Date(),
+    options: { hasFallbackTarget?: boolean } = {}
+  ): boolean {
     if (!backupEnabled(this.translationService)) return false;
     const target = backupTargetChatId(this.translationService);
-    if (!target) return false;
+    if (!target && !options.hasFallbackTarget) return false;
 
     const lastRunRaw = backupLastRunAt(this.translationService);
     if (!lastRunRaw) return true;
@@ -594,21 +597,38 @@ export class BackupService {
           ...(options.messageThreadId ? { message_thread_id: options.messageThreadId } : {}),
         });
       } catch (sendErr) {
-        // Only retry with plain text when Telegram rejected Markdown entities;
-        // never blindly re-upload multi-MB archives on network/429/403/chat errors.
-        if (!isTelegramParseEntityError(sendErr)) {
+        const errMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+        const isThreadMissing =
+          Boolean(options.messageThreadId) &&
+          /message thread not found|topic_deleted|topic_closed|thread_not_found|topic not found/iu.test(
+            errMsg
+          );
+        if (isThreadMissing) {
+          logger.warn(
+            { err: sendErr, targetChatId, messageThreadId: options.messageThreadId },
+            'Backup topic thread unavailable; retrying in General topic'
+          );
+          const retryInputFile = this.createDocumentInput(bundle.archivePath, bundle.fileName);
+          sent = await telegramApi.sendDocument(targetChatId, retryInputFile, {
+            caption,
+            parse_mode: 'Markdown',
+          });
+        } else if (isTelegramParseEntityError(sendErr)) {
+          // Only retry with plain text when Telegram rejected Markdown entities;
+          // never blindly re-upload multi-MB archives on network/429/403/chat errors.
+          logger.warn(
+            { err: sendErr, targetChatId },
+            'Failed to send backup document with Markdown caption; retrying with plain text caption'
+          );
+          const plainCaption = `💾 RebeccaSellBot Backup (${bundle.manifest.instance}) - ${bundle.fileName}`;
+          const retryInputFile = this.createDocumentInput(bundle.archivePath, bundle.fileName);
+          sent = await telegramApi.sendDocument(targetChatId, retryInputFile, {
+            caption: plainCaption,
+            ...(options.messageThreadId ? { message_thread_id: options.messageThreadId } : {}),
+          });
+        } else {
           throw sendErr;
         }
-        logger.warn(
-          { err: sendErr, targetChatId },
-          'Failed to send backup document with Markdown caption; retrying with plain text caption'
-        );
-        const plainCaption = `💾 RebeccaSellBot Backup (${bundle.manifest.instance}) - ${bundle.fileName}`;
-        const retryInputFile = this.createDocumentInput(bundle.archivePath, bundle.fileName);
-        sent = await telegramApi.sendDocument(targetChatId, retryInputFile, {
-          caption: plainCaption,
-          ...(options.messageThreadId ? { message_thread_id: options.messageThreadId } : {}),
-        });
       }
 
       this.consecutiveFailures = 0;
@@ -690,7 +710,7 @@ export class BackupService {
       logger.warn('Automated backup is enabled but no destination chat ID is configured');
       return { ran: false, reason: 'missing_target' };
     }
-    if (!this.isBackupDue(now)) {
+    if (!this.isBackupDue(now, { hasFallbackTarget: Boolean(fallbackTarget?.chatId) })) {
       return { ran: false, reason: 'not_due' };
     }
     if (this.isInFailureBackoff(now)) {

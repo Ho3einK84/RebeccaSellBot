@@ -1248,7 +1248,12 @@ async function promptReceiptReview(
         )
         .row();
     }
-    keyboard.text(t(ctx, 'menu_cancel'), callbackData('adm', 'rcpt', 'v', receipt.id, page));
+    const isPrivateChat = !ctx.chat || ctx.chat.type === 'private';
+    if (isPrivateChat) {
+      keyboard.text(t(ctx, 'menu_cancel'), callbackData('adm', 'rcpt', 'v', receipt.id, page));
+    } else {
+      keyboard.text(t(ctx, 'admin_receipt_approve'), `receipt:quick_approve:${receipt.id}`);
+    }
 
     const text = buildAdminScreen({
       emoji: '⛔',
@@ -1463,24 +1468,29 @@ async function renderReceiptResult(
   const reasonLabelKey = reason ? `admin_receipt_reject_reason_${reason}` : undefined;
   const reasonLabel = reasonLabelKey ? t(ctx, reasonLabelKey) : undefined;
 
+  const isPrivateChat = !ctx.chat || ctx.chat.type === 'private';
   const keyboard = new InlineKeyboard();
-  if (action === 'approve' && approvedReceiptId) {
-    keyboard.text(
-      t(ctx, 'admin_receipt_void_button'),
-      callbackData('adm', 'rcpt', 'vp', approvedReceiptId, 1)
-    );
+  if (isPrivateChat) {
+    if (action === 'approve' && approvedReceiptId) {
+      keyboard.text(
+        t(ctx, 'admin_receipt_void_button'),
+        callbackData('adm', 'rcpt', 'vp', approvedReceiptId, 1)
+      );
+    }
+    if (targetUserId) {
+      keyboard.text(t(ctx, 'admin_receipt_view_user_button'), `adm:usr:v:${targetUserId}`);
+    }
+    if ((action === 'approve' && approvedReceiptId) || targetUserId) {
+      keyboard.row();
+    }
+    appendAdminFooterNav(keyboard, ctx, {
+      backCallback: `adm:rcpt:q:${page}`,
+      backLabel: t(ctx, 'admin_receipt_back_queue'),
+      showHome: true,
+    });
+  } else if (ctx.services?.botUsername) {
+    keyboard.url(t(ctx, 'admin_home_title'), `https://t.me/${ctx.services.botUsername}`);
   }
-  if (targetUserId) {
-    keyboard.text(t(ctx, 'admin_receipt_view_user_button'), `adm:usr:v:${targetUserId}`);
-  }
-  if ((action === 'approve' && approvedReceiptId) || targetUserId) {
-    keyboard.row();
-  }
-  appendAdminFooterNav(keyboard, ctx, {
-    backCallback: `adm:rcpt:q:${page}`,
-    backLabel: t(ctx, 'admin_receipt_back_queue'),
-    showHome: true,
-  });
 
   await renderReceiptCaptionOrText(
     ctx,
@@ -1525,12 +1535,17 @@ async function renderReceiptResult(
 }
 
 async function renderReceiptAlreadyReviewed(ctx: MenuContext, page: number): Promise<void> {
+  const isPrivateChat = !ctx.chat || ctx.chat.type === 'private';
   const kb = new InlineKeyboard();
-  appendAdminFooterNav(kb, ctx, {
-    backCallback: `adm:rcpt:q:${page}`,
-    backLabel: t(ctx, 'admin_receipt_back_queue'),
-    showHome: true,
-  });
+  if (isPrivateChat) {
+    appendAdminFooterNav(kb, ctx, {
+      backCallback: `adm:rcpt:q:${page}`,
+      backLabel: t(ctx, 'admin_receipt_back_queue'),
+      showHome: true,
+    });
+  } else if (ctx.services?.botUsername) {
+    kb.url(t(ctx, 'admin_home_title'), `https://t.me/${ctx.services.botUsername}`);
+  }
   await renderReceiptCaptionOrText(
     ctx,
     buildAdminEmptyState(

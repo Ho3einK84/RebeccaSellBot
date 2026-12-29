@@ -775,11 +775,14 @@ async function main() {
   services.botUsername = bot.botInfo.username;
   services.botApi = bot.api;
   botApiRef.current = bot.api;
-  reportGroupService.attachTransport({
-    sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
-    sendPhoto: (chatId, fileId, opts) => bot.api.sendPhoto(chatId, fileId, opts),
-    sendDocument: (chatId, fileId, opts) => bot.api.sendDocument(chatId, fileId, opts),
-  });
+  reportGroupService.attachTransport(
+    {
+      sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
+      sendPhoto: (chatId, fileId, opts) => bot.api.sendPhoto(chatId, fileId, opts),
+      sendDocument: (chatId, fileId, opts) => bot.api.sendDocument(chatId, fileId, opts),
+    },
+    { botUsername: bot.botInfo.username }
+  );
 
   // Wire centralized operational admin alerts & Prometheus telemetry collectors
   const adminAlertService = new AdminAlertService();
@@ -906,12 +909,16 @@ async function main() {
               callback_data: `adm:rff:rej:${alert.flagId}`,
             },
           ],
-          [
-            {
-              text: '👤 پروندهٔ کاربر',
-              callback_data: `adm:usr:v:${alert.referrerTelegramId}`,
-            },
-          ],
+          ...(services.botUsername
+            ? [
+                [
+                  {
+                    text: '🤖 مدیریت در پی‌وی ربات',
+                    url: `https://t.me/${services.botUsername}`,
+                  },
+                ],
+              ]
+            : []),
         ],
       })
       .catch(() => {});

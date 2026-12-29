@@ -113,7 +113,7 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
       const sendMessage = vi.fn(async () => ({ message_id: 1 }));
       const sendPhoto = vi.fn(async () => ({ message_id: 2 }));
       const transport: ReportGroupTransport = { sendMessage, sendPhoto };
-      svc.attachTransport(transport);
+      svc.attachTransport(transport, { botUsername: 'demo_vpn_bot' });
 
       const okPurchase = await svc.notifyPurchase({
         telegramId: 555001,
@@ -185,10 +185,7 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
           message_thread_id: 104,
           reply_markup: {
             inline_keyboard: [
-              [
-                expect.objectContaining({ callback_data: 'adm:cln:mr' }),
-                expect.objectContaining({ callback_data: 'adm:usr:v:555001' }),
-              ],
+              [expect.objectContaining({ url: 'https://t.me/demo_vpn_bot' })],
             ],
           },
         })

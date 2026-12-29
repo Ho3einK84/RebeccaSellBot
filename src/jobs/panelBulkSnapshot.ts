@@ -55,6 +55,7 @@ function indexUsersIntoSnapshot(
  */
 export class PanelBulkSnapshotLoader {
   private readonly panelWideCache = new Map<string, BulkPanelSnapshot | null>();
+  private readonly serviceScopedCache = new Map<string, BulkPanelSnapshot | null>();
 
   constructor(
     private readonly panels:
@@ -134,18 +135,38 @@ export class PanelBulkSnapshotLoader {
       const byUsername = new Map<string, RebeccaUserDetail[]>();
       try {
         for (const sid of distinctServiceIds) {
-          let offset = 0;
-          for (;;) {
-            if (signal?.aborted) return null;
-            const page = await service.listServiceUsers(sid, {
-              offset,
-              limit: BULK_PAGE_LIMIT,
-              links: false,
-            });
-            if (!page || !Array.isArray(page.users)) return null;
-            indexUsersIntoSnapshot(page.users, byId, byUsername);
-            offset += page.users.length;
-            if (page.users.length === 0 || offset >= page.total) break;
+          const cacheKey = `${panelId}:${sid}`;
+          let svcSnapshot = this.serviceScopedCache.get(cacheKey);
+          if (svcSnapshot === undefined) {
+            const svcById = new Map<number, RebeccaUserDetail>();
+            const svcByUsername = new Map<string, RebeccaUserDetail[]>();
+            let offset = 0;
+            for (;;) {
+              if (signal?.aborted) return null;
+              const page = await service.listServiceUsers(sid, {
+                offset,
+                limit: BULK_PAGE_LIMIT,
+                links: false,
+              });
+              if (!page || !Array.isArray(page.users)) {
+                this.serviceScopedCache.set(cacheKey, null);
+                return null;
+              }
+              indexUsersIntoSnapshot(page.users, svcById, svcByUsername);
+              offset += page.users.length;
+              if (page.users.length === 0 || offset >= page.total) break;
+            }
+            svcSnapshot = { byId: svcById, byUsername: svcByUsername };
+            this.serviceScopedCache.set(cacheKey, svcSnapshot);
+          }
+          if (svcSnapshot === null) return null;
+          for (const [id, user] of svcSnapshot.byId) {
+            byId.set(id, user);
+          }
+          for (const [username, list] of svcSnapshot.byUsername) {
+            const bucket = byUsername.get(username) ?? [];
+            bucket.push(...list);
+            byUsername.set(username, bucket);
           }
         }
         return { byId, byUsername };

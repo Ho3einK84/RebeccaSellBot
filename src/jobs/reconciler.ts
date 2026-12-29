@@ -1066,7 +1066,7 @@ export function determineRenewalOutcome(
         normalizeDataLimit(intent.previousDataLimit) ?? null
       ) &&
       sameNullableExpire(remote.expire, intent.previousExpire) &&
-      (intent.previousStatus === null || remote.status === intent.previousStatus);
+      (intent.previousStatus == null || remote.status === intent.previousStatus);
     if (
       typeof intent.previousNextPlansCount === 'number' &&
       actualCount <= intent.previousNextPlansCount &&

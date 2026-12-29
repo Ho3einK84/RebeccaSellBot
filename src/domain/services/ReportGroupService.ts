@@ -12,12 +12,14 @@ import {
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
+import { reportGroupEnabled } from './FeatureSettings.js';
 import type { TranslationService } from './TranslationService.js';
 
 export type ReportTopicKey =
   'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
 
 export interface ReportGroupConfigDto {
+  enabled: boolean;
   chatId: string;
   topics: Record<ReportTopicKey, number | null>;
   dailyReportEnabled: boolean;
@@ -118,12 +120,25 @@ const TOPIC_SETTING_KEYS: Record<ReportTopicKey, string> = {
 
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
 
+function normalizeReportDigits(raw: string): string {
+  return raw
+    .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
 function parseOptionalThreadId(raw: string | undefined): number | null {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = normalizeReportDigits(raw).trim();
   if (!trimmed) return null;
   const n = Number(trimmed);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function isTelegramThreadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /message thread not found|topic_deleted|topic_closed|thread_not_found|topic not found/iu.test(
+    msg
+  );
 }
 
 export function computePercentDelta(current: number, previous: number): number | null {
@@ -221,18 +236,37 @@ function escapeMd(raw: string): string {
 
 export class ReportGroupService {
   private transport: ReportGroupTransport | null = null;
+  private botUsername: string | null = null;
 
   constructor(private readonly translationService: TranslationService) {}
 
-  attachTransport(transport: ReportGroupTransport): void {
+  attachTransport(
+    transport: ReportGroupTransport,
+    options?: { botUsername?: string | null }
+  ): void {
     this.transport = transport;
+    if (options?.botUsername !== undefined) {
+      this.setBotUsername(options.botUsername);
+    }
+  }
+
+  setBotUsername(username: string | null | undefined): void {
+    const cleaned = (username ?? '').trim().replace(/^@/u, '');
+    this.botUsername = /^[a-zA-Z0-9_]{3,64}$/u.test(cleaned) ? cleaned : null;
+  }
+
+  private privateAdminLinkButton(label: string): ReportInlineButton | null {
+    if (!this.botUsername) return null;
+    return { text: label, url: `https://t.me/${this.botUsername}` };
   }
 
   getConfig(): ReportGroupConfigDto {
     const ts = this.translationService;
-    const rawTime = ts.getSetting('daily_report_time', '00:00').trim();
+    const rawTime = normalizeReportDigits(ts.getSetting('daily_report_time', '00:00')).trim();
+    const chatId = normalizeReportDigits(ts.getSetting('report_group_chat_id', '')).trim();
     return {
-      chatId: ts.getSetting('report_group_chat_id', '').trim(),
+      enabled: reportGroupEnabled(ts),
+      chatId,
       topics: {
         purchases: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.purchases, '')),
         renewals: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.renewals, '')),
@@ -248,12 +282,13 @@ export class ReportGroupService {
   }
 
   isConfigured(): boolean {
-    return this.getConfig().chatId.length > 0;
+    const cfg = this.getConfig();
+    return cfg.enabled && cfg.chatId.length > 0;
   }
 
   getBackupTarget(): { chatId: string; messageThreadId?: number } | null {
     const cfg = this.getConfig();
-    if (!cfg.chatId) return null;
+    if (!cfg.enabled || !cfg.chatId) return null;
     return {
       chatId: cfg.chatId,
       ...(cfg.topics.backups ? { messageThreadId: cfg.topics.backups } : {}),
@@ -261,6 +296,7 @@ export class ReportGroupService {
   }
 
   async updateConfig(patch: {
+    enabled?: boolean;
     chatId?: string | null;
     topics?: Partial<Record<ReportTopicKey, number | null>>;
     dailyReportEnabled?: boolean;
@@ -268,12 +304,19 @@ export class ReportGroupService {
   }): Promise<ReportGroupConfigDto> {
     const updates: Record<string, string> = {};
 
+    if (typeof patch.enabled === 'boolean') {
+      updates.report_group_enabled = patch.enabled ? 'true' : 'false';
+    }
+
     if (patch.chatId !== undefined) {
-      const cleaned = (patch.chatId ?? '').trim();
+      const cleaned = normalizeReportDigits(patch.chatId ?? '').trim();
       if (cleaned !== '' && !/^-?\d{5,20}$/u.test(cleaned)) {
         throw new Error('INVALID_REPORT_GROUP_CHAT_ID');
       }
       updates.report_group_chat_id = cleaned;
+      if (patch.enabled === undefined && cleaned === '') {
+        updates.report_group_enabled = 'false';
+      }
     }
 
     if (patch.topics) {
@@ -295,7 +338,7 @@ export class ReportGroupService {
     }
 
     if (patch.dailyReportTime !== undefined) {
-      const cleanedTime = patch.dailyReportTime.trim();
+      const cleanedTime = normalizeReportDigits(patch.dailyReportTime).trim();
       if (!TIME_HHMM_RE.test(cleanedTime)) {
         throw new Error('INVALID_DAILY_REPORT_TIME');
       }
@@ -315,16 +358,37 @@ export class ReportGroupService {
   ): Promise<boolean> {
     if (!this.transport) return false;
     const cfg = this.getConfig();
-    if (!cfg.chatId) return false;
+    if (!cfg.enabled || !cfg.chatId) return false;
     const threadId = cfg.topics[topic] ?? undefined;
+    const replyMarkup =
+      buttons && buttons.length > 0 ? { reply_markup: { inline_keyboard: buttons } } : {};
     try {
       await this.transport.sendMessage(cfg.chatId, text, {
         parse_mode: 'Markdown',
         ...(threadId ? { message_thread_id: threadId } : {}),
-        ...(buttons && buttons.length > 0 ? { reply_markup: { inline_keyboard: buttons } } : {}),
+        ...replyMarkup,
       });
       return true;
     } catch (err) {
+      if (threadId && isTelegramThreadError(err)) {
+        logger.warn(
+          { err, topic, chatId: cfg.chatId, threadId },
+          'Report Group topic thread unavailable; retrying in General topic'
+        );
+        try {
+          await this.transport.sendMessage(cfg.chatId, text, {
+            parse_mode: 'Markdown',
+            ...replyMarkup,
+          });
+          return true;
+        } catch (fallbackErr) {
+          logger.warn(
+            { err: fallbackErr, topic, chatId: cfg.chatId },
+            'Report Group General topic fallback also failed'
+          );
+          return false;
+        }
+      }
       logger.warn(
         { err, topic, chatId: cfg.chatId, threadId },
         'Failed to post to Report Group topic'
@@ -379,9 +443,8 @@ export class ReportGroupService {
       `• بسته: *${escapeMd(event.packageName)}* (${event.gbAmount} GB · ${durationText})\n` +
       `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
       `• کانال: \`${event.source}\``;
-    return this.sendToTopic('purchases', text, [
-      [{ text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` }],
-    ]);
+    const adminDmBtn = this.privateAdminLinkButton('🤖 مدیریت در پی‌وی ربات');
+    return this.sendToTopic('purchases', text, adminDmBtn ? [[adminDmBtn]] : undefined);
   }
 
   async notifyRenewalOrAddon(event: {
@@ -416,9 +479,8 @@ export class ReportGroupService {
       `• بسته/افزونه: *${escapeMd(event.packageName)}*${durationLine}\n` +
       `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
       `• کانال: \`${event.source}\``;
-    return this.sendToTopic('renewals', text, [
-      [{ text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` }],
-    ]);
+    const adminDmBtn = this.privateAdminLinkButton('🤖 مدیریت در پی‌وی ربات');
+    return this.sendToTopic('renewals', text, adminDmBtn ? [[adminDmBtn]] : undefined);
   }
 
   async notifyReceipt(event: {
@@ -448,36 +510,52 @@ export class ReportGroupService {
         { text: '✅ تأیید رسید', callback_data: `receipt:quick_approve:${event.receiptId}` },
         { text: '❌ رد رسید', callback_data: `receipt:reject_prompt:${event.receiptId}` },
       ],
-      [
-        { text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` },
-        { text: '📋 صف رسیدها', callback_data: 'adm:rcpt:q:1' },
-      ],
     ];
+    const adminDmBtn = this.privateAdminLinkButton('🤖 مدیریت در پی‌وی ربات');
+    if (adminDmBtn) {
+      buttons.push([adminDmBtn]);
+    }
+
+    const sendMedia = async (useThreadId?: number): Promise<boolean> => {
+      if (event.photoFileId && event.mediaType === 'document' && this.transport!.sendDocument) {
+        await this.transport!.sendDocument(cfg.chatId, event.photoFileId, {
+          caption,
+          parse_mode: 'Markdown',
+          ...(useThreadId ? { message_thread_id: useThreadId } : {}),
+          reply_markup: { inline_keyboard: buttons },
+        });
+        return true;
+      }
+      if (event.photoFileId && this.transport!.sendPhoto) {
+        await this.transport!.sendPhoto(cfg.chatId, event.photoFileId, {
+          caption,
+          parse_mode: 'Markdown',
+          ...(useThreadId ? { message_thread_id: useThreadId } : {}),
+          reply_markup: { inline_keyboard: buttons },
+        });
+        return true;
+      }
+      return false;
+    };
 
     try {
-      if (event.photoFileId && event.mediaType === 'document' && this.transport.sendDocument) {
-        await this.transport.sendDocument(cfg.chatId, event.photoFileId, {
-          caption,
-          parse_mode: 'Markdown',
-          ...(threadId ? { message_thread_id: threadId } : {}),
-          reply_markup: { inline_keyboard: buttons },
-        });
-        return true;
-      }
-      if (event.photoFileId && this.transport.sendPhoto) {
-        await this.transport.sendPhoto(cfg.chatId, event.photoFileId, {
-          caption,
-          parse_mode: 'Markdown',
-          ...(threadId ? { message_thread_id: threadId } : {}),
-          reply_markup: { inline_keyboard: buttons },
-        });
-        return true;
-      }
+      if (await sendMedia(threadId)) return true;
     } catch (err) {
-      logger.warn(
-        { err, receiptId: event.receiptId },
-        'Report Group media receipt failed; falling back to text'
-      );
+      if (threadId && isTelegramThreadError(err)) {
+        try {
+          if (await sendMedia(undefined)) return true;
+        } catch (fallbackErr) {
+          logger.warn(
+            { err: fallbackErr, receiptId: event.receiptId },
+            'Report Group General topic media fallback failed; falling back to text'
+          );
+        }
+      } else {
+        logger.warn(
+          { err, receiptId: event.receiptId },
+          'Report Group media receipt failed; falling back to text'
+        );
+      }
     }
 
     return this.sendToTopic('receipts', caption, buttons);
@@ -491,14 +569,9 @@ export class ReportGroupService {
   }): Promise<boolean> {
     if (!this.isConfigured()) return false;
     const text = `🚨 *${escapeMd(event.title)}*\n\n${event.body}`;
-    const buttons: ReportInlineButton[][] = event.actionButtons ?? [
-      [
-        { text: '🛠️ بررسی دستی', callback_data: 'adm:cln:mr' },
-        ...(event.telegramId
-          ? [{ text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` }]
-          : []),
-      ],
-    ];
+    const adminDmBtn = this.privateAdminLinkButton('🛠️ بررسی دستی در پی‌وی');
+    const buttons: ReportInlineButton[][] | undefined =
+      event.actionButtons ?? (adminDmBtn ? [[adminDmBtn]] : undefined);
     return this.sendToTopic('errors', text, buttons);
   }
 
@@ -786,21 +859,21 @@ export class ReportGroupService {
       windowMode?: 'previous_day' | 'rolling_24h';
       fallbackAdminIds?: readonly number[];
     } = {}
-  ): Promise<{ sent: boolean; metrics: DailyReportMetrics }> {
+  ): Promise<{ sent: boolean; metrics: DailyReportMetrics | null }> {
     const now = options.now ?? new Date();
     const timezone = options.timezone ?? 'Asia/Tehran';
     const cfg = this.getConfig();
     const { dateStr } = getLocalDateAndTime(now, timezone);
+
+    if (!options.force && cfg.dailyReportLastSentDate === dateStr) {
+      return { sent: false, metrics: null };
+    }
 
     const metrics = await this.buildDailyReportMetrics(
       now,
       timezone,
       options.windowMode ?? (options.force ? 'rolling_24h' : 'previous_day')
     );
-
-    if (!options.force && cfg.dailyReportLastSentDate === dateStr) {
-      return { sent: false, metrics };
-    }
 
     const locale =
       typeof this.translationService.getDefaultLocale === 'function' &&
@@ -810,7 +883,7 @@ export class ReportGroupService {
     const text = this.formatDailyReportMessage(metrics, locale);
 
     let delivered = false;
-    if (cfg.chatId) {
+    if (cfg.enabled && cfg.chatId) {
       delivered = await this.sendToTopic('daily_report', text);
     } else if (this.transport && options.fallbackAdminIds && options.fallbackAdminIds.length > 0) {
       for (const adminId of options.fallbackAdminIds) {

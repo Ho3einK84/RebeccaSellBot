@@ -40,7 +40,7 @@ import {
   forcedJoinGlobalMiddleware,
   isStartCommandText,
 } from './middleware/forcedJoin.js';
-import { registrationMode } from '../domain/services/FeatureSettings.js';
+import { registrationMode, reportGroupEnabled } from '../domain/services/FeatureSettings.js';
 import {
   evaluateRegistrationAccess,
   extractStartReferralCode,
@@ -167,21 +167,24 @@ export function configureBotRuntime(
 
   // Financial and administrative flows are private-chat only. Group updates
   // never create sessions or expose account details to other participants,
-  // EXCEPT authorized admin inline action callbacks inside the configured Report Group.
+  // EXCEPT strictly allowlisted stateless admin moderation callbacks inside
+  // the enabled & configured Report Group.
   bot.use(async (ctx, next) => {
     if (!ctx.chat || ctx.chat.type === 'private') return next();
     const cbData = ctx.callbackQuery?.data;
-    const configuredReportGroupId =
-      typeof services.translationService?.getSetting === 'function'
-        ? services.translationService.getSetting('report_group_chat_id', '').trim()
-        : '';
+    const isGroupActive =
+      typeof services.translationService?.getSetting === 'function' &&
+      reportGroupEnabled(services.translationService);
+    const configuredReportGroupId = isGroupActive
+      ? services.translationService.getSetting('report_group_chat_id', '').trim()
+      : '';
     if (
       cbData &&
       configuredReportGroupId &&
       String(ctx.chat.id) === configuredReportGroupId &&
       ctx.from?.id &&
       services.isAdmin(ctx.from.id) &&
-      isAdminCallbackData(cbData)
+      isReportGroupSafeCallbackData(cbData)
     ) {
       return next();
     }
@@ -468,6 +471,25 @@ export function configureBotRuntime(
   // global limiter before this point left admin conversations waiting forever.
   // Callbacks stay responsive and each mutating action has its own guard.
   bot.use(rateLimitMiddleware());
+}
+
+/**
+ * Strict allowlist of stateless moderation callbacks permitted inside the
+ * configured Telegram Report Group. Never allows user-dossier views, queues,
+ * settings, or arbitrary admin menus that would expose PII in a group chat.
+ */
+export function isReportGroupSafeCallbackData(data: string): boolean {
+  return (
+    /^(?:receipt:quick_approve|rcpt:qa|adm:rcpt:ok):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(data) ||
+    /^(?:receipt:(?:approve|reject)_prompt|rcpt:(?:ap|rp)|adm:rcpt:(?:ap|rp)):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(
+      data
+    ) ||
+    /^(?:receipt:reject_confirm|rcpt:rej|adm:rcpt:rej):[a-zA-Z0-9_-]+:\d+:[a-z_]+$/u.test(data) ||
+    /^(?:receipt:(?:approve|reject)_confirm|rcpt:(?:ac|rc)|adm:rcpt:(?:ac|rc)):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(
+      data
+    ) ||
+    /^adm:rff:(?:ok|rej):[A-Za-z0-9_-]{8,36}$/u.test(data)
+  );
 }
 
 /** Identify both explicit admin routes and grammY's encoded admin submenu callbacks. */

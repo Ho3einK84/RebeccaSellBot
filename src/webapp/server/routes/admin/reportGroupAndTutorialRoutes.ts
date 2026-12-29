@@ -47,6 +47,7 @@ export function registerAdminReportGroupAndTutorialRoutes(
 
   adminScope.put<{
     Body: {
+      enabled?: boolean;
       chatId?: string | null;
       topics?: Partial<Record<ReportTopicKey, number | null>>;
       dailyReportEnabled?: boolean;
@@ -65,6 +66,7 @@ export function registerAdminReportGroupAndTutorialRoutes(
         entityType: 'report_group',
         entityId: updated.chatId || 'disabled',
         metadata: {
+          enabled: updated.enabled,
           configured: Boolean(updated.chatId),
           dailyReportEnabled: updated.dailyReportEnabled,
           dailyReportTime: updated.dailyReportTime,
@@ -109,8 +111,8 @@ export function registerAdminReportGroupAndTutorialRoutes(
       actorTelegramId: request.userSession!.telegramId,
       action: 'admin_send_daily_report_now',
       entityType: 'report_group',
-      entityId: res.metrics.dateLabel,
-      metadata: { sent: res.sent, totalInflows: res.metrics.inflows.total },
+      entityId: res.metrics?.dateLabel ?? 'skipped',
+      metadata: { sent: res.sent, totalInflows: res.metrics?.inflows.total ?? 0 },
     });
     return reply.code(200).send(res);
   });

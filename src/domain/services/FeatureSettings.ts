@@ -541,7 +541,15 @@ export function referralIdleMinInvited(settings: SettingReader, fallback = 10): 
   return parseBoundedIntSetting(settings, 'referral_idle_min_invited', fallback, 3, 1_000);
 }
 
-// ── v0.9.5 Automated Daily Report ────────────────────────────────────────────
+// ── v0.9.5 Automated Daily Report & Report Group ─────────────────────────────
+
+export function reportGroupEnabled(settings: SettingReader): boolean {
+  const raw = settings.getSetting('report_group_enabled', '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0') return false;
+  if (raw === 'true' || raw === '1') return true;
+  // Backward-compatible default: enabled automatically when a chatId is configured.
+  return settings.getSetting('report_group_chat_id', '').trim().length > 0;
+}
 
 export function dailyReportEnabled(settings: SettingReader): boolean {
   const value = settings.getSetting('daily_report_enabled', 'false').trim().toLowerCase();
