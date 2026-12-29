@@ -309,7 +309,7 @@ async function withTempDatabase(
 }
 
 describeIntegration('Squashed Migration Baseline & Legacy Upgrade Paths (PostgreSQL 19)', () => {
-  it('1) Fresh empty DB applies 0000_initial_schema.sql cleanly with all 37 tables, seeds, and v0.7.3 no-op re-run', async () => {
+  it('1) Fresh empty DB applies baseline + v0.9.5 migrations cleanly with all 42 tables, seeds, and no-op re-run', async () => {
     await withTempDatabase('fresh', async (targetUrl, pool) => {
       initDatabase(targetUrl);
       await autoMigrate(getDb());
@@ -317,7 +317,7 @@ describeIntegration('Squashed Migration Baseline & Legacy Upgrade Paths (Postgre
       const tablesRes = await pool.query<{ table_name: string }>(
         `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`
       );
-      expect(tablesRes.rows).toHaveLength(37);
+      expect(tablesRes.rows).toHaveLength(42);
 
       const panelsRes = await pool.query<{ id: string }>(
         `SELECT id FROM rebecca_panels WHERE id = 'legacy'`
@@ -330,17 +330,19 @@ describeIntegration('Squashed Migration Baseline & Legacy Upgrade Paths (Postgre
       expect(svcRes.rows).toHaveLength(1);
 
       const migRes = await pool.query<{ hash: string; created_at: string }>(
-        `SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at DESC LIMIT 1`
+        `SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at ASC`
       );
+      expect(migRes.rows.length).toBeGreaterThanOrEqual(2);
       expect(Number(migRes.rows[0]?.created_at)).toBe(BASELINE_MIGRATION_WHEN);
       expect(migRes.rows[0]?.hash).toBe(computeBaselineMigrationHash());
 
-      // 2) Simulated v0.7.3 DB: re-running autoMigrate is a clean zero-error no-op
+      // 2) Re-running autoMigrate is a clean zero-error no-op
+      const beforeCount = migRes.rows.length;
       await expect(autoMigrate(getDb())).resolves.toBeUndefined();
       const migCountRes = await pool.query<{ count: string }>(
         `SELECT count(*)::text AS count FROM drizzle.__drizzle_migrations`
       );
-      expect(Number(migCountRes.rows[0]?.count)).toBe(1);
+      expect(Number(migCountRes.rows[0]?.count)).toBe(beforeCount);
 
       // Verify ON DELETE CASCADE on rebecca_panel_services allows deleting an unused panel cleanly
       const registry = new RebeccaPanelRegistry(
@@ -391,7 +393,7 @@ describeIntegration('Squashed Migration Baseline & Legacy Upgrade Paths (Postgre
     });
   });
 
-  it('3) Pre-v0.7.0 legacy DB upgrades cleanly to full 37-table parity and records baseline marker', async () => {
+  it('3) Pre-v0.7.0 legacy DB upgrades cleanly to full 42-table parity and records baseline + v0.9.5 markers', async () => {
     await withTempDatabase('legacy', async (targetUrl, pool) => {
       await pool.query(LEGACY_PRE_V070_FIXTURE_SQL);
       await pool.query(`CREATE SCHEMA IF NOT EXISTS "drizzle"`);
@@ -409,11 +411,11 @@ describeIntegration('Squashed Migration Baseline & Legacy Upgrade Paths (Postgre
       initDatabase(targetUrl);
       await autoMigrate(getDb());
 
-      // Verify full 37-table parity with fresh baseline
+      // Verify full 42-table parity with fresh baseline + v0.9.5
       const tablesRes = await pool.query<{ table_name: string }>(
         `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`
       );
-      expect(tablesRes.rows).toHaveLength(37);
+      expect(tablesRes.rows).toHaveLength(42);
 
       // Verify key columns across 0001..0025 exist and trial_claims.gb_amount widened to double precision
       const colsRes = await pool.query<{ table_name: string; column_name: string }>(`
@@ -437,11 +439,11 @@ describeIntegration('Squashed Migration Baseline & Legacy Upgrade Paths (Postgre
       `);
       expect(trialColRes.rows[0]?.data_type).toBe('double precision');
 
-      // Verify baseline marker recorded at 1797160000000 and subsequent runs are no-ops
+      // Verify baseline + v0.9.5 upgrade markers recorded and subsequent runs are no-ops
       const migRes = await pool.query<{ created_at: string }>(
         `SELECT MAX(created_at)::text AS created_at FROM drizzle.__drizzle_migrations`
       );
-      expect(Number(migRes.rows[0]?.created_at)).toBe(BASELINE_MIGRATION_WHEN);
+      expect(Number(migRes.rows[0]?.created_at)).toBeGreaterThan(BASELINE_MIGRATION_WHEN);
 
       // Verify canonical FK rules on upgraded legacy DB (no stale CASCADE/SET NULL conflict)
       const fkRes = await pool.query<{ tbl: string; conname: string; def: string }>(`

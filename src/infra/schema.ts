@@ -190,10 +190,16 @@ export const users = pgTable(
     groupId: text('group_id').references(() => userGroups.id, { onDelete: 'set null' }),
     groupExpiresAt: timestamp('group_expires_at'),
     pendingCheckoutJson: text('pending_checkout_json'),
+    cardPaymentPolicy: text('card_payment_policy'),
+    referralRewardsSuspended: boolean('referral_rewards_suspended').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
   (table) => [
+    check(
+      'users_card_payment_policy_supported',
+      sql`${table.cardPaymentPolicy} IS NULL OR ${table.cardPaymentPolicy} IN ('allow', 'block')`
+    ),
     check('users_reserved_balance_nonnegative', sql`${table.reservedBalance} >= 0`),
     check(
       'users_available_balance_nonnegative',
@@ -247,6 +253,8 @@ export const WALLET_TRANSACTION_TYPES = [
   'transfer_sent',
   'transfer_received',
   'lucky_wheel',
+  'purchase_gift',
+  'purchase_gift_clawback',
 ] as const;
 export type WalletTransactionType = (typeof WALLET_TRANSACTION_TYPES)[number];
 
@@ -276,7 +284,7 @@ export const walletTransactions = pgTable(
     ),
     check(
       'wallet_transactions_type_supported',
-      sql`${table.type} IN ('topup', 'topup_void', 'purchase', 'refund', 'admin_adjustment', 'promo', 'referral_bonus', 'cashback', 'trial', 'transfer_sent', 'transfer_received', 'lucky_wheel')`
+      sql`${table.type} IN ('topup', 'topup_void', 'purchase', 'refund', 'admin_adjustment', 'promo', 'referral_bonus', 'cashback', 'trial', 'transfer_sent', 'transfer_received', 'lucky_wheel', 'purchase_gift', 'purchase_gift_clawback')`
     ),
     index('wallet_transactions_user_created_idx').on(table.telegramId, table.createdAt),
     index('wallet_transactions_type_created_at_idx').on(table.type, table.createdAt),
@@ -298,13 +306,18 @@ export const purchaseIntents = pgTable(
     serviceId: integer('service_id').notNull().default(1),
     checkoutId: text('checkout_id'),
     amount: bigint('amount', { mode: 'number' }).notNull(),
-    type: text('type').notNull(), // 'new_config', 'renew_config'
+    type: text('type').notNull(), // 'new_config', 'renew_config', 'extra_gb', 'extra_days'
     status: text('status').notNull(), // 'pending', 'completed', 'failed'
     configUsername: text('config_username'),
     remoteUserId: bigint('remote_user_id', { mode: 'number' }),
+    packageId: text('package_id'),
     packageName: text('package_name'),
     gbAmount: integer('gb_amount'),
     durationDays: integer('duration_days'),
+    durationHours: integer('duration_hours'),
+    useNextPlan: boolean('use_next_plan').notNull().default(false),
+    previousNextPlansCount: integer('previous_next_plans_count'),
+    expectedNextPlansCount: integer('expected_next_plans_count'),
     // Renewal state is persisted before the remote PUT. This lets the
     // reconciliation worker distinguish a confirmed update from an operation
     // whose result is still unknown after a process/network failure.
@@ -347,7 +360,10 @@ export const purchaseIntents = pgTable(
       'purchase_intents_amount_positive_safe_integer',
       sql`${table.amount} >= 0 AND ${table.amount} <= 9007199254740991`
     ),
-    check('purchase_intents_type_supported', sql`${table.type} IN ('new_config', 'renew_config')`),
+    check(
+      'purchase_intents_type_supported',
+      sql`${table.type} IN ('new_config', 'renew_config', 'extra_gb', 'extra_days')`
+    ),
     check(
       'purchase_intents_status_supported',
       sql`${table.status} IN ('pending', 'reconciliation_required', 'needs_manual_review', 'completed', 'failed', 'refunded')`
@@ -356,11 +372,23 @@ export const purchaseIntents = pgTable(
     check('purchase_intents_bonus_retry_count_nonnegative', sql`${table.bonusRetryCount} >= 0`),
     check(
       'purchase_intents_gb_amount_positive',
-      sql`${table.gbAmount} IS NULL OR ${table.gbAmount} > 0`
+      sql`${table.gbAmount} IS NULL OR ${table.gbAmount} >= 0`
     ),
     check(
       'purchase_intents_duration_days_positive',
-      sql`${table.durationDays} IS NULL OR ${table.durationDays} > 0`
+      sql`${table.durationDays} IS NULL OR ${table.durationDays} >= 0`
+    ),
+    check(
+      'purchase_intents_duration_hours_safe',
+      sql`${table.durationHours} IS NULL OR (${table.durationHours} >= 1 AND ${table.durationHours} <= 87600)`
+    ),
+    check(
+      'purchase_intents_previous_next_plans_safe',
+      sql`${table.previousNextPlansCount} IS NULL OR ${table.previousNextPlansCount} >= 0`
+    ),
+    check(
+      'purchase_intents_expected_next_plans_safe',
+      sql`${table.expectedNextPlansCount} IS NULL OR ${table.expectedNextPlansCount} >= 0`
     ),
     check(
       'purchase_intents_service_id_positive',
@@ -594,6 +622,8 @@ export const purchaseCheckouts = pgTable(
     quotedAmount: bigint('quoted_amount', { mode: 'number' }).notNull(),
     gbAmount: integer('gb_amount').notNull(),
     durationDays: integer('duration_days').notNull(),
+    durationHours: integer('duration_hours'),
+    useNextPlan: boolean('use_next_plan').notNull().default(false),
     promoCode: text('promo_code'),
     requestedUsername: text('requested_username'),
     status: text('status').notNull().default('pending'),
@@ -605,7 +635,7 @@ export const purchaseCheckouts = pgTable(
   (table) => [
     check(
       'purchase_checkouts_kind_supported',
-      sql`${table.kind} IN ('new_config', 'renew_config')`
+      sql`${table.kind} IN ('new_config', 'renew_config', 'extra_gb', 'extra_days')`
     ),
     check(
       'purchase_checkouts_status_supported',
@@ -619,8 +649,12 @@ export const purchaseCheckouts = pgTable(
       'purchase_checkouts_quoted_amount_safe',
       sql`${table.quotedAmount} >= 0 AND ${table.quotedAmount} <= ${table.amount}`
     ),
-    check('purchase_checkouts_gb_positive', sql`${table.gbAmount} > 0`),
-    check('purchase_checkouts_days_positive', sql`${table.durationDays} > 0`),
+    check('purchase_checkouts_gb_positive', sql`${table.gbAmount} >= 0`),
+    check('purchase_checkouts_days_positive', sql`${table.durationDays} >= 0`),
+    check(
+      'purchase_checkouts_duration_hours_safe',
+      sql`${table.durationHours} IS NULL OR (${table.durationHours} >= 1 AND ${table.durationHours} <= 87600)`
+    ),
     check(
       'purchase_checkouts_service_positive',
       sql`${table.serviceId} > 0 AND ${table.serviceId} <= 2147483647`
@@ -914,6 +948,7 @@ export const trialClaims = pgTable(
       .references(() => rebeccaPanels.id),
     serviceId: integer('service_id').notNull().default(1),
     configUsername: text('config_username').notNull(),
+    remoteUserId: bigint('remote_user_id', { mode: 'number' }),
     gbAmount: doublePrecision('gb_amount').notNull(),
     durationDays: integer('duration_days').notNull(),
     status: text('status').notNull().default('pending'), // pending, compensating, review_required, completed, failed
@@ -922,6 +957,10 @@ export const trialClaims = pgTable(
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
   (table) => [
+    check(
+      'trial_claims_remote_user_id_safe',
+      sql`${table.remoteUserId} IS NULL OR (${table.remoteUserId} > 0 AND ${table.remoteUserId} <= 9007199254740991)`
+    ),
     check('trial_claims_gb_amount_positive', sql`${table.gbAmount} > 0`),
     check('trial_claims_duration_days_positive', sql`${table.durationDays} > 0`),
     check(
@@ -1044,6 +1083,8 @@ export const auditLogs = pgTable(
     index('audit_logs_entity_idx').on(table.entityType, table.entityId),
     index('audit_logs_target_idx').on(table.targetTelegramId),
     index('audit_logs_created_at_idx').on(table.createdAt),
+    index('audit_logs_actor_created_idx').on(table.actorTelegramId, table.createdAt),
+    index('audit_logs_action_created_idx').on(table.action, table.createdAt),
   ]
 );
 
@@ -1579,7 +1620,13 @@ export type NewScheduledMessageDeletionRow = typeof scheduledMessageDeletions.$i
 export const INVENTORY_RESERVATION_KINDS = ['purchase', 'trial'] as const;
 export type InventoryReservationKind = (typeof INVENTORY_RESERVATION_KINDS)[number];
 
-export const INVENTORY_RESERVATION_OPS = ['new_config', 'renew_config', 'trial'] as const;
+export const INVENTORY_RESERVATION_OPS = [
+  'new_config',
+  'renew_config',
+  'extra_gb',
+  'extra_days',
+  'trial',
+] as const;
 export type InventoryReservationOperation = (typeof INVENTORY_RESERVATION_OPS)[number];
 
 export const INVENTORY_RESERVATION_STATUSES = [
@@ -1652,7 +1699,7 @@ export const inventoryReservations = pgTable(
     check('inventory_reservations_kind_supported', sql`${table.kind} IN ('purchase', 'trial')`),
     check(
       'inventory_reservations_operation_supported',
-      sql`${table.operationType} IN ('new_config', 'renew_config', 'trial')`
+      sql`${table.operationType} IN ('new_config', 'renew_config', 'extra_gb', 'extra_days', 'trial')`
     ),
     check(
       'inventory_reservations_status_supported',
@@ -1846,3 +1893,197 @@ export const pendingUsernameGrants = pgTable(
 
 export type PendingUsernameGrantRow = typeof pendingUsernameGrants.$inferSelect;
 export type NewPendingUsernameGrantRow = typeof pendingUsernameGrants.$inferInsert;
+
+// Row-based lease table for background workers so scheduled jobs never pin
+// sockets in the primary pg.Pool for the duration of their execution.
+export const jobLeases = pgTable(
+  'job_leases',
+  {
+    jobName: text('job_name').primaryKey(),
+    ownerId: text('owner_id').notNull(),
+    acquiredAt: timestamp('acquired_at').notNull().defaultNow(),
+    leaseExpiresAt: timestamp('lease_expires_at').notNull(),
+  },
+  (table) => [index('job_leases_expires_idx').on(table.leaseExpiresAt)]
+);
+
+export type JobLeaseRow = typeof jobLeases.$inferSelect;
+export type NewJobLeaseRow = typeof jobLeases.$inferInsert;
+
+// Persistent Rebecca webhook deduplication table surviving process restarts and multi-replica fanout.
+export const rebeccaWebhookDedupe = pgTable(
+  'rebecca_webhook_dedupe',
+  {
+    dedupeKey: text('dedupe_key').primaryKey(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [index('rebecca_webhook_dedupe_expires_idx').on(table.expiresAt)]
+);
+
+export type RebeccaWebhookDedupeRow = typeof rebeccaWebhookDedupe.$inferSelect;
+
+export const PURCHASE_GIFT_TRIGGER_TYPES = [
+  'first_purchase',
+  'package',
+  'category',
+  'early_renewal',
+] as const;
+export type PurchaseGiftTriggerType = (typeof PURCHASE_GIFT_TRIGGER_TYPES)[number];
+
+export const PURCHASE_GIFT_REWARD_TYPES = [
+  'extra_gb',
+  'extra_days',
+  'wallet_credit',
+  'promo_code',
+] as const;
+export type PurchaseGiftRewardType = (typeof PURCHASE_GIFT_REWARD_TYPES)[number];
+
+// Promotional gifts attached to qualifying purchases or early renewals.
+export const purchaseGifts = pgTable(
+  'purchase_gifts',
+  {
+    id: text('id').primaryKey(), // pg_...
+    title: text('title').notNull(),
+    triggerType: text('trigger_type').notNull(), // 'first_purchase' | 'package' | 'category' | 'early_renewal'
+    targetId: text('target_id'),
+    minEarlyDays: integer('min_early_days'),
+    rewardType: text('reward_type').notNull(), // 'extra_gb' | 'extra_days' | 'wallet_credit' | 'promo_code'
+    rewardValue: bigint('reward_value', { mode: 'number' }).notNull(),
+    promoDiscountType: text('promo_discount_type'), // 'discount_percent' | 'discount_fixed'
+    promoValidDays: integer('promo_valid_days'),
+    maxUsesPerUser: integer('max_uses_per_user'),
+    startsAt: timestamp('starts_at'),
+    expiresAt: timestamp('expires_at'),
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    check('purchase_gifts_title_nonempty', sql`length(btrim(${table.title})) BETWEEN 1 AND 120`),
+    check(
+      'purchase_gifts_trigger_supported',
+      sql`${table.triggerType} IN ('first_purchase', 'package', 'category', 'early_renewal')`
+    ),
+    check(
+      'purchase_gifts_reward_supported',
+      sql`${table.rewardType} IN ('extra_gb', 'extra_days', 'wallet_credit', 'promo_code')`
+    ),
+    check(
+      'purchase_gifts_reward_value_safe',
+      sql`${table.rewardValue} > 0 AND ${table.rewardValue} <= 9007199254740991`
+    ),
+    check(
+      'purchase_gifts_min_early_days_safe',
+      sql`${table.minEarlyDays} IS NULL OR (${table.minEarlyDays} >= 1 AND ${table.minEarlyDays} <= 365)`
+    ),
+    check(
+      'purchase_gifts_promo_discount_type_safe',
+      sql`${table.promoDiscountType} IS NULL OR ${table.promoDiscountType} IN ('discount_percent', 'discount_fixed')`
+    ),
+    check(
+      'purchase_gifts_promo_valid_days_safe',
+      sql`${table.promoValidDays} IS NULL OR (${table.promoValidDays} >= 1 AND ${table.promoValidDays} <= 365)`
+    ),
+    check(
+      'purchase_gifts_max_uses_safe',
+      sql`${table.maxUsesPerUser} IS NULL OR ${table.maxUsesPerUser} >= 1`
+    ),
+    index('purchase_gifts_active_trigger_idx').on(table.active, table.triggerType),
+  ]
+);
+
+export type PurchaseGiftRow = typeof purchaseGifts.$inferSelect;
+export type NewPurchaseGiftRow = typeof purchaseGifts.$inferInsert;
+
+export const PURCHASE_GIFT_GRANT_STATUSES = ['granted', 'clawed_back'] as const;
+export type PurchaseGiftGrantStatus = (typeof PURCHASE_GIFT_GRANT_STATUSES)[number];
+
+// Idempotent record of awarded purchase gifts for refund clawback and per-user limits.
+export const purchaseGiftGrants = pgTable(
+  'purchase_gift_grants',
+  {
+    id: text('id').primaryKey(), // pgg_...
+    giftId: text('gift_id')
+      .notNull()
+      .references(() => purchaseGifts.id, { onDelete: 'cascade' }),
+    purchaseIntentId: text('purchase_intent_id')
+      .notNull()
+      .references(() => purchaseIntents.id),
+    telegramId: bigint('telegram_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.telegramId),
+    rewardType: text('reward_type').notNull(),
+    rewardValue: bigint('reward_value', { mode: 'number' }).notNull(),
+    generatedPromoCode: text('generated_promo_code'),
+    walletTransactionId: text('wallet_transaction_id'),
+    status: text('status').notNull().default('granted'),
+    clawedBackAt: timestamp('clawed_back_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'purchase_gift_grants_status_supported',
+      sql`${table.status} IN ('granted', 'clawed_back')`
+    ),
+    check(
+      'purchase_gift_grants_reward_value_safe',
+      sql`${table.rewardValue} > 0 AND ${table.rewardValue} <= 9007199254740991`
+    ),
+    uniqueIndex('purchase_gift_grants_gift_intent_unique').on(table.giftId, table.purchaseIntentId),
+    index('purchase_gift_grants_intent_idx').on(table.purchaseIntentId),
+    index('purchase_gift_grants_user_gift_idx').on(table.telegramId, table.giftId),
+  ]
+);
+
+export type PurchaseGiftGrantRow = typeof purchaseGiftGrants.$inferSelect;
+export type NewPurchaseGiftGrantRow = typeof purchaseGiftGrants.$inferInsert;
+
+export const REFERRAL_FRAUD_REASONS = ['burst_signups', 'idle_referrals'] as const;
+export type ReferralFraudReason = (typeof REFERRAL_FRAUD_REASONS)[number];
+
+export const REFERRAL_FRAUD_STATUSES = ['open', 'approved', 'rejected'] as const;
+export type ReferralFraudStatus = (typeof REFERRAL_FRAUD_STATUSES)[number];
+
+// Referral anti-fraud alerts and held bonus payouts pending administrator review.
+export const referralFraudFlags = pgTable(
+  'referral_fraud_flags',
+  {
+    id: text('id').primaryKey(), // rff_...
+    referrerTelegramId: bigint('referrer_telegram_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.telegramId),
+    reason: text('reason').notNull(), // 'burst_signups' | 'idle_referrals'
+    status: text('status').notNull().default('open'), // 'open' | 'approved' | 'rejected'
+    evidenceJson: text('evidence_json'),
+    heldIntentId: text('held_intent_id'),
+    heldBuyerTelegramId: bigint('held_buyer_telegram_id', { mode: 'number' }),
+    heldAmount: bigint('held_amount', { mode: 'number' }).notNull().default(0),
+    reviewedBy: bigint('reviewed_by', { mode: 'number' }),
+    reviewedAt: timestamp('reviewed_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'referral_fraud_flags_reason_supported',
+      sql`${table.reason} IN ('burst_signups', 'idle_referrals')`
+    ),
+    check(
+      'referral_fraud_flags_status_supported',
+      sql`${table.status} IN ('open', 'approved', 'rejected')`
+    ),
+    check(
+      'referral_fraud_flags_held_amount_safe',
+      sql`${table.heldAmount} >= 0 AND ${table.heldAmount} <= 9007199254740991`
+    ),
+    index('referral_fraud_flags_referrer_status_idx').on(table.referrerTelegramId, table.status),
+    index('referral_fraud_flags_status_created_idx').on(table.status, table.createdAt),
+    uniqueIndex('referral_fraud_flags_held_intent_unique')
+      .on(table.heldIntentId)
+      .where(sql`${table.heldIntentId} IS NOT NULL`),
+  ]
+);
+
+export type ReferralFraudFlagRow = typeof referralFraudFlags.$inferSelect;
+export type NewReferralFraudFlagRow = typeof referralFraudFlags.$inferInsert;
