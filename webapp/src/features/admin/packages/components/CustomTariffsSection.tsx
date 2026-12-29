@@ -921,9 +921,9 @@ export const CustomTariffsSection: React.FC<CustomTariffsSectionProps> = ({
                     }))
                   }
                 >
-                  <option value="100">100</option>
-                  <option value="1000">1,000</option>
-                  <option value="10000">10,000</option>
+                  <option value="100">{formatNumber(100)}</option>
+                  <option value="1000">{formatNumber(1000)}</option>
+                  <option value="10000">{formatNumber(10000)}</option>
                 </Select>
               </div>
               <div>

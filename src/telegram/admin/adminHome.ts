@@ -414,6 +414,7 @@ export async function renderAdminAnalyticsReportScreen(
     emoji: '📈',
     title: isFa ? `گزارش تحلیلی (${rangeLabel})` : `Analytics Report (${rangeLabel})`,
     breadcrumb: `${t(ctx, 'admin_home_title')} › ${t(ctx, 'admin_menu_stats')}`,
+    direction: isFa ? 'rtl' : 'ltr',
     sections: [
       {
         emoji: '💰',

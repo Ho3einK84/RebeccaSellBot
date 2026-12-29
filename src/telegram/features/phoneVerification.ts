@@ -194,6 +194,7 @@ export async function handleStatelessPhoneContact(
         t(ctx, 'onboarding_phone_not_owner')
       ),
       {
+        parse_mode: 'Markdown',
         preferEdit: false,
         reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
       }
@@ -234,6 +235,7 @@ export async function handleStatelessPhoneContact(
           footer: stripLeadingEmoji(t(ctx, 'onboarding_phone_verified_success')),
         }),
         {
+          parse_mode: 'Markdown',
           preferEdit: false,
           reply_markup: buildPostVerifyKeyboard(ctx, returnAction, false),
         }
@@ -252,6 +254,7 @@ export async function handleStatelessPhoneContact(
       ctx,
       buildUserEmptyState('⚠️', t(ctx, 'onboarding_phone_verify_title'), t(ctx, reasonKey)),
       {
+        parse_mode: 'Markdown',
         preferEdit: false,
         reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
       }
@@ -266,6 +269,7 @@ export async function handleStatelessPhoneContact(
         t(ctx, 'operation_failed')
       ),
       {
+        parse_mode: 'Markdown',
         preferEdit: false,
         reply_markup: buildPostVerifyKeyboard(ctx, returnAction, true),
       }
@@ -313,6 +317,7 @@ export async function handlePhoneVerificationCancel(ctx: MenuContext): Promise<v
       stripLeadingEmoji(t(ctx, 'operation_cancelled'))
     ),
     {
+      parse_mode: 'Markdown',
       preferEdit: false,
       reply_markup: navKb,
     }

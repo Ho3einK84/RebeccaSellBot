@@ -1,7 +1,13 @@
 import { InlineKeyboard } from 'grammy';
 import type { AdminPromoListFilter, MenuContext } from './types.js';
 import { callbackData } from './callbackData.js';
-import { localizedDate, localizedDateTime, localizedNumber, t } from './locale.js';
+import {
+  localizedDate,
+  localizedDateTime,
+  localizedNumber,
+  resolveContextLocale,
+  t,
+} from './locale.js';
 import {
   buildAdminEmptyState,
   buildAdminScreen,
@@ -32,7 +38,7 @@ export function formatPromoValue(ctx: MenuContext, promo: { type: string; value:
   const formatted = localizedNumber(promo.value, ctx);
   switch (promo.type) {
     case 'discount_percent':
-      return `${formatted}%`;
+      return `${formatted}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'}`;
     case 'discount_fixed':
     case 'gift_credit':
       return `${formatted} ${t(ctx, 'currency_toman')}`;

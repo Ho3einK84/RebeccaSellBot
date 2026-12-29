@@ -309,7 +309,7 @@ export function convertLegacyMarkdownToHtml(input: string): string {
   // Step 4: Convert matched _italic_ spans ONLY at word/punctuation/tag boundaries
   // so snake_case identifiers like `user_123_abc` are never mangled.
   working = working.replace(
-    /(^|[\s([{"'«،.:;!?؛>\u200e\u200f])_([^_\n]+?)_(?=$|[\s)\]}"'»،.:;!?؛<\u200e\u200f])/gu,
+    /(^|[\s([{"'«،.:;!?؛>\u200e\u200f\u2066-\u2069])_([^_\n]+?)_(?=$|[\s)\]}"'»،.:;!?؛<\u200e\u200f\u2066-\u2069])/gu,
     (match, prefix: string, inner: string) => {
       if (!inner.trim()) return match;
       // Avoid matching across internal underscores when inner looks like identifier
@@ -371,7 +371,7 @@ export function upgradeMarkdownScreenToRichHtml(markdownText: string): string {
 
     const lines = block.split('\n').filter((l) => l.trim().length > 0);
     const hasStructuredLabels = lines.some((line) => {
-      const stripped = line.replace(/^[\u200e\u200f]+/u, '');
+      const stripped = line.replace(/^[\u200e\u200f\u2066-\u2069]+/u, '');
       return (
         /^\*/u.test(stripped) ||
         /^•\s+/u.test(stripped) ||
@@ -614,9 +614,10 @@ export function renderHtmlTableCard(
     emoji?: string;
     expandable?: boolean;
     bullet?: string;
+    rtl?: boolean;
   } = {}
 ): string {
-  const { title, emoji, expandable = false, bullet = '•' } = options;
+  const { title, emoji, expandable = false, bullet = '•', rtl = false } = options;
   const lines: string[] = [];
 
   if (title) {
@@ -635,6 +636,8 @@ export function renderHtmlTableCard(
     const cleanLabel = row.label.trim();
     if (!cleanLabel || cleanLabel === '—') {
       lines.push(`${prefix}${valStr}`);
+    } else if (rtl && /[A-Za-z][^A-Za-z\u0600-\u06ff]*$/u.test(cleanLabel)) {
+      lines.push(`${prefix}<b>\u2068${escapeTelegramHtml(cleanLabel)}\u2069:</b>\u200f ${valStr}`);
     } else {
       lines.push(`${prefix}<b>${escapeTelegramHtml(cleanLabel)}:</b> ${valStr}`);
     }

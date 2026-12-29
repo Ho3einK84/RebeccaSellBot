@@ -23,15 +23,32 @@ import {
   registerPaymentSettingsRoutes,
   renderPaymentSettingsScreen,
 } from '../../src/telegram/admin/settings/paymentSettingsRoutes.js';
+import {
+  registerReportGroupRoutes,
+  renderReportGroupScreen,
+} from '../../src/telegram/admin/settings/reportGroupRoutes.js';
 import { registerAdminTextsRoutes } from '../../src/telegram/admin/adminTextsRoutes.js';
+import { mainMenu } from '../../src/telegram/keyboards/mainMenu.js';
 import {
   registerTutorialRoutes,
   renderTutorialsMenu,
 } from '../../src/telegram/features/tutorialRoutes.js';
+import {
+  handlePhoneVerificationCancel,
+  handleStatelessPhoneContact,
+} from '../../src/telegram/features/phoneVerification.js';
 import { renderPanelLimitsHtml } from '../../src/telegram/features/admin/panelLimitsView.js';
-import { buildBreadcrumb, buildRichHtmlScreen } from '../../src/telegram/designSystem.js';
+import {
+  buildBreadcrumb,
+  buildRichHtmlScreen,
+  buildUserScreen,
+} from '../../src/telegram/designSystem.js';
 import { formatPackageButtonLabel } from '../../src/telegram/locale.js';
-import { validateTelegramHtml } from '../../src/telegram/richHtml.js';
+import {
+  upgradeMarkdownScreenToRichHtml,
+  validateTelegramHtml,
+} from '../../src/telegram/richHtml.js';
+import { ReportGroupService } from '../../src/domain/services/ReportGroupService.js';
 import type { MenuContext } from '../../src/telegram/types.js';
 import { validateTelegramMarkdownClient } from '../../webapp/src/features/admin/botTexts/BotTextsModal.js';
 import {
@@ -135,12 +152,13 @@ describe('v0.9.7 Fix #1: USDT Pricing Controls Moved to Packages Menu with Clear
     expect(listCallbacks).toContain('adm:pkg:rnd');
     expect(listCallbacks).toContain('adm:pkg:age');
     expect(listButtons).toContain('💱 رُند قیمت دلاری');
-    expect(listButtons).toContain('⏱ اعتبار نرخ دلار');
+    expect(listButtons).toContain('⏱️ اعتبار نرخ دلار');
     expect(listButtons.some((b) => b.includes('💲') || b.includes('رُندینگ'))).toBe(false);
 
-    // Packages list renders hourly duration and USDT price cleanly
+    // Packages list renders hourly duration, USDT price, and isolates Latin-ending package label before Persian digits
     expect(pkgReplies[0]!.text).toContain('ساعت');
     expect(pkgReplies[0]!.text).toContain('$2.5 USDT');
+    expect(pkgReplies[0]!.text).toContain('\u2068Quick 6H\u2069:*\u200f');
     expect(pkgReplies[0]!.text).toContain('رُند قیمت دلاری');
     expect(pkgReplies[0]!.text).toContain('اعتبار نرخ دلار');
 
@@ -175,6 +193,25 @@ describe('v0.9.7 Fix #1: USDT Pricing Controls Moved to Packages Menu with Clear
     expect(store.get('currency_rate_max_age_minutes')).toBe('60');
     await harness.sendText('۱۲۰', { userId: 1 });
     expect(store.get('currency_rate_max_age_minutes')).toBe('120');
+
+    // Currency editor accepts Persian decimals (۲٫۵), trailing USDT ($3.5 USDT), and Persian تومان -> IRT
+    await harness.sendCallback('adm:pkg:ed:cur:usdt_hourly', { userId: 1 });
+    await harness.sendText('۲٫۵', { userId: 1 });
+    const afterPersianDec = JSON.parse(store.get('packages_json')!) as PackageOption[];
+    expect(afterPersianDec[0]?.priceCurrency).toBe('USDT');
+    expect(afterPersianDec[0]?.currencyPrice).toBe(2.5);
+
+    await harness.sendCallback('adm:pkg:ed:cur:usdt_hourly', { userId: 1 });
+    await harness.sendText('$3.75 USDT', { userId: 1 });
+    const afterTrailingUsdt = JSON.parse(store.get('packages_json')!) as PackageOption[];
+    expect(afterTrailingUsdt[0]?.priceCurrency).toBe('USDT');
+    expect(afterTrailingUsdt[0]?.currencyPrice).toBe(3.75);
+
+    await harness.sendCallback('adm:pkg:ed:cur:usdt_hourly', { userId: 1 });
+    await harness.sendText('تومان', { userId: 1 });
+    const afterToman = JSON.parse(store.get('packages_json')!) as PackageOption[];
+    expect(afterToman[0]?.priceCurrency).toBe('IRT');
+    expect(afterToman[0]?.currencyPrice).toBeUndefined();
 
     // Hourly package user-facing button label displays hours instead of days
     const hourlyBtnLabel = formatPackageButtonLabel(
@@ -335,7 +372,12 @@ describe('v0.9.7 Fix #3: Panel Limits Telemetry BiDi/RTL Isolation & Rich HTML B
 
     // Panel version and Xray core are separated onto distinct lines with BiDi isolation
     expect(html).toContain('<b>نسخه پنل:</b> \u2066<code>dev-c810fdb</code>\u2069');
-    expect(html).toContain('<b>هسته Xray:</b> 🟢\u200f \u2066<code>Xray 26.11.9</code>\u2069');
+    expect(html).toContain(
+      '<b>\u2068هسته Xray\u2069:</b>\u200f 🟢\u200f \u2066<code>Xray 26.11.9</code>\u2069'
+    );
+    // Uses crisp foreground ∞ instead of dark-mode-dim ♾️
+    expect(html).toContain('∞ نامحدود');
+    expect(html).not.toContain('♾️');
 
     // Node line isolates DE 🇩🇪 (FSI), Xray 26.11.9 (LRI), and ۴۹٫۹۹ ترابایت (RLI) with RLM-anchored separators
     expect(html).toContain(
@@ -441,11 +483,176 @@ describe('v0.9.7 Stabilization Audit Regressions (WebApp & Telegram Parity)', ()
         entityId: 'fa.menu_support',
       })
     );
+
+    // Reverting to default via Edit from customized mode keeps focus on the exact edited key (adm:txt:open:<key>)
+    overrides.set('fa.menu_support', '💬 پشتیبانی خاص');
+    overrides.set('fa.menu_wallet', '💰 کیف پول خاص');
+    await harness.sendCallback('adm:txt:list:customized:1', { userId: 1 });
+    await harness.sendCallback('adm:txt:v:0', { userId: 1 });
+    await harness.sendCallback('adm:txt:edit:0', { userId: 1 });
+    await harness.sendText(FA_TEXTS.menu_support!, { userId: 1 });
+    expect(overrides.has('fa.menu_support')).toBe(false);
+    const afterRevertCalls = harness.apiCalls.filter(
+      (c) => c.method === 'editMessageText' || c.method === 'sendMessage'
+    );
+    const revertText = String(afterRevertCalls.at(-1)?.payload.text ?? '');
+    expect(revertText).toContain('menu_support');
+    expect(revertText).not.toContain('menu_wallet');
   });
 
-  it('uses crisp emoji for reset button and avoids broken Tailwind xs: breakpoint & tiny mobile search inputs', () => {
+  it('boxes Support screen in true <blockquote>, passes parse_mode in phone verification, and isolates Report Group negative IDs + logs audits', async () => {
+    const realTs = new TranslationService();
+    const recordAdminAction = vi.fn(async () => undefined);
+
+    // 1. Phone verification result & cancel screens always pass parse_mode: 'Markdown' (never leaking raw *title*)
+    const phoneReplies: Array<{ text: string; parseMode?: string }> = [];
+    const phoneServices = createMockServices({
+      translationService: {
+        resolveLocale: vi.fn((loc?: string | null) => realTs.resolveLocale(loc)),
+        getDefaultLocale: vi.fn(() => 'fa' as const),
+        get: vi.fn((key: string, loc?: string, params?: Record<string, string | number>) =>
+          realTs.get(key, loc, params)
+        ),
+        getSetting: vi.fn((_k: string, fb = '') => fb),
+        getSettingBool: vi.fn((_k: string, fb = false) => fb),
+        getSettingNum: vi.fn((_k: string, fb = 0) => fb),
+      },
+    });
+    const phoneCtx = {
+      from: { id: 55, language_code: 'fa' },
+      chat: { id: 55, type: 'private' },
+      userLocale: 'fa',
+      session: { pendingPhoneVerification: { returnAction: 'shop', createdAt: Date.now() } },
+      message: { contact: { phone_number: '+989121234567', user_id: 999 } },
+      reply: vi.fn(async (text: string, opts?: { parse_mode?: string }) => {
+        phoneReplies.push({ text, parseMode: opts?.parse_mode });
+        return { message_id: phoneReplies.length };
+      }),
+      services: phoneServices,
+    } as unknown as MenuContext;
+
+    await handleStatelessPhoneContact(phoneCtx, phoneServices);
+    const nonOwnerScreen = phoneReplies.at(-1)!;
+    expect(nonOwnerScreen.parseMode).toBe('Markdown');
+    expect(validateTelegramHtml(upgradeMarkdownScreenToRichHtml(nonOwnerScreen.text)).valid).toBe(
+      true
+    );
+
+    await handlePhoneVerificationCancel(phoneCtx);
+    const cancelScreen = phoneReplies.at(-1)!;
+    expect(cancelScreen.parseMode).toBe('Markdown');
+
+    // 2. Support screen in mainMenu actually executes and renders a valid HTML <blockquote> card
+    const supportHarness = createBotHarness({ services: phoneServices, defaultLocale: 'fa' });
+    supportHarness.bot.use(mainMenu);
+    supportHarness.bot.command('start', async (ctx) => {
+      await ctx.reply('home', { reply_markup: mainMenu });
+    });
+    await supportHarness.sendText('/start', { userId: 55 });
+    const homeMsg = supportHarness.apiCalls.find((c) => c.method === 'sendMessage');
+    const homeRows = (
+      homeMsg?.payload.reply_markup as {
+        inline_keyboard?: Array<Array<{ text?: string; callback_data?: string }>>;
+      }
+    )?.inline_keyboard;
+    const supportBtn = homeRows
+      ?.flat()
+      .find((b) => b.text === realTs.get('menu_support', 'fa') && b.callback_data);
+    expect(supportBtn?.callback_data).toBeTruthy();
+    await supportHarness.sendCallback(supportBtn!.callback_data!, { userId: 55 });
+    const supportCall = supportHarness.apiCalls
+      .filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage')
+      .at(-1);
+    expect(supportCall?.payload.parse_mode).toBe('HTML');
+    const supportHtml = String(supportCall?.payload.text ?? '');
+    expect(validateTelegramHtml(supportHtml).valid).toBe(true);
+    expect(supportHtml).toContain('<blockquote>');
+    expect(supportHtml).toContain(realTs.get('support_message', 'fa'));
+
+    // 3. Report Group isolates negative Chat ID & topic IDs in Persian RTL and logs audit actions on topic/time edits
+    clearRegisteredAdminRoutes();
+    registerReportGroupRoutes();
+    const rgStore = new Map<string, string>([
+      ['report_group_enabled', 'true'],
+      ['report_group_chat_id', '-1001234567890'],
+      ['report_topic_purchases', '42'],
+    ]);
+    const rgTs = {
+      resolveLocale: vi.fn((loc?: string | null) => realTs.resolveLocale(loc)),
+      getDefaultLocale: vi.fn(() => 'fa' as const),
+      get: vi.fn((key: string, loc?: string, params?: Record<string, string | number>) =>
+        realTs.get(key, loc, params)
+      ),
+      getSetting: vi.fn((key: string, fb = '') => rgStore.get(key) ?? fb),
+      getSettingBool: vi.fn((key: string, fb = false) =>
+        rgStore.has(key) ? rgStore.get(key) === 'true' : fb
+      ),
+      getSettingNum: vi.fn((key: string, fb = 0) =>
+        rgStore.has(key) ? Number(rgStore.get(key)) : fb
+      ),
+      updateSetting: vi.fn(async (key: string, val: string) => {
+        rgStore.set(key, val);
+      }),
+      updateSettings: vi.fn(async (entries: Record<string, string>) => {
+        for (const [key, val] of Object.entries(entries)) {
+          rgStore.set(key, val);
+        }
+      }),
+    };
+    const reportGroupService = new ReportGroupService(rgTs as never);
+    const rgServices = createMockServices({
+      adminIds: [1],
+      isAdmin: vi.fn(() => true),
+      translationService: rgTs,
+      reportGroupService,
+      userService: { recordAdminAction },
+    });
+    const rgReplies: string[] = [];
+    await renderReportGroupScreen({
+      from: { id: 1, language_code: 'fa' },
+      chat: { id: 1, type: 'private' },
+      userLocale: 'fa',
+      session: {},
+      reply: vi.fn(async (text: string) => {
+        rgReplies.push(text);
+        return { message_id: 1 };
+      }),
+      services: rgServices,
+    } as unknown as MenuContext);
+    expect(rgReplies[0]).toContain('\u2066`-1001234567890`\u2069');
+    expect(rgReplies[0]).toContain('\u2066`#42`\u2069');
+
+    const rgHarness = createBotHarness({ services: rgServices, defaultLocale: 'fa' });
+    registerAdminInputMiddleware(rgHarness.bot, dispatchAdminRoute);
+    rgHarness.bot.callbackQuery(/^adm:/u, async (ctx) => {
+      await ctx.answerCallbackQuery().catch(() => {});
+      await dispatchAdminRoute(ctx, ctx.callbackQuery.data);
+    });
+    await rgHarness.sendCallback('adm:rg:dtm', { userId: 1 });
+    await rgHarness.sendText('۰۹:۳۰', { userId: 1 });
+    expect(recordAdminAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'admin_update_report_group',
+        metadata: expect.objectContaining({ dailyReportTime: '09:30', source: 'telegram' }),
+      })
+    );
+
+    // 4. Latin-ending labels before Persian digits are isolated in buildUserScreen
+    const rtlScreen = buildUserScreen({
+      emoji: '📦',
+      title: 'بسته‌ها',
+      sections: [{ fields: [{ label: 'Pro 50GB', value: '۵۰ گیگابایت' }] }],
+    });
+    expect(rtlScreen).toContain('*\u2068Pro 50GB\u2069:*\u200f ۵۰ گیگابایت');
+  });
+
+  it('uses crisp dark-mode emojis and avoids broken Tailwind xs: breakpoint, React nested setState, & tiny mobile search inputs', () => {
     expect(FA_TEXTS.admin_text_reset_button).toBe('↩️ پیش‌فرض');
     expect(EN_TEXTS.admin_text_reset_button).toBe('↩️ Reset');
+    expect(FA_TEXTS.unlimited).toBe('∞ نامحدود');
+    expect(EN_TEXTS.unlimited).toBe('∞ Unlimited');
+    expect(FA_TEXTS.config_delete_cancel_button).toBe('❌ لغو');
+    expect(EN_TEXTS.config_delete_cancel_button).toBe('❌ Cancel');
 
     const auditModalSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'webapp/src/features/admin/auditLogs/AuditLogsModal.tsx'),
@@ -460,5 +667,9 @@ describe('v0.9.7 Stabilization Audit Regressions (WebApp & Telegram Parity)', ()
     );
     expect(botTextsModalSrc).toContain('text-base sm:text-xs');
     expect(botTextsModalSrc).toContain('bg-warn text-warn-ink border-warn');
+    expect(botTextsModalSrc).not.toContain(
+      'setEditingItem((curr) => {\n            if (!curr || curr.key !== targetKey) return curr;\n            setDraftValue'
+    );
+    expect(botTextsModalSrc).toContain('validateTelegramMarkdownClient(editingItem.defaultValue)');
   });
 });

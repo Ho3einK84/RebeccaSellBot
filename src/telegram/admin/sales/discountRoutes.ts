@@ -5,7 +5,13 @@ import type {
   CatalogDiscountType,
 } from '../../../domain/services/CatalogDiscountService.js';
 import { callbackData } from '../../callbackData.js';
-import { localizedDate, localizedNumber, normalizeInputDigits, t } from '../../locale.js';
+import {
+  localizedDate,
+  localizedNumber,
+  normalizeInputDigits,
+  resolveContextLocale,
+  t,
+} from '../../locale.js';
 import { escapeTelegramMarkdown } from '../../rendering.js';
 import {
   buildAdminEmptyState,
@@ -45,7 +51,7 @@ function formatDiscountValue(ctx: MenuContext, discount: CatalogDiscountRow): st
   if (discount.discountType === 'fixed') {
     return `${localizedNumber(discount.value, ctx)} ${t(ctx, 'currency_toman')}`;
   }
-  return `${localizedNumber(discount.value, ctx)}%`;
+  return `${localizedNumber(discount.value, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'}`;
 }
 
 function formatDiscountScope(

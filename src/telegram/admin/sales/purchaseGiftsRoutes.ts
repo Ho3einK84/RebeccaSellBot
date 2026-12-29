@@ -349,7 +349,7 @@ export function registerPurchaseGiftsRoutes(): void {
       ],
     });
     const kb = new InlineKeyboard()
-      .text(isFa ? '📦 حجم اضافه (GB)' : '📦 Extra GB', `adm:pgft:nr:${trigger}:extra_gb`)
+      .text(isFa ? '📦 حجم اضافه (گیگابایت)' : '📦 Extra GB', `adm:pgft:nr:${trigger}:extra_gb`)
       .text(isFa ? '📅 روز اضافه' : '📅 Extra Days', `adm:pgft:nr:${trigger}:extra_days`)
       .row()
       .text(

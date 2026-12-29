@@ -4,7 +4,13 @@ import {
   ReportGroupService,
   type ReportTopicKey,
 } from '../../../domain/services/ReportGroupService.js';
-import { localizedNumber, normalizeInputDigits, resolveContextLocale, t } from '../../locale.js';
+import {
+  bidiLtr,
+  localizedNumber,
+  normalizeInputDigits,
+  resolveContextLocale,
+  t,
+} from '../../locale.js';
 import { escapeTelegramMarkdown } from '../../rendering.js';
 import {
   buildAdminPromptScreen,
@@ -113,7 +119,13 @@ export async function renderReportGroupScreen(
         fields: [
           {
             label: isFa ? 'شناسه سوپرگروه (Chat ID)' : 'Supergroup Chat ID',
-            value: cfg.chatId ? `\`${cfg.chatId}\`` : isFa ? 'ثبت نشده' : 'Not set',
+            value: cfg.chatId
+              ? isFa
+                ? bidiLtr(`\`${cfg.chatId}\``)
+                : `\`${cfg.chatId}\``
+              : isFa
+                ? 'ثبت نشده'
+                : 'Not set',
           },
           {
             label: isFa ? 'تاپیک‌های ثبت‌شده' : 'Configured Topics',
@@ -123,7 +135,9 @@ export async function renderReportGroupScreen(
             label: topicLabel(key, isFa),
             value:
               cfg.topics[key] !== null
-                ? `\`#${cfg.topics[key]}\``
+                ? isFa
+                  ? bidiLtr(`\`#${cfg.topics[key]}\``)
+                  : `\`#${cfg.topics[key]}\``
                 : isFa
                   ? 'General (پیش‌فرض)'
                   : 'General (fallback)',
@@ -219,7 +233,9 @@ export async function renderReportGroupTopicsScreen(
           label: topicLabel(key, isFa),
           value:
             cfg.topics[key] !== null
-              ? `Thread \`#${cfg.topics[key]}\``
+              ? isFa
+                ? bidiLtr(`Thread \`#${cfg.topics[key]}\``)
+                : `Thread \`#${cfg.topics[key]}\``
               : isFa
                 ? 'General (خالی)'
                 : 'General (blank)',
@@ -388,7 +404,13 @@ export function registerReportGroupRoutes(): void {
       promptText: buildAdminPromptScreen({
         emoji: '🆔',
         title: isFa ? 'تنظیم شناسه سوپرگروه گزارش' : 'Set Report Supergroup Chat ID',
-        currentValue: current ? `\`${current}\`` : isFa ? 'تنظیم‌نشده' : 'Not set',
+        currentValue: current
+          ? isFa
+            ? bidiLtr(`\`${current}\``)
+            : `\`${current}\``
+          : isFa
+            ? 'تنظیم‌نشده'
+            : 'Not set',
         body: isFa
           ? 'شناسه عددی منفی سوپرگروه (مثلاً `-1001234567890`) را ارسال کنید.\nپس از ثبت شناسه جدید، ربات به‌صورت خودکار هر ۶ تاپیک انجمن (Topics) را می‌سازد و ذخیره می‌کند.'
           : 'Send the supergroup numeric Chat ID (e.g. `-1001234567890`).\nAfter saving a new group ID, the bot automatically creates and binds all 6 Forum topics.',
@@ -411,7 +433,8 @@ export function registerReportGroupRoutes(): void {
       promptText: buildAdminPromptScreen({
         emoji: '🗂️',
         title: `${isFa ? 'ویرایش Thread ID' : 'Edit Thread ID'} — ${topicLabel(topicKey, isFa)}`,
-        currentValue: current !== null ? `\`#${current}\`` : 'General',
+        currentValue:
+          current !== null ? (isFa ? bidiLtr(`\`#${current}\``) : `\`#${current}\``) : 'General',
         body: isFa
           ? 'عدد صحیح مثبت شناسهٔ تاپیک (Message Thread ID) را ارسال کنید، یا `0` بفرستید تا به General برگردد.'
           : 'Send a positive integer Message Thread ID, or send `0` to fall back to General.',
@@ -617,7 +640,16 @@ export function registerReportGroupRoutes(): void {
     const isFa = resolveContextLocale(ctx) === 'fa';
     const cleaned = normalizeInputDigits(rawText).trim();
     if (cleaned === '0' || cleaned === '-') {
-      await svc.updateConfig({ topics: { [topicKey]: null } });
+      const updated = await svc.updateConfig({ topics: { [topicKey]: null } });
+      await ctx.services?.userService
+        ?.recordAdminAction({
+          actorTelegramId: ctx.from!.id,
+          action: 'admin_update_report_group',
+          entityType: 'report_group',
+          entityId: updated.chatId || 'disabled',
+          metadata: { topicKey, threadId: null, source: 'telegram' },
+        })
+        .catch(() => {});
       return {
         status: 'done',
         redirectRoute: 'adm:rg:tp',
@@ -643,14 +675,23 @@ export function registerReportGroupRoutes(): void {
         keyboard: adminInputCancelKeyboard(ctx),
       };
     }
-    await svc.updateConfig({ topics: { [topicKey]: parsed } });
+    const updated = await svc.updateConfig({ topics: { [topicKey]: parsed } });
+    await ctx.services?.userService
+      ?.recordAdminAction({
+        actorTelegramId: ctx.from!.id,
+        action: 'admin_update_report_group',
+        entityType: 'report_group',
+        entityId: updated.chatId || 'disabled',
+        metadata: { topicKey, threadId: parsed, source: 'telegram' },
+      })
+      .catch(() => {});
     return {
       status: 'done',
       redirectRoute: 'adm:rg:tp',
       notice: {
         tone: 'success',
         text: isFa
-          ? `تاپیک «${topicLabel(topicKey, true)}» روی #${parsed} ذخیره شد.`
+          ? `تاپیک «${topicLabel(topicKey, true)}» روی ${bidiLtr(`#${parsed}`)} ذخیره شد.`
           : `${topicLabel(topicKey, false)} set to #${parsed}.`,
       },
     };
@@ -674,7 +715,16 @@ export function registerReportGroupRoutes(): void {
         keyboard: adminInputCancelKeyboard(ctx),
       };
     }
-    await svc.updateConfig({ dailyReportTime: cleaned });
+    const updated = await svc.updateConfig({ dailyReportTime: cleaned });
+    await ctx.services?.userService
+      ?.recordAdminAction({
+        actorTelegramId: ctx.from!.id,
+        action: 'admin_update_report_group',
+        entityType: 'report_group',
+        entityId: updated.chatId || 'disabled',
+        metadata: { dailyReportTime: cleaned, source: 'telegram' },
+      })
+      .catch(() => {});
     return {
       status: 'done',
       redirectRoute: 'adm:rg:m',

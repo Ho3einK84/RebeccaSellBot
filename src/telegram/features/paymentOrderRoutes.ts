@@ -11,7 +11,7 @@ import {
   type AutomatedPaymentService,
 } from '../../domain/services/AutomatedPaymentService.js';
 import { normalizeCardNumber } from '../../domain/services/PaymentService.js';
-import { localizedDateTime, localizedNumber, t } from '../locale.js';
+import { localizedDateTime, localizedNumber, resolveContextLocale, t } from '../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../rendering.js';
 import {
   buildUserEmptyState,
@@ -133,7 +133,7 @@ export function buildNowPaymentsOrderInvoiceScreen(
   if (cashbackPercent > 0) {
     fields.push({
       label: t(ctx, 'auto_pay_cashback_label'),
-      value: `${localizedNumber(cashbackPercent, ctx)}%`,
+      value: `${localizedNumber(cashbackPercent, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'}`,
     });
   }
   fields.push(

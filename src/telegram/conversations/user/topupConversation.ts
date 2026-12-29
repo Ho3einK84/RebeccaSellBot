@@ -471,7 +471,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         : t(ctx, 'payment_method_card_to_card');
       const npLabel =
         initialState.npCashback > 0
-          ? `${t(ctx, 'payment_method_nowpayments')} (+${localizedNumber(initialState.npCashback, ctx)}%)`
+          ? `${t(ctx, 'payment_method_nowpayments')} (+${localizedNumber(initialState.npCashback, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'})`
           : t(ctx, 'payment_method_nowpayments');
       const methodKb = new InlineKeyboard()
         .text(cardLabel, 'topup:method:card')

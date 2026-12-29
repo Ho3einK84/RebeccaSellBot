@@ -693,9 +693,11 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                             key={`${n.node_id ?? idx}`}
                             className="px-2.5 py-1.5 rounded-ctl bg-surface border border-line flex items-center justify-between gap-2 text-[11px] tnum"
                           >
-                            <span className="truncate text-ink-soft">{n.node_name}</span>
+                            <span className="truncate text-ink-soft">
+                              <bdi>{n.node_name}</bdi>
+                            </span>
                             <span className="font-semibold text-ink shrink-0">
-                              {formatBytes(n.used_traffic)}
+                              <bdi>{formatBytes(n.used_traffic)}</bdi>
                             </span>
                           </div>
                         ))}

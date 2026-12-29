@@ -1,6 +1,7 @@
 import { InlineKeyboard } from 'grammy';
 import type { ConversationContext } from './types.js';
 import {
+  bidiAuto,
   EMOJI_PREFIX_REGEX,
   ensureEnglishLineDirection,
   formatPersianScreen,
@@ -369,8 +370,10 @@ export function buildPromptScreen(
   return buildScreen({ emoji, title, subtitle, footer: body, direction });
 }
 
+const ENDS_WITH_LATIN_STRONG_RE = /[A-Za-z][^A-Za-z\u0600-\u06ff]*$/u;
+
 /** Format a sleek, minimal user-facing section with tight spacing and crisp bullets. */
-export function buildUserSection(section: UserScreenSection): string {
+export function buildUserSection(section: UserScreenSection, rtl = false): string {
   const defaultBullet = section.bullet ?? '•';
   const lines = section.fields
     .filter((field) => String(field.value).length > 0)
@@ -387,6 +390,9 @@ export function buildUserSection(section: UserScreenSection): string {
             : '';
       if (!cleanLabel || cleanLabel === '—') {
         return `${prefix}${renderedValue}`;
+      }
+      if (rtl && ENDS_WITH_LATIN_STRONG_RE.test(cleanLabel)) {
+        return `${prefix}*${bidiAuto(cleanLabel)}:*\u200f ${renderedValue}`;
       }
       return `${prefix}*${cleanLabel}:* ${renderedValue}`;
     });
@@ -416,6 +422,7 @@ function formatPrimaryHeroValue(rawValue: string, emphasizeValue?: boolean): str
  * Compose a unified, refined, minimal user-facing Telegram screen.
  */
 export function buildUserScreen(definition: UserScreenDefinition): string {
+  const isFa = isPersianScreen(definition);
   const blocks: string[] = [
     buildUserHeader(definition.emoji, definition.title, definition.subtitle),
   ];
@@ -438,14 +445,18 @@ export function buildUserScreen(definition: UserScreenDefinition): string {
     const icon = effectiveEmoji && !repeatsPrimaryEmoji ? `${effectiveEmoji} ` : '';
     const displayValue = formatPrimaryHeroValue(rawValue, definition.primary.emphasizeValue);
     if (definition.primary.inline) {
-      blocks.push(`${icon}*${cleanPrimaryLabel}:* ${displayValue}`);
+      if (isFa && ENDS_WITH_LATIN_STRONG_RE.test(cleanPrimaryLabel)) {
+        blocks.push(`${icon}*${bidiAuto(cleanPrimaryLabel)}:*\u200f ${displayValue}`);
+      } else {
+        blocks.push(`${icon}*${cleanPrimaryLabel}:* ${displayValue}`);
+      }
     } else {
       blocks.push(`${icon}*${cleanPrimaryLabel}*\n${displayValue}`);
     }
   }
 
   for (const section of definition.sections ?? []) {
-    const rendered = buildUserSection(section);
+    const rendered = buildUserSection(section, isFa);
     if (rendered) {
       blocks.push(rendered);
     }
@@ -457,9 +468,7 @@ export function buildUserScreen(definition: UserScreenDefinition): string {
   }
 
   const content = blocks.join('\n\n');
-  return isPersianScreen(definition)
-    ? formatPersianScreen(content)
-    : ensureEnglishLineDirection(content);
+  return isFa ? formatPersianScreen(content) : ensureEnglishLineDirection(content);
 }
 
 /** Clean user-facing empty/error state without duplicate header-body emoji clutter. */
@@ -721,7 +730,8 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
   }
 
   if (definition.primary) {
-    const label = escapeTelegramHtml(stripLeadingEmoji(definition.primary.label.trim()));
+    const rawLabel = stripLeadingEmoji(definition.primary.label.trim());
+    const label = escapeTelegramHtml(rawLabel);
     const val = definition.primary.rawHtmlValue
       ? String(definition.primary.value)
       : escapeTelegramHtml(definition.primary.value);
@@ -730,7 +740,9 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
     const repeatsEmoji = normPrimaryEmoji.length > 0 && normVal.startsWith(normPrimaryEmoji);
     const prefix = definition.primary.emoji && !repeatsEmoji ? `${definition.primary.emoji} ` : '';
     const inner = definition.primary.inline
-      ? `${prefix}<b>${label}:</b> ${val}`
+      ? isFaHint && ENDS_WITH_LATIN_STRONG_RE.test(rawLabel)
+        ? `${prefix}<b>${bidiAuto(label)}:</b>\u200f ${val}`
+        : `${prefix}<b>${label}:</b> ${val}`
       : `${prefix}<b>${label}</b>\n${val}`;
     blocks.push(`<blockquote>${inner}</blockquote>`);
   }
@@ -774,15 +786,18 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
           emoji: section.emoji,
           expandable: section.expandable,
           bullet: section.bullet ?? '•',
+          rtl: isFaHint,
         })
       );
     } else {
       const lines = rows.map((row) => {
         const val = row.rawHtmlValue ? String(row.value) : escapeTelegramHtml(row.value);
         const prefix = row.emoji ? `${row.emoji} ` : section.bullet ? `${section.bullet} ` : '';
-        return row.label
-          ? `${prefix}<b>${escapeTelegramHtml(row.label)}:</b> ${val}`
-          : `${prefix}${val}`;
+        if (!row.label) return `${prefix}${val}`;
+        if (isFaHint && ENDS_WITH_LATIN_STRONG_RE.test(row.label.trim())) {
+          return `${prefix}<b>${bidiAuto(escapeTelegramHtml(row.label))}:</b>\u200f ${val}`;
+        }
+        return `${prefix}<b>${escapeTelegramHtml(row.label)}:</b> ${val}`;
       });
       const head = section.title
         ? `${section.emoji ? `${section.emoji} ` : ''}<b>${escapeTelegramHtml(section.title)}</b>\n`

@@ -171,8 +171,8 @@ export async function sendWebAppConfigArtifact(
 
     const footer = params.startOnFirstUse
       ? currencyAwareFa
-        ? '⏱ مدت اشتراک از اولین اتصال شما محاسبه می‌شود.'
-        : '⏱ Validity starts upon your first connection.'
+        ? '⏱️ مدت اشتراک از اولین اتصال شما محاسبه می‌شود.'
+        : '⏱️ Validity starts upon your first connection.'
       : undefined;
 
     const subtitleRaw =

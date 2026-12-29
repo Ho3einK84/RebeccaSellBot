@@ -93,11 +93,12 @@ function formatLimitPair(
 ): string {
   const usedStr = localizedNumber(used, ctx);
   if (limit === null) {
-    return `${usedStr} / ♾️`;
+    return `${usedStr} / ∞`;
   }
   const limitStr = localizedNumber(limit, ctx);
+  const pctSign = resolveContextLocale(ctx) === 'fa' ? '٪' : '%';
   return percent !== undefined && percent !== null
-    ? `${usedStr} / ${limitStr} (${localizedNumber(percent, ctx)}%)`
+    ? `${usedStr} / ${limitStr} (${localizedNumber(percent, ctx)}${pctSign})`
     : `${usedStr} / ${limitStr}`;
 }
 

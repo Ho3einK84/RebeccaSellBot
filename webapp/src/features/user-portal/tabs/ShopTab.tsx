@@ -174,14 +174,12 @@ export const ShopTab: React.FC<ShopTabProps> = ({
   }, [defaultDays]);
 
   useEffect(() => {
-    setCustomGb((prev) => {
-      const clamped = Math.min(Math.max(prev, minGb), maxGb);
-      if (clamped !== prev) {
-        setTypedGb(String(clamped));
-      }
-      return clamped;
-    });
-  }, [minGb, maxGb]);
+    const clamped = Math.min(Math.max(customGb, minGb), maxGb);
+    if (clamped !== customGb) {
+      setCustomGb(clamped);
+      setTypedGb(String(clamped));
+    }
+  }, [customGb, minGb, maxGb]);
 
   const groupDiscountPct =
     customVolumeSettings?.groupDiscountPercent !== undefined

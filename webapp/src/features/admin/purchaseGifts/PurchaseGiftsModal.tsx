@@ -192,7 +192,9 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
       triggerType === 'early_renewal' ? Number(normalizeInputDigits(minEarlyDays)) : null;
     if (
       triggerType === 'early_renewal' &&
-      (!Number.isSafeInteger(parsedEarlyDays) || (parsedEarlyDays ?? 0) < 1)
+      (!Number.isSafeInteger(parsedEarlyDays) ||
+        (parsedEarlyDays ?? 0) < 1 ||
+        (parsedEarlyDays ?? 0) > 365)
     ) {
       setFormError(t('admin.purchaseGifts.validationEarlyDays'));
       return;
@@ -203,6 +205,10 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
     }
     const parsedMaxUsesRaw = normalizeInputDigits(maxUsesPerUser).trim();
     const parsedMaxUses = parsedMaxUsesRaw ? Number(parsedMaxUsesRaw) : null;
+    if (parsedMaxUsesRaw && (!Number.isSafeInteger(parsedMaxUses) || (parsedMaxUses ?? 0) < 1)) {
+      setFormError(t('admin.purchaseGifts.validationValue'));
+      return;
+    }
     const parsedPromoDays =
       rewardType === 'promo_code' ? Number(normalizeInputDigits(promoValidDays) || '30') : null;
     if (

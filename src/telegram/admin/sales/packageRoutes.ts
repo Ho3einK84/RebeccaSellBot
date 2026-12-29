@@ -170,7 +170,7 @@ export async function renderPackagesListScreen(
     .text(t(ctx, 'admin_pkg_categories_button'), 'adm:cat:p:1')
     .row()
     .text(isFa ? '💱 رُند قیمت دلاری' : '💱 USD Rounding', 'adm:pkg:rnd')
-    .text(isFa ? '⏱ اعتبار نرخ دلار' : '⏱ USD Rate TTL', 'adm:pkg:age')
+    .text(isFa ? '⏱️ اعتبار نرخ دلار' : '⏱️ USD Rate TTL', 'adm:pkg:age')
     .row()
     .text(
       `${t(ctx, 'admin_pkg_show_out_of_stock_btn')}: ${showOutOfStock ? '🟢' : '⚪'}`,
@@ -558,7 +558,7 @@ export function registerPackageSalesRoutes(): void {
       kind: 'pkg:usdt_age',
       returnRoute: 'adm:pkg:p:1',
       promptText: buildAdminPromptScreen({
-        emoji: '⏱',
+        emoji: '⏱️',
         title: isFa ? 'اعتبار نرخ دلار (دقیقه)' : 'USD Rate Validity (minutes)',
         breadcrumb: buildBreadcrumb(
           t(ctx, 'admin_sales_title'),
@@ -1076,8 +1076,8 @@ export function registerPackageSalesRoutes(): void {
         );
       }
     } else if (field === 'cur') {
-      const norm = normalizeInputDigits(text.trim());
-      if (/^irt$/iu.test(norm)) {
+      const norm = normalizeInputDigits(text.trim()).replace(/٫/gu, '.');
+      if (/^(?:irt|تومان)$/iu.test(norm)) {
         await savePackages(
           ctx,
           pkgs.map((p) => {
@@ -1093,11 +1093,17 @@ export function registerPackageSalesRoutes(): void {
         );
       } else {
         const cleanedUsdt = norm
-          .replace(/^usdt\s*/iu, '')
+          .replace(/^usdt/iu, '')
+          .replace(/usdt$/iu, '')
           .replace(/\$/gu, '')
           .trim();
         const parsedUsdt = Number(cleanedUsdt);
-        if (!Number.isFinite(parsedUsdt) || parsedUsdt <= 0 || parsedUsdt > 100_000) {
+        if (
+          !cleanedUsdt ||
+          !Number.isFinite(parsedUsdt) ||
+          parsedUsdt <= 0 ||
+          parsedUsdt > 100_000
+        ) {
           return retry(t(ctx, 'admin_setting_invalid'));
         }
         const roundedUsdt = Math.round(parsedUsdt * 10_000) / 10_000;

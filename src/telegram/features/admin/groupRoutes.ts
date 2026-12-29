@@ -1,6 +1,6 @@
 import { InlineKeyboard } from 'grammy';
 import type { AdminInputState, MenuContext } from '../../types.js';
-import { localizedNumber, normalizeInputDigits, t } from '../../locale.js';
+import { localizedNumber, normalizeInputDigits, resolveContextLocale, t } from '../../locale.js';
 import {
   buildAdminEmptyState,
   buildAdminPromptScreen,
@@ -63,9 +63,12 @@ export async function renderAdminGroupsList(
     return;
   }
 
+  const pctSign = resolveContextLocale(ctx) === 'fa' ? '٪' : '%';
   for (const [idx, group] of groups.entries()) {
     const discSuffix =
-      group.discountPercent > 0 ? ` · -${localizedNumber(group.discountPercent, ctx)}%` : '';
+      group.discountPercent > 0
+        ? ` · -${localizedNumber(group.discountPercent, ctx)}${pctSign}`
+        : '';
     const credSuffix = group.creditLimit > 0 ? ' · 💳' : '';
     const label = `${groupDisplayTitle(group)} (${localizedNumber(group.memberCount, ctx)})${discSuffix}${credSuffix}`;
     kb.text(label, `adm:grp:vi:${idx}`).row();
@@ -101,7 +104,7 @@ export async function renderAdminGroupsList(
         },
         {
           label: t(ctx, 'admin_groups_discount_label'),
-          value: `${localizedNumber(g.discountPercent, ctx)}%`,
+          value: `${localizedNumber(g.discountPercent, ctx)}${pctSign}`,
         },
         ...(g.creditLimit > 0
           ? [
@@ -209,7 +212,7 @@ export async function renderAdminGroupDetail(
           },
           {
             label: t(ctx, 'admin_groups_discount_label'),
-            value: `${localizedNumber(group.discountPercent, ctx)}%`,
+            value: `${localizedNumber(group.discountPercent, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'}`,
           },
           {
             label: t(ctx, 'admin_groups_flag_custom_vol_discount'),

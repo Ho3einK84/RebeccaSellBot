@@ -410,7 +410,7 @@ export async function renderRenewalSelection(
       label: t(ctx, 'user_group_badge_label'),
       value:
         userPolicy.discountPercent > 0
-          ? `${escapeTelegramMarkdown(groupLabel)} (-${localizedNumber(userPolicy.discountPercent, ctx)}%)`
+          ? `${escapeTelegramMarkdown(groupLabel)} (-${localizedNumber(userPolicy.discountPercent, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'})`
           : escapeTelegramMarkdown(groupLabel),
     });
   }

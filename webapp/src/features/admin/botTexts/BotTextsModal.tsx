@@ -159,16 +159,21 @@ function renderTelegramMarkdownNodes(text: string): React.ReactNode[] {
         </code>
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
-      nodes.push(
-        <strong key={`md-b-${keyCounter}`} className="font-bold text-ink">
-          {token.slice(1, -1)}
-        </strong>
-      );
+      if (isEscapedAt(text, idx)) {
+        nodes.push(token.replace(/\\([*_`[])/gu, '$1'));
+      } else {
+        nodes.push(
+          <strong key={`md-b-${keyCounter}`} className="font-bold text-ink">
+            {token.slice(1, -1)}
+          </strong>
+        );
+      }
     } else if (token.startsWith('_') && token.endsWith('_')) {
       const prevChar = idx > 0 ? text[idx - 1] : '';
       const nextChar = text[idx + token.length] ?? '';
       const inner = token.slice(1, -1);
       const isIdentifier =
+        isEscapedAt(text, idx) ||
         inner.includes('_') ||
         (prevChar !== '' && /[\p{L}\p{N}]/u.test(prevChar)) ||
         (nextChar !== '' && /[\p{L}\p{N}]/u.test(nextChar));
@@ -226,6 +231,18 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   const [switchingLocale, setSwitchingLocale] = useState(false);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const localeSwitchSeqRef = useRef(0);
+  const editingKeyRef = useRef<string | null>(null);
+  const draftEditedSinceSwitchRef = useRef(false);
+
+  const cancelPendingLocaleSwitch = () => {
+    localeSwitchSeqRef.current += 1;
+    draftEditedSinceSwitchRef.current = false;
+    setSwitchingLocale(false);
+  };
+
+  useEffect(() => {
+    editingKeyRef.current = editingItem?.key ?? null;
+  }, [editingItem]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -237,6 +254,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
 
   useEffect(() => {
     if (!isOpen) {
+      cancelPendingLocaleSwitch();
+      editingKeyRef.current = null;
       setEditingItem(null);
       setDraftValue('');
       setConfirmReset(false);
@@ -312,6 +331,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   const handleKindChange = (nextKind: BotTextKind) => {
     if (nextKind === kind) return;
     triggerHaptic('selection');
+    cancelPendingLocaleSwitch();
+    editingKeyRef.current = null;
     setKind(nextKind);
     setSelectedCategory(undefined);
     setFilterMode('all');
@@ -322,6 +343,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   const handleAudienceChange = (nextAudience: BotTextAudience) => {
     if (nextAudience === audience) return;
     triggerHaptic('selection');
+    cancelPendingLocaleSwitch();
+    editingKeyRef.current = null;
     setAudience(nextAudience);
     setSelectedCategory(undefined);
     if (nextAudience === 'admin' && filterMode === 'essential') {
@@ -352,17 +375,17 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       };
       setEditingItem(swapped);
       setDraftValue(swapped.currentValue);
+      draftEditedSinceSwitchRef.current = false;
       const seq = ++localeSwitchSeqRef.current;
       setSwitchingLocale(true);
       void api
         .getAdminBotTextItem(targetKey, nextLocale)
         .then((res) => {
-          if (localeSwitchSeqRef.current !== seq) return;
-          setEditingItem((curr) => {
-            if (!curr || curr.key !== targetKey) return curr;
+          if (localeSwitchSeqRef.current !== seq || editingKeyRef.current !== targetKey) return;
+          setEditingItem(res.item);
+          if (!draftEditedSinceSwitchRef.current) {
             setDraftValue(res.item.currentValue);
-            return res.item;
-          });
+          }
         })
         .catch(() => undefined)
         .finally(() => {
@@ -375,8 +398,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
 
   const openEditor = (item: BotTextItemDto) => {
     triggerHaptic('selection');
-    localeSwitchSeqRef.current += 1;
-    setSwitchingLocale(false);
+    cancelPendingLocaleSwitch();
+    editingKeyRef.current = item.key;
     setEditingItem(item);
     setDraftValue(item.currentValue);
     setConfirmReset(false);
@@ -391,6 +414,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       return;
     }
     triggerHaptic('light');
+    cancelPendingLocaleSwitch();
+    editingKeyRef.current = null;
     setEditingItem(null);
     setDraftValue('');
     setConfirmReset(false);
@@ -398,6 +423,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   };
 
   const insertAtCursor = (before: string, after = '') => {
+    draftEditedSinceSwitchRef.current = true;
     const el = inputRef.current;
     if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
       const start = el.selectionStart;
@@ -449,7 +475,11 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       if (trimmed.length > editingItem.maxLength) {
         errors.push(t('admin.botTexts.errorTooLong'));
       }
-      if (trimmed && !validateTelegramMarkdownClient(trimmed)) {
+      if (
+        trimmed &&
+        validateTelegramMarkdownClient(editingItem.defaultValue) &&
+        !validateTelegramMarkdownClient(trimmed)
+      ) {
         errors.push(t('admin.botTexts.errorInvalidMarkdown'));
       }
     }
@@ -729,6 +759,8 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                       size="xs"
                       variant="danger"
                       onClick={() => {
+                        cancelPendingLocaleSwitch();
+                        editingKeyRef.current = null;
                         setEditingItem(null);
                         setDraftValue('');
                         setConfirmDiscard(false);
@@ -847,10 +879,11 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                   aria-invalid={!liveValidation.valid || undefined}
                   aria-describedby="bot-text-editor-hint"
                   onChange={(e) => {
+                    draftEditedSinceSwitchRef.current = true;
                     setDraftValue(e.target.value);
                     if (confirmDiscard) setConfirmDiscard(false);
                   }}
-                  className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-base sm:text-sm text-ink focus:border-brand focus:outline-none"
+                  className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-base sm:text-sm text-ink focus:border-brand rs-focus"
                 />
               ) : (
                 <textarea
@@ -865,10 +898,11 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                   aria-invalid={!liveValidation.valid || undefined}
                   aria-describedby="bot-text-editor-hint"
                   onChange={(e) => {
+                    draftEditedSinceSwitchRef.current = true;
                     setDraftValue(e.target.value);
                     if (confirmDiscard) setConfirmDiscard(false);
                   }}
-                  className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-ink focus:border-brand focus:outline-none resize-y"
+                  className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-ink focus:border-brand rs-focus resize-y"
                 />
               )}
 

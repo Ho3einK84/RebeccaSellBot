@@ -780,7 +780,7 @@ export function registerAdminTextsRoutes(): void {
     await renderTextDetailScreen(ctx, Number(match![1]), notice);
   });
 
-  registerAdminRoute(/^adm:txt:open:([a-z0-9_]+)$/u, async (ctx, match) => {
+  registerAdminRoute(/^adm:txt:open:([a-z0-9_]+)$/u, async (ctx, match, notice) => {
     const targetKey = match![1]!;
     const cur = getTextsState(ctx);
     const keyKind = classifyTextKind(targetKey);
@@ -802,7 +802,7 @@ export function registerAdminTextsRoutes(): void {
     const keys = resolveListKeys(ctx, nextState);
     const index = keys.indexOf(targetKey);
     if (index >= 0) {
-      await renderTextDetailScreen(ctx, index);
+      await renderTextDetailScreen(ctx, index, notice);
       return;
     }
     await renderTextsHubScreen(ctx);
@@ -1006,7 +1006,6 @@ export function registerAdminTextsRoutes(): void {
 
   registerAdminInputHandler('txt:edit', async (ctx, rawText, state) => {
     if (!ctx.services) return { status: 'done' };
-    const idx = Number(state.payload?.idx ?? 0);
     const key = String(state.payload?.key ?? '');
     const editLocale = (state.payload?.locale === 'en' ? 'en' : 'fa') as SupportedLocale;
     const qualifiedKey = `${editLocale}.${key}`;
@@ -1063,7 +1062,7 @@ export function registerAdminTextsRoutes(): void {
     const targetIdx = currentKeys.indexOf(key);
     return {
       status: 'done',
-      redirectRoute: targetIdx >= 0 ? `adm:txt:v:${targetIdx}` : `adm:txt:v:${idx}`,
+      redirectRoute: targetIdx >= 0 ? `adm:txt:v:${targetIdx}` : `adm:txt:open:${key}`,
       notice: {
         tone: 'success',
         text: revertedToDefault ? t(ctx, 'admin_text_reset_success') : t(ctx, 'admin_text_saved'),

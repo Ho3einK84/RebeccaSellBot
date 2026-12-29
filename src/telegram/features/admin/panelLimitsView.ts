@@ -131,7 +131,7 @@ export function localizePanelWarningReason(reason: string, locale: SupportedLoca
     const sid = Number(rawId);
     const idText = Number.isFinite(sid) ? fmtNum(sid, locale) : rawId;
     return isFa
-      ? `سرویس #${idText} روی پنل ربکا معیوب (broken) گزارش شده است.`
+      ? `سرویس ${bidiLtr(`#${idText}`)} روی پنل ربکا معیوب گزارش شده است.`
       : `Service #${idText} is reported as broken on Rebecca.`;
   }
   if (reason.startsWith('service_no_hosts:')) {
@@ -139,7 +139,7 @@ export function localizePanelWarningReason(reason: string, locale: SupportedLoca
     const sid = Number(rawId);
     const idText = Number.isFinite(sid) ? fmtNum(sid, locale) : rawId;
     return isFa
-      ? `سرویس #${idText} هیچ هاست فعالی ندارد؛ ساخت اشتراک با خطا یا لینک خالی مواجه می‌شود.`
+      ? `سرویس ${bidiLtr(`#${idText}`)} هیچ هاست فعالی ندارد؛ ساخت اشتراک با خطا یا لینک خالی مواجه می‌شود.`
       : `Service #${idText} has no hosts configured on Rebecca.`;
   }
   if (reason.startsWith('service_not_allowed:')) {
@@ -147,7 +147,7 @@ export function localizePanelWarningReason(reason: string, locale: SupportedLoca
     const sid = Number(rawId);
     const idText = Number.isFinite(sid) ? fmtNum(sid, locale) : rawId;
     return isFa
-      ? `سرویس #${idText} در لیست سرویس‌های مجاز این ادمین نیست.`
+      ? `سرویس ${bidiLtr(`#${idText}`)} در لیست سرویس‌های مجاز این ادمین نیست.`
       : `Service #${idText} is not in this admin's allowed services.`;
   }
   if (reason.startsWith('exceeds_max_per_user_gb:')) {
@@ -287,7 +287,7 @@ function buildSectionsWithCaps(
   const warnings = params.warnings ?? [];
   const isFa = locale === 'fa';
   const ofSep = isFa ? ' از ' : ' / ';
-  const unlimitedText = isFa ? '♾️ نامحدود' : '♾️ Unlimited';
+  const unlimitedText = isFa ? '∞ نامحدود' : '∞ Unlimited';
 
   const roleLabel = localizePanelRole(limits.role, locale);
   const statusMeta = localizePanelAdminStatus(limits.status, locale);

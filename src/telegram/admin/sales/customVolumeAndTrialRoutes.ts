@@ -81,7 +81,7 @@ export async function renderCustomVolumeScreen(
             value:
               dailyLim > 0
                 ? `${localizedNumber(customAvail?.todayCreatedCount ?? 0, ctx)} / ${localizedNumber(dailyLim, ctx)}`
-                : `${localizedNumber(customAvail?.todayCreatedCount ?? 0, ctx)} / ♾️`,
+                : `${localizedNumber(customAvail?.todayCreatedCount ?? 0, ctx)} / ∞`,
           },
         ],
       },
@@ -163,7 +163,7 @@ export async function renderTrialScreen(
             value:
               dailyLim > 0
                 ? `${localizedNumber(trialAvail?.todayCreatedCount ?? 0, ctx)} / ${localizedNumber(dailyLim, ctx)}`
-                : `${localizedNumber(trialAvail?.todayCreatedCount ?? 0, ctx)} / ♾️`,
+                : `${localizedNumber(trialAvail?.todayCreatedCount ?? 0, ctx)} / ∞`,
           },
           {
             label: t(ctx, 'admin_setting_require_phone_for_trial'),

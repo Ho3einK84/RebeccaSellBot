@@ -41,7 +41,14 @@ import { ContactVerificationService } from '../../domain/services/ContactVerific
 import { resolveSupportDestination } from '../../domain/services/SupportDestination.js';
 import { startPhoneVerificationPrompt } from '../features/phoneVerification.js';
 import { enforceForcedJoin } from '../middleware/forcedJoin.js';
-import { backKeyboard, buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
+import {
+  backKeyboard,
+  buildRichHtmlScreen,
+  buildUserEmptyState,
+  buildUserScreen,
+  renderScreen,
+} from '../ui.js';
+import { convertLegacyMarkdownToHtml } from '../richHtml.js';
 import { showUserSubscriptions } from '../features/subscriptions/routes.js';
 import { renderLuckyWheelScreen } from '../features/luckyWheelRoutes.js';
 import { hasActiveDeviceTutorials, renderTutorialsMenu } from '../features/tutorialRoutes.js';
@@ -309,7 +316,7 @@ export async function renderShopMenuText(ctx: MenuContext): Promise<string> {
             label: t(ctx, 'user_group_badge_label'),
             value:
               userPolicy.discountPercent > 0
-                ? `${escapeTelegramMarkdown(groupLabel)} (-${localizedNumber(userPolicy.discountPercent, ctx)}%)`
+                ? `${escapeTelegramMarkdown(groupLabel)} (-${localizedNumber(userPolicy.discountPercent, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'})`
                 : escapeTelegramMarkdown(groupLabel),
           },
         ]
@@ -535,7 +542,7 @@ export function resolveSupportInfo(ctx: MenuContext): {
   const resolved = resolveSupportDestination({
     rawDestination: ctx.services?.translationService.getSetting('support_destination'),
     supportUrl: ctx.services?.supportUrl,
-    fallbackAdminId: ctx.services?.adminService?.adminIds[0],
+    fallbackAdminId: ctx.services?.adminService?.adminIds?.[0] ?? ctx.services?.adminIds?.[0],
   });
   return {
     ...(resolved.url ? { url: resolved.url } : {}),
@@ -714,7 +721,7 @@ export const mainMenu = new Menu<MenuContext>('main-menu', {
                   ? [
                       {
                         label: t(ctx, 'referral_cashback_label'),
-                        value: `${localizedNumber(cashbackPercent, ctx)}%`,
+                        value: `${localizedNumber(cashbackPercent, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'}`,
                       },
                     ]
                   : []),
@@ -806,27 +813,25 @@ export const mainMenu = new Menu<MenuContext>('main-menu', {
             keyboard.url(t(c, 'support_contact_button'), supportInfo.url).row();
           }
           keyboard.text(t(c, 'menu_back_main'), 'nav:main');
+          const isFa = resolveContextLocale(c) === 'fa';
+          const supportBodyHtml = `${supportInfo.isConfigured ? '📩' : '⚠️'} ${convertLegacyMarkdownToHtml(
+            supportInfo.isConfigured ? t(c, 'support_message') : t(c, 'support_not_configured')
+          )}`;
           await renderScreen(
             c,
-            buildUserScreen({
+            buildRichHtmlScreen({
               emoji: '💬',
               title: t(c, 'support_title'),
               subtitle: t(c, 'support_subtitle'),
+              direction: isFa ? 'rtl' : 'ltr',
               sections: [
                 {
-                  bullet: '',
-                  fields: [
-                    {
-                      emoji: supportInfo.isConfigured ? '📩' : '⚠️',
-                      value: supportInfo.isConfigured
-                        ? t(c, 'support_message')
-                        : t(c, 'support_not_configured'),
-                    },
-                  ],
+                  boxed: true,
+                  bodyHtml: supportBodyHtml,
                 },
               ],
             }),
-            { parse_mode: 'Markdown', reply_markup: keyboard }
+            { parse_mode: 'HTML', reply_markup: keyboard }
           );
         }
       );
@@ -1309,9 +1314,14 @@ export const shopMenu = new Menu<MenuContext>('shop-menu', {
             },
             async (c) => {
               if (!c.services || !customVolumeEnabled(c.services.translationService)) {
-                await renderScreen(c, t(c, 'custom_volume_unavailable'), {
-                  reply_markup: backKeyboard(c, 'main'),
-                });
+                await renderScreen(
+                  c,
+                  buildUserEmptyState('⚠️', t(c, 'shop_title'), t(c, 'custom_volume_unavailable')),
+                  {
+                    parse_mode: 'Markdown',
+                    reply_markup: backKeyboard(c, 'main'),
+                  }
+                );
                 return;
               }
               if (customAvail && !customAvail.available && customAvail.unavailableReason) {

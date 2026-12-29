@@ -743,7 +743,7 @@ export async function renderNowPaymentsSettingsScreen(
           },
           {
             label: t(ctx, 'admin_nowpayments_cashback_label'),
-            value: `${localizedNumber(cfg.cashbackPercent, ctx)}%`,
+            value: `${localizedNumber(cfg.cashbackPercent, ctx)}${resolveContextLocale(ctx) === 'fa' ? '٪' : '%'}`,
           },
           {
             label: t(ctx, 'admin_forapp_expiry_label'),
