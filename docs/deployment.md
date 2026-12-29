@@ -1,6 +1,6 @@
 # RebeccaSellBot — Deployment & Operations Guide
 
-> **Last synced with version:** `v0.9.5`
+> **Last synced with version:** `v0.9.6`
 
 Production setup, single/multi-instance lifecycle management via `rsbot`, reverse proxy integration, and disaster recovery.
 

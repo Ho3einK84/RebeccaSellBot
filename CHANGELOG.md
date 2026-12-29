@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-29
+
+Full **Telegram ↔ WebApp parity, upgraded Texts & Buttons editor, Report Group auto-topic creation, and Aurora-aligned connection tutorials** release — zero database migrations and 100% drop-in compatible with `v0.9.5`.
+
+### Added
+
+- **Separated Bot Texts & Buttons Editor (Telegram + WebApp):** Rebuilt text customization around a shared domain classifier (`TranslationTextCatalog`) that splits every catalog entry cleanly into **Messages vs. Button Labels** and **User UI vs. Admin UI**, with instant counts, essential quick-picks for both messages and buttons, clickable `{placeholder}` chips, live Telegram button preview, single-line button validation, and full REST/UI parity (`GET/PUT/DELETE /api/admin/bot-texts`, `BotTextsModal` promoted to active WebApp tools).
+- **Telegram Admin Parity for All v0.9.5 Modules:** Added full native Telegram Admin screens for **Report Group & Daily Report** (`adm:rg:*`), **Device Tutorials** (`adm:tut:*`), **Global Audit Log Explorer** (`adm:aud:*`), **Purchase Gifts** (`adm:pgft:*`), **Referral Anti-Fraud review queue** (`adm:rff:q:*`), **VIP Bank Card group assignment** (`adm:bc:grp:*`), and **v0.9.5 Package & USDT Pricing fields** (`firstPurchasePrice`, `forPurchase`/`forRenewal`, `durationHours`, `checkoutNote`, `USDT` pricing/rounding/TTL, `ipLimit`, `speedLimitKbps`, `dataLimitResetStrategy`).
+- **One-Tap Report Group Forum Topic Auto-Creation:** Added `createForumTopic` & `getChat` transport wiring (`POST /api/admin/report-group/auto-create-topics` + Telegram `adm:rg:auto`) so all 6 Forum topics (`purchases`, `renewals`, `receipts`, `errors`, `backups`, `daily_report`) are created automatically on new group setup or with a single tap in WebApp and Telegram.
+
+### Fixed
+
+- **Aurora-Aligned Connection Tutorials & SmartConnect:** Replaced dead HTTP-404 Happ Play Store (`com.happproxy`) and `happ.su/main/download` URLs with verified GitHub/App Store releases matching Aurora, added auto-healing for legacy saved tutorial URLs, added `Karing` across all 4 platforms plus `V2Box` (iOS) and `v2rayN` (macOS), fixed `v2rayng://install-sub?url=...`, Windows UA detection, and iPadOS Safari detection.
+- **Cross-Platform Parity & Edge-Case Hardening:** Enforced VIP bank card group restrictions on WebApp manual top-up receipts (`403 VIP_BANK_CARD_RESTRICTED`), decoupled Report Group receipt routing from DM receipt alerts, added Report Group fallback to manual Telegram backups, kept group-chat receipt confirmations free of blocked DM-only callbacks, fixed admin config transfer (`recipient`/`toTelegramId`) and `useNextPlan` admin renewal wiring, passed `isRenewal` to WebApp promo quoting, aligned hourly `next_plans` and rollover previews across Telegram and WebApp, wired Purchase Gifts & Report Group notifications into custom-volume flows, and hardened Telegram package GB/IRT input validation.
+
 ## [0.9.5] - 2026-12-29
 
 Major **commerce, retention, anti-fraud, Rebecca native API, and production stability** release with a 100% additive zero-downtime PostgreSQL 19 migration (`drizzle/0001_v095_upgrade.sql`, 37 → 42 tables) fully compatible with live `v0.9.1` databases.
