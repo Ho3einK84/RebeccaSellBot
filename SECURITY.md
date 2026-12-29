@@ -1,6 +1,6 @@
 # Security Policy
 
-> **Last synced with version:** `v0.9.6`
+> **Last synced with version:** `v0.9.7`
 
 ## Reporting a Vulnerability
 

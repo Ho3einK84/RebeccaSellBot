@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.9.6`
+> **Last synced with version:** `v0.9.7`
 
 Telegram is strictly an ephemeral delivery and UI layer. Modules under [`src/telegram/`](../src/telegram/) never query PostgreSQL or instantiate panel HTTP clients directly; all business logic flows through `ctx.services`.
 

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-29
+
+Focused **UI consistency, RTL/BiDi stabilization, Telegram Richtext polish, and Telegram ↔ WebApp bugfix** release — zero database migrations and 100% drop-in compatible with `v0.9.6`.
+
+### Changed
+
+- **USD Pricing Controls Moved to Packages Menu (`packageRoutes.ts`, `paymentSettingsRoutes.ts`):** Relocated USD/USDT price rounding step and USD rate validity window from Telegram **Payment Settings** into **Packages** for full parity with WebApp (`PackagesTab`), replacing dark-mode-dim `💲` and ambiguous Persian wording (`رُندینگ USDT`) with crisp high-contrast controls (`💱 رُند قیمت دلاری`, `⏱ اعتبار نرخ دلار`, and `💱 ارز (تومان/دلار)`), while retaining backward-compatible callback aliases (`adm:cfg:pay:rnd`, `adm:cfg:pay:age`) for older messages.
+- **Full Richtext / Blockquote Connection Tutorials (`tutorialRoutes.ts`, `mainMenu.ts`):** Upgraded all Telegram connection tutorial screens (platform picker, OS app list, app guide, and empty states) to native Rich HTML `<blockquote>` cards with clean breadcrumbs, deduplicated OS emojis, spaced numbered steps, and Smart Connect guidance; upgraded the Telegram Support screen to render inside a consistent `<blockquote>` card and replaced monochrome `↺` reset arrows with `↩️`.
+
+### Fixed
+
+- **RTL/BiDi Scrambling Across Telemetry, Nodes & Mixed-Script Screens (`locale.ts`, `panelLimitsView.ts`, `subscriptions/routes.ts`, `auditLogRoutes.ts`, `adminHome.ts`, `PanelLimitsModal.tsx`):** Added shared Unicode BiDi isolation helpers (`bidiLtr`, `bidiRtl`, `bidiAuto`, `joinRtlSegments`) and fixed Persian RTL reordering in **Panel Quota & Telemetry** (splitting Panel Version & Xray Core onto separate non-wrapping lines, isolating `DE 🇩🇪` / `Xray 26.11.9` / `۴۹٫۹۹ ترابایت`, CPU/RAM metrics, account node traffic, and per-service rows), subscription per-node traffic & direct links, Global Audit Log cards, Analytics top packages/payment methods, and WebApp `PanelLimitsModal`.
+- **Markdown Escaping Leaks & Timezone Accuracy (`designSystem.ts`, `panelRoutes.ts`, `groupRoutes.ts`, `purchaseGiftsRoutes.ts`, `auditLogRoutes.ts`, `subscriptions/routes.ts`):** Unescaped legacy Markdown backslashes inside `buildRichHtmlScreen` breadcrumbs and removed double `escapeTelegramMarkdown(...)` wrapping in `buildBreadcrumb(...)` calls; fixed missing `APPLICATION_TIMEZONE` in Telegram Global Audit Log timestamps and subscription `formatOnline` times; fixed hourly packages (`durationHours`) and USDT prices in Telegram shop/renewal buttons (`formatPackageButtonLabel`) and admin package list/detail screens; localized reset strategies and replaced stray English `m`/`d`/`%` suffixes in Persian screens.
+- **WebApp & Telegram Parity, Validation & Mobile UX (`BotTextsModal.tsx`, `adminTextsRoutes.ts`, `AuditLogsModal.tsx`, `TutorialsModal.tsx`, `ReportGroupModal.tsx`, `PurchaseGiftsModal.tsx`, `reportGroupAndTutorialRoutes.ts`, `ui.ts`):**
+  - Fixed `BotTextsModal` client-side Markdown validation falsely rejecting messages containing `{snake_case}` placeholders (`{first_name}`, `{sub_url}`, `{days_unit}`, etc.), fixed snake_case italics in live preview, prevented stale async `handleLocaleSwitch` race overwrites, and calibrated active `filterCustomized` chip contrast (`text-warn-ink`).
+  - Fixed Telegram `adm:txt:vlang` and `adm:txt:rst_ok` losing key focus when invoked from `customized` mode, fixed plain-text fallback Markdown leak on button previews (`adm:txt:prev`), and aligned Telegram Bot Texts edits/resets with WebApp audit logging and revert-to-default cleanup.
+  - Fixed broken non-existent Tailwind `xs:inline` class in `AuditLogsModal`, restored `>=16px` (`text-base sm:text-xs`) mobile font sizes across `AuditLogsModal`, `BotTextsModal`, and `UserTutorialsModal` search/select controls to prevent iOS Safari zoom, passed `locale` when auto-creating Report Group topics via `PUT /api/admin/report-group`, added client-side percent/validity range checks in `PurchaseGiftsModal`, and added `tut:*`, `addon:*`, `config:next_plan*`, `subs:page:*`, `adm:add`, and `adm:cat` to Clean-Chat ephemeral callback patterns.
+
 ## [0.9.6] - 2026-12-29
 
 Full **Telegram ↔ WebApp parity, upgraded Texts & Buttons editor, Report Group auto-topic creation, Global Audit Log overhaul, and verified connection tutorials** release — zero database migrations and 100% drop-in compatible with `v0.9.5`.
@@ -561,7 +579,16 @@ First official GitHub release of **RebeccaSellBot** — delivering unified Teleg
 - **Financial Integrity:** 64-bit safe-integer minor-unit accounting (`DbNumber`) with a 3-phase `FOR UPDATE` purchase/renewal saga and automatic failure compensation.
 - **Parallel Verification Gate:** `scripts/verify.mjs` enforcing static layer boundaries (`architecture:check`), parallel incremental TypeScript checks, ESLint 10, Prettier, Vitest unit & PostgreSQL integration/concurrency suites, and esbuild + Vite production builds.
 
-[Unreleased]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.1...dev
+[Unreleased]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.9.7...dev
+[0.9.7]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.9.6...v0.9.7
+[0.9.6]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.9.5...v0.9.6
+[0.9.5]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.9.1...v0.9.5
+[0.9.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.5...v0.8.0
+[0.7.5]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.3...v0.7.5
+[0.7.3]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Ho3einK84/RebeccaSellBot/compare/v0.6.0...v0.6.1
