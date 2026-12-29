@@ -113,7 +113,33 @@ export function registerSalesSettingInputHandler(): void {
     const def = getSettingDefinition(key);
     if (!def) return { status: 'done' };
     const validated = validateAdminSetting(key, text);
-    if (validated === undefined) {
+    let crossFieldError: string | undefined;
+    if (validated !== undefined) {
+      const nextNum = Number(validated);
+      const ts = ctx.services.translationService;
+      if (key === 'addon_extra_gb_min') {
+        const curMax = ts.getSettingNum('addon_extra_gb_max', 500);
+        if (nextNum > curMax) {
+          crossFieldError = t(ctx, 'admin_addons_min_exceeds_max');
+        }
+      } else if (key === 'addon_extra_gb_max') {
+        const curMin = ts.getSettingNum('addon_extra_gb_min', 1);
+        if (nextNum < curMin) {
+          crossFieldError = t(ctx, 'admin_addons_max_below_min');
+        }
+      } else if (key === 'addon_extra_days_min') {
+        const curMax = ts.getSettingNum('addon_extra_days_max', 365);
+        if (nextNum > curMax) {
+          crossFieldError = t(ctx, 'admin_addons_min_exceeds_max');
+        }
+      } else if (key === 'addon_extra_days_max') {
+        const curMin = ts.getSettingNum('addon_extra_days_min', 1);
+        if (nextNum < curMin) {
+          crossFieldError = t(ctx, 'admin_addons_max_below_min');
+        }
+      }
+    }
+    if (validated === undefined || crossFieldError) {
       return {
         status: 'retry',
         promptText: buildAdminPromptScreen({
@@ -123,7 +149,7 @@ export function registerSalesSettingInputHandler(): void {
             setting: t(ctx, def.labelKey),
             current_value: `\`${sanitizeTelegramInlineCode(ctx.services.translationService.getSetting(key, '—'))}\``,
           }),
-          error: settingValidationMessage(ctx, key),
+          error: crossFieldError ?? settingValidationMessage(ctx, key),
         }),
       };
     }

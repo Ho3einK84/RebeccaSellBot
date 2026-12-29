@@ -91,12 +91,45 @@ export function registerAdminPackageCrudRoutes(
         fleetSnapshot ?? undefined
       );
 
+      const policies = loadPackagePolicies(ts);
+      let currencyRate: {
+        rateToman: number;
+        provider: string;
+        fetchedAt: string;
+        fresh: boolean;
+        roundingStep: 100 | 1_000 | 10_000;
+        maxAgeMinutes: number;
+      } | null = null;
+      if (deps.pricingService && typeof deps.pricingService.getLiveUsdRate === 'function') {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const liveRate = await Promise.race([
+          deps.pricingService.getLiveUsdRate().catch(() => null),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 2_500);
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+        if (liveRate) {
+          const ageMs = Date.now() - liveRate.fetchedAt.getTime();
+          currencyRate = {
+            rateToman: liveRate.rateToman,
+            provider: liveRate.provider,
+            fetchedAt: liveRate.fetchedAt.toISOString(),
+            fresh: ageMs <= policies.currencyRateMaxAgeMinutes * 60_000,
+            roundingStep: policies.currencyPriceRoundingStep,
+            maxAgeMinutes: policies.currencyRateMaxAgeMinutes,
+          };
+        }
+      }
+
       return reply.code(200).send({
         packages: enrichedPackages,
         totalPackages: snapshot.packages.length,
         isFallbackActive: snapshot.isFallbackActive,
         categories,
-        policies: loadPackagePolicies(ts),
+        policies,
+        currencyRate,
         targets: buildTargetSummaries(deps.panelRegistry, fleetSnapshot ?? undefined),
         bounds: {
           maxPackages: MAX_PACKAGE_COUNT,
@@ -497,6 +530,15 @@ export function registerAdminPackageCrudRoutes(
         updates.currency_rate_max_age_minutes = String(mins);
       }
 
+      if ('nextPlansEnabled' in body && body.nextPlansEnabled !== undefined) {
+        const flag = parseBooleanField(
+          body.nextPlansEnabled,
+          'INVALID_NEXT_PLANS_FLAG',
+          'nextPlansEnabled'
+        );
+        updates.next_plans_enabled = flag ? 'true' : 'false';
+      }
+
       if ('addonExtraGbEnabled' in body && body.addonExtraGbEnabled !== undefined) {
         const flag = parseBooleanField(
           body.addonExtraGbEnabled,
@@ -572,6 +614,38 @@ export function registerAdminPackageCrudRoutes(
           `addonExtraDaysMax must be between 1 and ${MAX_DURATION_DAYS}`
         );
         updates.addon_extra_days_max = String(max);
+      }
+
+      const currentPolicies = loadPackagePolicies(ts);
+      const effectiveGbMin =
+        updates.addon_extra_gb_min !== undefined
+          ? Number(updates.addon_extra_gb_min)
+          : currentPolicies.addonExtraGbMin;
+      const effectiveGbMax =
+        updates.addon_extra_gb_max !== undefined
+          ? Number(updates.addon_extra_gb_max)
+          : currentPolicies.addonExtraGbMax;
+      if (effectiveGbMin > effectiveGbMax) {
+        throw new RouteValidationError(
+          400,
+          'INVALID_ADDON_BOUNDS',
+          'addonExtraGbMin cannot exceed addonExtraGbMax'
+        );
+      }
+      const effectiveDaysMin =
+        updates.addon_extra_days_min !== undefined
+          ? Number(updates.addon_extra_days_min)
+          : currentPolicies.addonExtraDaysMin;
+      const effectiveDaysMax =
+        updates.addon_extra_days_max !== undefined
+          ? Number(updates.addon_extra_days_max)
+          : currentPolicies.addonExtraDaysMax;
+      if (effectiveDaysMin > effectiveDaysMax) {
+        throw new RouteValidationError(
+          400,
+          'INVALID_ADDON_BOUNDS',
+          'addonExtraDaysMin cannot exceed addonExtraDaysMax'
+        );
       }
 
       if (Object.keys(updates).length === 0) {

@@ -43,6 +43,7 @@ import {
   addonExtraDaysEnabled,
   addonExtraGbEnabled,
   customVolumeEnabled,
+  nextPlansEnabled,
   renewalRolloverEnabled,
 } from '../../../domain/services/FeatureSettings.js';
 import { calculateTraffic } from '../../../domain/services/ConfigLifecycle.js';
@@ -632,7 +633,12 @@ async function renderRenewalCheckoutForResolvedPackage(
     return;
   }
 
+  const isNextPlanFeatureEnabled =
+    typeof ctx.services!.translationService?.getSetting === 'function'
+      ? nextPlansEnabled(ctx.services!.translationService)
+      : true;
   const canUseNextPlan =
+    isNextPlanFeatureEnabled &&
     (config.panelStatus === 'active' || config.panelStatus === 'on_hold') &&
     typeof ctx.services!.configService?.panelSupportsNextPlan === 'function'
       ? await ctx.services!.configService.panelSupportsNextPlan(config.panelId).catch(() => false)
@@ -936,6 +942,18 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     ) {
       await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
       await ctx.answerCallbackQuery({ text: t(ctx, 'config_not_owned'), show_alert: true });
+      return;
+    }
+    if (
+      checkout.useNextPlan &&
+      typeof ctx.services.translationService?.getSetting === 'function' &&
+      !nextPlansEnabled(ctx.services.translationService)
+    ) {
+      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      await ctx.answerCallbackQuery({
+        text: t(ctx, 'button_action_failed'),
+        show_alert: true,
+      });
       return;
     }
     await ctx.answerCallbackQuery({ text: t(ctx, 'renewing') }).catch(() => undefined);
@@ -2056,6 +2074,15 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     if (checkout.kind !== 'extra_gb' && checkout.kind !== 'extra_days') {
       await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
       await ctx.answerCallbackQuery({ text: t(ctx, 'button_action_failed'), show_alert: true });
+      return;
+    }
+    const addonStillEnabled =
+      checkout.kind === 'extra_gb'
+        ? addonExtraGbEnabled(ctx.services.translationService)
+        : addonExtraDaysEnabled(ctx.services.translationService);
+    if (!addonStillEnabled) {
+      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      await ctx.answerCallbackQuery({ text: t(ctx, 'addon_not_eligible'), show_alert: true });
       return;
     }
     const config = checkout.configId

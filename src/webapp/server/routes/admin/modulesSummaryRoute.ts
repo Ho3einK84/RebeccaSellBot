@@ -265,6 +265,7 @@ export function registerAdminModulesSummaryRoute(
         options.reportGroupService ?? (ts ? new ReportGroupService(ts) : null);
       const rgCfg = resolvedReportGroup?.getConfig();
       const reportGroup = {
+        enabled: Boolean(rgCfg?.enabled),
         configured: Boolean(rgCfg?.chatId),
         dailyReportEnabled: Boolean(rgCfg?.dailyReportEnabled),
       };
@@ -273,9 +274,13 @@ export function registerAdminModulesSummaryRoute(
       const allTutorials = resolvedTutorials
         ? resolvedTutorials.listTutorials({ includeDisabled: true })
         : [];
+      const activeTutorials = resolvedTutorials
+        ? resolvedTutorials.listTutorials({ includeDisabled: false })
+        : [];
       const tutorials = {
+        enabled: resolvedTutorials ? resolvedTutorials.isEnabled() : true,
         totalCount: allTutorials.length,
-        enabledCount: allTutorials.filter((item) => item.enabled).length,
+        enabledCount: activeTutorials.length,
       };
 
       return reply.code(200).send({

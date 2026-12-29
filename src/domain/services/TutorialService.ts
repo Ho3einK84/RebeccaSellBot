@@ -1,4 +1,5 @@
 import type { TranslationService } from './TranslationService.js';
+import { deviceTutorialsDisabledOs, deviceTutorialsEnabled } from './FeatureSettings.js';
 
 export type TutorialOs = 'android' | 'ios' | 'windows' | 'macos';
 export type SmartConnectAppId = 'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | null;
@@ -358,11 +359,38 @@ export function parseDeviceTutorialsJson(raw: string | undefined): DeviceTutoria
 export class TutorialService {
   constructor(private readonly translationService: TranslationService) {}
 
+  isEnabled(): boolean {
+    return deviceTutorialsEnabled(this.translationService);
+  }
+
+  getDisabledOs(): TutorialOs[] {
+    return deviceTutorialsDisabledOs(this.translationService);
+  }
+
+  hasActiveTutorials(): boolean {
+    if (!this.isEnabled()) return false;
+    return this.listTutorials({ includeDisabled: false }).length > 0;
+  }
+
+  listActiveOs(): TutorialOs[] {
+    if (!this.isEnabled()) return [];
+    const active = this.listTutorials({ includeDisabled: false });
+    const present = new Set(active.map((item) => item.os));
+    return TUTORIAL_OS_LIST.filter((os) => present.has(os));
+  }
+
   listTutorials(options: { os?: TutorialOs; includeDisabled?: boolean } = {}): DeviceTutorialApp[] {
+    if (!options.includeDisabled && !this.isEnabled()) {
+      return [];
+    }
+    const disabledOsSet = options.includeDisabled ? null : new Set(this.getDisabledOs());
     const raw = this.translationService.getSetting(DEVICE_TUTORIALS_SETTING_KEY, '');
     const all = parseDeviceTutorialsJson(raw);
     return all.filter((item) => {
-      if (!options.includeDisabled && !item.enabled) return false;
+      if (!options.includeDisabled) {
+        if (!item.enabled) return false;
+        if (disabledOsSet?.has(item.os)) return false;
+      }
       if (options.os && item.os !== options.os) return false;
       return true;
     });
@@ -370,6 +398,33 @@ export class TutorialService {
 
   getTutorialById(id: string): DeviceTutorialApp | undefined {
     return this.listTutorials({ includeDisabled: true }).find((t) => t.id === id);
+  }
+
+  async updateSettings(patch: {
+    enabled?: boolean;
+    disabledOs?: readonly string[];
+  }): Promise<{ enabled: boolean; disabledOs: TutorialOs[] }> {
+    const updates: Record<string, string> = {};
+    if (typeof patch.enabled === 'boolean') {
+      updates.device_tutorials_enabled = patch.enabled ? 'true' : 'false';
+    }
+    if (Array.isArray(patch.disabledOs)) {
+      const cleaned = Array.from(
+        new Set(
+          patch.disabledOs
+            .map((os) => String(os).trim().toLowerCase())
+            .filter((os): os is TutorialOs => TUTORIAL_OS_LIST.includes(os as TutorialOs))
+        )
+      );
+      updates.device_tutorials_disabled_os = cleaned.join(',');
+    }
+    if (Object.keys(updates).length > 0) {
+      await this.translationService.updateSettings(updates);
+    }
+    return {
+      enabled: this.isEnabled(),
+      disabledOs: this.getDisabledOs(),
+    };
   }
 
   async saveTutorials(items: unknown[]): Promise<DeviceTutorialApp[]> {

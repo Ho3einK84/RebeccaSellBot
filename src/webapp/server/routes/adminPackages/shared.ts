@@ -12,6 +12,7 @@ import {
   currencyRateMaxAgeMinutes,
   customVolumeDailyLimit,
   customVolumeEnabled,
+  nextPlansEnabled,
   shopLowStockThreshold,
   shopShowOutOfStock,
 } from '../../../../domain/services/FeatureSettings.js';
@@ -124,6 +125,7 @@ export function loadPackagePolicies(ts: TranslationService): PackagePoliciesDto 
     lowStockThreshold: shopLowStockThreshold(ts),
     currencyPriceRoundingStep: currencyPriceRoundingStep(ts),
     currencyRateMaxAgeMinutes: currencyRateMaxAgeMinutes(ts),
+    nextPlansEnabled: nextPlansEnabled(ts),
     addonExtraGbEnabled: addonExtraGbEnabled(ts),
     addonExtraGbPricePerGb: addonExtraGbPricePerGb(ts),
     addonExtraGbMin: addonExtraGbMin(ts),

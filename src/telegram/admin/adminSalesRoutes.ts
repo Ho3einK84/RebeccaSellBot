@@ -4,12 +4,14 @@
  */
 import { registerSalesSettingInputHandler } from './sales/shared.js';
 import { registerCustomVolumeAndTrialRoutes } from './sales/customVolumeAndTrialRoutes.js';
+import { registerAddonSalesRoutes } from './sales/addonsRoutes.js';
 import { registerGrowthRoutes } from './sales/growthRoutes.js';
 import { registerPackageSalesRoutes } from './sales/packageRoutes.js';
 import { registerCategorySalesRoutes } from './sales/categoryRoutes.js';
 import { registerDiscountSalesRoutes } from './sales/discountRoutes.js';
 
 export { renderCustomVolumeScreen, renderTrialScreen } from './sales/customVolumeAndTrialRoutes.js';
+export { renderAddonsScreen } from './sales/addonsRoutes.js';
 export { renderGrowthScreen, renderLuckyWheelScreen } from './sales/growthRoutes.js';
 export { renderPackageDetailScreen, renderPackagesListScreen } from './sales/packageRoutes.js';
 export { renderCategoriesListScreen, renderCategoryDetailScreen } from './sales/categoryRoutes.js';
@@ -18,6 +20,7 @@ export { renderDiscountDetailScreen, renderDiscountsListScreen } from './sales/d
 export function registerAdminSalesRoutes(): void {
   registerSalesSettingInputHandler();
   registerCustomVolumeAndTrialRoutes();
+  registerAddonSalesRoutes();
   registerGrowthRoutes();
   registerPackageSalesRoutes();
   registerCategorySalesRoutes();

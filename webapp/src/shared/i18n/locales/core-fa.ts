@@ -59,6 +59,10 @@ export const coreFa = {
     paginationPrev: 'قبلی',
     paginationNext: 'بعدی',
     paginationPage: 'صفحه {page} از {total}',
+    invalidAddonBounds: 'بازه حداقل و حداکثر افزودنی نامعتبر است (حداقل نمی‌تواند از حداکثر بیشتر باشد).',
+    invalidReportGroupChatId: 'شناسه عددی گروه گزارش نامعتبر است (مثال: -1001234567890).',
+    invalidDailyReportTime: 'ساعت ارسال گزارش روزانه باید به فرمت HH:MM (بین 00:00 تا 23:59) باشد.',
+    invalidTutorials: 'اطلاعات آموزش اتصال نامعتبر است؛ نام اپلیکیشن و مراحل را بررسی کنید.',
   },
   version: {
     label: 'نسخه',
@@ -348,6 +352,9 @@ export const coreFa = {
         'با فعال‌سازی فوری، دورهٔ فعلی پایان می‌یابد و اولین پلن رزروشده در صف بلافاصله فعال می‌شود.',
       nextPlanActivateSuccess: 'پلن رزروشده با موفقیت فعال شد.',
       nextPlanEmptyError: 'پلن رزروشده‌ای در صف این سرویس وجود ندارد.',
+      nextPlanDisabledError: 'قابلیت رزرو دورهٔ بعدی روی این سرویس یا پنل غیرفعال است.',
+      nextPlanNotEligibleError: 'برای این وضعیت سرویس امکان رزرو دورهٔ بعدی وجود ندارد.',
+      configHasActiveIntentsError: 'یک سفارش یا عملیات در حال اجرا روی این سرویس وجود دارد؛ لطفاً چند لحظه بعد تلاش کنید.',
       nextPlanToggleLabel: 'رزرو برای دورهٔ بعدی (بدون ریست حجم)',
       nextPlanToggleHint:
         'مصرف فعلی سرویس شما دست نمی‌خورد و بستهٔ جدید پس از پایان دورهٔ جاری خودکار فعال می‌شود.',
@@ -386,6 +393,7 @@ export const coreFa = {
       refundReasonRenewed: 'سرویس‌های تمدیدشده مشمول عودت خودکار نیستند.',
       refundReasonWindowExpired: 'مهلت زمانی بازگشت وجه خودکار به پایان رسیده است.',
       refundReasonReferral: 'پاداش زیرمجموعه‌گیری روی این خرید ثبت شده است.',
+      refundReasonGiftUsed: 'کد تخفیف هدیهٔ این سفارش قبلاً استفاده شده و امکان عودت خودکار نیست.',
       refundReasonOther: 'این سرویس مشمول شرایط بازگشت وجه خودکار نیست.',
       deleteWithRefundButton: 'حذف سرویس و دریافت {amount} {currency}',
       deleteWithoutRefundButton: 'حذف دائمی بدون عودت وجه',
@@ -410,6 +418,9 @@ export const coreFa = {
       addonUnavailableUnlimited: 'این سرویس دارای حجم نامحدود است.',
       addonUnavailableNeverExpires: 'این سرویس محدودیت زمانی ندارد.',
       addonUnavailableDisabled: 'پیش از خرید افزودنی، ابتدا سرویس را فعال کنید.',
+      addonExtraGbDisabled: 'خرید حجم اضافه هم‌اکنون توسط مدیریت غیرفعال است.',
+      addonExtraDaysDisabled: 'خرید زمان اضافه هم‌اکنون توسط مدیریت غیرفعال است.',
+      addonPendingVerify: 'سفارش افزودنی ثبت شد و در حال تطبیق نهایی با سرور است.',
     },
     shop: {
       title: 'خرید سرویس',
@@ -421,6 +432,9 @@ export const coreFa = {
       firstPurchaseBadge: 'تخفیف خرید اول',
       usdtPriceBadge: '{amount} تتر',
       currencyUnavailableBadge: 'نرخ در دسترس نیست',
+      currencyRateUnavailable:
+        'نرخ زنده ارز هم‌اکنون در دسترس نیست یا منقضی شده است؛ لطفاً کمی بعد دوباره تلاش کنید.',
+      priceChangedRetry: 'قیمت بسته تغییر کرده است؛ لطفاً صفحه را تازه‌سازی و دوباره تلاش کنید.',
       checkoutNoteLabel: 'یادداشت بسته',
       orderModalTitle: 'پیش‌فاکتور سفارش',
       confirmOrder: 'تأیید و پرداخت از کیف پول',
@@ -627,6 +641,8 @@ export const coreFa = {
         'پرداخت کارت‌به‌کارت برای حساب شما محدود شده است. می‌توانید از روش پرداخت دیگر استفاده کنید یا با پشتیبانی در تماس باشید.',
       cardAccountTooNewDesc:
         'برای استفاده از کارت‌به‌کارت، عمر حساب باید حداقل {days} روز باشد. لطفاً {remaining} روز دیگر مجدداً تلاش کنید یا از پرداخت رمزارزی استفاده نمایید.',
+      cardAccountTooNewGeneric:
+        'حساب شما هنوز به حداقل عمر مجاز برای پرداخت کارت‌به‌کارت نرسیده است. لطفاً از روش دیگر استفاده کنید یا با پشتیبانی تماس بگیرید.',
       backToAmount: 'تغییر مبلغ',
       transferBalanceButton: 'انتقال موجودی',
       transferModalTitle: 'انتقال موجودی به کاربر دیگر',
@@ -733,6 +749,7 @@ export const coreFa = {
       noActiveServiceHint:
         'پس از خرید یا دریافت سرویس فعال، دکمهٔ اتصال مستقیم همین‌جا فعال می‌شود.',
       emptyOs: 'راهنمایی برای این سیستم‌عامل فعال نیست.',
+      disabledError: 'بخش آموزش اتصال هم‌اکنون غیرفعال است.',
       copyLinkFallback: 'لینک اشتراک سرویس کپی شد؛ در اپلیکیشن Paste کنید.',
     },
   },

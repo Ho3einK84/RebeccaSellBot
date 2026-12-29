@@ -439,6 +439,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     packagesData?.volumePricingTiers ?? settings?.customVolume?.tiers ?? [];
   const transactions = transactionsData?.transactions ?? [];
   const wheelReady = Boolean(luckyWheel?.enabled && luckyWheel?.canSpin);
+  const tutorialsEnabled = settings?.tutorialsEnabled !== false;
 
   const handleOpenRenewalModal = (config: UserConfigRecord) => {
     setCheckoutModal({
@@ -744,7 +745,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   onOpenService={handleOpenServiceFromDashboard}
                   onRenewConfig={handleOpenRenewalModal}
                   onTrialClaimed={(res) => setTrialResult(res)}
-                  onOpenTutorials={() => setIsTutorialsOpen(true)}
+                  onOpenTutorials={tutorialsEnabled ? () => setIsTutorialsOpen(true) : undefined}
                   onNotify={(msg, type) => notify(msg, type ?? 'success')}
                 />
               )}
@@ -780,7 +781,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                     onGoToShop={() => switchTab('shop')}
                     onRenewConfig={handleOpenRenewalModal}
                     onTrialClaimed={(res) => setTrialResult(res)}
-                    onOpenTutorials={() => setIsTutorialsOpen(true)}
+                    onOpenTutorials={tutorialsEnabled ? () => setIsTutorialsOpen(true) : undefined}
                     onNotify={(msg, type) => notify(msg, type ?? 'success')}
                   />
                 )}
@@ -921,7 +922,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               switchTab('wallet');
             }}
             onGoToServices={() => switchTab('services')}
-            onOpenTutorials={() => setIsTutorialsOpen(true)}
+            onOpenTutorials={tutorialsEnabled ? () => setIsTutorialsOpen(true) : undefined}
             onSuccess={(msg) => {
               setWalletDeficit(null);
               notify(msg, 'success');
@@ -930,7 +931,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         )}
 
         {/* Structured OS Device Tutorials Modal */}
-        {isTutorialsOpen && (
+        {isTutorialsOpen && tutorialsEnabled && (
           <UserTutorialsModal
             isOpen={isTutorialsOpen}
             onClose={() => setIsTutorialsOpen(false)}

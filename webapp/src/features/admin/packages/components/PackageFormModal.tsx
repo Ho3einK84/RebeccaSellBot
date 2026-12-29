@@ -10,6 +10,7 @@ import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import type {
   AdminCategoryDto,
+  AdminCurrencyRateDto,
   AdminPackageDto,
   AdminTargetPanelDto,
   CreateAdminPackagePayload,
@@ -18,7 +19,9 @@ import type {
 import {
   computePackageUnitPrice,
   formatBilingualPackageName,
+  parseNonNegativeDecimalInput,
   parsePositiveIntInput,
+  previewUsdtPriceToman,
   suggestPackageId,
   validatePackageForm,
   type OverrideTriState,
@@ -33,6 +36,8 @@ interface PackageFormModalProps {
   existingPackages: readonly AdminPackageDto[];
   categories: readonly AdminCategoryDto[];
   targets: readonly AdminTargetPanelDto[];
+  currencyRate?: AdminCurrencyRateDto | null;
+  currencyRoundingStep?: 100 | 1000 | 10000;
   isSubmitting: boolean;
   onClose: () => void;
   onCreate: (payload: CreateAdminPackagePayload) => Promise<void>;
@@ -75,13 +80,15 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
   existingPackages,
   categories,
   targets,
+  currencyRate,
+  currencyRoundingStep = 1000,
   isSubmitting,
   onClose,
   onCreate,
   onUpdate,
 }) => {
   const { t, locale } = useLanguage();
-  const { formatMoney } = useFormatters();
+  const { formatMoney, formatNumber } = useFormatters();
 
   const [values, setValues] = useState<PackageFormValues>(DEFAULT_VALUES);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
@@ -160,12 +167,23 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
     return false;
   }, [values.panelId, values.serviceId, targetsById]);
 
+  const usdtPreviewToman = useMemo(() => {
+    if (values.priceCurrency !== 'USDT' || !currencyRate?.fresh) return null;
+    const dec = parseNonNegativeDecimalInput(values.currencyPrice ?? '');
+    if (dec === null || dec <= 0) return null;
+    const step = currencyRate.roundingStep ?? currencyRoundingStep;
+    return previewUsdtPriceToman(dec, currencyRate.rateToman, step);
+  }, [values.priceCurrency, values.currencyPrice, currencyRate, currencyRoundingStep]);
+
   const liveUnitPrice = useMemo(() => {
     const gb = parsePositiveIntInput(values.gbAmount);
-    const price = parsePositiveIntInput(values.price);
-    if (!gb || !price) return null;
-    return computePackageUnitPrice(price, gb);
-  }, [values.gbAmount, values.price]);
+    const effectivePrice =
+      values.priceCurrency === 'USDT' && usdtPreviewToman !== null
+        ? usdtPreviewToman
+        : parsePositiveIntInput(values.price);
+    if (!gb || !effectivePrice) return null;
+    return computePackageUnitPrice(effectivePrice, gb);
+  }, [values.gbAmount, values.price, values.priceCurrency, usdtPreviewToman]);
 
   const fieldError = (field: string): string | null => {
     const issue = issues.find((item) => item.field === field);
@@ -364,6 +382,7 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       closeOnBackdrop={!isSubmitting}
+      busy={isSubmitting}
       maxWidth="lg"
       icon={
         <IconTile tone="brand" size="sm">
@@ -944,6 +963,32 @@ export const PackageFormModal: React.FC<PackageFormModalProps> = ({
               </div>
             )}
           </div>
+
+          {values.priceCurrency === 'USDT' &&
+            (currencyRate && currencyRate.fresh ? (
+              usdtPreviewToman !== null && (
+                <div className="p-2.5 rounded-ctl bg-ok-soft/60 border border-ok/25 text-xs text-ink space-y-1">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-semibold text-ok-fg">
+                      {t('admin.packages.form.usdtLivePreviewTitle')}
+                    </span>
+                    <strong className="font-bold text-ink tnum">
+                      <bdi dir="ltr">{formatMoney(usdtPreviewToman)}</bdi> {t('common.currency')}
+                    </strong>
+                  </div>
+                  <div className="text-[11px] text-ink-soft tnum">
+                    {t('admin.packages.form.usdtLivePreviewMeta', {
+                      rate: formatMoney(currencyRate.rateToman),
+                      step: formatNumber(currencyRate.roundingStep ?? currencyRoundingStep),
+                    })}
+                  </div>
+                </div>
+              )
+            ) : (
+              <AlertBanner tone="warn">
+                {t('admin.packages.form.usdtRateUnavailableWarn')}
+              </AlertBanner>
+            ))}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

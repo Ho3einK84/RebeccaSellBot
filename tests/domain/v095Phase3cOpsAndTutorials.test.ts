@@ -473,11 +473,15 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
       });
       expect(summaryRes.statusCode).toBe(200);
       const summary = summaryRes.json() as {
-        reportGroup: { configured: boolean; dailyReportEnabled: boolean };
-        tutorials: { totalCount: number; enabledCount: number };
+        reportGroup: { enabled: boolean; configured: boolean; dailyReportEnabled: boolean };
+        tutorials: { enabled: boolean; totalCount: number; enabledCount: number };
       };
-      expect(summary.reportGroup).toEqual({ configured: true, dailyReportEnabled: true });
-      expect(summary.tutorials).toEqual({ totalCount: 2, enabledCount: 1 });
+      expect(summary.reportGroup).toEqual({
+        enabled: true,
+        configured: true,
+        dailyReportEnabled: true,
+      });
+      expect(summary.tutorials).toEqual({ enabled: true, totalCount: 2, enabledCount: 1 });
 
       // POST /api/admin/tutorials/reset
       const resetRes = await app.inject({

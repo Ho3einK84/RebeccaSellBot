@@ -125,30 +125,54 @@ export function registerAdminReportGroupAndTutorialRoutes(
       return reply.code(503).send({ error: 'Tutorial service unavailable' });
     }
     return reply.code(200).send({
+      enabled: svc.isEnabled(),
+      disabledOs: svc.getDisabledOs(),
       tutorials: svc.listTutorials({ includeDisabled: true }),
     });
   });
 
   adminScope.put<{
-    Body: { tutorials?: unknown[] };
+    Body: { tutorials?: unknown[]; enabled?: boolean; disabledOs?: string[] };
   }>('/api/admin/tutorials', async (request, reply) => {
     const svc = resolveTutorialService();
     if (!svc) {
       return reply.code(503).send({ error: 'Tutorial service unavailable' });
     }
-    if (!Array.isArray(request.body?.tutorials)) {
-      return reply.code(400).send({ error: 'tutorials array is required' });
+    const body = request.body ?? {};
+    const hasTutorials = body.tutorials !== undefined;
+    const hasSettings = typeof body.enabled === 'boolean' || Array.isArray(body.disabledOs);
+    if (!hasTutorials && !hasSettings) {
+      return reply.code(400).send({ error: 'tutorials array or toggle settings required' });
+    }
+    if (hasTutorials && !Array.isArray(body.tutorials)) {
+      return reply.code(400).send({ error: 'tutorials must be an array' });
     }
     try {
-      const saved = await svc.saveTutorials(request.body.tutorials);
+      if (hasSettings) {
+        await svc.updateSettings({
+          ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+          ...(Array.isArray(body.disabledOs) ? { disabledOs: body.disabledOs } : {}),
+        });
+      }
+      const saved = hasTutorials
+        ? await svc.saveTutorials(body.tutorials!)
+        : svc.listTutorials({ includeDisabled: true });
       await services.userService.recordAdminAction({
         actorTelegramId: request.userSession!.telegramId,
         action: 'admin_update_tutorials',
         entityType: 'device_tutorials',
         entityId: 'all',
-        metadata: { count: saved.length },
+        metadata: {
+          enabled: svc.isEnabled(),
+          disabledOs: svc.getDisabledOs(),
+          count: saved.length,
+        },
       });
-      return reply.code(200).send({ tutorials: saved });
+      return reply.code(200).send({
+        enabled: svc.isEnabled(),
+        disabledOs: svc.getDisabledOs(),
+        tutorials: saved,
+      });
     } catch (err) {
       const code = err instanceof Error ? err.message : 'INVALID_TUTORIALS';
       return reply.code(400).send({ error: code, code });
@@ -160,6 +184,7 @@ export function registerAdminReportGroupAndTutorialRoutes(
     if (!svc) {
       return reply.code(503).send({ error: 'Tutorial service unavailable' });
     }
+    await svc.updateSettings({ enabled: true, disabledOs: [] });
     const defaults = await svc.resetToDefaults();
     await services.userService.recordAdminAction({
       actorTelegramId: request.userSession!.telegramId,
@@ -167,6 +192,10 @@ export function registerAdminReportGroupAndTutorialRoutes(
       entityType: 'device_tutorials',
       entityId: 'defaults',
     });
-    return reply.code(200).send({ tutorials: defaults });
+    return reply.code(200).send({
+      enabled: svc.isEnabled(),
+      disabledOs: svc.getDisabledOs(),
+      tutorials: defaults,
+    });
   });
 }

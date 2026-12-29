@@ -601,9 +601,11 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
     statusActivePurchaseGifts: '{count} active',
     statusFraudOpenFlags: '{count} open flags',
     statusReportGroupActive: 'Group linked',
+    statusReportGroupPaused: 'Paused',
     statusReportGroupOff: 'Not configured',
     statusDailyReportOn: 'Daily report on',
     statusTutorialsActive: '{count} active guides',
+    statusTutorialsOff: 'Disabled',
     openModule: 'Manage',
     openInBot: 'Open in Bot',
     sectionActiveTitle: 'Active in WebApp',
@@ -701,6 +703,7 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
     minAccountDaysLabel: 'Min Account Age for Card-to-Card (days)',
     minAccountDaysDesc:
       'Accounts newer than this threshold cannot view bank cards unless whitelisted. Set 0 to disable.',
+    validationMinAccountDays: 'Minimum account age must be an integer between 0 and 3650 days.',
   },
   paymentGateways: {
     title: 'Automated Payment Gateways',
@@ -1027,6 +1030,10 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
       currencyPricePlaceholder: 'e.g. 2.50',
       currencyPriceHint:
         'Converted live to Toman with configured rounding step (fail-closed if rate stale).',
+      usdtLivePreviewTitle: 'Live Customer Price Preview (Toman)',
+      usdtLivePreviewMeta: 'Live rate: {rate} T/USDT · Rounding step: {step} T',
+      usdtRateUnavailableWarn:
+        'Live USDT rate is currently unavailable or stale; USDT plan sales automatically pause (fail-closed) until a fresh rate is available.',
       firstPurchasePriceLabel: 'First-Purchase Special Price (Toman)',
       firstPurchasePricePlaceholder: 'Empty = Same as regular price',
       firstPurchasePriceHint:
@@ -1203,11 +1210,13 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
       lowStockThresholdHint:
         'Show a low-stock warning badge when remaining stock is at or below this number (1–1000).',
       currencySectionTitle: 'USDT Currency Pricing',
+      currencyLiveRateBadge: 'Live rate: {rate} T',
+      currencyRateUnavailableBadge: 'Rate unavailable/stale',
       currencyRoundingStepLabel: 'Toman Rounding Step (USDT Plans)',
       currencyRateMaxAgeLabel: 'Max Live Rate Age (Minutes)',
       currencyRateMaxAgeHint:
         'Fail-closed guard: USDT plans pause if rate is older than this (5–1440 min).',
-      addonsSectionTitle: 'Service Add-ons (No Traffic Reset)',
+      addonsSectionTitle: 'Service Add-ons & Next-Plan Queue (No Traffic Reset)',
       addonExtraGbEnabledLabel: 'Enable Extra Traffic (GB) Add-on',
       addonExtraGbPriceLabel: 'Extra GB Price (Toman / GB)',
       addonExtraGbMinLabel: 'Min Extra GB',
@@ -1216,6 +1225,9 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
       addonExtraDaysPriceLabel: 'Extra Day Price (Toman / Day)',
       addonExtraDaysMinLabel: 'Min Extra Days',
       addonExtraDaysMaxLabel: 'Max Extra Days',
+      nextPlansEnabledLabel: 'Enable Next-Plan Reservation Queue',
+      nextPlansEnabledHint:
+        'Allow users to queue renewals as the next cycle on supported panels. Turning off hides the option and blocks API requests.',
       savePolicies: 'Save Policies',
     },
     simulator: {
@@ -2326,6 +2338,7 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
     statusGranted: 'Granted',
     statusClawedBack: 'Clawed Back',
     createdNotify: 'Purchase gift offer created.',
+    updatedNotify: 'Purchase gift offer updated.',
     deletedNotify: 'Purchase gift offer deleted.',
     validationTitle: 'Offer title is required.',
     validationValue: 'Reward value must be a positive integer.',
@@ -2354,11 +2367,17 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
     approvedNotify: 'Flag approved and held reward released.',
     rejectedNotify: 'Flag rejected and suspension kept.',
     settingsSavedNotify: 'Referral anti-fraud settings saved.',
+    validationThresholds:
+      'Invalid thresholds: Burst max (2–100), Burst window (5–1440 min), Idle min invited (3–1000).',
   },
   reportGroup: {
     title: 'Telegram Report Group & Daily Digest',
     subtitle:
       'Route live events into dedicated Forum Topics (with receipt approve/reject) + daily business report',
+    enabledLabel: 'Enable Report Group Routing',
+    enabledDesc:
+      'Pause routing to the supergroup without deleting your Chat ID or Topic IDs; alerts fall back to admin DMs.',
+    validationTopicId: 'Each topic thread ID must be a positive integer (or blank for General).',
     chatIdLabel: 'Supergroup Chat ID',
     chatIdHint:
       'Add the bot as admin in your supergroup (with topic & post permissions) and enter its negative ID like -1001234567890. Blank = disabled.',
@@ -2395,6 +2414,12 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
   tutorials: {
     title: 'Device Connection Tutorials',
     subtitle: 'Manage OS setup guides, download links, and steps synced across Bot & Mini App',
+    globalEnabledLabel: 'Enable Connection Guides for Users',
+    globalEnabledDesc:
+      'When turned off, the tutorials button is completely hidden in both Telegram Bot and Mini App.',
+    globalDisabledNotice: 'Device tutorials are currently disabled and hidden from users.',
+    osEnabledLabel: 'Enable {os} Guides',
+    osEnabledHint: 'When turned off, this platform tab is hidden in Telegram and Mini App.',
     osAndroid: 'Android',
     osIos: 'iOS',
     osWindows: 'Windows',

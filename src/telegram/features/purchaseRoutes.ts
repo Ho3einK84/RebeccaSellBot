@@ -7,6 +7,7 @@ import { formatPurchaseGiftRewardLabel } from '../../domain/services/PurchaseGif
 import { InventoryUnavailableError } from '../../domain/services/InventoryService.js';
 import { safeListActiveDiscounts } from '../../domain/services/CatalogDiscountService.js';
 import { onHoldDefaultEnabled } from '../../domain/services/FeatureSettings.js';
+import { hasActiveDeviceTutorials } from './tutorialRoutes.js';
 import {
   resolvePackagePolicyPricing,
   type PackageOption,
@@ -546,11 +547,11 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
         .text(t(ctx, 'subscription_view_detail'), callbackData('config', 'view', createdConfigId))
         .row();
     }
-    navKeyboard
-      .text(t(ctx, 'menu_my_configs'), 'subs:page:1')
-      .text(t(ctx, 'menu_tutorials'), 'tut:menu')
-      .row()
-      .text(t(ctx, 'menu_back_main'), 'nav:main');
+    navKeyboard.text(t(ctx, 'menu_my_configs'), 'subs:page:1');
+    if (hasActiveDeviceTutorials(ctx)) {
+      navKeyboard.text(t(ctx, 'menu_tutorials'), 'tut:menu');
+    }
+    navKeyboard.row().text(t(ctx, 'menu_back_main'), 'nav:main');
 
     await ctx.reply(t(ctx, 'navigation_continue_hint'), {
       reply_markup: navKeyboard,

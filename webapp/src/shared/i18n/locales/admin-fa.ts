@@ -597,9 +597,11 @@ export const adminFa = {
     statusActivePurchaseGifts: '{count} پیشنهاد فعال',
     statusFraudOpenFlags: '{count} گزارش باز',
     statusReportGroupActive: 'گروه متصل',
+    statusReportGroupPaused: 'موقتاً متوقف',
     statusReportGroupOff: 'تنظیم‌نشده',
     statusDailyReportOn: 'گزارش روزانه فعال',
     statusTutorialsActive: '{count} راهنما فعال',
+    statusTutorialsOff: 'غیرفعال',
     openModule: 'مدیریت بخش',
     openInBot: 'باز کردن در ربات',
     sectionActiveTitle: 'فعال در وب‌اپ',
@@ -688,6 +690,7 @@ export const adminFa = {
     deletedNotify: 'کارت بانکی حذف شد.',
     importedNotify: 'کارت پیش‌فرض به لیست منتقل شد.',
     settingsSavedNotify: 'تنظیمات کارت‌به‌کارت ذخیره شد.',
+    validationMinAccountDays: 'حداقل عمر حساب باید عددی بین ۰ تا ۳۶۵۰ روز باشد.',
     validationCardNumber: 'شماره کارت باید ۱۲ تا ۲۴ رقم باشد.',
     validationCardHolder: 'نام صاحب حساب الزامی است.',
     allowedGroupsLabel: 'اختصاص به گروه‌های کاربری (VIP)',
@@ -1019,6 +1022,10 @@ export const adminFa = {
       currencyPricePlaceholder: 'مثلاً 2.50',
       currencyPriceHint:
         'با نرخ زنده و گام گرد کردن به تومان تبدیل می‌شود (در صورت قدیمی بودن نرخ، فروش متوقف می‌شود).',
+      usdtLivePreviewTitle: 'پیش‌نمایش قیمت نهایی مشتری (تومان)',
+      usdtLivePreviewMeta: 'نرخ زنده: {rate} ت/دلار · گام گرد کردن: {step} ت',
+      usdtRateUnavailableWarn:
+        'نرخ زنده تتر هم‌اکنون در دسترس نیست یا منقضی شده است؛ تا دریافت نرخ تازه، فروش بسته‌های ارزی به صورت امن (fail-closed) متوقف می‌ماند.',
       firstPurchasePriceLabel: 'قیمت ویژه خرید اول (تومان)',
       firstPurchasePricePlaceholder: 'خالی = همان قیمت عادی',
       firstPurchasePriceHint:
@@ -1194,11 +1201,13 @@ export const adminFa = {
       lowStockThresholdHint:
         'وقتی موجودی کمتر یا مساوی این عدد شود، هشدار موجودی کم نمایش داده می‌شود (۱ تا ۱۰۰۰).',
       currencySectionTitle: 'قیمت‌گذاری ارزی (USDT)',
+      currencyLiveRateBadge: 'نرخ زنده: {rate} ت',
+      currencyRateUnavailableBadge: 'نرخ زنده نامعتبر/قدیمی',
       currencyRoundingStepLabel: 'گام گرد کردن تومانی (پلن‌های ارزی)',
       currencyRateMaxAgeLabel: 'حداکثر عمر مجاز نرخ ارز (دقیقه)',
       currencyRateMaxAgeHint:
         'سپر ایمنی: اگر نرخ ارز از این مدت قدیمی‌تر باشد، فروش پلن‌های ارزی متوقف می‌شود (۵ تا ۱۴۴۰ دقیقه).',
-      addonsSectionTitle: 'افزودنی‌های سرویس (بدون ریست مصرف)',
+      addonsSectionTitle: 'افزودنی‌های سرویس و رزرو دوره بعدی (بدون ریست مصرف)',
       addonExtraGbEnabledLabel: 'فعال‌سازی خرید حجم اضافه (GB)',
       addonExtraGbPriceLabel: 'قیمت هر گیگابایت اضافه (تومان)',
       addonExtraGbMinLabel: 'حداقل حجم اضافه (GB)',
@@ -1207,6 +1216,9 @@ export const adminFa = {
       addonExtraDaysPriceLabel: 'قیمت هر روز اضافه (تومان)',
       addonExtraDaysMinLabel: 'حداقل روز اضافه',
       addonExtraDaysMaxLabel: 'حداکثر روز اضافه',
+      nextPlansEnabledLabel: 'فعال‌سازی رزرو دوره بعدی (Next Plans)',
+      nextPlansEnabledHint:
+        'اجازه می‌دهد کاربران بسته تمدید را برای دوره بعد در صف قرار دهند (فقط روی پنل‌های پشتیبانی‌کننده). با خاموش کردن، دکمه رزرو مخفی و API مسدود می‌شود.',
       savePolicies: 'ذخیره سیاست‌ها',
     },
     simulator: {
@@ -2316,6 +2328,7 @@ export const adminFa = {
     statusGranted: 'اعطاشده',
     statusClawedBack: 'بازپس‌گرفته‌شده',
     createdNotify: 'پیشنهاد هدیه با موفقیت ثبت شد.',
+    updatedNotify: 'پیشنهاد هدیه به‌روزرسانی شد.',
     deletedNotify: 'پیشنهاد هدیه حذف شد.',
     validationTitle: 'عنوان پیشنهاد الزامی است.',
     validationValue: 'مقدار هدیه باید عدد صحیح مثبت باشد.',
@@ -2343,11 +2356,17 @@ export const adminFa = {
     approvedNotify: 'گزارش تأیید و پاداش معلق آزاد شد.',
     rejectedNotify: 'گزارش رد شد و تعلیق حفظ گردید.',
     settingsSavedNotify: 'تنظیمات ضدتقلب رفرال ذخیره شد.',
+    validationThresholds:
+      'مقادیر نامعتبر است: حداکثر ثبت‌نام (۲ تا ۱۰۰)، بازه زمانی (۵ تا ۱۴۴۰ دقیقه) و زیرمجموعه غیرفعال (۳ تا ۱۰۰۰).',
   },
   reportGroup: {
     title: 'گروه گزارش تلگرام و گزارش روزانه',
     subtitle:
       'ارسال خودکار رویدادها در تاپیک‌های جداگانهٔ سوپرگروه (با دکمهٔ تأیید/رد رسید) + گزارش روزانه',
+    enabledLabel: 'فعال‌سازی ارسال به گروه گزارش',
+    enabledDesc:
+      'با خاموش کردن این کلید، شناسه گروه و تاپیک‌ها حفظ می‌شوند ولی ارسال اعلان به گروه متوقف شده و اعلان‌ها به ادمین‌ها برمی‌گردند.',
+    validationTopicId: 'شناسه هر تاپیک باید عدد صحیح مثبت (یا خالی برای General) باشد.',
     chatIdLabel: 'شناسه عددی سوپرگروه (Chat ID)',
     chatIdHint:
       'ربات را در سوپرگروه ادمین کنید (با دسترسی ارسال پیام و تاپیک) و شناسه منفی مانند -1001234567890 وارد کنید. خالی = غیرفعال.',
@@ -2383,6 +2402,14 @@ export const adminFa = {
   tutorials: {
     title: 'مدیریت آموزش اتصال دستگاه‌ها',
     subtitle: 'ویرایش اپلیکیشن‌ها، لینک دانلود و مراحل اتصال همگام بین ربات تلگرام و مینی‌اپ',
+    globalEnabledLabel: 'نمایش بخش آموزش اتصال به کاربران',
+    globalEnabledDesc:
+      'در صورت خاموش بودن، دکمه آموزش اتصال در منوی ربات تلگرام و مینی‌اپ کامل مخفی می‌شود.',
+    globalDisabledNotice:
+      'بخش آموزش اتصال هم‌اکنون برای کاربران غیرفعال و مخفی است.',
+    osEnabledLabel: 'فعال بودن راهنمای {os}',
+    osEnabledHint:
+      'در صورت خاموش بودن، این سیستم‌عامل در تلگرام و مینی‌اپ نمایش داده نمی‌شود.',
     osAndroid: 'اندروید',
     osIos: 'آیفون (iOS)',
     osWindows: 'ویندوز',

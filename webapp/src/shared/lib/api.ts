@@ -131,6 +131,8 @@ import type {
   AdminReportTopicKey,
   UpdateAdminReportGroupPayload,
   DeviceTutorialAppDto,
+  AdminTutorialsResponse,
+  UpdateAdminTutorialsPayload,
 } from '@/shared/types/admin.js';
 import type {
   UserBootstrapResponse,
@@ -1997,19 +1999,19 @@ export const api = {
       timeoutMs: 45_000,
     }),
 
-  getAdminTutorials: (): Promise<{ tutorials: DeviceTutorialAppDto[] }> =>
-    request<{ tutorials: DeviceTutorialAppDto[] }>('/api/admin/tutorials'),
+  getAdminTutorials: (): Promise<AdminTutorialsResponse> =>
+    request<AdminTutorialsResponse>('/api/admin/tutorials'),
 
   updateAdminTutorials: (
-    tutorials: DeviceTutorialAppDto[]
-  ): Promise<{ tutorials: DeviceTutorialAppDto[] }> =>
-    request<{ tutorials: DeviceTutorialAppDto[] }>('/api/admin/tutorials', {
+    payload: DeviceTutorialAppDto[] | UpdateAdminTutorialsPayload
+  ): Promise<AdminTutorialsResponse> =>
+    request<AdminTutorialsResponse>('/api/admin/tutorials', {
       method: 'PUT',
-      body: JSON.stringify({ tutorials }),
+      body: JSON.stringify(Array.isArray(payload) ? { tutorials: payload } : payload),
     }),
 
-  resetAdminTutorials: (): Promise<{ tutorials: DeviceTutorialAppDto[] }> =>
-    request<{ tutorials: DeviceTutorialAppDto[] }>('/api/admin/tutorials/reset', {
+  resetAdminTutorials: (): Promise<AdminTutorialsResponse> =>
+    request<AdminTutorialsResponse>('/api/admin/tutorials/reset', {
       method: 'POST',
     }),
 

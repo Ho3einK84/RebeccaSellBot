@@ -486,6 +486,7 @@ export function buildAdminSalesHubKeyboard(ctx: MenuContext): InlineKeyboard {
     .text(t(ctx, 'admin_sales_trial_button'), 'adm:trl')
     .text(t(ctx, 'admin_sales_growth_button'), 'adm:grw')
     .row()
+    .text(t(ctx, 'admin_sales_addons_button'), 'adm:add')
     .text(t(ctx, 'admin_groups_button'), 'adm:grp:l')
     .row();
   return appendAdminFooterNav(kb, ctx, {

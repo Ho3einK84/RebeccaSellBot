@@ -9,6 +9,7 @@ import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useSubmitGuard } from '@/shared/hooks/useSubmitGuard.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type { ConfigRefundQuoteResponse, UserConfigRecord } from '@/shared/types/userPortal.js';
 
@@ -86,6 +87,8 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
         return t('user.services.refundReasonWindowExpired');
       case 'referral_reward_attached':
         return t('user.services.refundReasonReferral');
+      case 'gift_reward_used':
+        return t('user.services.refundReasonGiftUsed');
       default:
         return t('user.services.refundReasonOther');
     }
@@ -122,11 +125,7 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
           return;
         }
         triggerHaptic('error');
-        const msg =
-          err instanceof ApiClientError && err.code === 'PANEL_DOWN'
-            ? t('user.services.panelDownError')
-            : t('common.error');
-        onNotify(msg, 'error');
+        onNotify(mapApiErrorToMessage(err, t), 'error');
       } finally {
         setIsExecuting(false);
       }
@@ -138,6 +137,7 @@ export const ConfigDeleteRefundModal: React.FC<ConfigDeleteRefundModalProps> = (
       isOpen={isOpen}
       onClose={isExecuting ? () => undefined : onClose}
       maxWidth="sm"
+      busy={isExecuting}
       closeOnBackdrop={!isExecuting}
       hideCloseButton={isExecuting}
       title={t('user.services.deleteModalTitle')}

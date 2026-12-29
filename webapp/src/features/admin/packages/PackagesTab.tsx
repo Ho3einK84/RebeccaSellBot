@@ -578,6 +578,7 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
                 <CustomTariffsSection
                   customPricing={customPricingData}
                   policies={policies}
+                  currencyRate={packagesData.currencyRate ?? null}
                   isUpdatingCustomSettings={adminPkg.isUpdatingCustomSettings}
                   isUpdatingPolicies={adminPkg.isUpdatingPolicies}
                   isReorderingOverrides={adminPkg.isReorderingOverrides}
@@ -613,6 +614,8 @@ export const PackagesTab: React.FC<PackagesTabProps> = ({ onNotify }) => {
         existingPackages={packages}
         categories={categories}
         targets={targets}
+        currencyRate={packagesData?.currencyRate ?? null}
+        currencyRoundingStep={policies.currencyPriceRoundingStep ?? 1000}
         isSubmitting={adminPkg.isCreatingPackage || adminPkg.isUpdatingPackage}
         onClose={() => setPkgModalOpen(false)}
         onCreate={async (payload) => {

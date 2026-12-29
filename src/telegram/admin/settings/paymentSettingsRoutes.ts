@@ -1,6 +1,7 @@
 import { InlineKeyboard } from 'grammy';
 import { parseBankCardsJson } from '../../../domain/services/PaymentService.js';
 import {
+  cardPaymentMinAccountDays,
   forappEnabled,
   nowpaymentsEnabled,
   paymentMessageAutoDeleteHours,
@@ -33,6 +34,7 @@ export async function renderPaymentSettingsScreen(
   const configuredCards = parseBankCardsJson(ts.getSetting('bank_cards_json', '[]'));
   const activeCardsCount = configuredCards.filter((c) => c.enabled).length;
   const uniqueOn = uniqueTopupAmountEnabled(ts);
+  const minCardDays = cardPaymentMinAccountDays(ts, 0);
   const autoDeleteHours = paymentMessageAutoDeleteHours(ts, 0);
   const transferOn = ts.getSettingBool('wallet_transfer_enabled', true);
   const transferMin = ts.getSettingNum('wallet_transfer_min_amount', 5000);
@@ -73,6 +75,13 @@ export async function renderPaymentSettingsScreen(
           {
             label: t(ctx, 'admin_setting_unique_topup_amount_enabled'),
             value: buildStatusBadge(ctx, uniqueOn ? 'active' : 'inactive'),
+          },
+          {
+            label: t(ctx, 'admin_setting_card_payment_min_account_days'),
+            value:
+              minCardDays === 0
+                ? t(ctx, 'admin_setting_disabled_zero')
+                : `${localizedNumber(minCardDays, ctx)} ${t(ctx, 'days_unit')}`,
           },
           {
             label: t(ctx, 'admin_setting_payment_message_auto_delete_hours'),
@@ -170,6 +179,17 @@ export async function renderPaymentSettingsScreen(
     .text(
       `${t(ctx, 'admin_setting_unique_topup_amount_enabled')}: ${uniqueOn ? '🟢' : '⚪'}`,
       'adm:cfg:tg:unique_topup_amount_enabled:pay'
+    )
+    .row()
+    .text(
+      truncateButtonLabel(
+        `${t(ctx, 'admin_setting_card_payment_min_account_days')}: ${
+          minCardDays === 0
+            ? t(ctx, 'admin_setting_disabled_zero')
+            : `${localizedNumber(minCardDays, ctx)} ${t(ctx, 'days_unit')}`
+        }`
+      ),
+      'adm:cfg:ed:card_payment_min_account_days:pay'
     )
     .row()
     .text(

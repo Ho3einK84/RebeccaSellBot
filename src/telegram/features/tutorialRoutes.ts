@@ -32,15 +32,32 @@ function resolveTutorialService(ctx: MenuContext): TutorialService | null {
   return null;
 }
 
+export function hasActiveDeviceTutorials(ctx: MenuContext): boolean {
+  const svc = resolveTutorialService(ctx);
+  return Boolean(svc?.hasActiveTutorials());
+}
+
 export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
-  const kb = new InlineKeyboard()
-    .text(t(ctx, 'tutorial_os_android'), 'tut:os:android')
-    .text(t(ctx, 'tutorial_os_ios'), 'tut:os:ios')
-    .row()
-    .text(t(ctx, 'tutorial_os_windows'), 'tut:os:windows')
-    .text(t(ctx, 'tutorial_os_macos'), 'tut:os:macos')
-    .row()
-    .text(t(ctx, 'menu_back_main'), 'nav:main');
+  const svc = resolveTutorialService(ctx);
+  const activeOsList = svc ? svc.listActiveOs() : [];
+  if (activeOsList.length === 0) {
+    await renderScreen(
+      ctx,
+      buildUserEmptyState('📘', t(ctx, 'tutorial_menu_title'), t(ctx, 'tutorial_empty')),
+      {
+        parse_mode: 'Markdown',
+        reply_markup: new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main'),
+      }
+    );
+    return;
+  }
+
+  const kb = new InlineKeyboard();
+  activeOsList.forEach((os, idx) => {
+    kb.text(t(ctx, OS_LABEL_KEYS[os]), `tut:os:${os}`);
+    if (idx % 2 === 1 || idx === activeOsList.length - 1) kb.row();
+  });
+  kb.text(t(ctx, 'menu_back_main'), 'nav:main');
 
   await renderScreen(
     ctx,
@@ -55,7 +72,11 @@ export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
 
 async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void> {
   const svc = resolveTutorialService(ctx);
-  const items = svc ? svc.listTutorials({ os, includeDisabled: false }) : [];
+  if (!svc || !svc.isEnabled()) {
+    await renderTutorialsMenu(ctx);
+    return;
+  }
+  const items = svc.listTutorials({ os, includeDisabled: false });
   const osLabel = t(ctx, OS_LABEL_KEYS[os]);
 
   if (items.length === 0) {
@@ -91,7 +112,13 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
 async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise<void> {
   const svc = resolveTutorialService(ctx);
   const app = svc?.getTutorialById(appId);
-  if (!app || !app.enabled) {
+  if (
+    !svc ||
+    !svc.isEnabled() ||
+    !app ||
+    !app.enabled ||
+    svc.getDisabledOs().includes(app.os)
+  ) {
     await renderTutorialsMenu(ctx);
     return;
   }

@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
-import { Gift, Plus, Trash2, Loader2, Sparkles, Tag, CheckCircle2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Gift, Plus, Pencil, Trash2, Loader2, Sparkles, Tag, CheckCircle2 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -37,6 +38,8 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
 
   const [tab, setTab] = useState<'offers' | 'grants'>('offers');
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [editingGiftId, setEditingGiftId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
   const [triggerType, setTriggerType] = useState<PurchaseGiftTriggerType>('first_purchase');
@@ -50,6 +53,15 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
   const [promoValidDays, setPromoValidDays] = useState('30');
   const [maxUsesPerUser, setMaxUsesPerUser] = useState('1');
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setShowCreateForm(false);
+      setEditingGiftId(null);
+      setConfirmDeleteId(null);
+      setFormError(null);
+    }
+  }, [isOpen]);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.purchaseGifts,
@@ -68,18 +80,63 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
     void queryClient.invalidateQueries({ queryKey: queryKeys.modulesSummary });
   };
 
+  const resetFormState = () => {
+    setShowCreateForm(false);
+    setEditingGiftId(null);
+    setTitle('');
+    setTriggerType('first_purchase');
+    setTargetId('');
+    setMinEarlyDays('3');
+    setRewardType('extra_gb');
+    setRewardValue('5');
+    setPromoDiscountType('discount_percent');
+    setPromoValidDays('30');
+    setMaxUsesPerUser('1');
+    setFormError(null);
+  };
+
+  const openEditForm = (gift: AdminPurchaseGiftDto) => {
+    setEditingGiftId(gift.id);
+    setTitle(gift.title);
+    setTriggerType(gift.triggerType);
+    setTargetId(gift.targetId ?? '');
+    setMinEarlyDays(gift.minEarlyDays != null ? String(gift.minEarlyDays) : '3');
+    setRewardType(gift.rewardType);
+    setRewardValue(String(gift.rewardValue));
+    setPromoDiscountType(gift.promoDiscountType ?? 'discount_percent');
+    setPromoValidDays(gift.promoValidDays != null ? String(gift.promoValidDays) : '30');
+    setMaxUsesPerUser(gift.maxUsesPerUser != null ? String(gift.maxUsesPerUser) : '');
+    setFormError(null);
+    setShowCreateForm(true);
+  };
+
   const createMutation = useMutation({
     mutationFn: api.createAdminPurchaseGift,
     onSuccess: () => {
       invalidateAll();
       onNotify(t('admin.purchaseGifts.createdNotify'), 'success');
-      setShowCreateForm(false);
-      setTitle('');
-      setTargetId('');
-      setFormError(null);
+      resetFormState();
     },
-    onError: (err: Error) => {
-      setFormError(err.message || t('common.error'));
+    onError: (err: unknown) => {
+      setFormError(mapApiErrorToMessage(err, t));
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: Parameters<typeof api.updateAdminPurchaseGift>[1];
+    }) => api.updateAdminPurchaseGift(id, payload),
+    onSuccess: () => {
+      invalidateAll();
+      onNotify(t('admin.purchaseGifts.updatedNotify'), 'success');
+      resetFormState();
+    },
+    onError: (err: unknown) => {
+      setFormError(mapApiErrorToMessage(err, t));
     },
   });
 
@@ -89,23 +146,28 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
     onSuccess: () => {
       invalidateAll();
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteAdminPurchaseGift(id),
     onSuccess: () => {
+      setConfirmDeleteId(null);
       invalidateAll();
       onNotify(t('admin.purchaseGifts.deletedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   if (!isOpen) return null;
 
   const gifts = data?.gifts ?? [];
   const recentGrants = data?.recentGrants ?? [];
-  const isBusy = createMutation.isPending || toggleMutation.isPending || deleteMutation.isPending;
+  const isBusy =
+    createMutation.isPending ||
+    updateMutation.isPending ||
+    toggleMutation.isPending ||
+    deleteMutation.isPending;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,7 +200,7 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
     const parsedPromoDays =
       rewardType === 'promo_code' ? Number(normalizeInputDigits(promoValidDays) || '30') : null;
 
-    createMutation.mutate({
+    const payload = {
       title: cleanTitle,
       triggerType,
       targetId: triggerType === 'package' || triggerType === 'category' ? targetId.trim() : null,
@@ -151,8 +213,13 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
         parsedMaxUses && Number.isSafeInteger(parsedMaxUses) && parsedMaxUses > 0
           ? parsedMaxUses
           : null,
-      active: true,
-    });
+    };
+
+    if (editingGiftId) {
+      updateMutation.mutate({ id: editingGiftId, payload });
+    } else {
+      createMutation.mutate({ ...payload, active: true });
+    }
   };
 
   const formatTriggerLabel = (gift: AdminPurchaseGiftDto): string => {
@@ -197,6 +264,7 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isBusy}
       title={t('admin.purchaseGifts.title')}
       subtitle={t('admin.purchaseGifts.subtitle')}
       icon={
@@ -212,10 +280,7 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
               type="button"
               variant="secondary"
               className="flex-1"
-              onClick={() => {
-                setShowCreateForm(false);
-                setFormError(null);
-              }}
+              onClick={resetFormState}
               disabled={isBusy}
             >
               {t('common.cancel')}
@@ -225,10 +290,10 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
               form="purchase-gift-create-form"
               variant="primary"
               className="flex-1"
-              loading={createMutation.isPending}
+              loading={createMutation.isPending || updateMutation.isPending}
               disabled={isBusy}
             >
-              {t('admin.purchaseGifts.createBtn')}
+              {editingGiftId ? t('common.save') : t('admin.purchaseGifts.createBtn')}
             </Button>
           </div>
         ) : (
@@ -241,8 +306,8 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
               variant="primary"
               className="flex-1"
               onClick={() => {
+                resetFormState();
                 setShowCreateForm(true);
-                setFormError(null);
               }}
               disabled={isBusy}
             >
@@ -267,32 +332,34 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
           {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
 
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-ink block">
+            <label htmlFor="pg-title" className="text-xs font-semibold text-ink block">
               {t('admin.purchaseGifts.titleLabel')}
             </label>
             <input
+              id="pg-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={t('admin.purchaseGifts.titlePlaceholder')}
               maxLength={120}
               required
-              className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+              className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-trigger" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.triggerLabel')}
               </label>
               <select
+                id="pg-trigger"
                 value={triggerType}
                 onChange={(e) => {
                   setTriggerType(e.target.value as PurchaseGiftTriggerType);
                   setTargetId('');
                 }}
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
               >
                 <option value="first_purchase">
                   {t('admin.purchaseGifts.triggerFirstPurchase')}
@@ -306,13 +373,14 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-reward-type" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.rewardTypeLabel')}
               </label>
               <select
+                id="pg-reward-type"
                 value={rewardType}
                 onChange={(e) => setRewardType(e.target.value as PurchaseGiftRewardType)}
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
               >
                 <option value="extra_gb">{t('admin.purchaseGifts.rewardExtraGb')}</option>
                 <option value="extra_days">{t('admin.purchaseGifts.rewardExtraDays')}</option>
@@ -324,29 +392,31 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
 
           {triggerType === 'early_renewal' && (
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-early-days" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.minEarlyDaysLabel')}
               </label>
               <input
+                id="pg-early-days"
                 type="text"
                 inputMode="numeric"
                 dir="ltr"
                 value={minEarlyDays}
                 onChange={(e) => setMinEarlyDays(e.target.value)}
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
               />
             </div>
           )}
 
           {triggerType === 'package' && (
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-target-pkg" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.targetPackageLabel')}
               </label>
               <select
+                id="pg-target-pkg"
                 value={targetId}
                 onChange={(e) => setTargetId(e.target.value)}
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
               >
                 <option value="">—</option>
                 {(packagesData?.packages ?? []).map((p) => (
@@ -360,13 +430,14 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
 
           {triggerType === 'category' && (
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-target-cat" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.targetCategoryLabel')}
               </label>
               <select
+                id="pg-target-cat"
                 value={targetId}
                 onChange={(e) => setTargetId(e.target.value)}
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
               >
                 <option value="">—</option>
                 {(packagesData?.categories ?? []).map((c) => (
@@ -380,32 +451,34 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-reward-val" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.rewardValueLabel')}
               </label>
               <input
+                id="pg-reward-val"
                 type="text"
                 inputMode="numeric"
                 dir="ltr"
                 value={rewardValue}
                 onChange={(e) => setRewardValue(e.target.value)}
                 required
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold text-ink block">
+              <label htmlFor="pg-max-uses" className="text-xs font-semibold text-ink block">
                 {t('admin.purchaseGifts.maxUsesPerUserLabel')}
               </label>
               <input
+                id="pg-max-uses"
                 type="text"
                 inputMode="numeric"
                 dir="ltr"
                 value={maxUsesPerUser}
                 onChange={(e) => setMaxUsesPerUser(e.target.value)}
                 placeholder="∞"
-                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
               />
             </div>
           </div>
@@ -413,31 +486,33 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
           {rewardType === 'promo_code' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-ink block">
+                <label htmlFor="pg-promo-type" className="text-xs font-semibold text-ink block">
                   {t('admin.purchaseGifts.promoTypeLabel')}
                 </label>
                 <select
+                  id="pg-promo-type"
                   value={promoDiscountType}
                   onChange={(e) =>
                     setPromoDiscountType(e.target.value as 'discount_percent' | 'discount_fixed')
                   }
-                  className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-sm outline-none rs-focus"
+                  className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink text-base sm:text-sm outline-none rs-focus"
                 >
                   <option value="discount_percent">%</option>
                   <option value="discount_fixed">{t('common.currency')}</option>
                 </select>
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-ink block">
+                <label htmlFor="pg-promo-days" className="text-xs font-semibold text-ink block">
                   {t('admin.purchaseGifts.promoValidDaysLabel')}
                 </label>
                 <input
+                  id="pg-promo-days"
                   type="text"
                   inputMode="numeric"
                   dir="ltr"
                   value={promoValidDays}
                   onChange={(e) => setPromoValidDays(e.target.value)}
-                  className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                  className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
                 />
               </div>
             </div>
@@ -523,11 +598,45 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
                           size="xs"
                           variant="ghost"
                           disabled={isBusy}
-                          onClick={() => deleteMutation.mutate(gift.id)}
-                          aria-label={t('common.delete')}
+                          onClick={() => openEditForm(gift)}
+                          aria-label={t('common.edit')}
                         >
-                          <Trash2 className="w-3.5 h-3.5 text-danger-fg" />
+                          <Pencil className="w-3.5 h-3.5 text-ink-soft" />
                         </Button>
+                        {confirmDeleteId === gift.id ? (
+                          <div className="flex items-center gap-1">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="secondary"
+                              disabled={isBusy}
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              {t('common.cancel')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="danger"
+                              loading={deleteMutation.isPending}
+                              disabled={isBusy}
+                              onClick={() => deleteMutation.mutate(gift.id)}
+                            >
+                              {t('common.confirm')}
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteId(gift.id)}
+                            aria-label={t('common.delete')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-danger-fg" />
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </Card>
@@ -540,32 +649,40 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
             </Card>
           ) : (
             <div className="space-y-2">
-              {recentGrants.map((gr) => (
-                <Card
-                  key={gr.id}
-                  subCard
-                  padding="sm"
-                  className="flex items-center justify-between gap-2 flex-wrap text-xs"
-                >
-                  <div className="flex flex-col gap-0.5 min-w-0">
-                    <span className="font-mono text-ink tnum">#{gr.telegramId}</span>
-                    <span className="text-[11px] text-ink-muted">
-                      {formatRewardBadge(gr.rewardType, gr.rewardValue)}
-                      {gr.generatedPromoCode ? ` · ${gr.generatedPromoCode}` : ''}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant={gr.status === 'clawed_back' ? 'warning' : 'success'} size="xs">
-                      {gr.status === 'clawed_back'
-                        ? t('admin.purchaseGifts.statusClawedBack')
-                        : t('admin.purchaseGifts.statusGranted')}
-                    </Badge>
-                    <span className="text-[10.5px] text-ink-muted tnum">
-                      {formatIsoDate(gr.createdAt)}
-                    </span>
-                  </div>
-                </Card>
-              ))}
+              {recentGrants.map((gr) => {
+                const parentGift = gifts.find((g) => g.id === gr.giftId);
+                const inferredPromoType =
+                  parentGift?.promoDiscountType ??
+                  (gr.rewardType === 'promo_code' && gr.rewardValue > 100
+                    ? 'discount_fixed'
+                    : 'discount_percent');
+                return (
+                  <Card
+                    key={gr.id}
+                    subCard
+                    padding="sm"
+                    className="flex items-center justify-between gap-2 flex-wrap text-xs"
+                  >
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <span className="font-mono text-ink tnum">#{gr.telegramId}</span>
+                      <span className="text-[11px] text-ink-muted">
+                        {formatRewardBadge(gr.rewardType, gr.rewardValue, inferredPromoType)}
+                        {gr.generatedPromoCode ? ` · ${gr.generatedPromoCode}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={gr.status === 'clawed_back' ? 'warning' : 'success'} size="xs">
+                        {gr.status === 'clawed_back'
+                          ? t('admin.purchaseGifts.statusClawedBack')
+                          : t('admin.purchaseGifts.statusGranted')}
+                      </Badge>
+                      <span className="text-[10.5px] text-ink-muted tnum">
+                        {formatIsoDate(gr.createdAt)}
+                      </span>
+                    </div>
+                  </Card>
+                );
+              })}
             </div>
           )}
         </div>

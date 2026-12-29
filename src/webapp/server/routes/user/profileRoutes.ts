@@ -540,6 +540,12 @@ async function buildUserProfilePayload(
       customServiceNameEnabled: customNameEnabled,
       onHoldDefaultEnabled: onHoldDefault,
       renewalRolloverEnabled: rolloverDefault,
+      tutorialsEnabled: (() => {
+        const tutSvc =
+          options.tutorialService ??
+          (ts ? new TutorialService(ts) : null);
+        return tutSvc ? tutSvc.hasActiveTutorials() : false;
+      })(),
       customVolume: {
         enabled: cvEnabled,
         pricePerGb,
@@ -1051,8 +1057,10 @@ export function registerUserProfileRoutes(
       const svc =
         options.tutorialService ??
         (options.translationService ? new TutorialService(options.translationService) : null);
+      const enabled = svc ? svc.isEnabled() : false;
       return reply.code(200).send({
-        tutorials: svc ? svc.listTutorials({ includeDisabled: false }) : [],
+        enabled,
+        tutorials: svc && enabled ? svc.listTutorials({ includeDisabled: false }) : [],
       });
     }
   );

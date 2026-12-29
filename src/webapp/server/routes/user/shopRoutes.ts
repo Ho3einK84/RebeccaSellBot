@@ -20,8 +20,11 @@ import { computePurchaseShortfall } from '../../../../domain/services/WalletSupp
 import { RebeccaOriginDownError } from '../../../../domain/services/RebeccaService.js';
 import { resolvePurchasePackage } from '../../../../domain/services/PurchasePackageResolver.js';
 import {
+  addonExtraDaysEnabled,
+  addonExtraGbEnabled,
   customVolumeEnabled,
   isCustomServiceNameAllowed,
+  nextPlansEnabled,
   onHoldDefaultEnabled,
   renewalRolloverEnabled,
   shopShowOutOfStock,
@@ -1045,6 +1048,12 @@ export function registerUserShopRoutes(
 
       const requestedUseNextPlan = body.useNextPlan === true;
       if (requestedUseNextPlan) {
+        if (options.translationService && !nextPlansEnabled(options.translationService)) {
+          return reply.code(400).send({
+            error: 'Next plan reservation is currently disabled',
+            code: 'NEXT_PLAN_NOT_SUPPORTED',
+          });
+        }
         if (kind !== 'renew_config' || !renewConfig) {
           return reply.code(400).send({
             error: 'Next plan reservation is only available for renewals',
@@ -1302,6 +1311,32 @@ export function registerUserShopRoutes(
       const isRenewal = checkoutKind === 'renew_config';
       const isAddon = checkoutKind === 'extra_gb' || checkoutKind === 'extra_days';
       const isExistingConfigOp = isRenewal || isAddon;
+
+      // Fail-closed feature toggle checks at confirm time (in case admin toggled a
+      // feature off after the user opened the checkout modal).
+      if (options.translationService) {
+        if (checkoutKind === 'extra_gb' && !addonExtraGbEnabled(options.translationService)) {
+          await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
+          return reply.code(400).send({
+            error: 'Extra GB add-on is currently disabled',
+            code: 'ADDON_EXTRA_GB_DISABLED',
+          });
+        }
+        if (checkoutKind === 'extra_days' && !addonExtraDaysEnabled(options.translationService)) {
+          await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
+          return reply.code(400).send({
+            error: 'Extra Days add-on is currently disabled',
+            code: 'ADDON_EXTRA_DAYS_DISABLED',
+          });
+        }
+        if (isRenewal && checkout.useNextPlan && !nextPlansEnabled(options.translationService)) {
+          await safeRecordCheckoutFailed(options.purchaseCheckoutService, checkout.id);
+          return reply.code(400).send({
+            error: 'Next plan reservation is currently disabled',
+            code: 'NEXT_PLAN_NOT_SUPPORTED',
+          });
+        }
+      }
 
       const defaultOnHold = options.translationService
         ? onHoldDefaultEnabled(options.translationService)

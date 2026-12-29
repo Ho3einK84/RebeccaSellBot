@@ -71,6 +71,7 @@ export interface PackagePoliciesDto {
   lowStockThreshold: number;
   currencyPriceRoundingStep: 100 | 1_000 | 10_000;
   currencyRateMaxAgeMinutes: number;
+  nextPlansEnabled: boolean;
   addonExtraGbEnabled: boolean;
   addonExtraGbPricePerGb: number;
   addonExtraGbMin: number;

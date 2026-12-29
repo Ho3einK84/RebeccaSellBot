@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CreditCard,
   Plus,
@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { formatCardNumberSpaced } from '@/shared/lib/formatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -72,7 +73,18 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
   const [dailyCap, setDailyCap] = useState('');
   const [allowedGroupIds, setAllowedGroupIds] = useState<string[]>([]);
   const [minAccountDaysInput, setMinAccountDaysInput] = useState<string | null>(null);
+  const [minAccountDaysError, setMinAccountDaysError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setMinAccountDaysInput(null);
+      setMinAccountDaysError(null);
+      setConfirmDeleteId(null);
+      setEditingCard(null);
+      setFormError(null);
+    }
+  }, [isOpen]);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.bankCards,
@@ -98,7 +110,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
       onNotify(t('admin.bankCards.createdNotify'), 'success');
       setEditingCard(null);
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const updateMutation = useMutation({
@@ -114,20 +126,20 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
       onNotify(t('admin.bankCards.updatedNotify'), 'success');
       setEditingCard(null);
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
       api.toggleAdminBankCard(id, enabled),
     onSuccess: syncData,
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const reorderMutation = useMutation({
     mutationFn: (orderedIds: string[]) => api.reorderAdminBankCards(orderedIds),
     onSuccess: syncData,
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const deleteMutation = useMutation({
@@ -137,7 +149,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
       setConfirmDeleteId(null);
       onNotify(t('admin.bankCards.deletedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const importMutation = useMutation({
@@ -146,16 +158,17 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
       syncData(next);
       onNotify(t('admin.bankCards.importedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const settingsMutation = useMutation({
     mutationFn: api.updateAdminBankCardSettings,
     onSuccess: (next) => {
       syncData(next);
+      setMinAccountDaysError(null);
       onNotify(t('admin.bankCards.settingsSavedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   if (!isOpen) return null;
@@ -257,6 +270,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isBusy}
       title={
         editingCard === 'new'
           ? t('admin.bankCards.addCard')
@@ -719,8 +733,11 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
                     ? minAccountDaysInput
                     : String(data?.cardPaymentMinAccountDays ?? 0)
                 }
-                onChange={(e) => setMinAccountDaysInput(e.target.value)}
-                className="w-28 h-9 px-3 rounded-ctl border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                onChange={(e) => {
+                  setMinAccountDaysInput(e.target.value);
+                  setMinAccountDaysError(null);
+                }}
+                className="w-28 h-10 sm:h-9 px-3 rounded-ctl border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
               />
               <Button
                 type="button"
@@ -734,16 +751,26 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
                       ? minAccountDaysInput
                       : String(data?.cardPaymentMinAccountDays ?? 0)
                   );
-                  const days = raw ? Number(raw) : 0;
-                  if (Number.isSafeInteger(days) && days >= 0 && days <= 3650) {
-                    settingsMutation.mutate({ cardPaymentMinAccountDays: days });
-                    setMinAccountDaysInput(null);
+                  if (raw && !/^\d+$/u.test(raw)) {
+                    setMinAccountDaysError(t('admin.bankCards.validationMinAccountDays'));
+                    return;
                   }
+                  const days = raw ? Number(raw) : 0;
+                  if (!Number.isSafeInteger(days) || days < 0 || days > 3650) {
+                    setMinAccountDaysError(t('admin.bankCards.validationMinAccountDays'));
+                    return;
+                  }
+                  setMinAccountDaysError(null);
+                  settingsMutation.mutate({ cardPaymentMinAccountDays: days });
+                  setMinAccountDaysInput(null);
                 }}
               >
                 {t('common.save')}
               </Button>
             </div>
+            {minAccountDaysError && (
+              <p className="text-xs text-danger-fg m-0">{minAccountDaysError}</p>
+            )}
           </Card>
         </div>
       )}

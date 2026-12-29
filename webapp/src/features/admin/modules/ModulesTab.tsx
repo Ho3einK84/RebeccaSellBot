@@ -485,11 +485,15 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
 
   const reportGroupPills: StatusPill[] = [];
   if (summary?.reportGroup) {
+    const rgActive = summary.reportGroup.configured && summary.reportGroup.enabled !== false;
+    const rgPaused = summary.reportGroup.configured && summary.reportGroup.enabled === false;
     reportGroupPills.push({
-      label: summary.reportGroup.configured
+      label: rgActive
         ? t('admin.modules.statusReportGroupActive')
-        : t('admin.modules.statusReportGroupOff'),
-      variant: summary.reportGroup.configured ? 'success' : 'neutral',
+        : rgPaused
+          ? t('admin.modules.statusReportGroupPaused')
+          : t('admin.modules.statusReportGroupOff'),
+      variant: rgActive ? 'success' : rgPaused ? 'warning' : 'neutral',
       dot: true,
     });
     if (summary.reportGroup.dailyReportEnabled) {
@@ -502,11 +506,14 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
 
   const tutorialsPills: StatusPill[] = [];
   if (summary?.tutorials) {
+    const tutActive = summary.tutorials.enabled !== false && summary.tutorials.enabledCount > 0;
     tutorialsPills.push({
-      label: t('admin.modules.statusTutorialsActive', {
-        count: formatNumber(summary.tutorials.enabledCount),
-      }),
-      variant: summary.tutorials.enabledCount > 0 ? 'success' : 'neutral',
+      label: tutActive
+        ? t('admin.modules.statusTutorialsActive', {
+            count: formatNumber(summary.tutorials.enabledCount),
+          })
+        : t('admin.modules.statusTutorialsOff'),
+      variant: tutActive ? 'success' : 'neutral',
       dot: true,
     });
   }

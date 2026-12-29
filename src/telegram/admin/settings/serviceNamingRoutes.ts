@@ -1,6 +1,7 @@
 import { InlineKeyboard } from 'grammy';
 import {
   customServiceNameEnabled,
+  nextPlansEnabled,
   onHoldDefaultEnabled,
   renewalRolloverEnabled,
 } from '../../../domain/services/FeatureSettings.js';
@@ -148,6 +149,7 @@ export async function renderServiceRulesScreen(
   const displayMode = ts.getSetting('package_display_mode', 'specs') === 'name' ? 'name' : 'specs';
   const onHoldOn = onHoldDefaultEnabled(ts);
   const rolloverOn = renewalRolloverEnabled(ts);
+  const nextPlansOn = nextPlansEnabled(ts);
   const lowTraffic = ts.getSetting('low_traffic_threshold_gb', '2');
   const expiryWarn = ts.getSettingNum('expiry_warning_days', 3);
   const refundHours = ts.getSettingNum('refund_window_hours', 24);
@@ -210,6 +212,10 @@ export async function renderServiceRulesScreen(
             value: buildStatusBadge(ctx, rolloverOn ? 'active' : 'inactive'),
           },
           {
+            label: t(ctx, 'admin_setting_next_plans_enabled'),
+            value: buildStatusBadge(ctx, nextPlansOn ? 'active' : 'inactive'),
+          },
+          {
             label: t(ctx, 'admin_setting_low_traffic_threshold_gb'),
             value: `${escapeTelegramMarkdown(lowTraffic)} ${t(ctx, 'traffic_unit_gb')}`,
           },
@@ -260,6 +266,11 @@ export async function renderServiceRulesScreen(
     .text(
       `${t(ctx, 'admin_setting_renewal_rollover_enabled')}: ${rolloverOn ? '🟢' : '⚪'}`,
       'adm:cfg:tg:renewal_rollover_enabled:svc'
+    )
+    .row()
+    .text(
+      `${t(ctx, 'admin_setting_next_plans_enabled')}: ${nextPlansOn ? '🟢' : '⚪'}`,
+      'adm:cfg:tg:next_plans_enabled:svc'
     )
     .row()
     .text(

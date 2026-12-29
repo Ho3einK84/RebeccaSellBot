@@ -1,4 +1,10 @@
 import { InlineKeyboard } from 'grammy';
+import {
+  referralAntiFraudEnabled,
+  referralBurstMaxSignups,
+  referralBurstWindowMinutes,
+  referralIdleMinInvited,
+} from '../../../domain/services/FeatureSettings.js';
 import { localizedNumber, t } from '../../locale.js';
 import {
   buildAdminScreen,
@@ -23,6 +29,10 @@ export async function renderGrowthScreen(
   const refBonus = ts.getSettingNum('referral_bonus_toman', 10_000);
   const cashback = ts.getSettingNum('cashback_percent', 5);
   const wheelOn = ts.getSettingBool('lucky_wheel_enabled', true);
+  const antiFraudOn = referralAntiFraudEnabled(ts);
+  const burstMax = referralBurstMaxSignups(ts);
+  const burstWindow = referralBurstWindowMinutes(ts);
+  const idleMin = referralIdleMinInvited(ts);
 
   const text = buildAdminScreen({
     emoji: '🎡',
@@ -46,6 +56,22 @@ export async function renderGrowthScreen(
             label: t(ctx, 'admin_setting_cashback_percent'),
             value: `${localizedNumber(cashback, ctx)}%`,
           },
+          {
+            label: t(ctx, 'admin_setting_referral_antifraud_enabled'),
+            value: buildStatusBadge(ctx, antiFraudOn ? 'active' : 'inactive'),
+          },
+          ...(antiFraudOn
+            ? [
+                {
+                  label: t(ctx, 'admin_setting_referral_burst_max_signups'),
+                  value: `${localizedNumber(burstMax, ctx)} / ${localizedNumber(burstWindow, ctx)}m`,
+                },
+                {
+                  label: t(ctx, 'admin_setting_referral_idle_min_invited'),
+                  value: localizedNumber(idleMin, ctx),
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -64,6 +90,19 @@ export async function renderGrowthScreen(
   const kb = new InlineKeyboard()
     .text(t(ctx, 'admin_setting_referral_bonus_toman'), 'adm:grw:ed:referral_bonus_toman')
     .text(t(ctx, 'admin_setting_cashback_percent'), 'adm:grw:ed:cashback_percent')
+    .row()
+    .text(
+      `${t(ctx, 'admin_setting_referral_antifraud_enabled')}: ${antiFraudOn ? '🟢' : '⚪'}`,
+      'adm:grw:af:tg'
+    )
+    .row()
+    .text(t(ctx, 'admin_setting_referral_burst_max_signups'), 'adm:grw:ed:referral_burst_max_signups')
+    .text(
+      t(ctx, 'admin_setting_referral_burst_window_minutes'),
+      'adm:grw:ed:referral_burst_window_minutes'
+    )
+    .row()
+    .text(t(ctx, 'admin_setting_referral_idle_min_invited'), 'adm:grw:ed:referral_idle_min_invited')
     .row()
     .text(
       `${t(ctx, 'admin_setting_lucky_wheel_enabled')}: ${buildStatusBadge(ctx, wheelOn ? 'active' : 'inactive')}`,
@@ -195,8 +234,14 @@ export function registerGrowthRoutes(): void {
       text: t(ctx, 'admin_setting_saved_title'),
     });
   });
+  registerAdminRoute('adm:grw:af:tg', async (ctx) => {
+    if (!ctx.services) return;
+    const next = !referralAntiFraudEnabled(ctx.services.translationService);
+    await ctx.services.translationService.updateSetting('referral_antifraud_enabled', String(next));
+    await renderGrowthScreen(ctx, { tone: 'success', text: t(ctx, 'admin_setting_saved_title') });
+  });
   registerAdminRoute(
-    /^adm:grw:ed:(referral_bonus_toman|cashback_percent|lucky_wheel_min_amount|lucky_wheel_max_amount|lucky_wheel_base_luck_percent|lucky_wheel_decay_percent|lucky_wheel_cooldown_hours|lucky_wheel_max_spins)$/u,
+    /^adm:grw:ed:(referral_bonus_toman|cashback_percent|referral_burst_max_signups|referral_burst_window_minutes|referral_idle_min_invited|lucky_wheel_min_amount|lucky_wheel_max_amount|lucky_wheel_base_luck_percent|lucky_wheel_decay_percent|lucky_wheel_cooldown_hours|lucky_wheel_max_spins)$/u,
     async (ctx, match) => {
       const key = match![1] as SettingKey;
       const returnRoute = key.startsWith('lucky_wheel_') ? 'adm:grw:wheel' : 'adm:grw';

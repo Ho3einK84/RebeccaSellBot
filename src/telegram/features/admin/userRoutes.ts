@@ -1143,6 +1143,32 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
     }
   });
 
+  adminCallback(/^adm:usr:cp:(\d+)$/u, async (ctx) => {
+    const targetId = Number(ctx.match[1]);
+    if (!ctx.services || !Number.isSafeInteger(targetId) || targetId <= 0) return;
+    const profile = await ctx.services.userService.findProfile(String(targetId));
+    if (!profile) {
+      await ctx.answerCallbackQuery({ text: t(ctx, 'admin_user_not_found'), show_alert: true });
+      return;
+    }
+    const current =
+      profile.cardPaymentPolicy === 'allow' || profile.cardPaymentPolicy === 'block'
+        ? profile.cardPaymentPolicy
+        : null;
+    const nextPolicy: 'allow' | 'block' | null =
+      current === null ? 'allow' : current === 'allow' ? 'block' : null;
+    const ok = await ctx.services.userService.setCardPaymentPolicy(
+      targetId,
+      nextPolicy,
+      ctx.from.id
+    );
+    await ctx.answerCallbackQuery().catch(() => {});
+    await renderUserProfile(ctx, targetId, {
+      tone: ok ? 'success' : 'error',
+      text: t(ctx, ok ? 'admin_user_card_policy_updated' : 'operation_failed'),
+    });
+  });
+
   // Backward-compatible legacy callback routes
   adminCallback(/^admin:users:page:(\d+)$/u, async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -1674,6 +1700,15 @@ export async function renderUserProfile(
             label: t(ctx, 'admin_user_joined_label'),
             value: localizedDate(user.createdAt, ctx),
           },
+          {
+            label: t(ctx, 'admin_user_card_policy_label'),
+            value:
+              user.cardPaymentPolicy === 'allow'
+                ? t(ctx, 'admin_user_card_policy_allow')
+                : user.cardPaymentPolicy === 'block'
+                  ? t(ctx, 'admin_user_card_policy_block')
+                  : t(ctx, 'admin_user_card_policy_default'),
+          },
         ],
       },
       {
@@ -1765,6 +1800,17 @@ export async function renderUserProfile(
     .text(t(ctx, 'admin_user_audit_button'), `adm:usr:rep:${user.telegramId}`)
     .row()
     .text(t(ctx, 'admin_user_group_button'), `adm:usr:grp:${user.telegramId}`)
+    .text(
+      `${t(ctx, 'admin_user_card_policy_btn')}: ${
+        user.cardPaymentPolicy === 'allow'
+          ? '✅'
+          : user.cardPaymentPolicy === 'block'
+            ? '🚫'
+            : '⚪'
+      }`,
+      `adm:usr:cp:${user.telegramId}`
+    )
+    .row()
     .text(
       t(ctx, user.isBanned ? 'admin_user_unban_button' : 'admin_user_ban_button'),
       `admin:user:ban_prompt:${user.telegramId}`

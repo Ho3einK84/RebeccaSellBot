@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BellRing, CalendarClock, Loader2, Send, CheckCircle2 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import type { AdminReportTopicKey } from '@/shared/types/admin.js';
@@ -37,6 +38,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   const { t } = useLanguage();
   const queryClient = useQueryClient();
 
+  const [enabled, setEnabled] = useState(true);
   const [chatId, setChatId] = useState('');
   const [topics, setTopics] = useState<Record<AdminReportTopicKey, string>>({
     purchases: '',
@@ -49,6 +51,8 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   const [dailyEnabled, setDailyEnabled] = useState(false);
   const [dailyTime, setDailyTime] = useState('00:00');
   const [testingTopic, setTestingTopic] = useState<AdminReportTopicKey | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const isDirtyRef = useRef(false);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.reportGroup,
@@ -57,8 +61,14 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   });
 
   useEffect(() => {
+    if (!isOpen) {
+      isDirtyRef.current = false;
+      setFormError(null);
+      return;
+    }
     const cfg = data?.config;
-    if (!cfg) return;
+    if (!cfg || isDirtyRef.current) return;
+    setEnabled(cfg.enabled !== false);
     setChatId(cfg.chatId || '');
     setTopics({
       purchases: cfg.topics.purchases ? String(cfg.topics.purchases) : '',
@@ -70,7 +80,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
     });
     setDailyEnabled(cfg.dailyReportEnabled);
     setDailyTime(cfg.dailyReportTime || '00:00');
-  }, [data?.config]);
+  }, [isOpen, data?.config]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.reportGroup });
@@ -80,10 +90,12 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   const saveMutation = useMutation({
     mutationFn: api.updateAdminReportGroup,
     onSuccess: () => {
+      isDirtyRef.current = false;
+      setFormError(null);
       invalidate();
       onNotify(t('admin.reportGroup.savedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const testTopicMutation = useMutation({
@@ -97,7 +109,8 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
         onNotify(res.error || t('admin.reportGroup.testFailed'), 'error');
       }
     },
-    onError: (err: Error) => onNotify(err.message || t('admin.reportGroup.testFailed'), 'error'),
+    onError: (err: unknown) =>
+      onNotify(mapApiErrorToMessage(err, t, 'admin.reportGroup.testFailed'), 'error'),
   });
 
   const sendNowMutation = useMutation({
@@ -109,7 +122,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
         onNotify(t('admin.reportGroup.sendNowNotDelivered'), 'error');
       }
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   if (!isOpen) return null;
@@ -125,14 +138,33 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const cleanedChat = normalizeInputDigits(chatId).trim();
+    if (cleanedChat && !/^-?\d{5,20}$/u.test(cleanedChat)) {
+      setFormError(t('common.invalidReportGroupChatId'));
+      return;
+    }
     const parsedTopics: Partial<Record<AdminReportTopicKey, number | null>> = {};
     for (const key of TOPIC_KEYS) {
       const raw = normalizeInputDigits(topics[key]).trim();
-      parsedTopics[key] = raw ? Number(raw) : null;
+      if (!raw) {
+        parsedTopics[key] = null;
+      } else {
+        const parsed = Number(raw);
+        if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+          setFormError(t('admin.reportGroup.validationTopicId'));
+          return;
+        }
+        parsedTopics[key] = parsed;
+      }
     }
     const cleanedTime = normalizeInputDigits(dailyTime).trim();
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(cleanedTime)) {
+      setFormError(t('common.invalidDailyReportTime'));
+      return;
+    }
     saveMutation.mutate({
+      enabled,
       chatId: cleanedChat,
       topics: parsedTopics,
       dailyReportEnabled: dailyEnabled,
@@ -146,6 +178,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isBusy}
       title={t('admin.reportGroup.title')}
       subtitle={t('admin.reportGroup.subtitle')}
       icon={
@@ -190,7 +223,29 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
         </AlertBanner>
       ) : (
         <form id="report-group-config-form" onSubmit={handleSave} className="space-y-4">
+          {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
           <AlertBanner tone="info">{t('admin.reportGroup.fallbackHint')}</AlertBanner>
+
+          {/* Master Report Group Toggle */}
+          <Card subCard padding="md" className="flex items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-xs font-semibold text-ink block">
+                {t('admin.reportGroup.enabledLabel')}
+              </span>
+              <span className="text-[11px] text-ink-muted block leading-snug">
+                {t('admin.reportGroup.enabledDesc')}
+              </span>
+            </div>
+            <Switch
+              checked={enabled}
+              disabled={isBusy}
+              onChange={(next) => {
+                isDirtyRef.current = true;
+                setEnabled(next);
+              }}
+              ariaLabel={t('admin.reportGroup.enabledLabel')}
+            />
+          </Card>
 
           {/* Supergroup Chat ID */}
           <Card padding="md" className="space-y-2.5">
@@ -207,7 +262,10 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
               autoCapitalize="none"
               spellCheck={false}
               value={chatId}
-              onChange={(e) => setChatId(e.target.value)}
+              onChange={(e) => {
+                isDirtyRef.current = true;
+                setChatId(e.target.value);
+              }}
               placeholder={t('admin.reportGroup.chatIdPlaceholder')}
               className="w-full h-11 sm:h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-sm font-mono text-ink placeholder:text-ink-muted rs-focus"
             />
@@ -249,7 +307,10 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                         autoCapitalize="none"
                         spellCheck={false}
                         value={topics[key]}
-                        onChange={(e) => setTopics((prev) => ({ ...prev, [key]: e.target.value }))}
+                        onChange={(e) => {
+                          isDirtyRef.current = true;
+                          setTopics((prev) => ({ ...prev, [key]: e.target.value }));
+                        }}
                         placeholder={t('admin.reportGroup.topicThreadPlaceholder')}
                         className="flex-1 min-w-0 h-10 px-2.5 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink placeholder:text-ink-muted rs-focus"
                       />
@@ -257,7 +318,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                         type="button"
                         size="xs"
                         variant="secondary"
-                        disabled={!data?.config?.chatId || testingTopic !== null}
+                        disabled={
+                          !data?.config?.chatId ||
+                          data?.config?.enabled === false ||
+                          testingTopic !== null
+                        }
                         loading={testingTopic === key}
                         onClick={() => testTopicMutation.mutate(key)}
                         className="h-10 shrink-0 px-2.5"
@@ -289,8 +354,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
               </div>
               <Switch
                 checked={dailyEnabled}
-                onChange={setDailyEnabled}
-                aria-label={t('admin.reportGroup.dailyEnabledLabel')}
+                onChange={(next) => {
+                  isDirtyRef.current = true;
+                  setDailyEnabled(next);
+                }}
+                ariaLabel={t('admin.reportGroup.dailyEnabledLabel')}
               />
             </div>
 
@@ -311,7 +379,10 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                   autoCorrect="off"
                   spellCheck={false}
                   value={dailyTime}
-                  onChange={(e) => setDailyTime(e.target.value)}
+                  onChange={(e) => {
+                    isDirtyRef.current = true;
+                    setDailyTime(e.target.value);
+                  }}
                   placeholder="00:00"
                   className="w-full h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs font-mono text-ink rs-focus"
                 />

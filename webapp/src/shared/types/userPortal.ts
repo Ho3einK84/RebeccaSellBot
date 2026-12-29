@@ -138,6 +138,7 @@ export interface UserPortalSettings {
   customServiceNameEnabled?: boolean;
   onHoldDefaultEnabled?: boolean;
   renewalRolloverEnabled?: boolean;
+  tutorialsEnabled?: boolean;
   customVolume?: CustomVolumeSettings;
 }
 
@@ -750,5 +751,6 @@ export interface UserDeviceTutorialDto {
 }
 
 export interface UserTutorialsResponse {
+  enabled?: boolean;
   tutorials: UserDeviceTutorialDto[];
 }

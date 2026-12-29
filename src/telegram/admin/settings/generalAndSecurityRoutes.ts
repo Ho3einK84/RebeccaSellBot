@@ -1,5 +1,6 @@
 import { InlineKeyboard } from 'grammy';
 import {
+  deviceTutorialsEnabled,
   expiredCleanupGraceDays,
   registrationMode,
 } from '../../../domain/services/FeatureSettings.js';
@@ -39,6 +40,7 @@ export async function renderGeneralSettingsScreen(
   const botEnabled = ts.getSettingBool('bot_enabled', true);
   const regMode = registrationMode(ts);
   const langSelection = ts.getSettingBool('language_selection_enabled', true);
+  const tutorialsOn = deviceTutorialsEnabled(ts);
   const defLocale = ts.getSetting('default_locale', 'fa') === 'en' ? 'en' : 'fa';
   const reqPhonePurchase = ts.getSettingBool('require_phone_for_purchase', false);
   const reqPhoneTrial = ts.getSettingBool('require_phone_for_trial', false);
@@ -86,6 +88,10 @@ export async function renderGeneralSettingsScreen(
           {
             label: t(ctx, 'admin_setting_language_selection_enabled'),
             value: buildStatusBadge(ctx, langSelection ? 'active' : 'inactive'),
+          },
+          {
+            label: t(ctx, 'admin_setting_device_tutorials_enabled'),
+            value: buildStatusBadge(ctx, tutorialsOn ? 'active' : 'inactive'),
           },
           {
             label: t(ctx, 'admin_setting_registration_mode'),
@@ -173,6 +179,13 @@ export async function renderGeneralSettingsScreen(
         `${t(ctx, 'admin_setting_language_selection_enabled')}: ${langSelection ? '🟢' : '⚪'}`
       ),
       'adm:cfg:tg:language_selection_enabled:gen'
+    )
+    .row()
+    .text(
+      truncateButtonLabel(
+        `${t(ctx, 'admin_setting_device_tutorials_enabled')}: ${tutorialsOn ? '🟢' : '⚪'}`
+      ),
+      'adm:cfg:tg:device_tutorials_enabled:gen'
     )
     .row()
     .text(
@@ -403,6 +416,9 @@ export function registerGeneralAndSecurityRoutes(): void {
     const defaultTrue = new Set([
       'bot_enabled',
       'language_selection_enabled',
+      'device_tutorials_enabled',
+      'next_plans_enabled',
+      'referral_antifraud_enabled',
       'support_enabled',
       'wallet_transfer_enabled',
       'receipt_notify_enabled',

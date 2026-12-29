@@ -44,6 +44,46 @@ export function mapApiErrorToMessage(
         return t('user.services.transferTargetBanned');
       case 'USER_BANNED':
         return t('user.accountBannedDesc');
+      case 'ADDON_EXTRA_GB_DISABLED':
+        return t('user.services.addonExtraGbDisabled');
+      case 'ADDON_EXTRA_DAYS_DISABLED':
+        return t('user.services.addonExtraDaysDisabled');
+      case 'CURRENCY_RATE_UNAVAILABLE':
+        return t('user.shop.currencyRateUnavailable');
+      case 'CARD_PAYMENT_BLOCKED':
+        return t('user.wallet.cardBlockedDesc');
+      case 'CARD_PAYMENT_ACCOUNT_TOO_NEW':
+        return t('user.wallet.cardAccountTooNewGeneric');
+      case 'NEXT_PLAN_NOT_SUPPORTED':
+        return t('user.services.nextPlanDisabledError');
+      case 'NEXT_PLAN_NOT_ELIGIBLE':
+        return t('user.services.nextPlanNotEligibleError');
+      case 'NO_NEXT_PLAN_QUEUED':
+        return t('user.services.nextPlanEmptyError');
+      case 'CONFIG_DISABLED_CANNOT_ADDON':
+        return t('user.services.addonUnavailableDisabled');
+      case 'CONFIG_EXPIRED_CANNOT_ADD_GB':
+        return t('user.services.addonUnavailableExpired');
+      case 'CONFIG_UNLIMITED_CANNOT_ADD_GB':
+        return t('user.services.addonUnavailableUnlimited');
+      case 'CONFIG_NEVER_EXPIRES_CANNOT_ADD_DAYS':
+        return t('user.services.addonUnavailableNeverExpires');
+      case 'CONFIG_HAS_ACTIVE_INTENTS':
+        return t('user.services.configHasActiveIntentsError');
+      case 'TUTORIALS_DISABLED':
+        return t('user.tutorials.disabledError');
+      case 'GIFT_REWARD_USED':
+        return t('user.services.refundReasonGiftUsed');
+      case 'PRICE_MISMATCH':
+        return t('user.shop.priceChangedRetry');
+      case 'INVALID_ADDON_BOUNDS':
+        return t('common.invalidAddonBounds');
+      case 'INVALID_REPORT_GROUP_CHAT_ID':
+        return t('common.invalidReportGroupChatId');
+      case 'INVALID_DAILY_REPORT_TIME':
+        return t('common.invalidDailyReportTime');
+      case 'INVALID_TUTORIALS':
+        return t('common.invalidTutorials');
       default:
         break;
     }

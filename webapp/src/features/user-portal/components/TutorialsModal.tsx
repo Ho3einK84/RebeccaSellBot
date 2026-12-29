@@ -90,6 +90,18 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
     staleTime: 5 * 60_000,
   });
 
+  const allTutorials = useMemo(() => data?.tutorials ?? [], [data?.tutorials]);
+  const isDisabledGlobally = data?.enabled === false;
+  const availableOs = useMemo<UserTutorialOs[]>(() => {
+    if (!data) return orderedOs;
+    const present = new Set(allTutorials.map((item) => item.os));
+    return orderedOs.filter((os) => present.has(os));
+  }, [data, allTutorials, orderedOs]);
+
+  const effectiveOs = availableOs.includes(selectedOs)
+    ? selectedOs
+    : (availableOs[0] ?? detectedOs);
+
   if (!isOpen) return null;
 
   const osLabels: Record<UserTutorialOs, string> = {
@@ -99,7 +111,7 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
     macos: t('user.tutorials.osMacos'),
   };
 
-  const tutorials = (data?.tutorials ?? []).filter((item) => item.os === selectedOs);
+  const tutorials = allTutorials.filter((item) => item.os === effectiveOs);
 
   const handleInstall = (url: string) => {
     triggerHaptic('light');
@@ -138,7 +150,7 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
 
     const links = buildClientConnectLinks(
       activeConfig.subUrl,
-      selectedOs,
+      effectiveOs,
       activeConfig.configUsername
     );
     const matched = links.find((l) => l.id === app.smartConnectAppId);
@@ -166,42 +178,44 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
       }
     >
       <div className="space-y-4">
-        {/* Single-row horizontally scrollable OS tabs (detected OS prioritized first) */}
-        <div
-          role="tablist"
-          aria-label={t('user.tutorials.title')}
-          className="flex items-center gap-1.5 overflow-x-auto pb-1 rs-scroll-fade-x"
-        >
-          {orderedOs.map((os) => {
-            const isSelected = selectedOs === os;
-            const isDetected = os === detectedOs;
-            return (
-              <button
-                key={os}
-                id={`tut-tab-${os}`}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => {
-                  triggerHaptic('selection');
-                  setSelectedOs(os);
-                }}
-                className={`relative shrink-0 min-h-10 px-3.5 py-2 rounded-tile text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer rs-focus border ${
-                  isSelected
-                    ? 'bg-brand-soft text-brand-fg border-brand/40 after:content-[""] after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-brand'
-                    : 'bg-surface-2/80 text-ink-soft border-line hover:bg-surface-3 hover:text-ink'
-                }`}
-              >
-                <span>{osLabels[os]}</span>
-                {isDetected && (
-                  <Badge variant={isSelected ? 'primary' : 'info'} size="xs">
-                    {t('user.tutorials.yourDeviceBadge')}
-                  </Badge>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        {/* Single-row horizontally scrollable OS tabs (only OS with enabled tutorials) */}
+        {!isDisabledGlobally && availableOs.length > 0 && (
+          <div
+            role="tablist"
+            aria-label={t('user.tutorials.title')}
+            className="flex items-center gap-1.5 overflow-x-auto pb-1 rs-scroll-fade-x"
+          >
+            {availableOs.map((os) => {
+              const isSelected = effectiveOs === os;
+              const isDetected = os === detectedOs;
+              return (
+                <button
+                  key={os}
+                  id={`tut-tab-${os}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setSelectedOs(os);
+                  }}
+                  className={`relative shrink-0 min-h-10 px-3.5 py-2 rounded-tile text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer rs-focus border ${
+                    isSelected
+                      ? 'bg-brand-soft text-brand-fg border-brand/40 after:content-[""] after:absolute after:inset-x-2 after:bottom-0 after:border-b-2 after:border-brand'
+                      : 'bg-surface-2/80 text-ink-soft border-line hover:bg-surface-3 hover:text-ink'
+                  }`}
+                >
+                  <span>{osLabels[os]}</span>
+                  {isDetected && (
+                    <Badge variant={isSelected ? 'primary' : 'info'} size="xs">
+                      {t('user.tutorials.yourDeviceBadge')}
+                    </Badge>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Optional service picker for direct SmartConnect handoff */}
         {connectableConfigs.length > 1 && activeConfig ? (
@@ -231,7 +245,7 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
         ) : null}
 
         {/* OS Tab Panel */}
-        <div role="tabpanel" aria-labelledby={`tut-tab-${selectedOs}`} className="space-y-3">
+        <div role="tabpanel" aria-labelledby={`tut-tab-${effectiveOs}`} className="space-y-3">
           {isLoading ? (
             <div className="py-10 flex items-center justify-center text-ink-muted">
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -247,6 +261,10 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
             >
               {t('common.networkError')}
             </AlertBanner>
+          ) : isDisabledGlobally || availableOs.length === 0 ? (
+            <Card padding="lg" className="text-center text-xs text-ink-muted">
+              {t('user.tutorials.disabledError')}
+            </Card>
           ) : tutorials.length === 0 ? (
             <Card padding="lg" className="text-center text-xs text-ink-muted">
               {t('user.tutorials.emptyOs')}

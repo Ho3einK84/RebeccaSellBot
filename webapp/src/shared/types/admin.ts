@@ -368,6 +368,16 @@ export interface AdminPackagePoliciesDto {
   addonExtraDaysPricePerDay?: number;
   addonExtraDaysMin?: number;
   addonExtraDaysMax?: number;
+  nextPlansEnabled?: boolean;
+}
+
+export interface AdminCurrencyRateDto {
+  rateToman: number;
+  provider: string;
+  fetchedAt: string;
+  fresh: boolean;
+  roundingStep: 100 | 1000 | 10000;
+  maxAgeMinutes: number;
 }
 
 export interface AdminPackagesBoundsDto {
@@ -389,6 +399,7 @@ export interface AdminPackagesResponse {
   isFallbackActive: boolean;
   categories: AdminCategoryDto[];
   policies: AdminPackagePoliciesDto;
+  currencyRate?: AdminCurrencyRateDto | null;
   targets: AdminTargetPanelDto[];
   bounds: AdminPackagesBoundsDto;
 }
@@ -1650,10 +1661,12 @@ export interface AdminModulesSummaryResponse {
     openCount: number;
   };
   reportGroup?: {
+    enabled?: boolean;
     configured: boolean;
     dailyReportEnabled: boolean;
   };
   tutorials?: {
+    enabled?: boolean;
     totalCount: number;
     enabledCount: number;
   };
@@ -1908,6 +1921,7 @@ export type AdminReportTopicKey =
   'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
 
 export interface AdminReportGroupConfigDto {
+  enabled: boolean;
   chatId: string;
   topics: Record<AdminReportTopicKey, number | null>;
   dailyReportEnabled: boolean;
@@ -1916,6 +1930,7 @@ export interface AdminReportGroupConfigDto {
 }
 
 export interface UpdateAdminReportGroupPayload {
+  enabled?: boolean;
   chatId?: string | null;
   topics?: Partial<Record<AdminReportTopicKey, number | null>>;
   dailyReportEnabled?: boolean;
@@ -1936,4 +1951,16 @@ export interface DeviceTutorialAppDto {
   stepsEn: string[];
   recommended: boolean;
   enabled: boolean;
+}
+
+export interface AdminTutorialsResponse {
+  enabled: boolean;
+  disabledOs: DeviceTutorialOs[];
+  tutorials: DeviceTutorialAppDto[];
+}
+
+export interface UpdateAdminTutorialsPayload {
+  enabled?: boolean;
+  disabledOs?: DeviceTutorialOs[];
+  tutorials?: DeviceTutorialAppDto[];
 }

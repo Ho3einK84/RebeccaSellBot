@@ -189,6 +189,7 @@ export interface PoliciesFormValues {
   addonExtraDaysPricePerDay?: string;
   addonExtraDaysMin?: string;
   addonExtraDaysMax?: string;
+  nextPlansEnabled?: boolean;
 }
 
 export interface ParsedPoliciesInput {
@@ -208,6 +209,7 @@ export interface ParsedPoliciesInput {
   addonExtraDaysPricePerDay?: number;
   addonExtraDaysMin?: number;
   addonExtraDaysMax?: number;
+  nextPlansEnabled?: boolean;
 }
 
 export function normalizeNumericInput(raw: string): string {
@@ -300,6 +302,44 @@ export function computePackageUnitPrice(price: number, gbAmount: number): number
     return 0;
   }
   return Math.round(price / gbAmount);
+}
+
+/**
+ * Exact BigInt micro-USDT -> Toman conversion matching backend `resolveDynamicCurrencyTomanPrice`
+ * so the Admin package form previews the exact customer-facing rounded Toman price.
+ */
+export function previewUsdtPriceToman(
+  usdtPrice: number,
+  rateToman: number,
+  roundingStep: 100 | 1000 | 10000 = 1000
+): number | null {
+  if (
+    !Number.isFinite(usdtPrice) ||
+    usdtPrice <= 0 ||
+    !Number.isSafeInteger(rateToman) ||
+    rateToman <= 0
+  ) {
+    return null;
+  }
+  const microUsdt = Math.round(usdtPrice * 1_000_000);
+  if (!Number.isSafeInteger(microUsdt) || microUsdt <= 0) {
+    return null;
+  }
+  const scaled = BigInt(microUsdt) * BigInt(rateToman);
+  const exactTomanBig = (scaled + 500_000n) / 1_000_000n;
+  const maxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
+  if (exactTomanBig <= 0n || exactTomanBig > maxSafeBig) {
+    return null;
+  }
+  const safeStepBig = BigInt(
+    roundingStep === 100 || roundingStep === 1000 || roundingStep === 10000 ? roundingStep : 1000
+  );
+  const roundedBig = ((exactTomanBig + safeStepBig / 2n) / safeStepBig) * safeStepBig;
+  const finalBig = roundedBig < safeStepBig ? safeStepBig : roundedBig;
+  if (finalBig > maxSafeBig) {
+    return null;
+  }
+  return Number(finalBig);
 }
 
 export function computeTierEffectivePricePerGb(
@@ -1241,6 +1281,7 @@ export function validatePoliciesForm(
       ...(addonExtraDaysPricePerDay !== undefined ? { addonExtraDaysPricePerDay } : {}),
       ...(addonExtraDaysMin !== undefined ? { addonExtraDaysMin } : {}),
       ...(addonExtraDaysMax !== undefined ? { addonExtraDaysMax } : {}),
+      ...(form.nextPlansEnabled !== undefined ? { nextPlansEnabled: form.nextPlansEnabled } : {}),
     },
   };
 }

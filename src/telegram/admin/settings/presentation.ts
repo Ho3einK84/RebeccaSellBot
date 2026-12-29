@@ -138,6 +138,9 @@ export function truncateButtonLabel(value: string, maximum = 60): string {
 
 const DEFAULT_TRUE_BOOL_SETTINGS = new Set([
   'renewal_rollover_enabled',
+  'next_plans_enabled',
+  'device_tutorials_enabled',
+  'referral_antifraud_enabled',
   'first_use_nudge_enabled',
   'phone_verify_iran_only',
 ]);

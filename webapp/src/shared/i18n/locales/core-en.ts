@@ -61,6 +61,10 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
     paginationPrev: 'Previous',
     paginationNext: 'Next',
     paginationPage: 'Page {page} of {total}',
+    invalidAddonBounds: 'Invalid add-on range (minimum cannot exceed maximum).',
+    invalidReportGroupChatId: 'Invalid report group Chat ID (e.g. -1001234567890).',
+    invalidDailyReportTime: 'Daily report send time must be in 24-hour HH:MM format (00:00–23:59).',
+    invalidTutorials: 'Invalid tutorial data; please check app name and steps.',
   },
   version: {
     label: 'Version',
@@ -352,6 +356,10 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
         'Activating now ends the current cycle and immediately switches this service to the first queued next plan.',
       nextPlanActivateSuccess: 'Queued next plan activated successfully.',
       nextPlanEmptyError: 'No next plan is queued for this service.',
+      nextPlanDisabledError: 'Next-plan reservation is disabled for this service or panel.',
+      nextPlanNotEligibleError: 'This service status is not eligible for queuing a next plan.',
+      configHasActiveIntentsError:
+        'Another order is currently in progress for this service; please try again shortly.',
       nextPlanToggleLabel: 'Reserve as next plan (no traffic reset)',
       nextPlanToggleHint:
         'Keeps your current usage intact; the new plan activates automatically after your current cycle finishes.',
@@ -389,6 +397,8 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       refundReasonRenewed: 'Renewed services are not eligible for automatic refund.',
       refundReasonWindowExpired: 'The automatic refund window has expired.',
       refundReasonReferral: 'A referral bonus is attached to this purchase.',
+      refundReasonGiftUsed:
+        'The gift promo code awarded with this purchase has already been redeemed.',
       refundReasonOther: 'This service does not qualify for automatic refund.',
       deleteWithRefundButton: 'Delete & Refund {amount} {currency}',
       deleteWithoutRefundButton: 'Delete Permanently (No Refund)',
@@ -413,6 +423,9 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       addonUnavailableUnlimited: 'This service already has unlimited traffic.',
       addonUnavailableNeverExpires: 'This service has no expiration limit.',
       addonUnavailableDisabled: 'Enable this service before buying add-ons.',
+      addonExtraGbDisabled: 'Extra traffic (GB) add-ons are currently disabled.',
+      addonExtraDaysDisabled: 'Extra validity (Days) add-ons are currently disabled.',
+      addonPendingVerify: 'Add-on order submitted and reconciling with the server.',
     },
     shop: {
       title: 'Buy Service',
@@ -424,6 +437,9 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       firstPurchaseBadge: 'First-Purchase Offer',
       usdtPriceBadge: '${amount} USDT',
       currencyUnavailableBadge: 'Rate Unavailable',
+      currencyRateUnavailable:
+        'Live exchange rate is currently unavailable or stale; please try again shortly.',
+      priceChangedRetry: 'Plan price has changed; please refresh and try again.',
       checkoutNoteLabel: 'Plan Note',
       orderModalTitle: 'Order Invoice',
       confirmOrder: 'Confirm with Wallet Balance',
@@ -629,6 +645,8 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
         'Card-to-card payment is restricted for your account. You can use another payment method or contact support.',
       cardAccountTooNewDesc:
         'Card-to-card payment requires an account age of at least {days} day(s). Please try again in {remaining} day(s) or use crypto payment.',
+      cardAccountTooNewGeneric:
+        'Your account does not yet meet the minimum age for card-to-card payments. Please use another payment method or contact support.',
       backToAmount: 'Change Amount',
       transferBalanceButton: 'Transfer Balance',
       transferModalTitle: 'Transfer Wallet Balance',
@@ -737,6 +755,7 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       noActiveServiceHint:
         'Once you have an active service, one-tap SmartConnect will appear right here.',
       emptyOs: 'No guides are enabled for this platform yet.',
+      disabledError: 'Connection guides are currently disabled.',
       copyLinkFallback: 'Subscription link copied — paste it inside the app.',
     },
   },

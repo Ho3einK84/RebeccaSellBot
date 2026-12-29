@@ -541,7 +541,7 @@ export function referralIdleMinInvited(settings: SettingReader, fallback = 10): 
   return parseBoundedIntSetting(settings, 'referral_idle_min_invited', fallback, 3, 1_000);
 }
 
-// ── v0.9.5 Automated Daily Report & Report Group ─────────────────────────────
+// ── v0.9.5 Automated Daily Report, Report Group, Tutorials & Next Plans ──────
 
 export function reportGroupEnabled(settings: SettingReader): boolean {
   const raw = settings.getSetting('report_group_enabled', '').trim().toLowerCase();
@@ -549,6 +549,33 @@ export function reportGroupEnabled(settings: SettingReader): boolean {
   if (raw === 'true' || raw === '1') return true;
   // Backward-compatible default: enabled automatically when a chatId is configured.
   return settings.getSetting('report_group_chat_id', '').trim().length > 0;
+}
+
+export function deviceTutorialsEnabled(settings: SettingReader): boolean {
+  const raw = settings.getSetting('device_tutorials_enabled', 'true').trim().toLowerCase();
+  return raw !== 'false' && raw !== '0';
+}
+
+const VALID_TUTORIAL_OS_SET = new Set(['android', 'ios', 'windows', 'macos']);
+
+export function deviceTutorialsDisabledOs(
+  settings: SettingReader
+): Array<'android' | 'ios' | 'windows' | 'macos'> {
+  const raw = settings.getSetting('device_tutorials_disabled_os', '').trim();
+  if (!raw) return [];
+  const seen = new Set<'android' | 'ios' | 'windows' | 'macos'>();
+  for (const part of raw.split(',')) {
+    const token = part.trim().toLowerCase();
+    if (VALID_TUTORIAL_OS_SET.has(token)) {
+      seen.add(token as 'android' | 'ios' | 'windows' | 'macos');
+    }
+  }
+  return Array.from(seen);
+}
+
+export function nextPlansEnabled(settings: SettingReader): boolean {
+  const raw = settings.getSetting('next_plans_enabled', 'true').trim().toLowerCase();
+  return raw !== 'false' && raw !== '0';
 }
 
 export function dailyReportEnabled(settings: SettingReader): boolean {

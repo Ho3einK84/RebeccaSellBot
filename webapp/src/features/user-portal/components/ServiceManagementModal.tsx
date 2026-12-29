@@ -35,6 +35,7 @@ import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { useUserConfigUsage } from '../hooks/useUserPortalData.js';
 import type {
@@ -320,13 +321,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       setConfirmAction(null);
     } catch (err) {
       triggerHaptic('error');
-      const msg =
-        err instanceof ApiClientError && err.code === 'NO_NEXT_PLAN_QUEUED'
-          ? t('user.services.nextPlanEmptyError')
-          : err instanceof ApiClientError && err.code === 'PANEL_DOWN'
-            ? t('user.services.panelDownError')
-            : t('common.error');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t), 'error');
     } finally {
       mutatingRef.current = false;
       setIsActivatingNextPlan(false);
@@ -373,7 +368,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
           };
     if (!Number.isSafeInteger(qty) || qty < bounds.min || qty > bounds.max) {
       triggerHaptic('error');
-      onNotify(t('common.error'), 'error');
+      onNotify(t('common.invalidAddonBounds'), 'error');
       return;
     }
     mutatingRef.current = true;
@@ -399,16 +394,16 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
       );
       setActiveAddonKind(null);
     } catch (err) {
+      if (err instanceof ApiClientError && err.status === 202) {
+        await invalidateConfigQueries();
+        await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
+        triggerHaptic('success');
+        onNotify(t('user.services.addonPendingVerify'), 'success');
+        setActiveAddonKind(null);
+        return;
+      }
       triggerHaptic('error');
-      const msg =
-        err instanceof ApiClientError && err.code === 'INSUFFICIENT_BALANCE'
-          ? t('user.shop.insufficientBalance')
-          : err instanceof ApiClientError && err.code === 'PANEL_DOWN'
-            ? t('user.services.panelDownError')
-            : err instanceof ApiClientError && err.message
-              ? err.message
-              : t('common.error');
-      onNotify(msg, 'error');
+      onNotify(mapApiErrorToMessage(err, t), 'error');
     } finally {
       mutatingRef.current = false;
       setIsPurchasingAddon(false);
@@ -882,7 +877,13 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   {t('user.services.addonsSubtitle')}
                 </p>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div
+                  className={`grid gap-2 ${
+                    addonOptions.extraGb.enabled && addonOptions.extraDays.enabled
+                      ? 'grid-cols-2'
+                      : 'grid-cols-1'
+                  }`}
+                >
                   {addonOptions.extraGb.enabled && (
                     <Button
                       type="button"
@@ -911,6 +912,45 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                   )}
                 </div>
 
+                {(() => {
+                  const mapAddonReason = (reason: string | null): string | null => {
+                    switch (reason) {
+                      case 'expired':
+                        return t('user.services.addonUnavailableExpired');
+                      case 'unlimited':
+                        return t('user.services.addonUnavailableUnlimited');
+                      case 'never_expires':
+                        return t('user.services.addonUnavailableNeverExpires');
+                      case 'disabled':
+                        return t('user.services.addonUnavailableDisabled');
+                      default:
+                        return null;
+                    }
+                  };
+                  const hints = Array.from(
+                    new Set(
+                      [
+                        addonOptions.extraGb.enabled && !addonOptions.extraGb.eligible
+                          ? mapAddonReason(addonOptions.extraGb.reason)
+                          : null,
+                        addonOptions.extraDays.enabled && !addonOptions.extraDays.eligible
+                          ? mapAddonReason(addonOptions.extraDays.reason)
+                          : null,
+                      ].filter((h): h is string => Boolean(h))
+                    )
+                  );
+                  if (hints.length === 0) return null;
+                  return (
+                    <div className="space-y-1">
+                      {hints.map((hint) => (
+                        <p key={hint} className="text-[11px] text-warn-fg m-0 leading-relaxed">
+                          {hint}
+                        </p>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 {activeAddonKind &&
                   (() => {
                     const isGb = activeAddonKind === 'extra_gb';
@@ -920,6 +960,9 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                     const maxVal = isGb
                       ? addonOptions.extraGb.maxGb
                       : addonOptions.extraDays.maxDays;
+                    const baseUnitPrice = isGb
+                      ? addonOptions.extraGb.pricePerGb
+                      : addonOptions.extraDays.pricePerDay;
                     const unitPrice = isGb
                       ? addonOptions.extraGb.effectivePricePerGb
                       : addonOptions.extraDays.effectivePricePerDay;
@@ -929,7 +972,14 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                     const parsedQty = parseInt(normalizeInputDigits(addonQtyInput).trim(), 10);
                     const qtyValid =
                       Number.isSafeInteger(parsedQty) && parsedQty >= minVal && parsedQty <= maxVal;
-                    const totalPrice = qtyValid ? parsedQty * unitPrice : 0;
+                    const rawTotal = qtyValid ? parsedQty * baseUnitPrice : 0;
+                    const groupDiscPct = Math.max(
+                      0,
+                      Math.min(100, Math.floor(addonOptions.groupDiscountPercent ?? 0))
+                    );
+                    const totalPrice = qtyValid
+                      ? Math.max(0, rawTotal - Math.floor((rawTotal * groupDiscPct) / 100))
+                      : 0;
                     return (
                       <div className="p-2.5 rounded-ctl bg-surface border border-line flex flex-col gap-2.5">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -970,7 +1020,7 @@ export const ServiceManagementModal: React.FC<ServiceManagementModalProps> = ({
                             inputMode="numeric"
                             value={addonQtyInput}
                             onChange={(e) => setAddonQtyInput(e.target.value)}
-                            className="w-24 h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-sm font-semibold tnum text-center text-ink"
+                            className="w-24 h-10 sm:h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-base sm:text-sm font-semibold tnum text-center text-ink"
                           />
                           <div className="flex-1 text-end text-xs tnum">
                             <span className="text-ink-muted">

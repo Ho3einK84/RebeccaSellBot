@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Plus, RotateCcw, Trash2, Loader2, CheckCircle2, Star } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import type {
   DeviceTutorialAppDto,
   DeviceTutorialOs,
   DeviceTutorialSmartConnectId,
+  UpdateAdminTutorialsPayload,
 } from '@/shared/types/admin.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
@@ -40,8 +42,12 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
   const queryClient = useQueryClient();
 
   const [selectedOs, setSelectedOs] = useState<DeviceTutorialOs>('android');
+  const [globalEnabled, setGlobalEnabled] = useState(true);
+  const [disabledOs, setDisabledOs] = useState<DeviceTutorialOs[]>([]);
   const [drafts, setDrafts] = useState<DeviceTutorialAppDto[]>([]);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const isDirtyRef = useRef(false);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.adminTutorials,
@@ -50,42 +56,58 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
   });
 
   useEffect(() => {
-    if (data?.tutorials) {
-      setDrafts(
-        data.tutorials.map((item) => ({
-          ...item,
-          stepsFa: [...item.stepsFa],
-          stepsEn: [...item.stepsEn],
-        }))
-      );
+    if (!isOpen) {
+      isDirtyRef.current = false;
+      setConfirmReset(false);
+      setFormError(null);
+      return;
     }
-  }, [data?.tutorials]);
+    if (!data || isDirtyRef.current) return;
+    setGlobalEnabled(data.enabled !== false);
+    setDisabledOs(Array.isArray(data.disabledOs) ? [...data.disabledOs] : []);
+    setDrafts(
+      (data.tutorials ?? []).map((item) => ({
+        ...item,
+        stepsFa: [...item.stepsFa],
+        stepsEn: [...item.stepsEn],
+      }))
+    );
+  }, [isOpen, data]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.adminTutorials });
     void queryClient.invalidateQueries({ queryKey: queryKeys.modulesSummary });
     void queryClient.invalidateQueries({ queryKey: queryKeys.user.tutorials });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
   };
 
   const saveMutation = useMutation({
-    mutationFn: (tutorials: DeviceTutorialAppDto[]) => api.updateAdminTutorials(tutorials),
+    mutationFn: (payload: UpdateAdminTutorialsPayload) => api.updateAdminTutorials(payload),
     onSuccess: (res) => {
+      isDirtyRef.current = false;
+      setFormError(null);
+      setGlobalEnabled(res.enabled !== false);
+      setDisabledOs(Array.isArray(res.disabledOs) ? [...res.disabledOs] : []);
       setDrafts(res.tutorials);
       invalidate();
       onNotify(t('admin.tutorials.savedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const resetMutation = useMutation({
     mutationFn: () => api.resetAdminTutorials(),
     onSuccess: (res) => {
+      isDirtyRef.current = false;
+      setFormError(null);
       setConfirmReset(false);
+      setGlobalEnabled(res.enabled !== false);
+      setDisabledOs(Array.isArray(res.disabledOs) ? [...res.disabledOs] : []);
       setDrafts(res.tutorials);
       invalidate();
       onNotify(t('admin.tutorials.resetSuccess'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   if (!isOpen) return null;
@@ -98,10 +120,24 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
   };
 
   const updateItem = (id: string, patch: Partial<DeviceTutorialAppDto>) => {
+    isDirtyRef.current = true;
     setDrafts((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   };
 
+  const handleToggleGlobal = (next: boolean) => {
+    isDirtyRef.current = true;
+    setGlobalEnabled(next);
+  };
+
+  const handleToggleOs = (os: DeviceTutorialOs, enabledForOs: boolean) => {
+    isDirtyRef.current = true;
+    setDisabledOs((prev) =>
+      enabledForOs ? prev.filter((item) => item !== os) : prev.includes(os) ? prev : [...prev, os]
+    );
+  };
+
   const handleAdd = () => {
+    isDirtyRef.current = true;
     const newId = `${selectedOs}_app_${Date.now().toString(36).slice(-5)}`;
     setDrafts((prev) => [
       ...prev,
@@ -120,11 +156,13 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
   };
 
   const handleDelete = (id: string) => {
+    isDirtyRef.current = true;
     setDrafts((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const cleaned = drafts.map((item) => ({
       ...item,
       appName: item.appName.trim(),
@@ -136,19 +174,25 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
       (item) => !item.appName || (item.stepsFa.length === 0 && item.stepsEn.length === 0)
     );
     if (invalid) {
-      onNotify(t('admin.tutorials.validationEmpty'), 'error');
+      setFormError(t('admin.tutorials.validationEmpty'));
       return;
     }
-    saveMutation.mutate(cleaned);
+    saveMutation.mutate({
+      enabled: globalEnabled,
+      disabledOs,
+      tutorials: cleaned,
+    });
   };
 
   const visibleItems = drafts.filter((item) => item.os === selectedOs);
+  const selectedOsEnabled = !disabledOs.includes(selectedOs);
   const isBusy = saveMutation.isPending || resetMutation.isPending;
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isBusy}
       title={t('admin.tutorials.title')}
       subtitle={t('admin.tutorials.subtitle')}
       icon={
@@ -229,8 +273,31 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
         </AlertBanner>
       ) : (
         <form id="admin-tutorials-form" onSubmit={handleSave} className="space-y-4">
+          {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
           {confirmReset && (
             <AlertBanner tone="warn">{t('admin.tutorials.resetConfirm')}</AlertBanner>
+          )}
+
+          {/* Master Device Tutorials Toggle */}
+          <Card subCard padding="md" className="flex items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-xs font-semibold text-ink block">
+                {t('admin.tutorials.globalEnabledLabel')}
+              </span>
+              <span className="text-[11px] text-ink-muted block leading-snug">
+                {t('admin.tutorials.globalEnabledDesc')}
+              </span>
+            </div>
+            <Switch
+              checked={globalEnabled}
+              disabled={isBusy}
+              onChange={handleToggleGlobal}
+              ariaLabel={t('admin.tutorials.globalEnabledLabel')}
+            />
+          </Card>
+
+          {!globalEnabled && (
+            <AlertBanner tone="warn">{t('admin.tutorials.globalDisabledNotice')}</AlertBanner>
           )}
 
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -241,13 +308,40 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
               options={OS_LIST.map((os) => ({
                 id: os,
                 label: osLabels[os],
-                count: drafts.filter((item) => item.os === os).length,
+                count: disabledOs.includes(os)
+                  ? 0
+                  : drafts.filter((item) => item.os === os && item.enabled).length,
               }))}
             />
             <Button type="button" size="sm" variant="tonal" onClick={handleAdd}>
               <Plus className="w-3.5 h-3.5" />
               <span>{t('admin.tutorials.addBtn')}</span>
             </Button>
+          </div>
+
+          {/* Per-OS Enable/Disable Switch */}
+          <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-tile border border-line bg-surface-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-ink">
+                  {t('admin.tutorials.osEnabledLabel', { os: osLabels[selectedOs] })}
+                </span>
+                {!selectedOsEnabled && (
+                  <Badge variant="warning" size="xs">
+                    {t('admin.forcedJoin.disabled')}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-[11px] text-ink-muted m-0 mt-0.5">
+                {t('admin.tutorials.osEnabledHint')}
+              </p>
+            </div>
+            <Switch
+              checked={selectedOsEnabled}
+              disabled={isBusy}
+              onChange={(checked) => handleToggleOs(selectedOs, checked)}
+              ariaLabel={t('admin.tutorials.osEnabledLabel', { os: osLabels[selectedOs] })}
+            />
           </div>
 
           {visibleItems.length === 0 ? (
@@ -393,7 +487,7 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
                       <Switch
                         checked={item.recommended}
                         onChange={(v) => updateItem(item.id, { recommended: v })}
-                        aria-label={t('admin.tutorials.recommendedLabel')}
+                        ariaLabel={t('admin.tutorials.recommendedLabel')}
                       />
                       <span className="text-xs text-ink-soft">
                         {t('admin.tutorials.recommendedLabel')}
@@ -403,7 +497,7 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
                       <Switch
                         checked={item.enabled}
                         onChange={(v) => updateItem(item.id, { enabled: v })}
-                        aria-label={t('admin.tutorials.enabledLabel')}
+                        ariaLabel={t('admin.tutorials.enabledLabel')}
                       />
                       <span className="text-xs text-ink-soft">
                         {t('admin.tutorials.enabledLabel')}

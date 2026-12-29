@@ -8,6 +8,7 @@ import { RebeccaOriginDownError } from '../../../../domain/services/RebeccaServi
 import { normalizeDataLimit } from '../../../../domain/services/TrafficLimit.js';
 import {
   customVolumeEnabled,
+  nextPlansEnabled,
   renewalRolloverEnabled,
   shopLowStockThreshold,
 } from '../../../../domain/services/FeatureSettings.js';
@@ -1070,7 +1071,11 @@ export function registerUserConfigRoutes(
         onHoldExpireDurationSec: config.panelOnHoldExpireDuration ?? null,
       });
 
+      const isNextPlanFeatureEnabled = options.translationService
+        ? nextPlansEnabled(options.translationService)
+        : true;
       const canUseNextPlan =
+        isNextPlanFeatureEnabled &&
         (config.panelStatus === 'active' || config.panelStatus === 'on_hold') &&
         typeof options.configService.panelSupportsNextPlan === 'function'
           ? await options.configService.panelSupportsNextPlan(config.panelId).catch(() => false)

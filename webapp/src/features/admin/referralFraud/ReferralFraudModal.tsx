@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ShieldAlert, Check, X, Loader2, Sliders, AlertTriangle } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { api } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { Modal } from '@/shared/components/ui/Modal.js';
@@ -36,8 +37,10 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
     'open'
   );
   const [burstMax, setBurstMax] = useState('5');
-  const [burstWindow, setBurstWindow] = useState('10');
+  const [burstWindow, setBurstWindow] = useState('60');
   const [idleMin, setIdleMin] = useState('10');
+  const [thresholdError, setThresholdError] = useState<string | null>(null);
+  const isDirtyRef = useRef(false);
 
   const queryStatus = statusFilter === 'settings' ? 'open' : statusFilter;
   const { data, isLoading, isError, refetch } = useQuery({
@@ -47,12 +50,17 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
   });
 
   useEffect(() => {
-    if (data?.settings) {
+    if (!isOpen) {
+      isDirtyRef.current = false;
+      setThresholdError(null);
+      return;
+    }
+    if (data?.settings && !isDirtyRef.current) {
       setBurstMax(String(data.settings.burstMaxSignups));
       setBurstWindow(String(data.settings.burstWindowMinutes));
       setIdleMin(String(data.settings.idleMinInvited));
     }
-  }, [data?.settings]);
+  }, [isOpen, data?.settings]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['admin', 'referralFraud'] });
@@ -65,7 +73,7 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
       invalidate();
       onNotify(t('admin.referralFraud.approvedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const rejectMutation = useMutation({
@@ -74,16 +82,18 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
       invalidate();
       onNotify(t('admin.referralFraud.rejectedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   const settingsMutation = useMutation({
     mutationFn: api.updateAdminReferralFraudSettings,
     onSuccess: () => {
+      isDirtyRef.current = false;
+      setThresholdError(null);
       invalidate();
       onNotify(t('admin.referralFraud.settingsSavedNotify'), 'success');
     },
-    onError: (err: Error) => onNotify(err.message || t('common.error'), 'error'),
+    onError: (err: unknown) => onNotify(mapApiErrorToMessage(err, t), 'error'),
   });
 
   if (!isOpen) return null;
@@ -95,13 +105,28 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
 
   const handleSaveThresholds = (e: React.FormEvent) => {
     e.preventDefault();
-    const bMax = Number(normalizeInputDigits(burstMax));
-    const bWin = Number(normalizeInputDigits(burstWindow));
-    const iMin = Number(normalizeInputDigits(idleMin));
+    setThresholdError(null);
+    const bMax = Number(normalizeInputDigits(burstMax).trim());
+    const bWin = Number(normalizeInputDigits(burstWindow).trim());
+    const iMin = Number(normalizeInputDigits(idleMin).trim());
+    if (
+      !Number.isSafeInteger(bMax) ||
+      bMax < 2 ||
+      bMax > 100 ||
+      !Number.isSafeInteger(bWin) ||
+      bWin < 5 ||
+      bWin > 1440 ||
+      !Number.isSafeInteger(iMin) ||
+      iMin < 3 ||
+      iMin > 1000
+    ) {
+      setThresholdError(t('admin.referralFraud.validationThresholds'));
+      return;
+    }
     settingsMutation.mutate({
-      ...(Number.isSafeInteger(bMax) && bMax >= 2 ? { burstMaxSignups: bMax } : {}),
-      ...(Number.isSafeInteger(bWin) && bWin >= 1 ? { burstWindowMinutes: bWin } : {}),
-      ...(Number.isSafeInteger(iMin) && iMin >= 2 ? { idleMinInvited: iMin } : {}),
+      burstMaxSignups: bMax,
+      burstWindowMinutes: bWin,
+      idleMinInvited: iMin,
     });
   };
 
@@ -109,6 +134,7 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isBusy}
       title={t('admin.referralFraud.title')}
       subtitle={t('admin.referralFraud.subtitle')}
       icon={
@@ -175,6 +201,8 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
 
           {statusFilter === 'settings' ? (
             <form onSubmit={handleSaveThresholds} className="space-y-3">
+              {thresholdError && <AlertBanner tone="danger">{thresholdError}</AlertBanner>}
+
               <Card subCard padding="md" className="flex items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <span className="text-xs font-semibold text-ink block">
@@ -194,42 +222,54 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-ink block">
+                  <label htmlFor="rf-burst-max" className="text-xs font-semibold text-ink block">
                     {t('admin.referralFraud.burstMaxLabel')}
                   </label>
                   <input
+                    id="rf-burst-max"
                     type="text"
                     inputMode="numeric"
                     dir="ltr"
                     value={burstMax}
-                    onChange={(e) => setBurstMax(e.target.value)}
-                    className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                    onChange={(e) => {
+                      isDirtyRef.current = true;
+                      setBurstMax(e.target.value);
+                    }}
+                    className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-ink block">
+                  <label htmlFor="rf-burst-window" className="text-xs font-semibold text-ink block">
                     {t('admin.referralFraud.burstWindowLabel')}
                   </label>
                   <input
+                    id="rf-burst-window"
                     type="text"
                     inputMode="numeric"
                     dir="ltr"
                     value={burstWindow}
-                    onChange={(e) => setBurstWindow(e.target.value)}
-                    className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                    onChange={(e) => {
+                      isDirtyRef.current = true;
+                      setBurstWindow(e.target.value);
+                    }}
+                    className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-ink block">
+                  <label htmlFor="rf-idle-min" className="text-xs font-semibold text-ink block">
                     {t('admin.referralFraud.idleMinLabel')}
                   </label>
                   <input
+                    id="rf-idle-min"
                     type="text"
                     inputMode="numeric"
                     dir="ltr"
                     value={idleMin}
-                    onChange={(e) => setIdleMin(e.target.value)}
-                    className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+                    onChange={(e) => {
+                      isDirtyRef.current = true;
+                      setIdleMin(e.target.value);
+                    }}
+                    className="w-full h-10 px-3 rounded-tile border border-line bg-surface text-ink tnum text-base sm:text-sm outline-none rs-focus"
                   />
                 </div>
               </div>
