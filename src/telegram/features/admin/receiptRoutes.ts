@@ -778,6 +778,9 @@ async function showApprovedReceiptDetail(
   }
   keyboard.text(t(ctx, 'admin_receipt_view_user_button'), `adm:usr:v:${receipt.telegramId}`).row();
   appendAdminFooterNav(keyboard, ctx, { backCallback, backLabel, showHome: true });
+  if (!ctx.chat || ctx.chat.type === 'private') {
+    keyboard.row().text(t(ctx, 'menu_close'), 'ui:dismiss');
+  }
 
   const detailLocale = resolveContextLocale(ctx);
   const cardLabel =
@@ -1026,6 +1029,9 @@ async function executeReceiptVoid(
       .text(t(ctx, 'admin_receipt_back_queue'), 'adm:rcpt:q:1')
       .row()
       .text(t(ctx, 'admin_menu_back_to_admin'), 'adm:home');
+    if (isMediaCallback(ctx) && (!ctx.chat || ctx.chat.type === 'private')) {
+      kb.text(t(ctx, 'menu_close'), 'ui:dismiss');
+    }
     return kb;
   };
 
@@ -1493,6 +1499,7 @@ async function renderReceiptResult(
       backLabel: t(ctx, 'admin_receipt_back_queue'),
       showHome: true,
     });
+    keyboard.row().text(t(ctx, 'menu_close'), 'ui:dismiss');
   } else if (ctx.services?.botUsername) {
     keyboard.url(t(ctx, 'admin_home_title'), `https://t.me/${ctx.services.botUsername}`);
   }
@@ -1548,6 +1555,7 @@ async function renderReceiptAlreadyReviewed(ctx: MenuContext, page: number): Pro
       backLabel: t(ctx, 'admin_receipt_back_queue'),
       showHome: true,
     });
+    kb.row().text(t(ctx, 'menu_close'), 'ui:dismiss');
   } else if (ctx.services?.botUsername) {
     kb.url(t(ctx, 'admin_home_title'), `https://t.me/${ctx.services.botUsername}`);
   }

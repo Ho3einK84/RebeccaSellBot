@@ -1296,7 +1296,8 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
             .text(t(ctx, 'receipt_approved_shop_button'), 'nav:shop')
             .text(t(ctx, 'menu_wallet'), 'nav:wallet')
             .row()
-            .text(t(ctx, 'menu_back_main'), 'nav:main'),
+            .text(t(ctx, 'menu_back_main'), 'nav:main')
+            .text(t(ctx, 'menu_close'), 'ui:dismiss'),
         }
       );
       return;

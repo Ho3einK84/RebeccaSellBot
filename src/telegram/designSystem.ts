@@ -2,9 +2,11 @@ import { InlineKeyboard } from 'grammy';
 import type { ConversationContext } from './types.js';
 import {
   bidiAuto,
+  bidiRtl,
   EMOJI_PREFIX_REGEX,
   ensureEnglishLineDirection,
   formatPersianScreen,
+  joinRtlSegments,
   t,
 } from './locale.js';
 import { escapeTelegramMarkdown } from './rendering.js';
@@ -113,9 +115,15 @@ export function renderSleekProgressBar(
   const emptyCount = Math.max(0, barLength - filledCount);
   const fillIcon = theme === 'time' ? '🟪' : percent > 85 ? '🟥' : percent > 60 ? '🟨' : '🟩';
   const emptyIcon = '⬜️';
+  const bar = `${fillIcon.repeat(filledCount)}${emptyIcon.repeat(emptyCount)}`;
   const percentText =
     locale === 'fa' ? `${percent.toLocaleString('fa-IR')}٪` : `${percent.toLocaleString('en-US')}%`;
-  return `${fillIcon.repeat(filledCount)}${emptyIcon.repeat(emptyCount)} · ${percentText}`;
+  if (locale === 'fa') {
+    // In Persian RTL lines, keep percentage on the visual right and the fillable
+    // progress bar on the visual left, with each segment BiDi-isolated.
+    return joinRtlSegments([bidiRtl(percentText), bidiRtl(bar)]);
+  }
+  return `${bar} · ${percentText}`;
 }
 
 /**
@@ -391,10 +399,11 @@ export function buildUserSection(section: UserScreenSection, rtl = false): strin
       if (!cleanLabel || cleanLabel === '—') {
         return `${prefix}${renderedValue}`;
       }
+      const sep = renderedValue.startsWith('\n') ? '' : ' ';
       if (rtl && ENDS_WITH_LATIN_STRONG_RE.test(cleanLabel)) {
-        return `${prefix}*${bidiAuto(cleanLabel)}:*\u200f ${renderedValue}`;
+        return `${prefix}*${bidiAuto(cleanLabel)}:*\u200f${sep}${renderedValue}`;
       }
-      return `${prefix}*${cleanLabel}:* ${renderedValue}`;
+      return `${prefix}*${cleanLabel}:*${sep}${renderedValue}`;
     });
 
   const body = lines.join('\n');

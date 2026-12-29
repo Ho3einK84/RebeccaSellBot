@@ -330,7 +330,8 @@ export async function sendReceiptApprovalNotification(
               'subs:page:1'
             )
             .row()
-            .text(tForLocale(services.translationService, locale, 'menu_wallet'), 'nav:wallet'),
+            .text(tForLocale(services.translationService, locale, 'menu_wallet'), 'nav:wallet')
+            .text(tForLocale(services.translationService, locale, 'menu_close'), 'ui:dismiss'),
         }
       )
     );
@@ -647,7 +648,8 @@ export async function sendAutomatedTopupSuccessNotification(
             .text(tForLocale(ts, locale, 'receipt_approved_shop_button'), 'nav:shop')
             .text(tForLocale(ts, locale, 'receipt_approved_services_button'), 'subs:page:1')
             .row()
-            .text(tForLocale(ts, locale, 'menu_wallet'), 'nav:wallet'),
+            .text(tForLocale(ts, locale, 'menu_wallet'), 'nav:wallet')
+            .text(tForLocale(ts, locale, 'menu_close'), 'ui:dismiss'),
         }
       )
     );

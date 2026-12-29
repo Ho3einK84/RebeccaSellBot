@@ -255,7 +255,9 @@ export function registerPaymentOrderRoutes(bot: Bot<MenuContext>, services: BotS
           parse_mode: 'Markdown',
           reply_markup: new InlineKeyboard()
             .text(t(ctx, 'receipt_approved_shop_button'), 'nav:shop')
-            .text(t(ctx, 'menu_wallet'), 'nav:wallet'),
+            .text(t(ctx, 'menu_wallet'), 'nav:wallet')
+            .row()
+            .text(t(ctx, 'menu_close'), 'ui:dismiss'),
         }
       );
       if (ctx.session) {

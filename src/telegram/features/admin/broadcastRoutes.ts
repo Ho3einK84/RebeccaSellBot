@@ -31,7 +31,7 @@ export function renderBroadcastProgressBar(
   locale: 'fa' | 'en' = 'fa'
 ): string {
   if (total <= 0) {
-    return `${'⬜️'.repeat(barLength)} · ${locale === 'fa' ? '۰٪' : '0%'}`;
+    return renderSleekProgressBar(0, 1, { barLength, locale });
   }
   return renderSleekProgressBar(processed, total, { barLength, locale });
 }

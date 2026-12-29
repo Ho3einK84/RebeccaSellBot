@@ -397,7 +397,7 @@ export async function renderBulkGiftJobStatus(
   const progressBar =
     job.totalCount > 0
       ? renderSleekProgressBar(processed, job.totalCount, { barLength: 8, locale })
-      : `${'⬜️'.repeat(8)} · ${locale === 'fa' ? '۰٪' : '0%'}`;
+      : renderSleekProgressBar(0, 1, { barLength: 8, locale });
   const isActive = job.status === 'queued' || job.status === 'running';
   const isTerminal = job.status === 'completed' || job.status === 'cancelled';
 

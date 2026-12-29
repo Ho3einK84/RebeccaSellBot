@@ -670,7 +670,7 @@ describe('Conversation input, escape navigation, and home/subscription UI primit
       '🟩🟩🟩🟩⬜️⬜️⬜️⬜️ · 50%'
     );
     expect(renderSleekProgressBar(3, 6, { barLength: 4, theme: 'time', locale: 'fa' })).toBe(
-      '🟪🟪⬜️⬜️ · ۵۰٪'
+      '\u2067۵۰٪\u2069\u200f · \u200f\u2067🟪🟪⬜️⬜️\u2069'
     );
     expect(renderSleekProgressBar(0, 0)).toBe('');
 

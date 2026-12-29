@@ -3,11 +3,13 @@ import QRCode from 'qrcode';
 import type { MenuContext, UiMessageRole } from '../../types.js';
 import { callbackData } from '../../callbackData.js';
 import {
+  APPLICATION_TIMEZONE,
   bidiAuto,
   bidiLtr,
   bidiRtl,
   formatPackageButtonLabel,
   formatSubscriptionLink,
+  joinRtlSegments,
   localizedDate,
   localizedDateTime,
   localizedNumber,
@@ -110,13 +112,21 @@ type SubscriptionSnapshot = {
   remote?: RebeccaUserDetail;
   status: string;
   statusLabel: string;
+  isOnline: boolean;
   remaining: string;
+  usageSummary?: string;
+  usageProgressBar?: string;
+  unlimitedUsed?: string;
   expiryInfo: string;
+  timeProgressBar?: string;
   onlineInfo: string;
   createdInfo: string;
   subUrl?: string;
   autoRenewPackageName?: string;
   nextPlansCount: number;
+  resetStrategy?: string;
+  ipLimit?: number;
+  speedLimitKbps?: number;
 };
 export type DeleteQuote =
   | {
@@ -2546,6 +2556,110 @@ async function buildSubscriptionCard(
           .catch(() => [])
       : [];
   const cardLocale = resolveContextLocale(ctx);
+  const isFa = cardLocale === 'fa';
+
+  const statusBadge = buildStatusBadge(ctx, statusBadgeType(snapshot.status), snapshot.statusLabel);
+  const statusDisplay = snapshot.isOnline
+    ? isFa
+      ? joinRtlSegments([statusBadge, bidiRtl(t(ctx, 'subscription_online_badge'))])
+      : `${statusBadge} · ${t(ctx, 'subscription_online_badge')}`
+    : statusBadge;
+
+  const autoRenewValue = config.autoRenewEnabled
+    ? (() => {
+        const pkgLabel = snapshot.autoRenewPackageName ?? t(ctx, 'auto_renew_package_unavailable');
+        return isFa
+          ? joinRtlSegments([`🟢 ${t(ctx, 'ui_status_active')}`, bidiAuto(pkgLabel)])
+          : `🟢 ${t(ctx, 'ui_status_active')} · ${pkgLabel}`;
+      })()
+    : `⚪️ ${t(ctx, 'ui_status_inactive')}`;
+
+  const overviewFields: Array<{ emoji?: string; label?: string; value: string }> = [
+    {
+      label: t(ctx, 'subscription_status_label'),
+      value: statusDisplay,
+    },
+    ...(config.userLabel
+      ? [
+          {
+            label: t(ctx, 'subscription_label_field'),
+            value: escapeTelegramMarkdown(config.userLabel),
+          },
+        ]
+      : []),
+    {
+      label: t(ctx, 'subscription_auto_renew_label'),
+      value: autoRenewValue,
+    },
+    ...(snapshot.nextPlansCount > 0
+      ? [
+          {
+            label: t(ctx, 'subscription_next_plans_label'),
+            value: t(ctx, 'subscription_next_plans_count', {
+              count: localizedNumber(snapshot.nextPlansCount, ctx),
+            }),
+          },
+        ]
+      : []),
+  ];
+
+  const resetLabel = formatServiceResetStrategyLabel(snapshot.resetStrategy, cardLocale);
+  if (resetLabel) {
+    overviewFields.push({
+      label: t(ctx, 'subscription_reset_strategy_label'),
+      value: resetLabel,
+    });
+  }
+  if (snapshot.ipLimit) {
+    overviewFields.push({
+      label: t(ctx, 'subscription_ip_limit_label'),
+      value: t(ctx, 'subscription_ip_limit_devices', {
+        count: localizedNumber(snapshot.ipLimit, ctx),
+      }),
+    });
+  }
+  if (snapshot.speedLimitKbps) {
+    overviewFields.push({
+      label: t(ctx, 'subscription_speed_limit_label'),
+      value: formatServiceSpeedLimit(snapshot.speedLimitKbps, ctx),
+    });
+  }
+
+  const usageFields: Array<{ label?: string; value: string }> = [
+    { label: t(ctx, 'remaining'), value: snapshot.remaining },
+    ...(snapshot.usageSummary
+      ? [
+          {
+            label: t(ctx, 'subscription_used_traffic_label'),
+            value: snapshot.usageProgressBar
+              ? `${snapshot.usageSummary}\n${snapshot.usageProgressBar}`
+              : snapshot.usageSummary,
+          },
+        ]
+      : snapshot.unlimitedUsed
+        ? [
+            {
+              label: t(ctx, 'subscription_total_used_label'),
+              value: snapshot.unlimitedUsed,
+            },
+          ]
+        : []),
+    {
+      label: t(ctx, 'expiry'),
+      value: snapshot.timeProgressBar
+        ? `${snapshot.expiryInfo}\n${snapshot.timeProgressBar}`
+        : snapshot.expiryInfo,
+    },
+  ];
+
+  const copyableLink = formatCopyableSubscriptionLink(
+    snapshot.subUrl,
+    t(ctx, 'subscription_link_unavailable'),
+    cardLocale
+  );
+  const linkLabel = copyableLink.copyable
+    ? `${t(ctx, 'subscription_link_label')} (${t(ctx, 'subscription_link_tap_hint')})`
+    : t(ctx, 'subscription_link_label');
 
   return {
     text: buildUserScreen({
@@ -2557,30 +2671,17 @@ async function buildSubscriptionCard(
           ? 'subscription_detail_live_subtitle'
           : 'subscription_detail_cached_subtitle'
       ),
-      primary: {
-        emoji: statusEmoji(snapshot.status),
-        label: t(ctx, 'subscription_status_label'),
-        value: buildStatusBadge(ctx, statusBadgeType(snapshot.status), snapshot.statusLabel),
-        inline: true,
-      },
       sections: [
         {
-          title: t(ctx, 'subscription_usage_section'),
-          fields: [
-            ...(config.userLabel
-              ? [
-                  {
-                    emoji: '🏷️',
-                    label: t(ctx, 'subscription_label_field'),
-                    value: escapeTelegramMarkdown(config.userLabel),
-                  },
-                ]
-              : []),
-            { label: t(ctx, 'remaining'), value: snapshot.remaining },
-            { label: t(ctx, 'expiry'), value: snapshot.expiryInfo },
-          ],
+          fields: overviewFields,
         },
         {
+          emoji: '📊',
+          title: t(ctx, 'subscription_usage_section'),
+          fields: usageFields,
+        },
+        {
+          emoji: '🔗',
           title: t(ctx, 'subscription_connection_section'),
           fields: [
             {
@@ -2592,34 +2693,9 @@ async function buildSubscriptionCard(
               value: snapshot.createdInfo,
             },
             {
-              label: t(ctx, 'subscription_link_label'),
-              value: formatSubscriptionLink(
-                snapshot.subUrl,
-                t(ctx, 'subscription_link_unavailable')
-              ),
+              label: linkLabel,
+              value: copyableLink.copyable ? `\n${copyableLink.value}` : copyableLink.value,
             },
-          ],
-        },
-        {
-          title: t(ctx, 'subscription_automation_section'),
-          fields: [
-            {
-              label: t(ctx, 'subscription_auto_renew_label'),
-              value: config.autoRenewEnabled
-                ? `🟢 ${t(ctx, 'ui_status_active')} · ${snapshot.autoRenewPackageName ?? t(ctx, 'auto_renew_package_unavailable')}`
-                : `⚪️ ${t(ctx, 'ui_status_inactive')}`,
-            },
-            ...(snapshot.nextPlansCount > 0
-              ? [
-                  {
-                    emoji: '⏭️',
-                    label: t(ctx, 'subscription_next_plans_label'),
-                    value: t(ctx, 'subscription_next_plans_count', {
-                      count: localizedNumber(snapshot.nextPlansCount, ctx),
-                    }),
-                  },
-                ]
-              : []),
           ],
         },
         ...(earlyRenewalGifts.length > 0
@@ -2662,6 +2738,8 @@ async function buildSubscriptionSnapshot(
     remote = undefined;
   }
 
+  const locale = resolveContextLocale(ctx);
+  const isFa = locale === 'fa';
   const traffic = calculateTraffic(remote, config);
   const expire = remote?.expire ?? config.panelExpire;
   const onHoldExpireDuration =
@@ -2672,37 +2750,54 @@ async function buildSubscriptionSnapshot(
     expire
   );
   let remaining: string;
+  let usageSummary: string | undefined;
+  let usageProgressBar: string | undefined;
+  let unlimitedUsed: string | undefined;
+
   if (traffic.isUnavailable) {
     remaining = t(ctx, 'traffic_unavailable');
   } else if (traffic.isUnlimited) {
     remaining = t(ctx, 'unlimited');
+    if (options.includeProgressBars && traffic.usedTraffic != null && traffic.usedTraffic > 0) {
+      unlimitedUsed = formatTrafficGbOrBytes(traffic.usedTraffic, ctx);
+    }
   } else if (traffic.remainingBytes != null) {
     const gb = Number((traffic.remainingBytes / 1024 ** 3).toFixed(2));
-    remaining = `${localizedNumber(gb, ctx)} ${t(ctx, 'traffic_unit_gb')}${
-      traffic.isCached ? ` · ${t(ctx, 'cached_data_label')}` : ''
-    }`;
+    const baseRemaining = `${localizedNumber(gb, ctx)} ${t(ctx, 'traffic_unit_gb')}`;
+    remaining = traffic.isCached
+      ? isFa
+        ? joinRtlSegments([bidiRtl(baseRemaining), bidiRtl(t(ctx, 'cached_data_label'))])
+        : `${baseRemaining} · ${t(ctx, 'cached_data_label')}`
+      : baseRemaining;
     if (
       options.includeProgressBars &&
       traffic.dataLimit != null &&
       traffic.dataLimit > 0 &&
       traffic.usedTraffic != null
     ) {
+      const usedGb = Number((Math.max(0, traffic.usedTraffic) / 1024 ** 3).toFixed(2));
+      const limitGb = Number((traffic.dataLimit / 1024 ** 3).toFixed(2));
+      const gbUnit = t(ctx, 'traffic_unit_gb');
+      usageSummary = isFa
+        ? bidiRtl(`${localizedNumber(usedGb, ctx)} از ${localizedNumber(limitGb, ctx)} ${gbUnit}`)
+        : `${localizedNumber(usedGb, ctx)} / ${localizedNumber(limitGb, ctx)} ${gbUnit}`;
       const bar = renderSleekProgressBar(traffic.usedTraffic, traffic.dataLimit, {
         barLength: 8,
         theme: 'traffic',
-        locale: resolveContextLocale(ctx),
+        locale,
       });
       if (bar) {
-        remaining = `${remaining}\n${bar}`;
+        usageProgressBar = bar;
       }
     }
   } else {
     remaining = t(ctx, 'traffic_unavailable');
   }
-  let expiryInfo =
+  const expiryInfo =
     status === 'on_hold'
       ? formatOnHoldExpiry(ctx, onHoldExpireDuration)
       : formatExpiry(ctx, expire);
+  let timeProgressBar: string | undefined;
   if (
     options.includeProgressBars &&
     status !== 'on_hold' &&
@@ -2717,10 +2812,10 @@ async function buildSubscriptionSnapshot(
       const timeBar = renderSleekProgressBar(elapsedMs, totalMs, {
         barLength: 8,
         theme: 'time',
-        locale: resolveContextLocale(ctx),
+        locale,
       });
       if (timeBar) {
-        expiryInfo = `${expiryInfo}\n${timeBar}`;
+        timeProgressBar = timeBar;
       }
     }
   }
@@ -2728,16 +2823,32 @@ async function buildSubscriptionSnapshot(
   const subUrl = remote?.subscription_url || config.subUrl;
   const autoRenewPackageName = resolveAutoRenewPackageLabel(ctx, config.autoRenewPackageId);
   return {
+    remote,
     remoteAvailable: remote !== undefined,
     status,
     statusLabel: localizedSubscriptionStatusLabel(ctx, status),
+    isOnline: Boolean(remote?.is_online),
     remaining,
+    usageSummary,
+    usageProgressBar,
+    unlimitedUsed,
     expiryInfo,
+    timeProgressBar,
     onlineInfo,
     createdInfo: localizedDate(new Date(remote?.created_at || config.createdAt), ctx),
     subUrl: subUrl ?? undefined,
     autoRenewPackageName,
     nextPlansCount: Array.isArray(remote?.next_plans) ? remote.next_plans.length : 0,
+    resetStrategy:
+      remote?.data_limit_reset_strategy && remote.data_limit_reset_strategy !== 'no_reset'
+        ? remote.data_limit_reset_strategy
+        : undefined,
+    ipLimit:
+      typeof remote?.ip_limit === 'number' && remote.ip_limit > 0 ? remote.ip_limit : undefined,
+    speedLimitKbps:
+      typeof remote?.speed_limit_kbps === 'number' && remote.speed_limit_kbps > 0
+        ? remote.speed_limit_kbps
+        : undefined,
   };
 }
 
@@ -2825,12 +2936,8 @@ export function buildSubscriptionActionKeyboard(
     .row();
 
   // Row 4: Ownership, direct links/IPs, label & danger zone actions
-  const isFaLang = resolveContextLocale(ctx) === 'fa';
   keyboard
-    .text(
-      isFaLang ? '🔗 لینک‌ها و آی‌پی آنلاین' : '🔗 Direct Links & IPs',
-      callbackData('config', 'links', configId)
-    )
+    .text(t(ctx, 'subscription_links_ips_button'), callbackData('config', 'links', configId))
     .text(t(ctx, 'subscription_label_button'), callbackData('config', 'label', configId))
     .row();
 
@@ -2902,10 +3009,71 @@ function formatExpiry(ctx: MenuContext, expire: number | null | undefined): stri
     : t(ctx, 'subscription_expiry_expired', { date: localizedDate(date, ctx) });
 }
 
+function formatCopyableSubscriptionLink(
+  url: string | undefined,
+  unavailable: string,
+  locale: 'fa' | 'en'
+): { value: string; copyable: boolean } {
+  if (!url) return { value: unavailable, copyable: false };
+  try {
+    const normalized = new URL(url);
+    if (normalized.protocol !== 'https:') return { value: unavailable, copyable: false };
+    const codeSpan = `\`${sanitizeTelegramInlineCode(normalized.toString())}\``;
+    return {
+      value: locale === 'fa' ? bidiLtr(codeSpan) : codeSpan,
+      copyable: true,
+    };
+  } catch {
+    return { value: unavailable, copyable: false };
+  }
+}
+
+function formatTrafficGbOrBytes(bytes: number, ctx: MenuContext): string {
+  const safe = Math.max(0, bytes);
+  const locale = resolveContextLocale(ctx);
+  if (safe >= 1024 ** 3 || safe === 0) {
+    const gb = Number((safe / 1024 ** 3).toFixed(2));
+    return `${localizedNumber(gb, ctx)} ${t(ctx, 'traffic_unit_gb')}`;
+  }
+  return formatPanelBytes(safe, locale);
+}
+
+function formatServiceResetStrategyLabel(
+  strategy: string | undefined,
+  locale: 'fa' | 'en'
+): string | undefined {
+  if (!strategy) return undefined;
+  const s = strategy.trim().toLowerCase();
+  const isFa = locale === 'fa';
+  if (s === 'day') return isFa ? 'روزانه' : 'Daily';
+  if (s === 'week') return isFa ? 'هفتگی' : 'Weekly';
+  if (s === 'month') return isFa ? 'ماهانه' : 'Monthly';
+  if (s === 'year') return isFa ? 'سالانه' : 'Yearly';
+  return undefined;
+}
+
+function formatServiceSpeedLimit(kbps: number, ctx: MenuContext): string {
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const raw =
+    kbps >= 1000 && kbps % 1000 === 0
+      ? `${localizedNumber(kbps / 1000, ctx)} Mbps`
+      : `${localizedNumber(kbps, ctx)} Kbps`;
+  return isFa ? bidiLtr(raw) : raw;
+}
+
 function formatOnline(ctx: MenuContext, onlineAt: string | undefined): string {
   if (!onlineAt) return t(ctx, 'subscription_online_never');
   const date = new Date(onlineAt);
   if (Number.isNaN(date.getTime())) return onlineAt;
+  if (resolveContextLocale(ctx) === 'fa') {
+    const datePart = localizedDate(date, ctx);
+    const timePart = date.toLocaleTimeString('fa-IR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: APPLICATION_TIMEZONE,
+    });
+    return joinRtlSegments([bidiRtl(datePart), bidiLtr(timePart)]);
+  }
   return localizedDateTime(date, ctx);
 }
 

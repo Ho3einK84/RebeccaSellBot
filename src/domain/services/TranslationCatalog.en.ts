@@ -210,7 +210,7 @@ export const EN_TEXTS: Record<string, string> = {
   checkout_confirmation_hint:
     'Upon confirmation, your wallet is charged and the service activates immediately.',
   auto_renew_enable_button: '♻️ Auto-Renew',
-  auto_renew_disable_button: '⏹ Stop Auto-Renew',
+  auto_renew_disable_button: '⏹️ Stop Auto-Renew',
   auto_renew_selection_title: 'Auto-Renewal',
   auto_renew_selection_subtitle: 'Choose a plan for automatic renewal',
   auto_renew_selection_hint: 'Charged only at renewal time if your wallet balance is sufficient.',
@@ -295,13 +295,21 @@ export const EN_TEXTS: Record<string, string> = {
   subscription_cached_notice:
     'The panel is temporarily unreachable; showing the latest saved snapshot.',
   subscription_status_label: 'Status',
+  subscription_online_badge: 'Online',
   subscription_usage_section: 'Usage & Validity',
+  subscription_used_traffic_label: 'Used',
+  subscription_total_used_label: 'Total used',
+  subscription_reset_strategy_label: 'Traffic reset',
+  subscription_ip_limit_label: 'Device limit',
+  subscription_ip_limit_devices: '{count} devices',
+  subscription_speed_limit_label: 'Speed limit',
   subscription_connection_section: 'Connection',
   subscription_last_connection_label: 'Last seen',
   subscription_created_label: 'Created',
   subscription_link_label: 'Service link',
-  subscription_automation_section: 'Auto-Renewal',
+  subscription_link_tap_hint: 'Tap to copy',
   subscription_auto_renew_label: 'Auto-renew',
+  subscription_links_ips_button: '🔗 Links & IPs',
   subscription_state_active: 'Active',
   subscription_state_disabled: 'Disabled',
   subscription_state_on_hold: 'On hold',
@@ -310,7 +318,7 @@ export const EN_TEXTS: Record<string, string> = {
   subscription_state_unknown: 'Unknown ({status})',
   unlimited: '∞ Unlimited',
   subscription_enable_button: '▶️ Enable',
-  subscription_disable_button: '⏸ Disable',
+  subscription_disable_button: '⏸️ Disable',
   subscription_revoke_button: '🔑 New Link',
   subscription_refresh_button: '🔃 Refresh',
   subscription_qr_button: '📷 QR Code',
@@ -749,7 +757,7 @@ export const EN_TEXTS: Record<string, string> = {
   admin_pkg_detail_back_btn: '‹ Back to Packages',
   admin_pkg_settings_btn: '⚙️ Policies & Display',
   admin_pkg_empty_list_hint: 'No packages configured yet. Tap Add New Package to create one.',
-  config_delete_button: '🗑 Delete Service',
+  config_delete_button: '🗑️ Delete Service',
   config_delete_confirm_button: '🗑 Delete',
   config_delete_cancel_button: '❌ Cancel',
   config_delete_warning:
@@ -2218,7 +2226,7 @@ export const EN_TEXTS: Record<string, string> = {
 
   // Personal service labels
   subscription_label_field: 'Personal label',
-  subscription_label_button: '🏷️ Label / Note',
+  subscription_label_button: '🏷️ Label',
   subscription_label_prompt_title: 'Service Personal Label',
   subscription_label_prompt_subtitle:
     'Add a short note or nickname to tell this service apart easily.',
