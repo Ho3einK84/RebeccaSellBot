@@ -26,6 +26,7 @@ import type { ForcedJoinService } from '../../../../domain/services/ForcedJoinSe
 import type { RebeccaPanelRegistry } from '../../../../domain/services/RebeccaPanelRegistry.js';
 import type { InventoryService } from '../../../../domain/services/InventoryService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
+import type { PurchaseGiftService } from '../../../../domain/services/PurchaseGiftService.js';
 import { resolveConfiguredSupportPayload } from '../../../../domain/services/SupportDestination.js';
 
 export interface UserRoutesOptions {
@@ -50,6 +51,7 @@ export interface UserRoutesOptions {
   panelRegistry?: RebeccaPanelRegistry;
   inventoryService?: InventoryService;
   userGroupService?: UserGroupService;
+  purchaseGiftService?: PurchaseGiftService;
   adminService?: AdminService;
   adminIds?: number[];
   botApi?: Api;

@@ -244,6 +244,11 @@ export function registerAdminUserManagementRoutes(
         user: {
           ...summary.user,
           isAdmin,
+          cardPaymentPolicy:
+            (summary.user as { cardPaymentPolicy?: string | null }).cardPaymentPolicy ?? null,
+          referralRewardsSuspended: Boolean(
+            (summary.user as { referralRewardsSuspended?: boolean }).referralRewardsSuspended
+          ),
           creditLimit: userPolicy.creditLimit,
           group: userPolicy.groupId
             ? {
@@ -332,6 +337,38 @@ export function registerAdminUserManagementRoutes(
       }
 
       return reply.code(200).send({ success: true, isBanned });
+    }
+  );
+
+  // PATCH /api/admin/users/:id/card-policy — Card-to-Card / ForApp allow/block/default policy
+  adminScope.patch<{
+    Params: { id: string };
+    Body: { policy: 'allow' | 'block' | null };
+  }>(
+    '/api/admin/users/:id/card-policy',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['policy'],
+          properties: {
+            policy: { enum: ['allow', 'block', null] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const telegramId = Number(request.params.id);
+      if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
+        return reply.code(400).send({ error: 'Invalid user ID' });
+      }
+      const policy = request.body.policy;
+      const adminId = request.userSession!.telegramId;
+      const updated = await services.userService.setCardPaymentPolicy(telegramId, policy, adminId);
+      if (!updated) {
+        return reply.code(404).send({ error: 'User not found' });
+      }
+      return reply.code(200).send({ success: true, cardPaymentPolicy: policy });
     }
   );
 

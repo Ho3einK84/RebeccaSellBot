@@ -147,6 +147,7 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
   const [transferTargetConfig, setTransferTargetConfig] = useState<UserConfigItem | null>(null);
   const [transferRecipient, setTransferRecipient] = useState('');
   const [isTransferring, setIsTransferring] = useState(false);
+  const [isUpdatingCardPolicy, setIsUpdatingCardPolicy] = useState(false);
 
   const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set());
   const [photoTarget, setPhotoTarget] = useState<{ id: string; mediaType?: string } | null>(null);
@@ -445,6 +446,21 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
     }
   };
 
+  const handleSetCardPolicy = async (policy: 'allow' | 'block' | null) => {
+    if (isUpdatingCardPolicy) return;
+    setIsUpdatingCardPolicy(true);
+    try {
+      await api.setAdminUserCardPolicy(user.telegramId, policy);
+      notifyAction(t('admin.users.cardPolicyUpdated'), 'success');
+      onRefreshDossier?.();
+    } catch (err: unknown) {
+      const msg = mapApiErrorToMessage(err, t, 'admin.users.actionFailed');
+      notifyAction(msg, 'error');
+    } finally {
+      setIsUpdatingCardPolicy(false);
+    }
+  };
+
   const dossierHeader = (
     <div className="flex items-center gap-3 min-w-0">
       <Avatar
@@ -475,6 +491,11 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
           {user.group && (
             <Badge variant="primary" size="xs">
               {user.group.badge || user.group.name}
+            </Badge>
+          )}
+          {user.referralRewardsSuspended && (
+            <Badge variant="warning" size="xs">
+              {t('admin.users.referralSuspendedBadge')}
             </Badge>
           )}
         </div>
@@ -761,6 +782,49 @@ export const UserDossierModal: React.FC<UserDossierModalProps> = ({
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Card-to-Card Payment Policy (Whitelist / Blacklist) */}
+              <div className="p-3.5 rounded-tile border border-line bg-surface-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-semibold text-ink block">
+                    {t('admin.users.cardPolicyTitle')}
+                  </span>
+                  <span className="text-[11px] text-ink-muted block">
+                    {t('admin.users.cardPolicyDesc')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(
+                    [
+                      { value: null, label: t('admin.users.cardPolicyDefault') },
+                      { value: 'allow', label: t('admin.users.cardPolicyAllow') },
+                      { value: 'block', label: t('admin.users.cardPolicyBlock') },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (user.cardPaymentPolicy ?? null) === opt.value;
+                    return (
+                      <Button
+                        key={String(opt.value)}
+                        type="button"
+                        size="xs"
+                        variant={
+                          active
+                            ? opt.value === 'block'
+                              ? 'danger'
+                              : opt.value === 'allow'
+                                ? 'success'
+                                : 'primary'
+                            : 'secondary'
+                        }
+                        disabled={isUpdatingCardPolicy || active}
+                        onClick={() => void handleSetCardPolicy(opt.value)}
+                      >
+                        {opt.label}
+                      </Button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}

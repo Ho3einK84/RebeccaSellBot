@@ -192,6 +192,24 @@ export function registerUserWalletRoutes(
         return reply.code(401).send({ error: 'Unauthorized' });
       }
 
+      if (typeof options.paymentService?.evaluateCardPaymentEligibility === 'function') {
+        const eligibility = await options.paymentService.evaluateCardPaymentEligibility(telegramId);
+        if (!eligibility.allowed) {
+          return reply.code(403).send({
+            error:
+              eligibility.reason === 'account_too_new'
+                ? 'Your account age does not yet meet the minimum required days for card-to-card payments'
+                : 'Card-to-card payment is restricted for this account',
+            code:
+              eligibility.reason === 'account_too_new'
+                ? 'CARD_PAYMENT_ACCOUNT_TOO_NEW'
+                : 'CARD_PAYMENT_BLOCKED',
+            minAccountDays: eligibility.minAccountDays,
+            remainingDays: eligibility.remainingDays,
+          });
+        }
+      }
+
       const pendingReceipt = await options.walletService.getPendingReceiptForUser?.(telegramId);
       if (pendingReceipt) {
         return reply.code(409).send({
@@ -245,6 +263,7 @@ export function registerUserWalletRoutes(
           typeof options.paymentService.selectCardForTopupWithDailyCaps === 'function'
             ? await options.paymentService.selectCardForTopupWithDailyCaps({
                 amountToman: requestedAmount,
+                telegramId,
               })
             : typeof options.paymentService.selectCardForTopup === 'function'
               ? options.paymentService.selectCardForTopup({ amountToman: requestedAmount })
@@ -354,6 +373,22 @@ export function registerUserWalletRoutes(
       const telegramId = request.userSession?.telegramId;
       if (!telegramId) {
         return reply.code(401).send({ error: 'Unauthorized' });
+      }
+
+      if (typeof options.paymentService?.evaluateCardPaymentEligibility === 'function') {
+        const eligibility = await options.paymentService.evaluateCardPaymentEligibility(telegramId);
+        if (!eligibility.allowed) {
+          return reply.code(403).send({
+            error:
+              eligibility.reason === 'account_too_new'
+                ? 'Your account age does not yet meet the minimum required days for card-to-card payments'
+                : 'Card-to-card payment is restricted for this account',
+            code:
+              eligibility.reason === 'account_too_new'
+                ? 'CARD_PAYMENT_ACCOUNT_TOO_NEW'
+                : 'CARD_PAYMENT_BLOCKED',
+          });
+        }
       }
 
       if (!options.botApi || !options.translationService) {
@@ -883,6 +918,8 @@ export function registerUserWalletRoutes(
         if (err instanceof AutomatedPaymentError) {
           const statusMap: Record<string, number> = {
             FORAPP_DISABLED: 403,
+            CARD_PAYMENT_BLOCKED: 403,
+            CARD_PAYMENT_ACCOUNT_TOO_NEW: 403,
             INVALID_TOPUP_AMOUNT: 400,
             ALL_CARDS_CAP_REACHED: 503,
             NO_BANK_CARD: 503,

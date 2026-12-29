@@ -1,4 +1,8 @@
-import type { UserCheckoutResponse, UserPackageItem } from '@/shared/types/userPortal.js';
+import type {
+  GrantedPurchaseGiftDto,
+  UserCheckoutResponse,
+  UserPackageItem,
+} from '@/shared/types/userPortal.js';
 
 export type CheckoutStep =
   | 'loading'
@@ -25,6 +29,7 @@ export interface CheckoutState {
     kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
     startOnFirstUse?: boolean;
     queuedAsNextPlan?: boolean;
+    grantedGifts?: GrantedPurchaseGiftDto[];
     availableBalanceAfter?: number;
   } | null;
   qrSrc: string;
@@ -49,6 +54,7 @@ export type CheckoutAction =
         kind?: 'new_config' | 'renew_config' | 'extra_gb' | 'extra_days';
         startOnFirstUse?: boolean;
         queuedAsNextPlan?: boolean;
+        grantedGifts?: GrantedPurchaseGiftDto[];
         availableBalanceAfter?: number;
       };
     }

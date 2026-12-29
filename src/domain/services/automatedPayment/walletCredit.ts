@@ -23,6 +23,8 @@ export interface CreditWalletInTxParams {
   auditEntityId: string;
   auditMetadata: Record<string, unknown>;
   now: Date;
+  /** When true (ForApp SMS auto-match), refuse to credit if `users.card_payment_policy === 'block'`. */
+  rejectCardPaymentBlocked?: boolean;
 }
 
 export interface CreditWalletInTxResult {
@@ -30,6 +32,7 @@ export interface CreditWalletInTxResult {
   balanceAfter: number;
   alreadyProcessed: boolean;
   cashbackApplied?: number;
+  blockedCardPayment?: boolean;
 }
 
 /**
@@ -61,6 +64,15 @@ export async function creditWalletInTransaction(
 
   if (!user) {
     throw new AutomatedPaymentError('USER_NOT_FOUND');
+  }
+
+  if (params.rejectCardPaymentBlocked && user.cardPaymentPolicy === 'block') {
+    return {
+      walletTransactionId: '',
+      balanceAfter: dbIntegerToSafeNumber(user.balance ?? 0, 'blocked_user_balance'),
+      alreadyProcessed: false,
+      blockedCardPayment: true,
+    };
   }
 
   // Strict idempotency check by deterministic ledger reference_id.

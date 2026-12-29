@@ -209,6 +209,12 @@ export class WalletService {
       options?: { isNewUser?: boolean }
     ) => Promise<unknown>;
   };
+  private referralFraudService?: {
+    evaluateReferrerOnSignup: (
+      referrerTelegramId: number,
+      newUserTelegramId: number
+    ) => Promise<unknown>;
+  };
   private readonly userCache = new Map<
     number,
     { user: typeof users.$inferSelect; expiresAt: number }
@@ -249,6 +255,15 @@ export class WalletService {
     ) => Promise<unknown>;
   }): void {
     this.pendingUsernameGrantService = service;
+  }
+
+  public setReferralFraudService(service: {
+    evaluateReferrerOnSignup: (
+      referrerTelegramId: number,
+      newUserTelegramId: number
+    ) => Promise<unknown>;
+  }): void {
+    this.referralFraudService = service;
   }
 
   public registerAccessCacheInvalidationHook(hook: (telegramId?: number) => void): void {
@@ -475,6 +490,16 @@ export class WalletService {
       if (newUser) {
         if (validReferrer) {
           trackFunnelEvent('referral_signup');
+          if (this.referralFraudService) {
+            void this.referralFraudService
+              .evaluateReferrerOnSignup(validReferrer, telegramId)
+              .catch((err) => {
+                logger.warn(
+                  { err, referrerTelegramId: validReferrer, telegramId },
+                  'Referral anti-fraud signup evaluation failed'
+                );
+              });
+          }
         }
         let finalUser = newUser;
         if (newUser.username && this.pendingUsernameGrantService) {

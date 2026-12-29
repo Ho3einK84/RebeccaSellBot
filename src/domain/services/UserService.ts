@@ -719,6 +719,38 @@ export class UserService {
     return updated;
   }
 
+  async setCardPaymentPolicy(
+    telegramId: number,
+    policy: 'allow' | 'block' | null,
+    actorTelegramId?: number
+  ): Promise<boolean> {
+    const db = getDb();
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(users)
+        .set({ cardPaymentPolicy: policy, updatedAt: new Date() })
+        .where(eq(users.telegramId, telegramId))
+        .returning({ telegramId: users.telegramId });
+      if (!row) return false;
+      if (actorTelegramId !== undefined) {
+        await tx.insert(auditLogs).values({
+          id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          actorTelegramId,
+          action: 'admin_set_card_payment_policy',
+          entityType: 'telegram_user',
+          entityId: String(telegramId),
+          targetTelegramId: telegramId,
+          metadata: JSON.stringify({ policy }),
+        });
+      }
+      return true;
+    });
+    if (updated) {
+      this.notifyInvalidation(telegramId);
+    }
+    return updated;
+  }
+
   async recordAdminAction(params: {
     actorTelegramId: number;
     action: string;

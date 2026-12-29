@@ -3,6 +3,7 @@
 import { InlineKeyboard, type Bot } from 'grammy';
 import type { BotServices, MenuContext } from '../types.js';
 import { PurchaseCheckoutUnavailableError } from '../../domain/services/PurchaseCheckoutService.js';
+import { formatPurchaseGiftRewardLabel } from '../../domain/services/PurchaseGiftService.js';
 import { InventoryUnavailableError } from '../../domain/services/InventoryService.js';
 import { safeListActiveDiscounts } from '../../domain/services/CatalogDiscountService.js';
 import { onHoldDefaultEnabled } from '../../domain/services/FeatureSettings.js';
@@ -326,6 +327,10 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
       typeof services.pricingService?.getPackageById === 'function'
         ? services.pricingService.getPackageById(checkout.packageId)
         : undefined;
+    const prePurchaseHadPaidOrder =
+      typeof services.walletService.hasCompletedPaidPurchase === 'function'
+        ? await services.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+        : true;
 
     let result: Awaited<ReturnType<BotServices['walletService']['executePurchaseSaga']>>;
     try {
@@ -389,6 +394,24 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
     delete ctx.session.pendingTopupIntent;
     trackFunnelEvent('purchase_confirm');
 
+    const grantedGifts =
+      result.intentId &&
+      typeof services.purchaseGiftService?.grantForCompletedPurchase === 'function'
+        ? await services.purchaseGiftService
+            .grantForCompletedPurchase({
+              purchaseIntentId: result.intentId,
+              telegramId,
+              kind: 'new_config',
+              packageId: checkout.packageId,
+              categoryId: resolvedPkg?.categoryId ?? null,
+              configUsername: result.configUsername,
+              panelId: checkout.panelId,
+              isFirstPurchase: !prePurchaseHadPaidOrder,
+            })
+            .catch(() => [])
+        : [];
+    const ctxLocale = resolveContextLocale(ctx);
+
     const defaultOnHold =
       typeof services.translationService?.getSetting === 'function'
         ? onHoldDefaultEnabled(services.translationService)
@@ -420,6 +443,33 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
             },
           ],
         },
+        ...(grantedGifts.length > 0
+          ? [
+              {
+                emoji: '🎁',
+                title: t(ctx, 'purchase_gifts_section_title'),
+                fields: grantedGifts.map((gift) => {
+                  const baseLabel = formatPurchaseGiftRewardLabel(
+                    {
+                      rewardType: gift.rewardType,
+                      rewardValue: gift.rewardValue,
+                      promoDiscountType: gift.promoDiscountType ?? null,
+                    },
+                    ctxLocale
+                  );
+                  const codePart = gift.generatedPromoCode
+                    ? ` ${t(ctx, 'purchase_gift_promo_code_suffix', {
+                        code: sanitizeTelegramInlineCode(gift.generatedPromoCode),
+                      })}`
+                    : '';
+                  return {
+                    label: t(ctx, 'purchase_gift_awarded_label'),
+                    value: `${escapeTelegramMarkdown(baseLabel)}${codePart}`,
+                  };
+                }),
+              },
+            ]
+          : []),
       ],
       ...(isOnHold ? { footer: t(ctx, 'purchase_success_on_hold_note') } : {}),
     });

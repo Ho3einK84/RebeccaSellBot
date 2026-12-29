@@ -329,6 +329,37 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
       npUsdRate = resolved?.rateToman ?? 0;
     }
 
+    const cardEligibility =
+      typeof ps?.evaluateCardPaymentEligibility === 'function'
+        ? await ps
+            .evaluateCardPaymentEligibility(telegramId)
+            .catch(() => ({ allowed: true as const }))
+        : { allowed: true as const };
+
+    if (!cardEligibility.allowed) {
+      return {
+        status: 'card_blocked' as const,
+        cardBlockReason: cardEligibility.reason,
+        cardBlockMinDays: cardEligibility.minAccountDays ?? 0,
+        cardBlockRemainingDays: cardEligibility.remainingDays ?? 0,
+        activeCardsCount: 0,
+        cardId: undefined as string | undefined,
+        cardNumber: '',
+        cardHolder: '',
+        bankName: undefined as string | undefined,
+        minimum,
+        maximum,
+        uniqueEnabled,
+        hasCardSelection: true,
+        forappAutoEnabled,
+        nowpaymentsAutoEnabled,
+        npMin,
+        npMax,
+        npCashback,
+        npUsdRate,
+      };
+    }
+
     const hasCardSelection =
       typeof ps?.selectCardForTopupWithDailyCaps === 'function' ||
       typeof ps?.selectCardForTopup === 'function';
@@ -336,7 +367,7 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     if (hasCardSelection) {
       const selectedCard: BankCardConfig | null =
         typeof ps.selectCardForTopupWithDailyCaps === 'function'
-          ? await ps.selectCardForTopupWithDailyCaps()
+          ? await ps.selectCardForTopupWithDailyCaps({ telegramId })
           : ps.selectCardForTopup();
 
       const activeCards =
@@ -344,6 +375,9 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
       if (!selectedCard) {
         return {
           status: activeCards.length > 0 ? ('all_capped' as const) : ('no_card' as const),
+          cardBlockReason: undefined as 'blocked' | 'account_too_new' | undefined,
+          cardBlockMinDays: 0,
+          cardBlockRemainingDays: 0,
           activeCardsCount: activeCards.length,
           cardId: undefined as string | undefined,
           cardNumber: '',
@@ -366,6 +400,9 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
         selectedCard.bankName || detectIranianBankName(selectedCard.cardNumber, locale);
       return {
         status: 'ok' as const,
+        cardBlockReason: undefined as 'blocked' | 'account_too_new' | undefined,
+        cardBlockMinDays: 0,
+        cardBlockRemainingDays: 0,
         activeCardsCount: Math.max(1, activeCards.length),
         cardId: selectedCard.id,
         cardNumber: selectedCard.cardNumber,
@@ -388,6 +425,9 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
     const resolvedBank = detectIranianBankName(fallbackNumber, locale);
     return {
       status: 'ok' as const,
+      cardBlockReason: undefined as 'blocked' | 'account_too_new' | undefined,
+      cardBlockMinDays: 0,
+      cardBlockRemainingDays: 0,
       activeCardsCount: 1,
       cardId: undefined as string | undefined,
       cardNumber: fallbackNumber,
@@ -654,31 +694,37 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
   // ── Card-to-Card Paths (Manual or ForApp Automated) ────────────────────────
   if (
     !manualFallback &&
-    (initialState.status === 'no_card' || initialState.status === 'all_capped')
+    (initialState.status === 'card_blocked' ||
+      initialState.status === 'no_card' ||
+      initialState.status === 'all_capped')
   ) {
-    await replyInConversation(
-      conversation,
-      ctx,
-      buildUserEmptyState(
-        '💳',
-        t(
-          ctx,
-          initialState.status === 'all_capped'
-            ? 'topup_cards_daily_cap_reached_title'
-            : 'topup_no_card_title'
-        ),
-        t(
-          ctx,
-          initialState.status === 'all_capped'
-            ? 'topup_cards_daily_cap_reached_body'
-            : 'topup_no_card_body'
-        )
-      ),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main'),
-      }
-    );
+    const emptyTitle =
+      initialState.status === 'card_blocked'
+        ? t(ctx, 'topup_card_blocked_title')
+        : t(
+            ctx,
+            initialState.status === 'all_capped'
+              ? 'topup_cards_daily_cap_reached_title'
+              : 'topup_no_card_title'
+          );
+    const emptyBody =
+      initialState.status === 'card_blocked'
+        ? initialState.cardBlockReason === 'account_too_new'
+          ? t(ctx, 'topup_card_account_too_new_body', {
+              days: localizedNumber(initialState.cardBlockMinDays, ctx),
+              remaining: localizedNumber(initialState.cardBlockRemainingDays, ctx),
+            })
+          : t(ctx, 'topup_card_blocked_body')
+        : t(
+            ctx,
+            initialState.status === 'all_capped'
+              ? 'topup_cards_daily_cap_reached_body'
+              : 'topup_no_card_body'
+          );
+    await replyInConversation(conversation, ctx, buildUserEmptyState('💳', emptyTitle, emptyBody), {
+      parse_mode: 'Markdown',
+      reply_markup: new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main'),
+    });
     return;
   }
 
@@ -925,12 +971,17 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
 
             if (!currentFits) {
               const replacement =
-                typeof ps.selectCardForTopup === 'function'
-                  ? ps.selectCardForTopup({
+                typeof ps.selectCardForTopupWithDailyCaps === 'function'
+                  ? await ps.selectCardForTopupWithDailyCaps({
                       amountToman: finalAmount,
-                      ...(usageMap ? { dailyUsageByCardId: usageMap } : {}),
+                      telegramId,
                     })
-                  : null;
+                  : typeof ps.selectCardForTopup === 'function'
+                    ? ps.selectCardForTopup({
+                        amountToman: finalAmount,
+                        ...(usageMap ? { dailyUsageByCardId: usageMap } : {}),
+                      })
+                    : null;
               if (!replacement) {
                 return { status: 'cap_exceeded' as const };
               }

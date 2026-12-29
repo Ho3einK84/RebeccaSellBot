@@ -89,6 +89,12 @@ const PromosModal = lazy(() =>
 const DiscountsModal = lazy(() =>
   import('./discounts/DiscountsModal.js').then((m) => ({ default: m.DiscountsModal }))
 );
+const PurchaseGiftsModal = lazy(() =>
+  import('./purchaseGifts/PurchaseGiftsModal.js').then((m) => ({ default: m.PurchaseGiftsModal }))
+);
+const ReferralFraudModal = lazy(() =>
+  import('./referralFraud/ReferralFraudModal.js').then((m) => ({ default: m.ReferralFraudModal }))
+);
 
 interface AdminLayoutProps {
   user: TelegramWebAppUser;
@@ -128,6 +134,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isAuditLogsModalOpen, setIsAuditLogsModalOpen] = useState(false);
   const [isPromosModalOpen, setIsPromosModalOpen] = useState(false);
   const [isDiscountsModalOpen, setIsDiscountsModalOpen] = useState(false);
+  const [isPurchaseGiftsModalOpen, setIsPurchaseGiftsModalOpen] = useState(false);
+  const [isReferralFraudModalOpen, setIsReferralFraudModalOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   useEffect(() => {
@@ -436,6 +444,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 onOpenAuditLogs={() => setIsAuditLogsModalOpen(true)}
                 onOpenPromos={() => setIsPromosModalOpen(true)}
                 onOpenDiscounts={() => setIsDiscountsModalOpen(true)}
+                onOpenPurchaseGifts={() => setIsPurchaseGiftsModalOpen(true)}
+                onOpenReferralFraud={() => setIsReferralFraudModalOpen(true)}
               />
             </div>
           )}
@@ -530,6 +540,21 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <AuditLogsModal
             isOpen={isAuditLogsModalOpen}
             onClose={() => setIsAuditLogsModalOpen(false)}
+            onInspectUser={handleInspectUserFromReceipts}
+          />
+        )}
+        {isPurchaseGiftsModalOpen && (
+          <PurchaseGiftsModal
+            isOpen={isPurchaseGiftsModalOpen}
+            onClose={() => closeModuleModal(() => setIsPurchaseGiftsModalOpen(false))}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isReferralFraudModalOpen && (
+          <ReferralFraudModal
+            isOpen={isReferralFraudModalOpen}
+            onClose={() => closeModuleModal(() => setIsReferralFraudModalOpen(false))}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
             onInspectUser={handleInspectUserFromReceipts}
           />
         )}

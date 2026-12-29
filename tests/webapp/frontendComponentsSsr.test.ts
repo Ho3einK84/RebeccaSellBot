@@ -967,7 +967,7 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
       'fa'
     );
     expect(modulesFaHtml).toContain('فروش و کمپین‌ها');
-    expect(modulesFaHtml).toContain('۱۲ ابزار فعال');
+    expect(modulesFaHtml).toContain('۱۴ ابزار فعال');
     expect(modulesFaHtml).toContain('۶ بخش در ربات');
 
     // 3. Modern Web Guidance & v0.8.0 invariants on Modal, CSS, deferred glass, and CleanupModal

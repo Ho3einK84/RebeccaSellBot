@@ -32,6 +32,8 @@ import { ForcedJoinService } from './domain/services/ForcedJoinService.js';
 import { BulkGiftService } from './domain/services/BulkGiftService.js';
 import { ScheduledMessageDeletionService } from './domain/services/ScheduledMessageDeletionService.js';
 import { UserGroupService } from './domain/services/UserGroupService.js';
+import { PurchaseGiftService } from './domain/services/PurchaseGiftService.js';
+import { ReferralFraudService } from './domain/services/ReferralFraudService.js';
 import { InventoryService } from './domain/services/InventoryService.js';
 import { PendingUsernameGrantService } from './domain/services/PendingUsernameGrantService.js';
 import { ChannelPostService } from './domain/services/ChannelPostService.js';
@@ -57,7 +59,7 @@ import {
   type WebhookServerHandle,
 } from './telegram/bot.js';
 import { syncAdminBotCommands } from './telegram/admin/adminCommands.js';
-import { InputFile } from 'grammy';
+import { InputFile, InlineKeyboard } from 'grammy';
 import type { BotServices } from './telegram/types.js';
 import { startWebAppServer, type WebAppServerHandle } from './webapp/server/server.js';
 import type http from 'node:http';
@@ -449,6 +451,16 @@ async function main() {
   );
   const pendingUsernameGrantService = new PendingUsernameGrantService(panelRegistry);
   walletService.setPendingUsernameGrantService(pendingUsernameGrantService);
+  const purchaseGiftService = new PurchaseGiftService(panelRegistry);
+  purchaseGiftService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
+  const referralFraudService = new ReferralFraudService(translationService);
+  referralFraudService.registerInvalidationHook((telegramId) =>
+    walletService.invalidateUserCache(telegramId)
+  );
+  walletService.setReferralFraudService(referralFraudService);
+  referralService.setReferralFraudService(referralFraudService);
   userGroupService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
   );
@@ -730,6 +742,8 @@ async function main() {
     channelPostService,
     analyticsService,
     cleanupService,
+    purchaseGiftService,
+    referralFraudService,
     supportUrl: config.SUPPORT_URL,
     webAppUrl: currentWebAppUrl,
     webAppManagedExternally: isExternalAppManaged,
@@ -813,7 +827,38 @@ async function main() {
     },
   });
 
-  startNotifierCron(panelRegistry, translationService, bot.api);
+  referralFraudService.registerAlertHook(async (alert) => {
+    const kb = new InlineKeyboard()
+      .text(
+        translationService.get('admin_user_rff_approve_btn', 'fa'),
+        `adm:rff:ok:${alert.flagId}`
+      )
+      .text(
+        translationService.get('admin_user_rff_reject_btn', 'fa'),
+        `adm:rff:rej:${alert.flagId}`
+      );
+    const reasonLabel =
+      alert.reason === 'burst_signups'
+        ? 'ثبت‌نام انبوه در بازهٔ کوتاه (Burst)'
+        : 'زیرمجموعه‌های غیرفعال بدون خرید (Idle)';
+    const heldLine =
+      alert.heldAmount > 0
+        ? `\n💰 پاداش معلق‌شده: *${alert.heldAmount.toLocaleString('fa-IR')} تومان*`
+        : '';
+    const msg =
+      `🚨 *هشدار ضدتقلب رفرال*\n\n` +
+      `👤 معرف: \`${alert.referrerTelegramId}\`\n` +
+      `🔍 الگو: ${reasonLabel}${heldLine}\n` +
+      `🆔 شناسهٔ گزارش: \`${alert.flagId}\`\n\n` +
+      `پاداش‌های رفرال این کاربر تا زمان بررسی ادمین به‌صورت خودکار معلق شد.`;
+    for (const adminId of adminService.adminIds) {
+      await bot.api
+        .sendMessage(adminId, msg, { parse_mode: 'Markdown', reply_markup: kb })
+        .catch(() => {});
+    }
+  });
+
+  startNotifierCron(panelRegistry, translationService, bot.api, purchaseGiftService);
   startReconciliationCron(panelRegistry, {
     promoService,
     referralService,

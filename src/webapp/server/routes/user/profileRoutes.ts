@@ -92,6 +92,7 @@ async function buildUserProfilePayload(
     wheelStatus,
     refStats,
     cardUsageOrSelected,
+    cardEligibility,
   ] = await Promise.all([
     resolveUserLocale(telegramId, options),
     safeGetEffectiveUserPolicy(options.userGroupService, telegramId),
@@ -159,6 +160,12 @@ async function buildUserProfilePayload(
             : null;
       return { kind: 'selected' as const, selectedCard };
     })(),
+    typeof options.paymentService?.evaluateCardPaymentEligibility === 'function'
+      ? options.paymentService.evaluateCardPaymentEligibility(telegramId).catch(() => ({
+          allowed: true as const,
+          policy: null,
+        }))
+      : Promise.resolve({ allowed: true as const, policy: null }),
   ]);
 
   const currency = ts?.getSetting('currency', 'تومان') || 'تومان';
@@ -168,11 +175,26 @@ async function buildUserProfilePayload(
   let cardId = '';
   let allCardsCapReached = false;
 
+  const pickScopedCards = <T extends { allowedGroupIds?: string[] }>(cards: readonly T[]): T[] => {
+    const gid = userPolicy.groupId?.trim() || null;
+    if (gid) {
+      const vip = cards.filter(
+        (c) => Array.isArray(c.allowedGroupIds) && c.allowedGroupIds.includes(gid)
+      );
+      if (vip.length > 0) return vip;
+    }
+    return cards.filter((c) => !Array.isArray(c.allowedGroupIds) || c.allowedGroupIds.length === 0);
+  };
+
   // Read-only card preview on profile load (never mutates PaymentService.rotationCounter!)
-  if (cardUsageOrSelected.kind === 'usage') {
-    const eligible = cardUsageOrSelected.activeCards.filter((card) =>
+  // Completely hide bank card details when the user is blocked or too new for card-to-card payments.
+  if (!cardEligibility.allowed) {
+    // Card-to-card / ForApp restricted for this account; crypto & rest of portal remain available.
+  } else if (cardUsageOrSelected.kind === 'usage') {
+    const capEligible = cardUsageOrSelected.activeCards.filter((card) =>
       options.paymentService!.canCardAcceptAmount!(card, 0, cardUsageOrSelected.usageMap)
     );
+    const eligible = pickScopedCards(capEligible);
     if (eligible.length > 0) {
       const picked = eligible[0]!;
       cardId = picked.id;
@@ -183,7 +205,7 @@ async function buildUserProfilePayload(
       allCardsCapReached = true;
     }
   } else if (cardUsageOrSelected.kind === 'active') {
-    const picked = cardUsageOrSelected.activeCards[0];
+    const picked = pickScopedCards(cardUsageOrSelected.activeCards)[0];
     if (picked) {
       cardId = picked.id;
       cardNumber = picked.cardNumber;
@@ -199,8 +221,8 @@ async function buildUserProfilePayload(
       bankName = selectedCard.bankName || detectIranianBankName(cardNumber, locale) || '';
     }
   } else if (ts) {
-    const configuredEnabled = parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter(
-      (card) => card.enabled
+    const configuredEnabled = pickScopedCards(
+      parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter((card) => card.enabled)
     );
     if (configuredEnabled.length > 0) {
       const picked = configuredEnabled[0]!;
@@ -475,6 +497,20 @@ async function buildUserProfilePayload(
       ...(bankName ? { bankName } : {}),
       ...(cardId ? { cardId } : {}),
       allCardsCapReached,
+      cardPaymentEligible: cardEligibility.allowed,
+      ...(!cardEligibility.allowed && 'reason' in cardEligibility && cardEligibility.reason
+        ? { cardPaymentBlockReason: cardEligibility.reason }
+        : {}),
+      ...(!cardEligibility.allowed &&
+      'minAccountDays' in cardEligibility &&
+      cardEligibility.minAccountDays !== undefined
+        ? { cardPaymentMinAccountDays: cardEligibility.minAccountDays }
+        : {}),
+      ...(!cardEligibility.allowed &&
+      'remainingDays' in cardEligibility &&
+      cardEligibility.remainingDays !== undefined
+        ? { cardPaymentRemainingDays: cardEligibility.remainingDays }
+        : {}),
       uniqueTopupAmountEnabled: isUniqueTopupEnabled,
       nativeReceiptUploadEnabled: Boolean(options.botApi),
       forappEnabled: isForAppEnabled,

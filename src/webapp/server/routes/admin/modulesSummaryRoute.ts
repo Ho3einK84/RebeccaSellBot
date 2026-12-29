@@ -17,8 +17,11 @@ import {
   type PaymentService,
 } from '../../../../domain/services/PaymentService.js';
 import type { PromoService } from '../../../../domain/services/PromoService.js';
+import type { PurchaseGiftService } from '../../../../domain/services/PurchaseGiftService.js';
+import type { ReferralFraudService } from '../../../../domain/services/ReferralFraudService.js';
 import type { TranslationService } from '../../../../domain/services/TranslationService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
+import { referralAntiFraudEnabled } from '../../../../domain/services/FeatureSettings.js';
 
 export interface AdminModulesSummaryRouteOptions {
   adminService?: Pick<AdminService, 'isAdmin'>;
@@ -33,6 +36,8 @@ export interface AdminModulesSummaryRouteOptions {
   cleanupService?: CleanupService;
   promoService?: PromoService;
   catalogDiscountService?: CatalogDiscountService;
+  purchaseGiftService?: PurchaseGiftService;
+  referralFraudService?: ReferralFraudService;
 }
 
 export function registerAdminModulesSummaryRoute(
@@ -105,6 +110,8 @@ export function registerAdminModulesSummaryRoute(
         orphanSummary,
         promoSummary,
         discountsList,
+        purchaseGiftsList,
+        referralFraudOpenCount,
       ] = await Promise.all([
         hasLightForApp
           ? options.automatedPaymentService!.getForAppUnmatchedCount().catch(() => 0)
@@ -141,6 +148,12 @@ export function registerAdminModulesSummaryRoute(
         typeof options.catalogDiscountService?.listDiscounts === 'function'
           ? options.catalogDiscountService.listDiscounts().catch(() => null)
           : Promise.resolve(null),
+        typeof options.purchaseGiftService?.listGifts === 'function'
+          ? options.purchaseGiftService.listGifts(true).catch(() => null)
+          : Promise.resolve(null),
+        typeof options.referralFraudService?.countOpenFlags === 'function'
+          ? options.referralFraudService.countOpenFlags().catch(() => 0)
+          : Promise.resolve(0),
       ]);
 
       const gateways = {
@@ -234,6 +247,16 @@ export function registerAdminModulesSummaryRoute(
         scheduledCount: scheduledDiscounts,
       };
 
+      const allGifts = purchaseGiftsList ?? [];
+      const purchaseGifts = {
+        totalCount: allGifts.length,
+        activeCount: allGifts.filter((g) => g.active).length,
+      };
+      const referralFraud = {
+        enabled: ts ? referralAntiFraudEnabled(ts) : false,
+        openCount: Number(referralFraudOpenCount ?? 0),
+      };
+
       return reply.code(200).send({
         bankCards,
         gateways,
@@ -246,6 +269,8 @@ export function registerAdminModulesSummaryRoute(
         cleanup,
         promos,
         discounts,
+        purchaseGifts,
+        referralFraud,
       });
     });
   });

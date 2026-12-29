@@ -121,6 +121,12 @@ import type {
   AdminConfigUsageResponse,
   AdminTransferConfigResponse,
   AdminActivateNextPlanResponse,
+  AdminPurchaseGiftsResponse,
+  AdminPurchaseGiftDto,
+  CreateAdminPurchaseGiftPayload,
+  UpdateAdminPurchaseGiftPayload,
+  AdminReferralFraudResponse,
+  AdminReferralFraudSettingsDto,
 } from '@/shared/types/admin.js';
 import type {
   UserBootstrapResponse,
@@ -1621,6 +1627,85 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ gbAmount, durationDays }),
     }),
+
+  // Purchase Gifts & Early-Renewal Incentives
+  getAdminPurchaseGifts: (): Promise<AdminPurchaseGiftsResponse> =>
+    request<AdminPurchaseGiftsResponse>('/api/admin/purchase-gifts'),
+
+  createAdminPurchaseGift: (
+    payload: CreateAdminPurchaseGiftPayload
+  ): Promise<{ gift: AdminPurchaseGiftDto }> =>
+    request<{ gift: AdminPurchaseGiftDto }>('/api/admin/purchase-gifts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAdminPurchaseGift: (
+    id: string,
+    payload: UpdateAdminPurchaseGiftPayload
+  ): Promise<{ gift: AdminPurchaseGiftDto }> =>
+    request<{ gift: AdminPurchaseGiftDto }>(`/api/admin/purchase-gifts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAdminPurchaseGift: (id: string): Promise<{ success: boolean; deletedId: string }> =>
+    request<{ success: boolean; deletedId: string }>(
+      `/api/admin/purchase-gifts/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  // Referral Anti-Fraud Queue & Settings
+  getAdminReferralFraud: (params?: {
+    status?: string;
+    page?: number;
+    limit?: number;
+  }): Promise<AdminReferralFraudResponse> => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.page) sp.set('page', String(params.page));
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return request<AdminReferralFraudResponse>(`/api/admin/referral-fraud${qs ? `?${qs}` : ''}`);
+  },
+
+  updateAdminReferralFraudSettings: (
+    payload: Partial<AdminReferralFraudSettingsDto>
+  ): Promise<{ settings: AdminReferralFraudSettingsDto }> =>
+    request<{ settings: AdminReferralFraudSettingsDto }>('/api/admin/referral-fraud/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  approveAdminReferralFraudFlag: (
+    id: string,
+    unsuspendReferrer = true
+  ): Promise<{ success: boolean; approved: boolean; creditedAmount: number }> =>
+    request<{ success: boolean; approved: boolean; creditedAmount: number }>(
+      `/api/admin/referral-fraud/${encodeURIComponent(id)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ unsuspendReferrer }),
+      }
+    ),
+
+  rejectAdminReferralFraudFlag: (id: string): Promise<{ success: boolean; rejected: boolean }> =>
+    request<{ success: boolean; rejected: boolean }>(
+      `/api/admin/referral-fraud/${encodeURIComponent(id)}/reject`,
+      { method: 'POST' }
+    ),
+
+  setAdminUserCardPolicy: (
+    telegramId: number,
+    policy: 'allow' | 'block' | null
+  ): Promise<{ success: boolean; cardPaymentPolicy: 'allow' | 'block' | null }> =>
+    request<{ success: boolean; cardPaymentPolicy: 'allow' | 'block' | null }>(
+      `/api/admin/users/${telegramId}/card-policy`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ policy }),
+      }
+    ),
 
   // User Portal API
   getUserProfile: (): Promise<UserProfileResponse> =>

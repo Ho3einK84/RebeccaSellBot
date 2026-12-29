@@ -566,6 +566,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             kind: res.kind ?? (isRenewal ? 'renew_config' : 'new_config'),
             startOnFirstUse: res.startOnFirstUse ?? checkout.startOnFirstUse,
             queuedAsNextPlan: Boolean(res.queuedAsNextPlan),
+            ...(res.grantedGifts && res.grantedGifts.length > 0
+              ? { grantedGifts: res.grantedGifts }
+              : {}),
             availableBalanceAfter: res.availableBalanceAfter,
           },
         });
@@ -935,6 +938,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Early-Renewal Gift Incentive Banner */}
+            {(renewalOptions?.earlyRenewalGifts?.length ?? 0) > 0 && (
+              <div className="p-3 rounded-tile border border-ok/30 bg-ok-soft/45 flex flex-col gap-1.5 text-xs text-start">
+                <div className="flex items-center gap-1.5 font-semibold text-ok-fg">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('user.services.earlyRenewalGiftTitle')}</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {renewalOptions!.earlyRenewalGifts!.map((gift) => (
+                    <Badge key={gift.giftId} variant="success" size="xs" className="tnum">
+                      {gift.title} ·{' '}
+                      {gift.rewardType === 'extra_gb'
+                        ? `+${formatNumber(gift.rewardValue)} GB`
+                        : gift.rewardType === 'extra_days'
+                          ? t('user.shop.daysUnit').replace(
+                              '{days}',
+                              formatNumber(gift.rewardValue)
+                            )
+                          : gift.rewardType === 'wallet_credit'
+                            ? `${formatToman(gift.rewardValue)} ${displayCurrency}`
+                            : `${formatNumber(gift.rewardValue)}${gift.promoDiscountType === 'discount_fixed' ? ` ${displayCurrency}` : '%'}`}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {isLoadingRenewalOptions ? (
               <div className="flex items-center justify-center py-8 gap-2 text-xs text-ink-muted">
@@ -1935,6 +1965,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Awarded Purchase / Early-Renewal Gifts */}
+            {successData.grantedGifts && successData.grantedGifts.length > 0 && (
+              <div className="w-full p-3 rounded-tile border border-ok/30 bg-ok-soft/45 flex flex-col gap-2 text-xs text-start">
+                <div className="flex items-center gap-1.5 font-semibold text-ok-fg">
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{t('user.shop.purchaseGiftsAwardedTitle')}</span>
+                </div>
+                {successData.grantedGifts.map((gift) => (
+                  <div
+                    key={gift.grantId}
+                    className="flex items-center justify-between gap-2 flex-wrap"
+                  >
+                    <span className="text-ink font-medium">{gift.title}</span>
+                    {gift.generatedPromoCode ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          triggerHaptic('light');
+                          if (await copy(gift.generatedPromoCode!, `gift-${gift.grantId}`)) {
+                            notify(t('common.copied'), 'success');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ctl border border-ok/40 bg-surface font-mono font-semibold text-ok-fg cursor-pointer"
+                      >
+                        <bdi dir="ltr">{gift.generatedPromoCode}</bdi>
+                        {isCopied(`gift-${gift.grantId}`) ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    ) : (
+                      <Badge variant="success" size="xs" className="tnum">
+                        {gift.rewardType === 'extra_gb'
+                          ? `+${formatNumber(gift.rewardValue)} GB`
+                          : gift.rewardType === 'extra_days'
+                            ? `+${formatNumber(gift.rewardValue)}d`
+                            : `${formatToman(gift.rewardValue)} ${displayCurrency}`}
+                      </Badge>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* On-Hold Info on Success (Purchase only) */}
             {!isRenewal && successData.startOnFirstUse && (

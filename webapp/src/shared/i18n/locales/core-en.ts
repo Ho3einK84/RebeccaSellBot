@@ -354,6 +354,7 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
         'Keeps your current usage intact; the new plan activates automatically after your current cycle finishes.',
       nextPlanSuccessDesc:
         'Your renewal package has been queued as the next plan without resetting current traffic.',
+      earlyRenewalGiftTitle: 'Early-renewal bonus available for this service:',
       neverConnected: 'Not connected yet',
       noNodeUsage: 'No per-node traffic recorded yet.',
       liveOnlineIps: 'Live Online IPs',
@@ -521,6 +522,7 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       soldOutButton: 'Sold Out',
       customVolumeUnavailable:
         'Custom volume creation is temporarily unavailable due to capacity or stock limits.',
+      purchaseGiftsAwardedTitle: 'Purchase gifts awarded:',
       errorOutOfStock: 'This plan or service is currently out of stock.',
       errorCapacityFull: 'Server capacity for new creations is currently full.',
       errorDailyLimitReached: 'Daily creation limit has been reached. Please try again tomorrow.',
@@ -619,6 +621,11 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       allCardsCapTitle: 'Daily Card Deposit Cap Reached',
       allCardsCapDesc:
         'All bank cards have reached their daily deposit limit. Please try again later or contact support.',
+      cardBlockedTitle: 'Card-to-card top-up unavailable',
+      cardBlockedDesc:
+        'Card-to-card payment is restricted for your account. You can use another payment method or contact support.',
+      cardAccountTooNewDesc:
+        'Card-to-card payment requires an account age of at least {days} day(s). Please try again in {remaining} day(s) or use crypto payment.',
       backToAmount: 'Change Amount',
       transferBalanceButton: 'Transfer Balance',
       transferModalTitle: 'Transfer Wallet Balance',

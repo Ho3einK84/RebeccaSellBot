@@ -6,10 +6,17 @@
 import { and, asc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { getDb } from '../../infra/db.js';
-import { purchaseIntents, refundIntents, users, walletTransactions } from '../../infra/schema.js';
+import {
+  purchaseIntents,
+  refundIntents,
+  users,
+  walletTransactions,
+  type ReferralFraudFlagRow,
+} from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import type { TranslationService } from './TranslationService.js';
 import type { UserGroupService } from './UserGroupService.js';
+import type { ReferralFraudService } from './ReferralFraudService.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
 
 export type BonusSnapshot = {
@@ -24,11 +31,21 @@ type DbTransaction = Parameters<Parameters<DbInstance['transaction']>[0]>[0];
 
 export class ReferralService {
   private readonly invalidationHooks: Array<(telegramId: number) => void> = [];
+  private referralFraudService?: Pick<
+    ReferralFraudService,
+    'holdBonusInTransaction' | 'notifyHeldBonusFlag'
+  >;
 
   constructor(
     private readonly translationService: TranslationService,
     private readonly userGroupService?: Pick<UserGroupService, 'getEffectiveUserPolicyInTx'>
   ) {}
+
+  setReferralFraudService(
+    service: Pick<ReferralFraudService, 'holdBonusInTransaction' | 'notifyHeldBonusFlag'>
+  ): void {
+    this.referralFraudService = service;
+  }
 
   /** Register a callback invoked post-commit whenever bonuses credit a user's wallet. */
   registerInvalidationHook(hook: (telegramId: number) => void): void {
@@ -141,6 +158,7 @@ export class ReferralService {
   ): Promise<void> {
     const db = getDb();
     const creditedUsers = new Set<number>();
+    let heldFraudFlag: ReferralFraudFlagRow | null = null;
 
     await db.transaction(async (tx) => {
       // 1. Lock the purchase intent row
@@ -265,42 +283,62 @@ export class ReferralService {
         referrerId !== buyerTelegramId &&
         (referralBonus ?? 0) > 0;
 
+      let referrerSuspended = false;
       if (willAwardReferral && referrerId && referrerId !== buyerTelegramId) {
         // Pre-lock both user rows in deterministic ascending telegramId order
         // before mutating either row so concurrent referral payouts, transfers,
         // or mutual purchases can never form an AB-BA deadlock cycle.
         const sortedUserIds = [buyerTelegramId, referrerId].sort((a, b) => a - b);
-        await tx
-          .select({ telegramId: users.telegramId })
+        const lockedUsers = await tx
+          .select({
+            telegramId: users.telegramId,
+            referralRewardsSuspended: users.referralRewardsSuspended,
+          })
           .from(users)
           .where(inArray(users.telegramId, sortedUserIds))
           .orderBy(asc(users.telegramId))
           .for('update');
+        referrerSuspended = Boolean(
+          lockedUsers.find((u) => u.telegramId === referrerId)?.referralRewardsSuspended
+        );
       }
 
       if (willAwardReferral && referrerId && referrerId !== buyerTelegramId) {
-        // Atomically enforce at most one referral bonus payout per invited user at the DB level.
-        const [claimedReferral] = await tx
-          .update(users)
-          .set({ referralBonusPaidAt: new Date(), updatedAt: new Date() })
-          .where(and(eq(users.telegramId, buyerTelegramId), isNull(users.referralBonusPaidAt)))
-          .returning({ telegramId: users.telegramId });
-
-        if (claimedReferral) {
-          const referenceId = `ref_bonus_${intentId}`;
-          const awarded = await this.creditWalletInTransaction(tx, {
-            telegramId: referrerId,
+        if (referrerSuspended && this.referralFraudService) {
+          heldFraudFlag = await this.referralFraudService.holdBonusInTransaction(tx, {
+            referrerTelegramId: referrerId,
+            buyerTelegramId,
+            intentId,
             amount: referralBonus!,
-            type: 'referral_bonus',
-            referenceId,
-            description: `Referral bonus for user ${buyerTelegramId}`,
           });
-          if (awarded) {
-            creditedUsers.add(referrerId);
-            logger.info(
-              { referrerId, bonusAmount: referralBonus, referenceId },
-              'Referral bonus awarded'
-            );
+          logger.warn(
+            { referrerId, buyerTelegramId, intentId, heldAmount: referralBonus },
+            'Referral bonus held pending anti-fraud admin review'
+          );
+        } else if (!referrerSuspended) {
+          // Atomically enforce at most one referral bonus payout per invited user at the DB level.
+          const [claimedReferral] = await tx
+            .update(users)
+            .set({ referralBonusPaidAt: new Date(), updatedAt: new Date() })
+            .where(and(eq(users.telegramId, buyerTelegramId), isNull(users.referralBonusPaidAt)))
+            .returning({ telegramId: users.telegramId });
+
+          if (claimedReferral) {
+            const referenceId = `ref_bonus_${intentId}`;
+            const awarded = await this.creditWalletInTransaction(tx, {
+              telegramId: referrerId,
+              amount: referralBonus!,
+              type: 'referral_bonus',
+              referenceId,
+              description: `Referral bonus for user ${buyerTelegramId}`,
+            });
+            if (awarded) {
+              creditedUsers.add(referrerId);
+              logger.info(
+                { referrerId, bonusAmount: referralBonus, referenceId },
+                'Referral bonus awarded'
+              );
+            }
           }
         }
       }
@@ -331,6 +369,14 @@ export class ReferralService {
 
     for (const id of creditedUsers) {
       this.notifyInvalidation(id);
+    }
+    if (heldFraudFlag && this.referralFraudService) {
+      void this.referralFraudService.notifyHeldBonusFlag(heldFraudFlag).catch((err) => {
+        logger.warn(
+          { err, flagId: heldFraudFlag?.id },
+          'Failed to notify held referral bonus flag'
+        );
+      });
     }
   }
 

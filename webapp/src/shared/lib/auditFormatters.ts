@@ -256,6 +256,36 @@ const AUDIT_LABELS: Record<string, { fa: string; en: string; tone: AuditTone }> 
     en: 'Service Transferred by Admin',
     tone: 'brand',
   },
+  admin_create_purchase_gift: {
+    fa: 'ساخت پیشنهاد هدیه خرید',
+    en: 'Purchase Gift Created',
+    tone: 'ok',
+  },
+  admin_update_purchase_gift: {
+    fa: 'ویرایش پیشنهاد هدیه خرید',
+    en: 'Purchase Gift Updated',
+    tone: 'brand',
+  },
+  admin_delete_purchase_gift: {
+    fa: 'حذف پیشنهاد هدیه خرید',
+    en: 'Purchase Gift Deleted',
+    tone: 'danger',
+  },
+  admin_approve_referral_fraud_flag: {
+    fa: 'تأیید گزارش ضدتقلب رفرال',
+    en: 'Referral Fraud Flag Approved',
+    tone: 'ok',
+  },
+  admin_reject_referral_fraud_flag: {
+    fa: 'رد گزارش ضدتقلب رفرال',
+    en: 'Referral Fraud Flag Rejected',
+    tone: 'danger',
+  },
+  admin_set_card_payment_policy: {
+    fa: 'تغییر سیاست کارت‌به‌کارت کاربر',
+    en: 'User Card Policy Updated',
+    tone: 'warn',
+  },
 };
 
 const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {
@@ -276,6 +306,8 @@ const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {
   pending_username_grant: { fa: 'اعتبار پیش‌ثبت‌شده', en: 'Pending Grant' },
   promo_code: { fa: 'کد تخفیف/هدیه', en: 'Promo Code' },
   catalog_discount: { fa: 'تخفیف فصلی', en: 'Seasonal Discount' },
+  purchase_gift: { fa: 'هدیه خرید', en: 'Purchase Gift' },
+  referral_fraud_flag: { fa: 'ضدتقلب رفرال', en: 'Referral Anti-Fraud' },
 };
 
 const SHORTENABLE_ID_PREFIX_RE = /^(?:rec|fad|po|pi|uc|tx|aud|audit|co|bg|pug)_/iu;

@@ -8,7 +8,9 @@ import type { PaymentService } from '../../../../domain/services/PaymentService.
 import { PendingUsernameGrantService } from '../../../../domain/services/PendingUsernameGrantService.js';
 import type { PricingService } from '../../../../domain/services/PricingService.js';
 import type { PurchaseCheckoutService } from '../../../../domain/services/PurchaseCheckoutService.js';
+import type { PurchaseGiftService } from '../../../../domain/services/PurchaseGiftService.js';
 import type { RebeccaPanelRegistry } from '../../../../domain/services/RebeccaPanelRegistry.js';
+import type { ReferralFraudService } from '../../../../domain/services/ReferralFraudService.js';
 import type { TranslationService } from '../../../../domain/services/TranslationService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
 import type { UserService } from '../../../../domain/services/UserService.js';
@@ -45,6 +47,8 @@ export interface AdminRoutesServices {
   translationService?: TranslationService;
   userGroupService?: UserGroupService;
   pendingUsernameGrantService?: PendingUsernameGrantService;
+  purchaseGiftService?: PurchaseGiftService;
+  referralFraudService?: ReferralFraudService;
 }
 
 export function resolvePendingGrantService(

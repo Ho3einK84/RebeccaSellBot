@@ -2488,4 +2488,21 @@ export const FA_TEXTS: Record<string, string> = {
   addon_extra_gb_success_subtitle: 'حجم اضافه بدون ریست مصرف فعلی به سرویس شما اضافه شد.',
   addon_extra_days_success_subtitle: 'مدت اعتبار جدید بدون ریست مصرف فعلی به سرویس شما اضافه شد.',
   addon_not_eligible: 'امکان خرید این افزونه برای وضعیت فعلی این سرویس وجود ندارد.',
+
+  // v0.9.5 هدیه خرید، تمدید زودهنگام، ضدتقلب رفرال و محدودیت کارت‌به‌کارت
+  topup_card_blocked_title: 'پرداخت کارت‌به‌کارت در دسترس نیست',
+  topup_card_blocked_body:
+    'پرداخت کارت‌به‌کارت برای حساب شما محدود شده است. لطفاً از روش پرداخت دیگر استفاده کنید یا با پشتیبانی تماس بگیرید.',
+  topup_card_account_too_new_body:
+    'برای استفاده از پرداخت کارت‌به‌کارت، عمر حساب باید حداقل {days} روز باشد. لطفاً {remaining} روز دیگر تلاش کنید یا از روش پرداخت دیگر استفاده کنید.',
+  purchase_gifts_section_title: 'هدیهٔ خرید شما',
+  purchase_gift_awarded_label: 'هدیهٔ فعال‌شده',
+  purchase_gift_promo_code_suffix: '(کد: `{code}`)',
+  subscription_early_renewal_gift_section: 'پیشنهاد تمدید زودهنگام',
+  subscription_early_renewal_gift_label: 'با تمدید زودهنگام بگیرید',
+  admin_user_rff_approved: 'گزارش تأیید شد و پاداش معلق آزاد گردید.',
+  admin_user_rff_rejected: 'گزارش رد شد و تعلیق پاداش حفظ گردید.',
+  admin_user_rff_already_resolved: 'این گزارش ضدتقلب قبلاً بررسی شده است.',
+  admin_user_rff_approve_btn: '✅ تأیید و آزادسازی',
+  admin_user_rff_reject_btn: '🚫 رد و حفظ تعلیق',
 };

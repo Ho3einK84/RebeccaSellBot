@@ -26,6 +26,10 @@ import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
 import { getDb } from '../infra/db.js';
 import { notificationDeliveries, userConfigs, users } from '../infra/schema.js';
+import {
+  formatPurchaseGiftRewardLabel,
+  type PurchaseGiftService,
+} from '../domain/services/PurchaseGiftService.js';
 import { logger } from '../infra/logger.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { tForLocale } from '../telegram/locale.js';
@@ -249,7 +253,8 @@ let task: ReturnType<typeof cron.schedule> | null = null;
 export function startNotifierCron(
   panels: RebeccaPanelRegistry,
   translationService: TranslationService,
-  telegramApi: Api
+  telegramApi: Api,
+  purchaseGiftService?: Pick<PurchaseGiftService, 'findEligibleEarlyRenewalGifts'>
 ) {
   stopNotifierCron();
   const deliveryStore = new PostgresNotificationDeliveryStore();
@@ -262,7 +267,8 @@ export function startNotifierCron(
           telegramApi,
           deliveryStore,
           new Date(),
-          signal
+          signal,
+          purchaseGiftService
         );
       });
     } catch (err) {
@@ -288,7 +294,8 @@ export async function runNotifierSweep(
   telegramApi: Api,
   deliveryStore: NotificationDeliveryStore = new PostgresNotificationDeliveryStore(),
   now = new Date(),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  purchaseGiftService?: Pick<PurchaseGiftService, 'findEligibleEarlyRenewalGifts'>
 ): Promise<void> {
   logger.info('Running low-traffic and expiry notification sweep...');
   let configs: ConfigNotificationRecipient[];
@@ -429,6 +436,28 @@ export async function runNotifierSweep(
         const reasons = notificationTypes
           .map((type) => notificationReason(type, assessment, translationService, locale))
           .join('\n');
+        let earlyGiftNote = '';
+        if (
+          notificationTypes.includes('near_expiry') &&
+          purchaseGiftService &&
+          typeof purchaseGiftService.findEligibleEarlyRenewalGifts === 'function'
+        ) {
+          const earlyGifts = await purchaseGiftService
+            .findEligibleEarlyRenewalGifts(
+              { panelExpire: apiUser.expire ?? null, panelStatus: apiUser.status },
+              cfg.telegramId,
+              now
+            )
+            .catch(() => []);
+          if (earlyGifts.length > 0) {
+            const firstGift = earlyGifts[0]!;
+            const rewardText = formatPurchaseGiftRewardLabel(firstGift, locale);
+            earlyGiftNote =
+              locale === 'fa'
+                ? `\n🎁 هدیهٔ تمدید زودهنگام: *${escapeTelegramMarkdown(firstGift.title)}* (${escapeTelegramMarkdown(rewardText)})`
+                : `\n🎁 Early-renewal bonus: *${escapeTelegramMarkdown(firstGift.title)}* (${escapeTelegramMarkdown(rewardText)})`;
+          }
+        }
         const keyboard = new InlineKeyboard()
           .text(
             tForLocale(translationService, locale, 'renewal_button'),
@@ -457,7 +486,7 @@ export async function runNotifierSweep(
                   fields: [
                     {
                       label: tForLocale(translationService, locale, 'ui_status_attention'),
-                      value: reasons,
+                      value: `${reasons}${earlyGiftNote}`,
                     },
                   ],
                 },

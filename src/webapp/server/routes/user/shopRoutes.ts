@@ -36,6 +36,7 @@ import {
   safeListActiveDiscounts,
 } from '../../../../domain/services/CatalogDiscountService.js';
 import { safeGetEffectiveUserPolicy } from '../../../../domain/services/UserGroupService.js';
+import { computeRemainingDaysBeforeExpiry } from '../../../../domain/services/PurchaseGiftService.js';
 import type { ContactVerificationService } from '../../../../domain/services/ContactVerificationService.js';
 import { trackFunnelEvent } from '../../../../domain/services/FunnelTelemetry.js';
 import {
@@ -1294,6 +1295,16 @@ export function registerUserShopRoutes(
       try {
         let configName: string;
         let configUserLabel: string | null = null;
+        let remainingDaysBeforeRenewal: number | null = null;
+        let prePurchaseHadPaidOrder = false;
+        if (
+          !isExistingConfigOp &&
+          typeof options.walletService.hasCompletedPaidPurchase === 'function'
+        ) {
+          prePurchaseHadPaidOrder = await options.walletService
+            .hasCompletedPaidPurchase(telegramId)
+            .catch(() => false);
+        }
         if (isExistingConfigOp) {
           const targetConfig =
             checkout.configId && options.configService
@@ -1305,6 +1316,12 @@ export function registerUserShopRoutes(
           }
           configName = targetConfig.configUsername;
           configUserLabel = targetConfig.userLabel ?? null;
+          if (isRenewal) {
+            remainingDaysBeforeRenewal = computeRemainingDaysBeforeExpiry(
+              targetConfig.panelExpire,
+              targetConfig.panelStatus
+            );
+          }
         } else if (
           checkout.requestedUsername &&
           typeof options.configService?.resolveCustomConfigName === 'function'
@@ -1357,6 +1374,26 @@ export function registerUserShopRoutes(
 
         await safeRecordCheckoutCompleted(options.purchaseCheckoutService, checkout.id);
         trackFunnelEvent('purchase_confirm');
+
+        // Award qualifying purchase / early-renewal gifts (non-blocking on error, idempotent by intentId)
+        const grantedGifts =
+          !isAddon &&
+          result.intentId &&
+          typeof options.purchaseGiftService?.grantForCompletedPurchase === 'function'
+            ? await options.purchaseGiftService
+                .grantForCompletedPurchase({
+                  purchaseIntentId: result.intentId,
+                  telegramId,
+                  kind: isRenewal ? 'renew_config' : 'new_config',
+                  packageId: checkout.packageId,
+                  categoryId: resolvedPkg?.categoryId ?? null,
+                  configUsername: result.configUsername,
+                  panelId: checkout.panelId,
+                  isFirstPurchase: !isRenewal && !prePurchaseHadPaidOrder,
+                  remainingDaysBeforeRenewal,
+                })
+                .catch(() => [])
+            : [];
 
         // Mirror permanent subscription artifact to user's Telegram chat (non-blocking)
         if (!isAddon && options.botApi && options.translationService) {
@@ -1423,6 +1460,7 @@ export function registerUserShopRoutes(
           startOnFirstUse,
           queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
           nextPlansCount: result.nextPlansCount ?? null,
+          ...(grantedGifts.length > 0 ? { grantedGifts } : {}),
           availableBalanceAfter,
           creditLimit,
           purchasingPowerAfter: Math.max(0, availableBalanceAfter + creditLimit),

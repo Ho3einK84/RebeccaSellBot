@@ -63,6 +63,9 @@ export const queryKeys = {
   promoRedemptions: (promoId: string, page?: number) =>
     ['admin', 'promos', promoId, 'redemptions', page ?? 1] as const,
   discounts: ['admin', 'discounts'] as const,
+  purchaseGifts: ['admin', 'purchaseGifts'] as const,
+  referralFraud: (status?: string, page?: number) =>
+    ['admin', 'referralFraud', { status: status ?? 'open', page: page ?? 1 }] as const,
   user: {
     // Dedicated top-level key so `invalidateQueries({ queryKey: ['user'] })`
     // never double-fetches `/api/user/bootstrap` concurrently alongside

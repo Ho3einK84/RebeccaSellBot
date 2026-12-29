@@ -100,6 +100,8 @@ export interface UserProfile {
   referredUserCount?: number;
   referralBonusEarned?: number;
   cashbackEarned?: number;
+  cardPaymentPolicy?: 'allow' | 'block' | null;
+  referralRewardsSuspended?: boolean;
   createdAt: string;
 }
 
@@ -644,6 +646,7 @@ export interface AdminBankCardDto {
   isCapReached: boolean;
   detectedBankName?: string;
   luhnValid: boolean;
+  allowedGroupIds?: string[];
 }
 
 export interface AdminLegacyBankCardDto {
@@ -661,6 +664,7 @@ export interface AdminBankCardsResponse {
   activeCount: number;
   rotationActive: boolean;
   uniqueTopupAmountEnabled: boolean;
+  cardPaymentMinAccountDays?: number;
   bounds: { maxCards: number };
 }
 
@@ -670,6 +674,7 @@ export interface CreateAdminBankCardPayload {
   bankName?: string | null;
   dailyCapToman?: number | null;
   enabled?: boolean;
+  allowedGroupIds?: string[] | null;
 }
 
 export interface UpdateAdminBankCardPayload {
@@ -678,10 +683,12 @@ export interface UpdateAdminBankCardPayload {
   bankName?: string | null;
   dailyCapToman?: number | null;
   enabled?: boolean;
+  allowedGroupIds?: string[] | null;
 }
 
 export interface UpdateAdminBankCardSettingsPayload {
   uniqueTopupAmountEnabled?: boolean;
+  cardPaymentMinAccountDays?: number;
   cardNumber?: string;
   cardHolder?: string;
 }
@@ -1634,6 +1641,14 @@ export interface AdminModulesSummaryResponse {
     activeCount: number;
     scheduledCount: number;
   };
+  purchaseGifts?: {
+    totalCount: number;
+    activeCount: number;
+  };
+  referralFraud?: {
+    enabled: boolean;
+    openCount: number;
+  };
 }
 
 // ── v0.8.0 Native Promo & Gift Codes + Seasonal / Catalog Discounts ──
@@ -1786,3 +1801,95 @@ export interface CreateAdminCatalogDiscountPayload {
 }
 
 export type UpdateAdminCatalogDiscountPayload = Partial<CreateAdminCatalogDiscountPayload>;
+
+// ── v0.9.5 Purchase Gifts & Referral Anti-Fraud ──
+
+export type PurchaseGiftTriggerType = 'first_purchase' | 'package' | 'category' | 'early_renewal';
+export type PurchaseGiftRewardType = 'extra_gb' | 'extra_days' | 'wallet_credit' | 'promo_code';
+
+export interface AdminPurchaseGiftDto {
+  id: string;
+  title: string;
+  triggerType: PurchaseGiftTriggerType;
+  targetId: string | null;
+  minEarlyDays: number | null;
+  rewardType: PurchaseGiftRewardType;
+  rewardValue: number;
+  promoDiscountType: 'discount_percent' | 'discount_fixed' | null;
+  promoValidDays: number | null;
+  maxUsesPerUser: number | null;
+  startsAt: string | null;
+  expiresAt: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminPurchaseGiftGrantDto {
+  id: string;
+  giftId: string;
+  purchaseIntentId: string;
+  telegramId: number;
+  rewardType: PurchaseGiftRewardType;
+  rewardValue: number;
+  generatedPromoCode: string | null;
+  status: string;
+  clawedBackAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminPurchaseGiftsResponse {
+  gifts: AdminPurchaseGiftDto[];
+  recentGrants: AdminPurchaseGiftGrantDto[];
+}
+
+export interface CreateAdminPurchaseGiftPayload {
+  title: string;
+  triggerType: PurchaseGiftTriggerType;
+  targetId?: string | null;
+  minEarlyDays?: number | null;
+  rewardType: PurchaseGiftRewardType;
+  rewardValue: number;
+  promoDiscountType?: 'discount_percent' | 'discount_fixed' | null;
+  promoValidDays?: number | null;
+  maxUsesPerUser?: number | null;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  active?: boolean;
+}
+
+export type UpdateAdminPurchaseGiftPayload = Partial<CreateAdminPurchaseGiftPayload>;
+
+export interface AdminReferralFraudFlagDto {
+  id: string;
+  referrerTelegramId: number;
+  referrerUsername: string | null;
+  referrerFirstName: string | null;
+  referrerSuspended: boolean;
+  reason: 'burst_signups' | 'idle_referrals' | string;
+  status: 'open' | 'approved' | 'rejected' | string;
+  evidenceJson: string | null;
+  heldIntentId: string | null;
+  heldBuyerTelegramId: number | null;
+  heldAmount: number;
+  reviewedBy: number | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminReferralFraudSettingsDto {
+  enabled: boolean;
+  burstMaxSignups: number;
+  burstWindowMinutes: number;
+  idleMinInvited: number;
+}
+
+export interface AdminReferralFraudResponse {
+  items: AdminReferralFraudFlagDto[];
+  total: number;
+  openCount: number;
+  page: number;
+  totalPages: number;
+  settings: AdminReferralFraudSettingsDto;
+}

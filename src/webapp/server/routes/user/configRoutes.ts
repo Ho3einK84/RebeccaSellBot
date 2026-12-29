@@ -1037,6 +1037,13 @@ export function registerUserConfigRoutes(
           ? await options.configService.panelSupportsNextPlan(config.panelId).catch(() => false)
           : false;
 
+      const earlyRenewalGifts =
+        typeof options.purchaseGiftService?.findEligibleEarlyRenewalGifts === 'function'
+          ? await options.purchaseGiftService
+              .findEligibleEarlyRenewalGifts(config, telegramId, now)
+              .catch(() => [])
+          : [];
+
       return reply.code(200).send({
         config: {
           id: config.id,
@@ -1054,6 +1061,7 @@ export function registerUserConfigRoutes(
         defaultRolloverEnabled: defaultRollover,
         customVolumeEnabled: cvEnabled,
         canUseNextPlan,
+        earlyRenewalGifts,
       });
     }
   );

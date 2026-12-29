@@ -49,6 +49,10 @@ import { calculateTraffic } from '../../../domain/services/ConfigLifecycle.js';
 import { RefundOutcomePendingError } from '../../../domain/services/RefundService.js';
 import { PurchaseCheckoutUnavailableError } from '../../../domain/services/PurchaseCheckoutService.js';
 import {
+  computeRemainingDaysBeforeExpiry,
+  formatPurchaseGiftRewardLabel,
+} from '../../../domain/services/PurchaseGiftService.js';
+import {
   InventoryUnavailableError,
   type PackageAvailabilitySnapshot,
 } from '../../../domain/services/InventoryService.js';
@@ -925,17 +929,22 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       }),
       new InlineKeyboard().text(t(ctx, 'operation_in_progress'), 'purchase:pending')
     );
+    const remainingDaysBeforeRenewal = computeRemainingDaysBeforeExpiry(
+      config.panelExpire,
+      config.panelStatus
+    );
+    const resolvedPkg =
+      typeof ctx.services.pricingService?.getPackageById === 'function'
+        ? ctx.services.pricingService.getPackageById(checkout.packageId)
+        : undefined;
     let result: {
+      intentId?: string;
       configUsername: string;
       subUrl?: string;
       queuedAsNextPlan?: boolean;
       nextPlansCount?: number;
     };
     try {
-      const resolvedPkg =
-        typeof ctx.services.pricingService?.getPackageById === 'function'
-          ? ctx.services.pricingService.getPackageById(checkout.packageId)
-          : undefined;
       result = await ctx.services!.walletService.executePurchaseSaga({
         telegramId: checkout.telegramId,
         amount: checkout.amount,
@@ -1057,6 +1066,43 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       successFields.push({
         label: t(ctx, 'renewal_success_balance_label'),
         value: `${localizedNumber(remainingBalance, ctx)} ${t(ctx, 'currency_toman')}`,
+      });
+    }
+
+    const grantedGifts =
+      result.intentId &&
+      typeof ctx.services.purchaseGiftService?.grantForCompletedPurchase === 'function'
+        ? await ctx.services.purchaseGiftService
+            .grantForCompletedPurchase({
+              purchaseIntentId: result.intentId,
+              telegramId: checkout.telegramId,
+              kind: 'renew_config',
+              packageId: checkout.packageId,
+              categoryId: resolvedPkg?.categoryId ?? null,
+              configUsername: result.configUsername,
+              panelId: checkout.panelId,
+              remainingDaysBeforeRenewal,
+            })
+            .catch(() => [])
+        : [];
+    const renewLocale = resolveContextLocale(ctx);
+    for (const gift of grantedGifts) {
+      const baseLabel = formatPurchaseGiftRewardLabel(
+        {
+          rewardType: gift.rewardType,
+          rewardValue: gift.rewardValue,
+          promoDiscountType: gift.promoDiscountType ?? null,
+        },
+        renewLocale
+      );
+      const codePart = gift.generatedPromoCode
+        ? ` ${t(ctx, 'purchase_gift_promo_code_suffix', {
+            code: sanitizeTelegramInlineCode(gift.generatedPromoCode),
+          })}`
+        : '';
+      successFields.push({
+        label: t(ctx, 'purchase_gift_awarded_label'),
+        value: `${escapeTelegramMarkdown(baseLabel)}${codePart}`,
       });
     }
 
@@ -2308,6 +2354,18 @@ async function buildSubscriptionCard(
     };
   }
 
+  const earlyRenewalGifts =
+    ctx.from &&
+    typeof ctx.services?.purchaseGiftService?.findEligibleEarlyRenewalGifts === 'function'
+      ? await ctx.services.purchaseGiftService
+          .findEligibleEarlyRenewalGifts(
+            { panelExpire: config.panelExpire, panelStatus: snapshot.status },
+            ctx.from.id
+          )
+          .catch(() => [])
+      : [];
+  const cardLocale = resolveContextLocale(ctx);
+
   return {
     text: buildUserScreen({
       emoji: '📱',
@@ -2383,6 +2441,27 @@ async function buildSubscriptionCard(
               : []),
           ],
         },
+        ...(earlyRenewalGifts.length > 0
+          ? [
+              {
+                emoji: '🎁',
+                title: t(ctx, 'subscription_early_renewal_gift_section'),
+                fields: earlyRenewalGifts.map((gift) => ({
+                  label: t(ctx, 'subscription_early_renewal_gift_label'),
+                  value: escapeTelegramMarkdown(
+                    formatPurchaseGiftRewardLabel(
+                      {
+                        rewardType: gift.rewardType,
+                        rewardValue: gift.rewardValue,
+                        promoDiscountType: gift.promoDiscountType,
+                      },
+                      cardLocale
+                    )
+                  ),
+                })),
+              },
+            ]
+          : []),
       ],
       footer: snapshot.remoteAvailable ? undefined : `⚠️ ${t(ctx, 'subscription_cached_notice')}`,
     }),

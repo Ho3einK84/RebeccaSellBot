@@ -13,6 +13,7 @@ import {
   Sliders,
   FileText,
   ShieldCheck,
+  ShieldAlert,
   ExternalLink,
   Zap,
   Sparkles,
@@ -56,6 +57,8 @@ interface ModulesTabProps {
   onOpenAuditLogs?: () => void;
   onOpenPromos?: () => void;
   onOpenDiscounts?: () => void;
+  onOpenPurchaseGifts?: () => void;
+  onOpenReferralFraud?: () => void;
 }
 
 interface StatusPill {
@@ -124,6 +127,8 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenAuditLogs,
   onOpenPromos,
   onOpenDiscounts,
+  onOpenPurchaseGifts,
+  onOpenReferralFraud,
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
@@ -432,6 +437,46 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     }
   }
 
+  const purchaseGiftPills: StatusPill[] = [];
+  if (summary?.purchaseGifts) {
+    if (summary.purchaseGifts.activeCount > 0) {
+      purchaseGiftPills.push({
+        label: t('admin.modules.statusActivePurchaseGifts', {
+          count: formatNumber(summary.purchaseGifts.activeCount),
+        }),
+        variant: 'success',
+        dot: true,
+      });
+    } else {
+      purchaseGiftPills.push({
+        label: t('admin.modules.statusIdle'),
+        variant: 'neutral',
+        dot: true,
+      });
+    }
+  }
+
+  const referralFraudPills: StatusPill[] = [];
+  if (summary?.referralFraud) {
+    if (summary.referralFraud.openCount > 0) {
+      referralFraudPills.push({
+        label: t('admin.modules.statusFraudOpenFlags', {
+          count: formatNumber(summary.referralFraud.openCount),
+        }),
+        variant: 'error',
+        dot: true,
+      });
+    } else {
+      referralFraudPills.push({
+        label: summary.referralFraud.enabled
+          ? t('admin.modules.statusHealthyClean')
+          : t('admin.modules.statusScopeOff'),
+        variant: summary.referralFraud.enabled ? 'success' : 'neutral',
+        dot: true,
+      });
+    }
+  }
+
   // Zone 1: Categorized Live WebApp Settings (Apple Settings Inset Grouped Style)
   const activeToolGroups: ActiveToolGroup[] = [
     {
@@ -457,6 +502,15 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           desc: t('admin.modules.discountsSub'),
           pills: discountPills,
           onOpen: onOpenDiscounts,
+        },
+        {
+          id: 'purchase-gifts',
+          icon: Gift,
+          tone: 'accent',
+          title: t('admin.modules.purchaseGifts'),
+          desc: t('admin.modules.purchaseGiftsSub'),
+          pills: purchaseGiftPills,
+          onOpen: onOpenPurchaseGifts,
         },
       ],
     },
@@ -527,6 +581,15 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           desc: t('admin.modules.bulkGiftSub'),
           pills: bulkGiftPills,
           onOpen: onOpenBulkGift,
+        },
+        {
+          id: 'referral-fraud',
+          icon: ShieldAlert,
+          tone: 'danger',
+          title: t('admin.modules.referralFraud'),
+          desc: t('admin.modules.referralFraudSub'),
+          pills: referralFraudPills,
+          onOpen: onOpenReferralFraud,
         },
       ],
     },

@@ -10,7 +10,10 @@ import {
   type BankCardConfig,
 } from '../../../../domain/services/PaymentService.js';
 import { getCachedPanelHealth } from '../../../../domain/services/PanelHealthCache.js';
-import { uniqueTopupAmountEnabled } from '../../../../domain/services/FeatureSettings.js';
+import {
+  cardPaymentMinAccountDays,
+  uniqueTopupAmountEnabled,
+} from '../../../../domain/services/FeatureSettings.js';
 import { getAppVersionInfo } from '../../../../infra/appVersion.js';
 import type { AdminRoutesServices } from './shared.js';
 
@@ -86,6 +89,7 @@ export function registerAdminOverviewRoutes(
       activeCount,
       rotationActive: activeCount >= 2,
       uniqueTopupAmountEnabled: ts ? uniqueTopupAmountEnabled(ts) : false,
+      cardPaymentMinAccountDays: ts ? cardPaymentMinAccountDays(ts) : 0,
       bounds: { maxCards: MAX_BANK_CARDS },
     };
   };
@@ -107,6 +111,7 @@ export function registerAdminOverviewRoutes(
       bankName?: string | null;
       dailyCapToman?: number | null;
       enabled?: boolean;
+      allowedGroupIds?: string[] | null;
     };
   }>(
     '/api/admin/bank-cards',
@@ -121,6 +126,11 @@ export function registerAdminOverviewRoutes(
             bankName: { type: ['string', 'null'], maxLength: 60 },
             dailyCapToman: { type: ['number', 'null'] },
             enabled: { type: 'boolean' },
+            allowedGroupIds: {
+              type: ['array', 'null'],
+              items: { type: 'string', maxLength: 64 },
+              maxItems: 50,
+            },
           },
         },
       },
@@ -164,6 +174,9 @@ export function registerAdminOverviewRoutes(
 
       const rawBank = request.body.bankName?.trim();
       const bankName = rawBank || detectIranianBankName(normalizedNum, 'fa');
+      const allowedGroupIds = Array.isArray(request.body.allowedGroupIds)
+        ? Array.from(new Set(request.body.allowedGroupIds.map((g) => g.trim()).filter(Boolean)))
+        : undefined;
 
       const created: BankCardConfig = {
         id: generateBankCardId(existing),
@@ -172,6 +185,7 @@ export function registerAdminOverviewRoutes(
         enabled: request.body.enabled ?? true,
         dailyCapToman,
         ...(bankName ? { bankName } : {}),
+        ...(allowedGroupIds && allowedGroupIds.length > 0 ? { allowedGroupIds } : {}),
       };
 
       await ps.updateBankCards([...existing, created]);
@@ -197,6 +211,7 @@ export function registerAdminOverviewRoutes(
       bankName?: string | null;
       dailyCapToman?: number | null;
       enabled?: boolean;
+      allowedGroupIds?: string[] | null;
     };
   }>(
     '/api/admin/bank-cards/:id',
@@ -210,6 +225,11 @@ export function registerAdminOverviewRoutes(
             bankName: { type: ['string', 'null'], maxLength: 60 },
             dailyCapToman: { type: ['number', 'null'] },
             enabled: { type: 'boolean' },
+            allowedGroupIds: {
+              type: ['array', 'null'],
+              items: { type: 'string', maxLength: 64 },
+              maxItems: 50,
+            },
           },
         },
       },
@@ -272,6 +292,17 @@ export function registerAdminOverviewRoutes(
 
       const nextEnabled =
         request.body.enabled !== undefined ? Boolean(request.body.enabled) : current.enabled;
+      let nextAllowedGroupIds = current.allowedGroupIds;
+      if (request.body.allowedGroupIds !== undefined) {
+        if (request.body.allowedGroupIds === null) {
+          nextAllowedGroupIds = undefined;
+        } else {
+          const cleaned = Array.from(
+            new Set(request.body.allowedGroupIds.map((g) => g.trim()).filter(Boolean))
+          );
+          nextAllowedGroupIds = cleaned.length > 0 ? cleaned : undefined;
+        }
+      }
 
       const updated: BankCardConfig = {
         id: current.id,
@@ -280,6 +311,9 @@ export function registerAdminOverviewRoutes(
         enabled: nextEnabled,
         dailyCapToman: nextCap,
         ...(nextBankName ? { bankName: nextBankName } : {}),
+        ...(nextAllowedGroupIds && nextAllowedGroupIds.length > 0
+          ? { allowedGroupIds: nextAllowedGroupIds }
+          : {}),
       };
 
       const nextCards = existing.map((c, i) => (i === index ? updated : c));
@@ -411,6 +445,7 @@ export function registerAdminOverviewRoutes(
   adminScope.put<{
     Body: {
       uniqueTopupAmountEnabled?: boolean;
+      cardPaymentMinAccountDays?: number;
       cardNumber?: string;
       cardHolder?: string;
     };
@@ -422,6 +457,7 @@ export function registerAdminOverviewRoutes(
           type: 'object',
           properties: {
             uniqueTopupAmountEnabled: { type: 'boolean' },
+            cardPaymentMinAccountDays: { type: 'number', minimum: 0, maximum: 3650 },
             cardNumber: { type: 'string', maxLength: 40 },
             cardHolder: { type: 'string', maxLength: 120 },
           },
@@ -436,6 +472,15 @@ export function registerAdminOverviewRoutes(
       const updates: Record<string, string> = {};
       if (typeof request.body.uniqueTopupAmountEnabled === 'boolean') {
         updates.unique_topup_amount_enabled = String(request.body.uniqueTopupAmountEnabled);
+      }
+      if (request.body.cardPaymentMinAccountDays !== undefined) {
+        const minDays = Math.trunc(request.body.cardPaymentMinAccountDays);
+        if (!Number.isSafeInteger(minDays) || minDays < 0 || minDays > 3650) {
+          return reply
+            .code(400)
+            .send({ error: 'cardPaymentMinAccountDays must be between 0 and 3650' });
+        }
+        updates.card_payment_min_account_days = String(minDays);
       }
       if (request.body.cardNumber !== undefined) {
         const normalized = normalizeCardNumber(request.body.cardNumber);

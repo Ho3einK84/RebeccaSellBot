@@ -40,6 +40,8 @@ import type { PendingUsernameGrantService } from '../domain/services/PendingUser
 import type { ChannelPostService } from '../domain/services/ChannelPostService.js';
 import type { AnalyticsService } from '../domain/services/AnalyticsService.js';
 import type { CleanupService } from '../domain/services/CleanupService.js';
+import type { PurchaseGiftService } from '../domain/services/PurchaseGiftService.js';
+import type { ReferralFraudService } from '../domain/services/ReferralFraudService.js';
 
 export type UiMessageRole = 'screen' | 'prompt' | 'artifact' | 'notification';
 
@@ -261,6 +263,10 @@ export type BotServices = {
   analyticsService?: AnalyticsService;
   /** Cleanup center (expired preview/delete, orphans, manual review, data prune). */
   cleanupService?: CleanupService;
+  /** Purchase gifts & early renewal incentive offers service. */
+  purchaseGiftService?: PurchaseGiftService;
+  /** Referral anti-fraud detection & held payout moderation service. */
+  referralFraudService?: ReferralFraudService;
   /** Telegram bot username (e.g. "RebeccaSellBot") from bot.botInfo, for deep links. */
   botUsername?: string;
   /** Optional Telegram-compatible support destination rendered as a URL button. */

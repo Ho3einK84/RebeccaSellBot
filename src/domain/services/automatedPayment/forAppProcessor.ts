@@ -14,6 +14,7 @@ import {
 import { logger } from '../../../infra/logger.js';
 import { dbIntegerToSafeNumber } from '../DbNumber.js';
 import {
+  cardPaymentMinAccountDays,
   forappAutoMatchRoundAmount,
   forappEnabled,
   forappOrderExpiryMinutes,
@@ -239,6 +240,7 @@ export class ForAppProcessor {
     // matching `computeUniquePayableAmount` when checking daily card caps.
     const selectedCard = await this.deps.paymentService.selectCardForTopupWithDailyCaps({
       amountToman: amount + 2_899,
+      telegramId: params.telegramId,
       now,
     });
     if (!selectedCard) {
@@ -260,15 +262,32 @@ export class ForAppProcessor {
     const db = getDb();
     return db.transaction(async (tx) => {
       // Lock the user row FOR UPDATE to serialize concurrent ForApp order creation
-      // for the same user (preventing races against `payment_orders_forapp_one_pending_per_user`).
+      // for the same user (preventing races against `payment_orders_forapp_one_pending_per_user`)
+      // and atomically enforce card-payment blocklist / min account age under the row lock.
       const [user] = await tx
-        .select({ telegramId: users.telegramId })
+        .select({
+          telegramId: users.telegramId,
+          cardPaymentPolicy: users.cardPaymentPolicy,
+          createdAt: users.createdAt,
+        })
         .from(users)
         .where(eq(users.telegramId, params.telegramId))
         .for('update')
         .limit(1);
       if (!user) {
         throw new AutomatedPaymentError('USER_NOT_FOUND');
+      }
+      if (user.cardPaymentPolicy === 'block') {
+        throw new AutomatedPaymentError('CARD_PAYMENT_BLOCKED');
+      }
+      if (user.cardPaymentPolicy !== 'allow') {
+        const minAccountDays = cardPaymentMinAccountDays(this.deps.translationService);
+        if (minAccountDays > 0 && user.createdAt) {
+          const ageDays = (now.getTime() - new Date(user.createdAt).getTime()) / 86_400_000;
+          if (ageDays < minAccountDays) {
+            throw new AutomatedPaymentError('CARD_PAYMENT_ACCOUNT_TOO_NEW');
+          }
+        }
       }
 
       // Expire overdue orders & cancel user's previous pending ForApp order inside
@@ -660,7 +679,25 @@ export class ForAppProcessor {
                     matchMode: 'auto_round_amount',
                   },
                   now,
+                  rejectCardPaymentBlocked: true,
                 });
+
+                if (credit.blockedCardPayment) {
+                  await tx
+                    .update(forappDeposits)
+                    .set({
+                      note: `card_payment_blocked:${lockedRoundOrder.id}`,
+                      updatedAt: now,
+                    })
+                    .where(eq(forappDeposits.id, insertedRoundDeposit.id));
+                  return {
+                    statusCode: 200,
+                    outcome: 'unmatched',
+                    idempotencyKey,
+                    relatedOrder: lockedRoundOrder,
+                    deposit: insertedRoundDeposit,
+                  };
+                }
 
                 const [completedOrder] = await tx
                   .update(paymentOrders)
@@ -839,7 +876,33 @@ export class ForAppProcessor {
           cardId: matchedOrder.cardId,
         },
         now,
+        rejectCardPaymentBlocked: true,
       });
+
+      if (credit.blockedCardPayment) {
+        await tx
+          .update(forappDeposits)
+          .set({
+            note: `card_payment_blocked:${matchedOrder.id}`,
+            updatedAt: now,
+          })
+          .where(eq(forappDeposits.id, insertedDeposit.id));
+        logger.warn(
+          {
+            depositId: insertedDeposit.id,
+            orderId: matchedOrder.id,
+            telegramId: matchedOrder.telegramId,
+          },
+          'ForApp deposit matched blocked card-payment user; held as unmatched for manual review'
+        );
+        return {
+          statusCode: 200,
+          outcome: 'unmatched',
+          idempotencyKey,
+          relatedOrder: matchedOrder,
+          deposit: insertedDeposit,
+        };
+      }
 
       const [completedOrder] = await tx
         .update(paymentOrders)

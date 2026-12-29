@@ -106,6 +106,10 @@ export interface UserPortalSettings {
   bankName?: string;
   cardId?: string;
   allCardsCapReached?: boolean;
+  cardPaymentEligible?: boolean;
+  cardPaymentBlockReason?: 'blocked' | 'account_too_new' | null;
+  cardPaymentMinAccountDays?: number;
+  cardPaymentRemainingDays?: number;
   uniqueTopupAmountEnabled?: boolean;
   nativeReceiptUploadEnabled?: boolean;
   walletTransferEnabled?: boolean;
@@ -459,6 +463,26 @@ export interface RolloverPreviewDto {
   projectedTotalDays?: number | null;
 }
 
+export interface EarlyRenewalGiftDto {
+  giftId: string;
+  title: string;
+  minEarlyDays: number;
+  rewardType: 'extra_gb' | 'extra_days' | 'wallet_credit' | 'promo_code';
+  rewardValue: number;
+  promoDiscountType: string | null;
+  promoValidDays: number | null;
+}
+
+export interface GrantedPurchaseGiftDto {
+  grantId: string;
+  giftId: string;
+  title: string;
+  rewardType: 'extra_gb' | 'extra_days' | 'wallet_credit' | 'promo_code';
+  rewardValue: number;
+  generatedPromoCode?: string;
+  promoDiscountType?: string | null;
+}
+
 export interface UserRenewalOptionsResponse {
   config: {
     id: string;
@@ -476,6 +500,7 @@ export interface UserRenewalOptionsResponse {
   defaultRolloverEnabled: boolean;
   customVolumeEnabled: boolean;
   canUseNextPlan?: boolean;
+  earlyRenewalGifts?: EarlyRenewalGiftDto[];
 }
 
 export interface UserAddonOptionsResponse {
@@ -675,6 +700,7 @@ export interface UserConfirmCheckoutResponse {
   startOnFirstUse?: boolean;
   queuedAsNextPlan?: boolean;
   nextPlansCount?: number | null;
+  grantedGifts?: GrantedPurchaseGiftDto[];
   availableBalanceAfter?: number;
   creditLimit?: number;
   purchasingPowerAfter?: number;

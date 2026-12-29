@@ -32,6 +32,7 @@ import {
   remoteFingerprint,
   remoteMatchesOwnershipMarker,
 } from './RebeccaOwnership.js';
+import { clawbackPurchaseGiftsInTx } from './PurchaseGiftService.js';
 import {
   ConfigIncarnationMismatchError,
   ConfigIncarnationUnverifiedError,
@@ -951,6 +952,7 @@ async function completeRefundIntent(
       .where(eq(users.telegramId, telegramId));
 
     await releasePromoRedemption(tx, intent.purchaseIntentId);
+    await clawbackPurchaseGiftsInTx(tx, intent.purchaseIntentId, telegramId, now);
 
     if (inventoryService) {
       await inventoryService.restoreOnRefundInTransaction(tx, intent.purchaseIntentId);

@@ -2496,4 +2496,21 @@ export const EN_TEXTS: Record<string, string> = {
   addon_extra_gb_success_subtitle: 'Extra traffic has been added without resetting current usage.',
   addon_extra_days_success_subtitle: 'Extra validity days have been added without resetting usage.',
   addon_not_eligible: 'This add-on is not available for the current status of this service.',
+
+  // v0.9.5 Purchase Gifts, Early Renewal Incentives, Referral Anti-Fraud & Card Controls
+  topup_card_blocked_title: 'Card-to-card top-up unavailable',
+  topup_card_blocked_body:
+    'Card-to-card payment is restricted for your account. Please use another payment method or contact support.',
+  topup_card_account_too_new_body:
+    'Card-to-card payment requires an account age of at least {days} day(s). Please try again in {remaining} day(s) or use another payment method.',
+  purchase_gifts_section_title: 'Purchase Gifts',
+  purchase_gift_awarded_label: 'Gift awarded',
+  purchase_gift_promo_code_suffix: '(Code: `{code}`)',
+  subscription_early_renewal_gift_section: 'Early Renewal Offer',
+  subscription_early_renewal_gift_label: 'Renew early & get',
+  admin_user_rff_approved: 'Flag approved and held referral reward released.',
+  admin_user_rff_rejected: 'Flag rejected; held referral reward forfeited.',
+  admin_user_rff_already_resolved: 'This referral anti-fraud flag was already resolved.',
+  admin_user_rff_approve_btn: '✅ Approve & Release',
+  admin_user_rff_reject_btn: '🚫 Reject & Keep Suspended',
 };

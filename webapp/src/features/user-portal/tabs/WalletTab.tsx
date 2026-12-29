@@ -225,6 +225,10 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const maxAmount =
     paymentMethod === 'crypto' ? npMaxAmount : (settings?.topupMaxAmount ?? 10_000_000);
   const allCardsCapReached = Boolean(settings?.allCardsCapReached);
+  const cardPaymentEligible = settings?.cardPaymentEligible !== false;
+  const cardPaymentBlockReason = settings?.cardPaymentBlockReason ?? null;
+  const cardPaymentMinAccountDays = settings?.cardPaymentMinAccountDays ?? 0;
+  const cardPaymentRemainingDays = settings?.cardPaymentRemainingDays ?? 0;
   const canTransferBalance = settings?.walletTransferEnabled !== false;
   const transferMinAmount = settings?.walletTransferMinAmount ?? 5_000;
 
@@ -254,12 +258,16 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     lastServerOrderIdRef.current = serverId;
   }, [activePaymentOrder, activeOrder]);
 
-  // If no bank card is available but NOWPayments is enabled, default to crypto
+  // If no bank card is available (or card payment is restricted) and NOWPayments is enabled, default to crypto
   useEffect(() => {
-    if (nowpaymentsEnabled && (!cardNumber || allCardsCapReached) && !activeOrder) {
+    if (
+      nowpaymentsEnabled &&
+      (!cardPaymentEligible || !cardNumber || allCardsCapReached) &&
+      !activeOrder
+    ) {
       setPaymentMethod('crypto');
     }
-  }, [nowpaymentsEnabled, cardNumber, allCardsCapReached, activeOrder]);
+  }, [nowpaymentsEnabled, cardPaymentEligible, cardNumber, allCardsCapReached, activeOrder]);
 
   // Live countdown & elapsed timer for active automated order (paused when tab is inactive)
   useEffect(() => {
@@ -564,7 +572,12 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         triggerHaptic('error');
         let msg = t('common.error');
         if (err instanceof ApiClientError) {
-          if (err.code === 'ALL_CARDS_CAP_REACHED') msg = t('user.wallet.allCardsCapDesc');
+          if (err.code === 'CARD_PAYMENT_BLOCKED') msg = t('user.wallet.cardBlockedDesc');
+          else if (err.code === 'CARD_PAYMENT_ACCOUNT_TOO_NEW') {
+            msg = t('user.wallet.cardAccountTooNewDesc')
+              .replace('{days}', formatNumber(cardPaymentMinAccountDays))
+              .replace('{remaining}', formatNumber(cardPaymentRemainingDays));
+          } else if (err.code === 'ALL_CARDS_CAP_REACHED') msg = t('user.wallet.allCardsCapDesc');
           else if (err.code === 'NO_BANK_CARD') msg = t('user.wallet.cardTopupUnavailableDesc');
           else if (err.code === 'AMOUNT_TOO_SMALL_USD')
             msg = t('user.wallet.cryptoAmountTooSmallUsd');
@@ -1044,8 +1057,8 @@ export const WalletTab: React.FC<WalletTabProps> = ({
       {/* Main Split: Native Card/Crypto Topup & Gift Code vs Ledger / Receipts */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-7 flex flex-col gap-4">
-          {/* Payment Method Selector when NOWPayments Crypto is active */}
-          {nowpaymentsEnabled && !activeOrder && !preparedTopup && (
+          {/* Payment Method Selector when NOWPayments Crypto is active and card payment is allowed */}
+          {nowpaymentsEnabled && cardPaymentEligible && !activeOrder && !preparedTopup && (
             <SegmentedControl
               value={paymentMethod}
               onChange={(next) => {
@@ -1749,6 +1762,24 @@ export const WalletTab: React.FC<WalletTabProps> = ({
                     : t('user.wallet.cryptoCreateInvoiceBtn')}
                 </LiquidGlassButton>
               </form>
+            </Card>
+          ) : !cardPaymentEligible && !preparedTopup ? (
+            <Card padding="lg" className="flex flex-col items-center text-center gap-3.5">
+              <IconTile tone="warn" size="lg">
+                <CreditCard />
+              </IconTile>
+              <div className="flex flex-col gap-1 max-w-sm">
+                <h3 className="text-sm font-semibold text-ink m-0">
+                  {t('user.wallet.cardBlockedTitle')}
+                </h3>
+                <p className="text-xs text-ink-muted leading-relaxed m-0">
+                  {cardPaymentBlockReason === 'account_too_new'
+                    ? t('user.wallet.cardAccountTooNewDesc')
+                        .replace('{days}', formatNumber(cardPaymentMinAccountDays))
+                        .replace('{remaining}', formatNumber(cardPaymentRemainingDays))
+                    : t('user.wallet.cardBlockedDesc')}
+                </p>
+              </div>
             </Card>
           ) : allCardsCapReached && !preparedTopup ? (
             <Card padding="lg" className="flex flex-col items-center text-center gap-3.5">

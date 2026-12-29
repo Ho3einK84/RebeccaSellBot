@@ -1410,6 +1410,8 @@ export async function createWebAppServer(
           (services.panelRegistry
             ? new PendingUsernameGrantService(services.panelRegistry)
             : undefined),
+        purchaseGiftService: services.purchaseGiftService,
+        referralFraudService: services.referralFraudService,
       });
 
       registerAdminGroupRoutes(scoped, {
@@ -1586,6 +1588,8 @@ export async function createWebAppServer(
         cleanupService: resolvedCleanupService,
         promoService: services.promoService,
         catalogDiscountService: resolvedCatalogDiscountService,
+        purchaseGiftService: services.purchaseGiftService,
+        referralFraudService: services.referralFraudService,
       });
 
       registerUserRoutes(scoped, {
@@ -1612,6 +1616,7 @@ export async function createWebAppServer(
         panelRegistry: services.panelRegistry,
         inventoryService: services.inventoryService,
         userGroupService: services.userGroupService,
+        purchaseGiftService: services.purchaseGiftService,
         purchaseCheckoutService: services.purchaseCheckoutService,
         catalogDiscountService: resolvedCatalogDiscountService,
         contactVerificationService: resolvedContactVerificationService,

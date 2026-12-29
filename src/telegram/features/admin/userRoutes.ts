@@ -1106,6 +1106,43 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
     }
   );
 
+  adminCallback(/^adm:rff:(ok|rej):([A-Za-z0-9_-]{8,36})$/u, async (ctx) => {
+    const action = ctx.match[1]!;
+    const flagId = ctx.match[2]!;
+    const rff = ctx.services?.referralFraudService;
+    if (!rff) {
+      await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
+      return;
+    }
+    try {
+      if (action === 'ok') {
+        const res = await rff.approveFlag(flagId, ctx.from.id, { unsuspendReferrer: true });
+        if (!res) {
+          await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
+          return;
+        }
+        const statusText = res.approved
+          ? t(ctx, 'admin_user_rff_approved')
+          : t(ctx, 'admin_user_rff_already_resolved');
+        await ctx.answerCallbackQuery({ text: statusText, show_alert: true });
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      } else {
+        const res = await rff.rejectFlag(flagId, ctx.from.id);
+        if (!res) {
+          await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
+          return;
+        }
+        const statusText = res.rejected
+          ? t(ctx, 'admin_user_rff_rejected')
+          : t(ctx, 'admin_user_rff_already_resolved');
+        await ctx.answerCallbackQuery({ text: statusText, show_alert: true });
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      }
+    } catch {
+      await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
+    }
+  });
+
   // Backward-compatible legacy callback routes
   adminCallback(/^admin:users:page:(\d+)$/u, async (ctx) => {
     await ctx.answerCallbackQuery();

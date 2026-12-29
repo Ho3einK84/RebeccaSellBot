@@ -70,6 +70,8 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
   const [cardHolder, setCardHolder] = useState('');
   const [bankName, setBankName] = useState('');
   const [dailyCap, setDailyCap] = useState('');
+  const [allowedGroupIds, setAllowedGroupIds] = useState<string[]>([]);
+  const [minAccountDaysInput, setMinAccountDaysInput] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({
@@ -77,6 +79,13 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
     queryFn: () => api.getAdminBankCards(),
     enabled: isOpen,
   });
+
+  const { data: groupsData } = useQuery({
+    queryKey: queryKeys.userGroups,
+    queryFn: () => api.getAdminUserGroups(),
+    enabled: isOpen,
+  });
+  const userGroups = groupsData?.groups ?? [];
 
   const syncData = (next: Awaited<ReturnType<typeof api.getAdminBankCards>>) => {
     queryClient.setQueryData(queryKeys.bankCards, next);
@@ -170,6 +179,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
     setCardHolder('');
     setBankName('');
     setDailyCap('');
+    setAllowedGroupIds([]);
     setEditingCard('new');
   };
 
@@ -179,7 +189,14 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
     setCardHolder(card.cardHolder);
     setBankName(card.bankName ?? '');
     setDailyCap(card.dailyCapToman ? String(card.dailyCapToman) : '');
+    setAllowedGroupIds(card.allowedGroupIds ?? []);
     setEditingCard(card);
+  };
+
+  const toggleGroupSelection = (groupId: string) => {
+    setAllowedGroupIds((prev) =>
+      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
+    );
   };
 
   const handleMove = (index: number, delta: -1 | 1) => {
@@ -216,6 +233,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
         bankName: cleanBank,
         dailyCapToman: finalCap,
         enabled: true,
+        allowedGroupIds: allowedGroupIds.length > 0 ? allowedGroupIds : null,
       });
     } else if (editingCard) {
       updateMutation.mutate({
@@ -225,6 +243,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
           cardHolder: cleanHolder,
           bankName: cleanBank,
           dailyCapToman: finalCap,
+          allowedGroupIds: allowedGroupIds.length > 0 ? allowedGroupIds : null,
         },
       });
     }
@@ -388,6 +407,36 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               ))}
             </div>
           </div>
+
+          {userGroups.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-ink block">
+                {t('admin.bankCards.allowedGroupsLabel')}
+              </label>
+              <p className="text-[11px] text-ink-muted m-0">
+                {t('admin.bankCards.allowedGroupsHint')}
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {userGroups.map((group) => {
+                  const selected = allowedGroupIds.includes(group.id);
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      onClick={() => toggleGroupSelection(group.id)}
+                      className={`h-7 px-2.5 rounded-ctl border text-[11px] font-medium cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-brand bg-brand text-brand-ink'
+                          : 'border-line bg-surface-2 text-ink-soft hover:border-line-strong'
+                      }`}
+                    >
+                      {[group.badge, group.name].filter(Boolean).join(' ')}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </form>
       ) : (
         <div className="space-y-4 text-start">
@@ -491,6 +540,13 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
                                 ? t('admin.bankCards.capReached')
                                 : t('admin.bankCards.active')}
                           </Badge>
+                          {card.allowedGroupIds && card.allowedGroupIds.length > 0 && (
+                            <Badge variant="accent" size="xs">
+                              {t('admin.bankCards.vipGroupsBadge', {
+                                count: formatNumber(card.allowedGroupIds.length),
+                              })}
+                            </Badge>
+                          )}
                         </div>
                         <bdi
                           dir="ltr"
@@ -641,6 +697,53 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               onChange={(next) => settingsMutation.mutate({ uniqueTopupAmountEnabled: next })}
               ariaLabel={t('admin.bankCards.uniqueAmountLabel')}
             />
+          </Card>
+
+          {/* Anti-Fraud Minimum Account Age Setting */}
+          <Card subCard padding="md" className="space-y-2.5">
+            <div className="space-y-0.5">
+              <span className="text-xs font-semibold block text-ink">
+                {t('admin.bankCards.minAccountDaysLabel')}
+              </span>
+              <span className="text-[11px] leading-relaxed block text-ink-muted">
+                {t('admin.bankCards.minAccountDaysDesc')}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                dir="ltr"
+                value={
+                  minAccountDaysInput !== null
+                    ? minAccountDaysInput
+                    : String(data?.cardPaymentMinAccountDays ?? 0)
+                }
+                onChange={(e) => setMinAccountDaysInput(e.target.value)}
+                className="w-28 h-9 px-3 rounded-ctl border border-line bg-surface text-ink tnum text-sm outline-none rs-focus"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                loading={settingsMutation.isPending}
+                disabled={settingsMutation.isPending}
+                onClick={() => {
+                  const raw = normalizeDigitsInput(
+                    minAccountDaysInput !== null
+                      ? minAccountDaysInput
+                      : String(data?.cardPaymentMinAccountDays ?? 0)
+                  );
+                  const days = raw ? Number(raw) : 0;
+                  if (Number.isSafeInteger(days) && days >= 0 && days <= 3650) {
+                    settingsMutation.mutate({ cardPaymentMinAccountDays: days });
+                    setMinAccountDaysInput(null);
+                  }
+                }}
+              >
+                {t('common.save')}
+              </Button>
+            </div>
           </Card>
         </div>
       )}
