@@ -961,7 +961,7 @@ export const FA_TEXTS: Record<string, string> = {
     'بخش انتهایی متن برای نمایش کوتاه شده؛ نسخه کامل بدون تغییر حفظ می‌شود.',
   admin_text_edit_button: '✏️ ویرایش',
   admin_text_preview_button: '👁️ پیش‌نمایش',
-  admin_text_reset_button: '↺ پیش‌فرض',
+  admin_text_reset_button: '↩️ پیش‌فرض',
   admin_text_detail_switch_lang: '🔄 {lang}',
   admin_text_edit_title: 'ارسال متن جدید',
   admin_text_edit_prompt: 'متن جدید را بفرستید. قالب‌بندی Markdown تلگرام پشتیبانی می‌شود.',

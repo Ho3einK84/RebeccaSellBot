@@ -7,7 +7,15 @@ import {
   type AuditActionCategory,
 } from '../../../domain/services/AuditActionCatalog.js';
 import type { GlobalAuditLogEntry } from '../../../domain/services/UserService.js';
-import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
+import {
+  APPLICATION_TIMEZONE,
+  bidiAuto,
+  bidiLtr,
+  joinRtlSegments,
+  localizedNumber,
+  resolveContextLocale,
+  t,
+} from '../../locale.js';
 import { escapeTelegramHtml } from '../../richHtml.js';
 import {
   buildAdminEmptyState,
@@ -41,6 +49,7 @@ function formatShortTimestamp(raw: Date | string, isFa: boolean): string {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
+      timeZone: APPLICATION_TIMEZONE,
     }).format(d);
   } catch {
     return d.toISOString().slice(5, 16).replace('T', ' ');
@@ -57,12 +66,15 @@ function formatActorHtml(row: GlobalAuditLogEntry, isFa: boolean): string {
     : prof?.firstName
       ? escapeTelegramHtml(prof.firstName)
       : '';
-  return label
-    ? `${label} (<code>${row.actorTelegramId}</code>)`
-    : `<code>${row.actorTelegramId}</code>`;
+  if (!label) return `<code>${row.actorTelegramId}</code>`;
+  const idHtml = `<code>${row.actorTelegramId}</code>`;
+  if (isFa) {
+    return `${bidiAuto(label)}\u200f ${bidiLtr(`(${idHtml})`)}`;
+  }
+  return `${label} (${idHtml})`;
 }
 
-function formatTargetHtml(row: GlobalAuditLogEntry): string | null {
+function formatTargetHtml(row: GlobalAuditLogEntry, isFa: boolean): string | null {
   if (!row.targetTelegramId || row.targetTelegramId <= 0) return null;
   const prof = row.targetProfile;
   const label = prof?.username
@@ -70,9 +82,12 @@ function formatTargetHtml(row: GlobalAuditLogEntry): string | null {
     : prof?.firstName
       ? escapeTelegramHtml(prof.firstName)
       : '';
-  return label
-    ? `${label} (<code>${row.targetTelegramId}</code>)`
-    : `<code>${row.targetTelegramId}</code>`;
+  if (!label) return `<code>${row.targetTelegramId}</code>`;
+  const idHtml = `<code>${row.targetTelegramId}</code>`;
+  if (isFa) {
+    return `${bidiAuto(label)}\u200f ${bidiLtr(`(${idHtml})`)}`;
+  }
+  return `${label} (${idHtml})`;
 }
 
 function formatTargetButtonLabel(row: GlobalAuditLogEntry): string {
@@ -206,17 +221,25 @@ export async function renderGlobalAuditLogScreen(
     res.logs.length > 0
       ? res.logs.map((row) => {
           const ts = formatShortTimestamp(row.createdAt, isFa);
+          const headingHtml = formatActionHeading(row.action, isFa);
+          const tsHtml = `<code>${escapeTelegramHtml(ts)}</code>`;
           const lines: string[] = [
-            `${formatActionHeading(row.action, isFa)}  ·  <code>${escapeTelegramHtml(ts)}</code>`,
+            isFa
+              ? joinRtlSegments([headingHtml, bidiLtr(tsHtml)], '  ·  ')
+              : `${headingHtml}  ·  ${tsHtml}`,
             `${isFa ? '👤 عامل:' : '👤 By:'} ${formatActorHtml(row, isFa)}`,
           ];
-          const targetHtml = formatTargetHtml(row);
+          const targetHtml = formatTargetHtml(row, isFa);
           if (targetHtml) {
             lines.push(`${isFa ? '🎯 کاربر:' : '🎯 Target:'} ${targetHtml}`);
           }
           const details = extractCompactMetadataDetails(ctx, row, isFa);
           if (details.length > 0) {
-            lines.push(`📌 ${details.join(' · ')}`);
+            lines.push(
+              isFa
+                ? `📌 ${joinRtlSegments(details.map((part) => bidiAuto(part)))}`
+                : `📌 ${details.join(' · ')}`
+            );
           }
           return {
             boxed: true,

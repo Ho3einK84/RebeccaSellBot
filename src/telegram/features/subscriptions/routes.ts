@@ -3,15 +3,20 @@ import QRCode from 'qrcode';
 import type { MenuContext, UiMessageRole } from '../../types.js';
 import { callbackData } from '../../callbackData.js';
 import {
+  bidiAuto,
+  bidiLtr,
+  bidiRtl,
   formatPackageButtonLabel,
   formatSubscriptionLink,
   localizedDate,
+  localizedDateTime,
   localizedNumber,
   localizedPackageName,
   resolveContextLocale,
   t,
   tm,
 } from '../../locale.js';
+import { formatPanelBytes } from '../admin/panelLimitsView.js';
 import {
   backKeyboard,
   backToKeyboard,
@@ -2213,11 +2218,14 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       const nodeUsageBodyHtml = nodeUsageRows
         .map((u) => {
           const bytes = Number(u.used_traffic ?? 0);
-          const formattedTraffic =
-            bytes >= 1024 ** 3
-              ? `${localizedNumber(Number((bytes / 1024 ** 3).toFixed(2)), ctx)} GB`
-              : `${localizedNumber(Number((bytes / 1024 ** 2).toFixed(1)), ctx)} MB`;
-          return `• <b>${escapeTelegramHtml(u.node_name || 'Master')}</b>: <code>${escapeTelegramHtml(formattedTraffic)}</code>`;
+          const locale = isFa ? 'fa' : 'en';
+          const formattedTraffic = formatPanelBytes(bytes, locale);
+          const safeNode = escapeTelegramHtml(u.node_name || 'Master');
+          const safeTraffic = escapeTelegramHtml(formattedTraffic);
+          if (isFa) {
+            return `• ${bidiAuto(`<b>${safeNode}</b>`)}\u200f: \u200f${bidiRtl(safeTraffic)}`;
+          }
+          return `• <b>${safeNode}</b>: <code>${safeTraffic}</code>`;
         })
         .join('\n');
       const allOnlineIps = Array.isArray(ipsRes?.ips) ? ipsRes.ips : [];
@@ -2250,7 +2258,10 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       let usedLinkChars = 0;
       for (const [idx, link] of links.entries()) {
         const proto = link.split('://')[0]?.toUpperCase() || 'LINK';
-        const chunk = `${localizedNumber(idx + 1, ctx)}. <b>${escapeTelegramHtml(proto)}</b>\n<code>${escapeTelegramHtml(link)}</code>`;
+        const header = isFa
+          ? `${localizedNumber(idx + 1, ctx)}.\u200f ${bidiLtr(`<b>${escapeTelegramHtml(proto)}</b>`)}`
+          : `${localizedNumber(idx + 1, ctx)}. <b>${escapeTelegramHtml(proto)}</b>`;
+        const chunk = `${header}\n<code>${escapeTelegramHtml(link)}</code>`;
         const nextLen = usedLinkChars + (renderedLinkChunks.length > 0 ? 2 : 0) + chunk.length;
         if (nextLen > MAX_LINKS_HTML_BUDGET) {
           break;
@@ -2282,6 +2293,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         emoji: '🔗',
         title: isFa ? 'لینک‌های مستقیم و اتصالات زنده' : 'Direct Links & Live Connections',
         subtitle: config.configUsername,
+        direction: isFa ? 'rtl' : 'ltr',
         primary: {
           emoji: '🌐',
           label: isFa ? 'آی‌پی‌های آنلاین متصل' : 'Online Connected IPs',
@@ -2525,12 +2537,11 @@ async function buildSubscriptionCard(
   }
 
   const earlyRenewalGifts =
-    ctx.from &&
     typeof ctx.services?.purchaseGiftService?.findEligibleEarlyRenewalGifts === 'function'
       ? await ctx.services.purchaseGiftService
           .findEligibleEarlyRenewalGifts(
             { panelExpire: config.panelExpire, panelStatus: snapshot.status },
-            ctx.from.id
+            config.telegramId
           )
           .catch(() => [])
       : [];
@@ -2895,7 +2906,7 @@ function formatOnline(ctx: MenuContext, onlineAt: string | undefined): string {
   if (!onlineAt) return t(ctx, 'subscription_online_never');
   const date = new Date(onlineAt);
   if (Number.isNaN(date.getTime())) return onlineAt;
-  return `${localizedDate(date, ctx)} ${date.toLocaleTimeString(resolveContextLocale(ctx) === 'fa' ? 'fa-IR' : 'en-US', { hour: '2-digit', minute: '2-digit' })}`;
+  return localizedDateTime(date, ctx);
 }
 
 export function localizedSubscriptionStatusLabel(ctx: MenuContext, rawStatus: string): string {

@@ -233,7 +233,7 @@ export const UserTutorialsModal: React.FC<UserTutorialsModalProps> = ({
               id="tut-active-service"
               value={activeConfig.id}
               onChange={(e) => setSelectedConfigId(e.target.value)}
-              className="min-w-0 max-w-[180px] h-8 px-2 rounded-ctl border border-line bg-surface text-xs text-ink font-mono rs-focus"
+              className="min-w-0 max-w-[180px] h-9 sm:h-8 px-2 rounded-ctl border border-line bg-surface text-base sm:text-xs text-ink font-mono rs-focus"
             >
               {connectableConfigs.map((cfg) => (
                 <option key={cfg.id} value={cfg.id}>

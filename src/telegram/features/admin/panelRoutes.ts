@@ -537,11 +537,7 @@ function panelServicesMenuText(
   return buildAdminScreen({
     emoji: '📦',
     title: t(ctx, 'admin_panel_manage_services_title'),
-    breadcrumb: buildBreadcrumb(
-      t(ctx, 'admin_home_title'),
-      t(ctx, 'admin_nav_panels'),
-      escapeTelegramMarkdown(panel.name)
-    ),
+    breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels'), panel.name),
     notice,
     sections: [
       {
@@ -742,11 +738,7 @@ function serviceDetailText(
   return buildAdminScreen({
     emoji: '🧩',
     title: t(ctx, 'admin_panel_service_detail_title'),
-    breadcrumb: buildBreadcrumb(
-      t(ctx, 'admin_home_title'),
-      t(ctx, 'admin_nav_panels'),
-      escapeTelegramMarkdown(panel.name)
-    ),
+    breadcrumb: buildBreadcrumb(t(ctx, 'admin_home_title'), t(ctx, 'admin_nav_panels'), panel.name),
     notice,
     sections: [
       {
@@ -1476,7 +1468,7 @@ async function beginPanelEdit(
           breadcrumb: buildBreadcrumb(
             t(ctx, 'admin_home_title'),
             t(ctx, 'admin_nav_panels'),
-            panel ? escapeTelegramMarkdown(panel.name) : undefined
+            panel?.name
           ),
         }
       ),
@@ -1630,7 +1622,7 @@ async function beginServiceLimitEdit(
         breadcrumb: buildBreadcrumb(
           t(ctx, 'admin_home_title'),
           t(ctx, 'admin_nav_panels'),
-          panel ? escapeTelegramMarkdown(panel.name) : undefined
+          panel?.name
         ),
       }
     ),

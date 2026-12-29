@@ -967,7 +967,7 @@ export const EN_TEXTS: Record<string, string> = {
   admin_text_preview_truncated: 'Display truncated for length; full text is preserved.',
   admin_text_edit_button: '✏️ Edit',
   admin_text_preview_button: '👁️ Preview',
-  admin_text_reset_button: '↺ Reset',
+  admin_text_reset_button: '↩️ Reset',
   admin_text_detail_switch_lang: '🔄 {lang}',
   admin_text_edit_title: 'Send New Text',
   admin_text_edit_prompt: 'Send the new text. Telegram Markdown formatting is supported.',

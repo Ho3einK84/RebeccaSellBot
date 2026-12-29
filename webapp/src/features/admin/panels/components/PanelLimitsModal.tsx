@@ -603,7 +603,7 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                           {t('admin.panelLimits.liveSpeed')}
                         </div>
                         <div className="text-[11px] font-semibold text-ink tnum">
-                          <bdi dir="ltr">
+                          <bdi>
                             ↓{' '}
                             {t('admin.panelLimits.s', {
                               v0: formatBytes(telemetry.system.total_outgoing_bandwidth_speed),
@@ -638,14 +638,21 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                               className="p-2.5 rounded-tile bg-surface border border-line flex items-center justify-between gap-2 text-[11px]"
                             >
                               <div className="min-w-0">
-                                <div className="font-semibold text-ink truncate">{node.name}</div>
+                                <div className="font-semibold text-ink truncate">
+                                  <bdi>{node.name}</bdi>
+                                </div>
                                 <div className="text-[10px] text-ink-muted tnum">
                                   {hasHostMetrics ? (
                                     <>
-                                      CPU {formatDecimal(node.cpu_usage_percent, 0)}
-                                      {t('admin.panelLimits.label')} · RAM{' '}
-                                      {formatDecimal(node.memory_usage_percent, 0)}
-                                      {t('admin.panelLimits.label')}
+                                      <bdi dir="ltr">
+                                        CPU {formatDecimal(node.cpu_usage_percent, 0)}
+                                        {t('admin.panelLimits.label')}
+                                      </bdi>{' '}
+                                      ·{' '}
+                                      <bdi dir="ltr">
+                                        RAM {formatDecimal(node.memory_usage_percent, 0)}
+                                        {t('admin.panelLimits.label')}
+                                      </bdi>
                                     </>
                                   ) : (
                                     <>
@@ -655,7 +662,10 @@ export const PanelLimitsModal: React.FC<PanelLimitsModalProps> = ({ panel, isOpe
                                         <span>{node.xray_status ?? node.status}</span>
                                       )}
                                       {totalTraffic > 0 ? (
-                                        <> · {formatBytes(totalTraffic)}</>
+                                        <>
+                                          {' '}
+                                          · <bdi>{formatBytes(totalTraffic)}</bdi>
+                                        </>
                                       ) : null}
                                     </>
                                   )}

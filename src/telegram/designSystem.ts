@@ -700,7 +700,7 @@ export function buildRichHtmlScreen(definition: RichHtmlScreenDefinition): strin
   if (definition.breadcrumb?.trim()) {
     const cleanBreadcrumb = definition.breadcrumb
       .split('›')
-      .map((part) => stripLeadingEmoji(part.trim()))
+      .map((part) => stripLeadingEmoji(part.trim()).replace(/\\([\\_*[\]`<>])/gu, '$1'))
       .filter(Boolean)
       .join(' › ');
     if (cleanBreadcrumb) {

@@ -75,33 +75,35 @@ function isEscapedAt(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function validateTelegramMarkdownClient(text: string): boolean {
+export function validateTelegramMarkdownClient(text: string): boolean {
   if (!text) return true;
+  // Match backend `validateTemplateMarkdown`: ignore underscores inside `{snake_case}` placeholders
+  const normalized = text.replace(/\{[a-z0-9_]+\}/giu, 'X');
   let inBacktick = false;
   let inAsterisk = false;
   let inUnderscore = false;
   let inLinkText = false;
 
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
     if (ch === '`') {
-      if (inBacktick || !isEscapedAt(text, i)) {
+      if (inBacktick || !isEscapedAt(normalized, i)) {
         inBacktick = !inBacktick;
       }
       continue;
     }
     if (inBacktick) continue;
     if (ch === '*') {
-      if (!inAsterisk && isEscapedAt(text, i)) continue;
+      if (!inAsterisk && isEscapedAt(normalized, i)) continue;
       inAsterisk = !inAsterisk;
     } else if (ch === '_') {
-      if (!inUnderscore && isEscapedAt(text, i)) continue;
+      if (!inUnderscore && isEscapedAt(normalized, i)) continue;
       inUnderscore = !inUnderscore;
     } else if (ch === '[') {
-      if (isEscapedAt(text, i)) continue;
+      if (isEscapedAt(normalized, i)) continue;
       inLinkText = true;
     } else if (ch === ']') {
-      if (isEscapedAt(text, i)) continue;
+      if (isEscapedAt(normalized, i)) continue;
       inLinkText = false;
     }
   }
@@ -163,11 +165,22 @@ function renderTelegramMarkdownNodes(text: string): React.ReactNode[] {
         </strong>
       );
     } else if (token.startsWith('_') && token.endsWith('_')) {
-      nodes.push(
-        <em key={`md-i-${keyCounter}`} className="italic">
-          {token.slice(1, -1)}
-        </em>
-      );
+      const prevChar = idx > 0 ? text[idx - 1] : '';
+      const nextChar = text[idx + token.length] ?? '';
+      const inner = token.slice(1, -1);
+      const isIdentifier =
+        inner.includes('_') ||
+        (prevChar !== '' && /[\p{L}\p{N}]/u.test(prevChar)) ||
+        (nextChar !== '' && /[\p{L}\p{N}]/u.test(nextChar));
+      if (isIdentifier) {
+        nodes.push(token);
+      } else {
+        nodes.push(
+          <em key={`md-i-${keyCounter}`} className="italic">
+            {inner}
+          </em>
+        );
+      }
     } else if (match[2] && match[3]) {
       nodes.push(
         <span key={`md-a-${keyCounter}`} className="text-brand-fg underline decoration-brand/50">
@@ -212,6 +225,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   const [copiedKey, setCopiedKey] = useState(false);
   const [switchingLocale, setSwitchingLocale] = useState(false);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const localeSwitchSeqRef = useRef(0);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -338,20 +352,31 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       };
       setEditingItem(swapped);
       setDraftValue(swapped.currentValue);
+      const seq = ++localeSwitchSeqRef.current;
       setSwitchingLocale(true);
       void api
         .getAdminBotTextItem(targetKey, nextLocale)
         .then((res) => {
-          setEditingItem((curr) => (curr?.key === targetKey ? res.item : curr));
-          setDraftValue(res.item.currentValue);
+          if (localeSwitchSeqRef.current !== seq) return;
+          setEditingItem((curr) => {
+            if (!curr || curr.key !== targetKey) return curr;
+            setDraftValue(res.item.currentValue);
+            return res.item;
+          });
         })
         .catch(() => undefined)
-        .finally(() => setSwitchingLocale(false));
+        .finally(() => {
+          if (localeSwitchSeqRef.current === seq) {
+            setSwitchingLocale(false);
+          }
+        });
     }
   };
 
   const openEditor = (item: BotTextItemDto) => {
     triggerHaptic('selection');
+    localeSwitchSeqRef.current += 1;
+    setSwitchingLocale(false);
     setEditingItem(item);
     setDraftValue(item.currentValue);
     setConfirmReset(false);
@@ -1068,7 +1093,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                 autoCapitalize="none"
                 spellCheck={false}
                 enterKeyHint="search"
-                className={`w-full rounded-xl border border-line bg-surface-2 py-2 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none ${
+                className={`w-full rounded-xl border border-line bg-surface-2 py-2 text-base sm:text-xs text-ink placeholder:text-ink-muted focus:border-brand rs-focus ${
                   isRTL ? 'pr-10 pl-9' : 'pl-10 pr-9'
                 }`}
               />
@@ -1146,7 +1171,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
                 }}
                 className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
                   filterMode === 'customized' && !selectedCategory
-                    ? 'bg-warn text-white border-warn'
+                    ? 'bg-warn text-warn-ink border-warn'
                     : 'bg-surface-2 border-line text-ink-muted hover:text-ink'
                 }`}
               >

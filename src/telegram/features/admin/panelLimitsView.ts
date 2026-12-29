@@ -7,7 +7,14 @@ import {
   renderSleekProgressBar,
   type RichHtmlSection,
 } from '../../designSystem.js';
-import { localizedDateTimeForLocale, localizedNumberForLocale } from '../../locale.js';
+import {
+  bidiAuto,
+  bidiLtr,
+  bidiRtl,
+  joinRtlSegments,
+  localizedDateTimeForLocale,
+  localizedNumberForLocale,
+} from '../../locale.js';
 import { escapeTelegramHtml } from '../../richHtml.js';
 
 const TELEGRAM_HTML_BUDGET = 3950;
@@ -219,7 +226,7 @@ function buildPermissionLines(
             label:
               perms.manage_speed_limit && perms.max_speed_limit_per_user
                 ? isFa
-                  ? `محدودیت سرعت (تا ${fmtNum(perms.max_speed_limit_per_user, locale)} Kbps)`
+                  ? `محدودیت سرعت (تا ${bidiLtr(`${fmtNum(perms.max_speed_limit_per_user, locale)} Kbps`)})`
                   : `Speed Limit (max ${fmtNum(perms.max_speed_limit_per_user, locale)} Kbps)`
                 : isFa
                   ? 'محدودیت سرعت'
@@ -326,7 +333,12 @@ function buildSectionsWithCaps(
   const identityFields: NonNullable<RichHtmlSection['fields']> = [
     {
       label: isFa ? 'ادمین پنل' : 'Admin',
-      value: `<code>${escapeTelegramHtml(limits.username)}</code> · ${escapeTelegramHtml(roleLabel)}`,
+      value: isFa
+        ? joinRtlSegments([
+            bidiLtr(`<code>${escapeTelegramHtml(limits.username)}</code>`),
+            escapeTelegramHtml(roleLabel),
+          ])
+        : `<code>${escapeTelegramHtml(limits.username)}</code> · ${escapeTelegramHtml(roleLabel)}`,
       rawHtmlValue: true,
     },
     {
@@ -368,12 +380,13 @@ function buildSectionsWithCaps(
   if (warnings.length > 0) {
     const visibleWarnings = warnings.slice(0, caps.maxWarnings);
     const hiddenWarnings = warnings.length - visibleWarnings.length;
-    const warnLines = visibleWarnings.map(
-      (w) =>
-        `• <b>${escapeTelegramHtml(w.packageName)}:</b> ${escapeTelegramHtml(
-          localizePanelWarningReason(w.reason, locale)
-        )}`
-    );
+    const warnLines = visibleWarnings.map((w) => {
+      const safePkgName = escapeTelegramHtml(w.packageName);
+      const safeReason = escapeTelegramHtml(localizePanelWarningReason(w.reason, locale));
+      return isFa
+        ? `• <b>${bidiAuto(safePkgName)}:</b>\u200f ${safeReason}`
+        : `• <b>${safePkgName}:</b> ${safeReason}`;
+    });
     if (hiddenWarnings > 0) {
       warnLines.push(
         `<i>${escapeTelegramHtml(
@@ -402,36 +415,47 @@ function buildSectionsWithCaps(
     if (sys) {
       const xrayDot = sys.xray_running ? '🟢' : '🔴';
       const xrayText = sys.xray_version || (sys.xray_running ? 'OK' : 'DOWN');
-      const versionParts: string[] = [];
-      if (sys.version) versionParts.push(`<code>${escapeTelegramHtml(sys.version)}</code>`);
-      versionParts.push(`${xrayDot} <code>Xray ${escapeTelegramHtml(xrayText)}</code>`);
-
       const speedText = formatPanelBytes(sys.total_outgoing_bandwidth_speed, locale);
-      const liveSpeedValue = isFa ? `↓ ${speedText} بر ثانیه` : `↓ ${speedText}/s`;
+      const liveSpeedValue = isFa ? `↓ ${bidiRtl(`${speedText} بر ثانیه`)}` : `↓ ${speedText}/s`;
       const ramValue = sys.memory ? fmtPercent(sys.memory.percent, locale, 1) : '—';
+      const cpuPart = `CPU ${fmtPercent(sys.cpu_usage, locale, 1)}`;
+      const ramPart = `RAM ${ramValue}`;
+      const sysFields: NonNullable<RichHtmlSection['fields']> = [];
+      if (sys.version) {
+        const versionCode = `<code>${escapeTelegramHtml(sys.version)}</code>`;
+        sysFields.push({
+          label: isFa ? 'نسخه پنل' : 'Panel Version',
+          value: isFa ? bidiLtr(versionCode) : versionCode,
+          rawHtmlValue: true,
+        });
+      }
+      const xrayCode = `<code>Xray ${escapeTelegramHtml(xrayText)}</code>`;
+      sysFields.push(
+        {
+          label: isFa ? 'هسته Xray' : 'Xray Core',
+          value: isFa ? `${xrayDot}\u200f ${bidiLtr(xrayCode)}` : `${xrayDot} ${xrayCode}`,
+          rawHtmlValue: true,
+        },
+        {
+          label: isFa ? 'کاربران آنلاین' : 'Online Users',
+          value: `${fmtNum(sys.online_users, locale)}${ofSep}${fmtNum(sys.total_user, locale)}`,
+        },
+        {
+          label: isFa ? 'منابع سرور' : 'CPU / RAM',
+          value: isFa
+            ? joinRtlSegments([bidiLtr(cpuPart), bidiLtr(ramPart)])
+            : `${cpuPart} · ${ramPart}`,
+        },
+        {
+          label: isFa ? 'پهنای باند زنده' : 'Live Speed',
+          value: liveSpeedValue,
+        }
+      );
 
       sections.push({
         emoji: '📡',
         title: isFa ? 'تله‌متری زنده سرور و نودها' : 'Live System & Node Telemetry',
-        fields: [
-          {
-            label: isFa ? 'نسخه و هسته' : 'Core',
-            value: versionParts.join(' · '),
-            rawHtmlValue: true,
-          },
-          {
-            label: isFa ? 'کاربران آنلاین' : 'Online Users',
-            value: `${fmtNum(sys.online_users, locale)}${ofSep}${fmtNum(sys.total_user, locale)}`,
-          },
-          {
-            label: isFa ? 'منابع سرور' : 'CPU / RAM',
-            value: `CPU ${fmtPercent(sys.cpu_usage, locale, 1)} · RAM ${ramValue}`,
-          },
-          {
-            label: isFa ? 'پهنای باند زنده' : 'Live Speed',
-            value: liveSpeedValue,
-          },
-        ],
+        fields: sysFields,
       });
     }
 
@@ -444,6 +468,30 @@ function buildSectionsWithCaps(
         const dot = ok ? '🟢' : '🔴';
         const hasHostMetrics = node.cpu_usage_percent > 0 || node.memory_usage_percent > 0;
         const totalTraffic = node.uplink + node.downlink;
+        const safeName = escapeTelegramHtml(node.name);
+        if (isFa) {
+          const namePart = `${dot}\u200f ${bidiAuto(`<b>${safeName}</b>`)}`;
+          let metaHtml: string;
+          if (hasHostMetrics) {
+            metaHtml = joinRtlSegments([
+              bidiLtr(escapeTelegramHtml(`CPU ${fmtPercent(node.cpu_usage_percent, locale)}`)),
+              bidiLtr(escapeTelegramHtml(`RAM ${fmtPercent(node.memory_usage_percent, locale)}`)),
+            ]);
+          } else {
+            const core = node.xray_version
+              ? `Xray ${node.xray_version}`
+              : (node.xray_status ?? node.status);
+            const corePart = bidiLtr(escapeTelegramHtml(core));
+            metaHtml =
+              totalTraffic > 0
+                ? joinRtlSegments([
+                    corePart,
+                    bidiRtl(escapeTelegramHtml(formatPanelBytes(totalTraffic, locale))),
+                  ])
+                : corePart;
+          }
+          return joinRtlSegments([namePart, metaHtml], ' — ');
+        }
         let meta: string;
         if (hasHostMetrics) {
           meta = `CPU ${fmtPercent(node.cpu_usage_percent, locale)} · RAM ${fmtPercent(
@@ -456,7 +504,7 @@ function buildSectionsWithCaps(
             : (node.xray_status ?? node.status);
           meta = totalTraffic > 0 ? `${core} · ${formatPanelBytes(totalTraffic, locale)}` : core;
         }
-        return `${dot} <b>${escapeTelegramHtml(node.name)}</b> — ${escapeTelegramHtml(meta)}`;
+        return `${dot} <b>${safeName}</b> — ${escapeTelegramHtml(meta)}`;
       });
       if (hiddenNodes > 0) {
         nodeLines.push(
@@ -478,12 +526,13 @@ function buildSectionsWithCaps(
     } else if (telemetry.accountNodes.length > 0) {
       const visibleAccNodes = telemetry.accountNodes.slice(0, caps.maxNodes);
       const hiddenAccNodes = telemetry.accountNodes.length - visibleAccNodes.length;
-      const accLines = visibleAccNodes.map(
-        (n) =>
-          `• <b>${escapeTelegramHtml(n.node_name)}</b>: ${escapeTelegramHtml(
-            formatPanelBytes(n.used_traffic, locale)
-          )}`
-      );
+      const accLines = visibleAccNodes.map((n) => {
+        const safeName = escapeTelegramHtml(n.node_name);
+        const safeTraffic = escapeTelegramHtml(formatPanelBytes(n.used_traffic, locale));
+        return isFa
+          ? `• ${bidiAuto(`<b>${safeName}</b>`)}\u200f: \u200f${bidiRtl(safeTraffic)}`
+          : `• <b>${safeName}</b>: ${safeTraffic}`;
+      });
       if (hiddenAccNodes > 0) {
         accLines.push(
           `<i>${escapeTelegramHtml(
@@ -533,6 +582,14 @@ function buildSectionsWithCaps(
             : isFa
               ? 'کاربر نامحدود'
               : 'Unlimited users';
+      if (isFa) {
+        const headerLine = `• ${bidiAuto(`<b>${svcTitle}</b>`)}\u200f ${bidiLtr(`(<code>#${sl.serviceId}</code>)`)}`;
+        const metricsLine = `  ${joinRtlSegments([
+          `📊 ${bidiRtl(escapeTelegramHtml(trafficPart))}`,
+          `👥 ${bidiRtl(escapeTelegramHtml(usersPart))}`,
+        ])}`;
+        return `${headerLine}\n${metricsLine}`;
+      }
       return `• <b>${svcTitle}</b> (<code>#${sl.serviceId}</code>)\n  📊 ${escapeTelegramHtml(trafficPart)} · 👥 ${escapeTelegramHtml(usersPart)}`;
     });
     if (hiddenServices > 0) {
@@ -590,7 +647,9 @@ export function renderPanelLimitsHtml(params: PanelLimitsRenderParams): string {
   }) =>
     buildRichHtmlScreen({
       emoji: '🛡️',
-      title: isFa ? `سهمیه و تله‌متری — ${panelName}` : `Role, Quotas & Telemetry — ${panelName}`,
+      title: isFa
+        ? `سهمیه و تله‌متری — ${bidiAuto(panelName)}`
+        : `Role, Quotas & Telemetry — ${panelName}`,
       breadcrumb,
       subtitle: syncedText,
       direction: isFa ? 'rtl' : 'ltr',

@@ -814,9 +814,27 @@ export function registerAdminTextsRoutes(): void {
     const oldKeys = resolveListKeys(ctx, cur);
     const key = oldKeys[idx];
     const nextLocale = alternateLocale(cur.locale);
-    const nextState = setTextsState(ctx, { ...cur, locale: nextLocale });
-    const newKeys = resolveListKeys(ctx, nextState);
-    const nextIdx = key ? Math.max(0, newKeys.indexOf(key)) : 0;
+    let nextState = setTextsState(ctx, { ...cur, locale: nextLocale });
+    let newKeys = resolveListKeys(ctx, nextState);
+    let nextIdx = key ? newKeys.indexOf(key) : -1;
+    // Stay on the exact same key even if it is not present in the other locale's customized/search slice
+    if (key && nextIdx === -1) {
+      nextState = setTextsState(ctx, {
+        locale: nextLocale,
+        mode: 'all',
+        kind: classifyTextKind(key),
+        audience: classifyTextAudience(key),
+        categoryId: undefined,
+        query: undefined,
+        page: 1,
+      });
+      newKeys = resolveListKeys(ctx, nextState);
+      nextIdx = newKeys.indexOf(key);
+    }
+    if (nextIdx < 0) {
+      await renderTextsHubScreen(ctx);
+      return;
+    }
     await renderTextDetailScreen(ctx, nextIdx);
   });
 
@@ -851,7 +869,9 @@ export function registerAdminTextsRoutes(): void {
 
     const previewText =
       keyKind === 'button'
-        ? `${payload.text}\n\n_${escapeTelegramMarkdown(t(ctx, 'admin_text_preview_button_hint'))}_`
+        ? payload.parseMode === 'Markdown'
+          ? `${payload.text}\n\n_${escapeTelegramMarkdown(t(ctx, 'admin_text_preview_button_hint'))}_`
+          : `${payload.text}\n\n${t(ctx, 'admin_text_preview_button_hint')}`
         : payload.text;
 
     try {
@@ -900,11 +920,42 @@ export function registerAdminTextsRoutes(): void {
       await renderTextsHubScreen(ctx);
       return;
     }
-    await ctx.services.translationService.deleteSetting(`${state.locale}.${key}`);
-    await renderTextDetailScreen(ctx, idx, {
-      tone: 'success',
-      text: t(ctx, 'admin_text_reset_success'),
-    });
+    const qualifiedKey = `${state.locale}.${key}`;
+    await ctx.services.translationService.deleteSetting(qualifiedKey);
+    if (ctx.from?.id && typeof ctx.services.userService?.recordAdminAction === 'function') {
+      await ctx.services.userService
+        .recordAdminAction({
+          actorTelegramId: ctx.from.id,
+          action: 'admin_reset_bot_text',
+          entityType: 'bot_text',
+          entityId: qualifiedKey,
+          metadata: {
+            locale: state.locale,
+            key,
+            kind: classifyTextKind(key),
+            audience: classifyTextAudience(key),
+            source: 'telegram',
+          },
+        })
+        .catch(() => {});
+    }
+    const refreshedKeys = resolveListKeys(ctx, state);
+    const refreshedIdx = refreshedKeys.indexOf(key);
+    if (refreshedIdx >= 0) {
+      await renderTextDetailScreen(ctx, refreshedIdx, {
+        tone: 'success',
+        text: t(ctx, 'admin_text_reset_success'),
+      });
+      return;
+    }
+    await renderTextsListScreen(
+      ctx,
+      { ...state, page: 1 },
+      {
+        tone: 'success',
+        text: t(ctx, 'admin_text_reset_success'),
+      }
+    );
   });
 
   registerAdminRoute(/^adm:txt:edit:(\d+)$/u, async (ctx, match) => {
@@ -983,11 +1034,40 @@ export function registerAdminTextsRoutes(): void {
       };
     }
 
-    await ctx.services.translationService.updateSetting(qualifiedKey, newText);
+    const revertedToDefault = newText === defaultValue;
+    if (revertedToDefault) {
+      await ctx.services.translationService.deleteSetting(qualifiedKey);
+    } else {
+      await ctx.services.translationService.updateSetting(qualifiedKey, newText);
+    }
+    if (ctx.from?.id && typeof ctx.services.userService?.recordAdminAction === 'function') {
+      await ctx.services.userService
+        .recordAdminAction({
+          actorTelegramId: ctx.from.id,
+          action: revertedToDefault ? 'admin_reset_bot_text' : 'admin_update_bot_text',
+          entityType: 'bot_text',
+          entityId: qualifiedKey,
+          metadata: {
+            locale: editLocale,
+            key,
+            kind: keyKind,
+            audience: classifyTextAudience(key),
+            revertedToDefault,
+            source: 'telegram',
+          },
+        })
+        .catch(() => {});
+    }
+    const navState = getTextsState(ctx);
+    const currentKeys = resolveListKeys(ctx, navState);
+    const targetIdx = currentKeys.indexOf(key);
     return {
       status: 'done',
-      redirectRoute: `adm:txt:v:${idx}`,
-      notice: { tone: 'success', text: t(ctx, 'admin_text_saved') },
+      redirectRoute: targetIdx >= 0 ? `adm:txt:v:${targetIdx}` : `adm:txt:v:${idx}`,
+      notice: {
+        tone: 'success',
+        text: revertedToDefault ? t(ctx, 'admin_text_reset_success') : t(ctx, 'admin_text_saved'),
+      },
     };
   });
 }

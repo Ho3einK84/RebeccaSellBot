@@ -9,13 +9,22 @@ import {
 } from '../../../domain/services/PricingService.js';
 import type { RebeccaDataLimitResetStrategy } from '../../../domain/services/RebeccaService.js';
 import {
+  currencyPriceRoundingStep,
+  currencyRateMaxAgeMinutes,
   onHoldDefaultEnabled,
   renewalRolloverEnabled,
   shopShowOutOfStock,
 } from '../../../domain/services/FeatureSettings.js';
 import { MAX_INVENTORY_VALUE } from '../../../domain/services/InventoryService.js';
 import { callbackData } from '../../callbackData.js';
-import { localizedNumber, normalizeInputDigits, resolveContextLocale, t } from '../../locale.js';
+import {
+  bidiLtr,
+  joinRtlSegments,
+  localizedNumber,
+  normalizeInputDigits,
+  resolveContextLocale,
+  t,
+} from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   buildAdminPromptScreen,
@@ -93,6 +102,24 @@ function resolvePackageByToken(
   return null;
 }
 
+function localizeResetStrategyLabel(
+  strategy: RebeccaDataLimitResetStrategy | undefined,
+  isFa: boolean
+): string {
+  switch (strategy ?? 'no_reset') {
+    case 'day':
+      return isFa ? 'روزانه' : 'Daily';
+    case 'week':
+      return isFa ? 'هفتگی' : 'Weekly';
+    case 'month':
+      return isFa ? 'ماهانه' : 'Monthly';
+    case 'year':
+      return isFa ? 'سالانه' : 'Yearly';
+    default:
+      return isFa ? 'بدون ریست' : 'No Reset';
+  }
+}
+
 export async function renderPackagesListScreen(
   ctx: MenuContext,
   requestedPage = 1,
@@ -100,6 +127,8 @@ export async function renderPackagesListScreen(
 ): Promise<void> {
   if (!ctx.services) return;
   markAdminContext(ctx);
+  const ts = ctx.services.translationService;
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const packages = loadPackages(ctx);
   const totalPages = Math.max(1, Math.ceil(packages.length / PKG_PAGE_SIZE));
   const page = Math.min(Math.max(1, requestedPage), totalPages);
@@ -110,7 +139,9 @@ export async function renderPackagesListScreen(
   const availMap = await ctx.services.inventoryService
     ?.getPackagesAvailabilityMap(visible)
     .catch(() => null);
-  const showOutOfStock = shopShowOutOfStock(ctx.services.translationService);
+  const showOutOfStock = shopShowOutOfStock(ts);
+  const usdtRoundingStep = currencyPriceRoundingStep(ts, 1_000);
+  const usdtMaxAgeMin = currencyRateMaxAgeMinutes(ts, 60);
 
   const kb = new InlineKeyboard();
   visible.forEach((pkg, offset) => {
@@ -138,6 +169,9 @@ export async function renderPackagesListScreen(
   kb.text(t(ctx, 'admin_pkg_add'), 'adm:pkg:add')
     .text(t(ctx, 'admin_pkg_categories_button'), 'adm:cat:p:1')
     .row()
+    .text(isFa ? '💱 رُند قیمت دلاری' : '💱 USD Rounding', 'adm:pkg:rnd')
+    .text(isFa ? '⏱ اعتبار نرخ دلار' : '⏱ USD Rate TTL', 'adm:pkg:age')
+    .row()
     .text(
       `${t(ctx, 'admin_pkg_show_out_of_stock_btn')}: ${showOutOfStock ? '🟢' : '⚪'}`,
       'adm:pkg:soos'
@@ -149,6 +183,52 @@ export async function renderPackagesListScreen(
     backLabel: t(ctx, 'admin_menu_back_to_sales'),
     showHome: true,
   });
+
+  const sections = [
+    ...(visible.length > 0
+      ? [
+          {
+            fields: visible.map((pkg) => {
+              const durationText =
+                pkg.durationHours && pkg.durationHours > 0
+                  ? `${localizedNumber(pkg.durationHours, ctx)} ${t(ctx, 'hours_unit')}`
+                  : `${localizedNumber(pkg.durationDays, ctx)} ${t(ctx, 'days_unit')}`;
+              const priceText =
+                pkg.priceCurrency === 'USDT' && typeof pkg.currencyPrice === 'number'
+                  ? isFa
+                    ? bidiLtr(`$${pkg.currencyPrice} USDT`)
+                    : `$${pkg.currencyPrice} USDT`
+                  : `${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')}`;
+              return {
+                emoji: pkg.enabled !== false ? '🟢' : '⚪️',
+                label: escapeTelegramMarkdown(pkg.name),
+                value: isFa
+                  ? joinRtlSegments([
+                      `${localizedNumber(pkg.gbAmount, ctx)} ${t(ctx, 'traffic_unit_gb')}`,
+                      durationText,
+                      priceText,
+                    ])
+                  : `${localizedNumber(pkg.gbAmount, ctx)} ${t(ctx, 'traffic_unit_gb')} · ${durationText} · ${priceText}`,
+              };
+            }),
+          },
+        ]
+      : []),
+    {
+      emoji: '💱',
+      title: isFa ? 'قیمت‌گذاری دلاری (USDT)' : 'USD Pricing (USDT)',
+      fields: [
+        {
+          label: isFa ? 'رُند قیمت دلاری' : 'USD Price Rounding',
+          value: `${localizedNumber(usdtRoundingStep, ctx)} ${t(ctx, 'currency_toman')}`,
+        },
+        {
+          label: isFa ? 'اعتبار نرخ دلار' : 'USD Rate Validity',
+          value: `${localizedNumber(usdtMaxAgeMin, ctx)} ${isFa ? 'دقیقه' : 'min'}`,
+        },
+      ],
+    },
+  ];
 
   const text = buildAdminScreen({
     emoji: '📦',
@@ -169,19 +249,7 @@ export async function renderPackagesListScreen(
       }),
       inline: true,
     },
-    ...(visible.length > 0
-      ? {
-          sections: [
-            {
-              fields: visible.map((pkg) => ({
-                emoji: pkg.enabled !== false ? '🟢' : '⚪️',
-                label: escapeTelegramMarkdown(pkg.name),
-                value: `${localizedNumber(pkg.gbAmount, ctx)} ${t(ctx, 'traffic_unit_gb')} · ${localizedNumber(pkg.durationDays, ctx)} ${t(ctx, 'days_unit')} · ${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')}`,
-              })),
-            },
-          ],
-        }
-      : {}),
+    sections,
     footer:
       packages.length === 0
         ? t(ctx, 'admin_pkg_empty_list_hint')
@@ -265,10 +333,16 @@ export async function renderPackageDetailScreen(
         : isFa
           ? 'خرید و تمدید'
           : 'Purchase & Renewal';
-  const resetStrategyLabel = pkg.dataLimitResetStrategy ?? 'no_reset';
+  const resetStrategyLabel = localizeResetStrategyLabel(pkg.dataLimitResetStrategy, isFa);
   const priceDisplay =
     pkg.priceCurrency === 'USDT' && typeof pkg.currencyPrice === 'number'
-      ? `$${pkg.currencyPrice} USDT (${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')})`
+      ? isFa
+        ? pkg.price > 0
+          ? `${bidiLtr(`$${pkg.currencyPrice} USDT`)}\u200f (${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')})`
+          : bidiLtr(`$${pkg.currencyPrice} USDT`)
+        : pkg.price > 0
+          ? `$${pkg.currencyPrice} USDT (${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')})`
+          : `$${pkg.currencyPrice} USDT`
       : `${localizedNumber(pkg.price, ctx)} ${t(ctx, 'currency_toman')}`;
 
   const text = buildAdminScreen({
@@ -326,7 +400,15 @@ export async function renderPackageDetailScreen(
             : []),
           {
             label: isFa ? 'محدودیت IP / سرعت / ریست' : 'IP / Speed / Reset',
-            value: `${pkg.ipLimit ? `${localizedNumber(pkg.ipLimit, ctx)} IP` : '∞'} · ${pkg.speedLimitKbps ? `${localizedNumber(pkg.speedLimitKbps, ctx)} Kbps` : '∞'} · \`${resetStrategyLabel}\``,
+            value: isFa
+              ? joinRtlSegments([
+                  pkg.ipLimit ? bidiLtr(`${localizedNumber(pkg.ipLimit, ctx)} IP`) : '∞',
+                  pkg.speedLimitKbps
+                    ? bidiLtr(`${localizedNumber(pkg.speedLimitKbps, ctx)} Kbps`)
+                    : '∞',
+                  resetStrategyLabel,
+                ])
+              : `${pkg.ipLimit ? `${localizedNumber(pkg.ipLimit, ctx)} IP` : '∞'} · ${pkg.speedLimitKbps ? `${localizedNumber(pkg.speedLimitKbps, ctx)} Kbps` : '∞'} · ${resetStrategyLabel}`,
           },
           {
             label: t(ctx, 'admin_pkg_stock_label'),
@@ -383,7 +465,7 @@ export async function renderPackageDetailScreen(
       callbackData('adm', 'pkg', 'ed', 'fp', token)
     )
     .text(
-      isFa ? '💲 ارز (IRT/USDT)' : '💲 Currency (USDT)',
+      isFa ? '💱 ارز (تومان/دلار)' : '💱 Currency (IRT/USDT)',
       callbackData('adm', 'pkg', 'ed', 'cur', token)
     )
     .row()
@@ -450,6 +532,89 @@ export function registerPackageSalesRoutes(): void {
       text: t(ctx, 'admin_setting_saved_title'),
     });
   });
+
+  const handleCycleUsdtRounding = async (ctx: MenuContext): Promise<void> => {
+    if (!ctx.services) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const cur = currencyPriceRoundingStep(ctx.services.translationService, 1_000);
+    const next = cur === 100 ? 1_000 : cur === 1_000 ? 10_000 : 100;
+    await ctx.services.translationService.updateSetting(
+      'currency_price_rounding_step',
+      String(next)
+    );
+    await renderPackagesListScreen(ctx, 1, {
+      tone: 'success',
+      text: isFa
+        ? `رُند قیمت دلاری روی ${localizedNumber(next, ctx)} ${t(ctx, 'currency_toman')} تنظیم شد.`
+        : `USD price rounding set to ${localizedNumber(next, ctx)} ${t(ctx, 'currency_toman')}.`,
+    });
+  };
+
+  const handlePromptUsdtRateAge = async (ctx: MenuContext): Promise<void> => {
+    if (!ctx.services) return;
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const cur = currencyRateMaxAgeMinutes(ctx.services.translationService, 60);
+    await startAdminInput(ctx, {
+      kind: 'pkg:usdt_age',
+      returnRoute: 'adm:pkg:p:1',
+      promptText: buildAdminPromptScreen({
+        emoji: '⏱',
+        title: isFa ? 'اعتبار نرخ دلار (دقیقه)' : 'USD Rate Validity (minutes)',
+        breadcrumb: buildBreadcrumb(
+          t(ctx, 'admin_sales_title'),
+          t(ctx, 'admin_package_manager_title'),
+          isFa ? 'اعتبار نرخ دلار' : 'USD Rate TTL'
+        ),
+        currentLabel: isFa ? 'مقدار فعلی' : 'Current',
+        currentValue: `${localizedNumber(cur, ctx)} ${isFa ? 'دقیقه' : 'min'}`,
+        body: isFa
+          ? 'عددی بین `5` تا `1440` دقیقه ارسال کنید. اگر نرخ دلار از این مدت قدیمی‌تر شود، فروش بسته‌های دلاری جهت جلوگیری از ضرر به‌طور ایمن متوقف می‌شود.'
+          : 'Send an integer between `5` and `1440` minutes. If the USD rate becomes older than this window, USD-priced packages pause safely until a fresh rate arrives.',
+      }),
+    });
+  };
+
+  const handleSubmitUsdtRateAge = async (ctx: MenuContext, rawText: string) => {
+    if (!ctx.services) return { status: 'done' as const, redirectRoute: 'adm:pkg:p:1' };
+    const isFa = resolveContextLocale(ctx) === 'fa';
+    const cleaned = normalizeInputDigits(rawText).trim();
+    const parsed = Number(cleaned);
+    if (!/^\d+$/u.test(cleaned) || !Number.isSafeInteger(parsed) || parsed < 5 || parsed > 1440) {
+      return {
+        status: 'retry' as const,
+        promptText: buildAdminPromptScreen({
+          emoji: '⚠️',
+          title: isFa ? 'مقدار نامعتبر' : 'Invalid Value',
+          body: isFa
+            ? 'یک عدد صحیح بین `5` تا `1440` دقیقه ارسال کنید.'
+            : 'Send an integer between `5` and `1440`.',
+        }),
+        keyboard: adminInputCancelKeyboard(ctx),
+      };
+    }
+    await ctx.services.translationService.updateSetting(
+      'currency_rate_max_age_minutes',
+      String(parsed)
+    );
+    return {
+      status: 'done' as const,
+      redirectRoute: 'adm:pkg:p:1',
+      notice: {
+        tone: 'success' as const,
+        text: isFa
+          ? `اعتبار نرخ دلار روی ${localizedNumber(parsed, ctx)} دقیقه ذخیره شد.`
+          : `USD rate validity saved as ${localizedNumber(parsed, ctx)} min.`,
+      },
+    };
+  };
+
+  registerAdminRoute('adm:pkg:rnd', handleCycleUsdtRounding);
+  registerAdminRoute('adm:pkg:age', handlePromptUsdtRateAge);
+  // Keep legacy Payment Settings callback aliases pointing to the Packages menu
+  registerAdminRoute('adm:cfg:pay:rnd', handleCycleUsdtRounding);
+  registerAdminRoute('adm:cfg:pay:age', handlePromptUsdtRateAge);
+  registerAdminInputHandler('pkg:usdt_age', handleSubmitUsdtRateAge);
+  registerAdminInputHandler('pay:usdt_age', handleSubmitUsdtRateAge);
 
   registerAdminRoute(/^adm:pkg:p:(\d+)$/u, async (ctx, match, notice) => {
     await renderPackagesListScreen(ctx, Number(match?.[1]) || 1, notice);

@@ -92,7 +92,7 @@ export async function renderPurchaseGiftsListScreen(
           gifts.length > 0
             ? gifts.slice(0, 12).map((g) => ({
                 label: `${g.active ? '🟢' : '⚪'} ${escapeTelegramMarkdown(g.title)}`,
-                value: `${triggerLabel(g.triggerType, isFa)}${g.minEarlyDays ? ` (≥${localizedNumber(g.minEarlyDays, ctx)}d)` : ''} · ${rewardSummary(g, ctx, isFa)}`,
+                value: `${triggerLabel(g.triggerType, isFa)}${g.minEarlyDays ? (isFa ? ` (≥${localizedNumber(g.minEarlyDays, ctx)} روز)` : ` (≥${localizedNumber(g.minEarlyDays, ctx)}d)`) : ''} · ${rewardSummary(g, ctx, isFa)}`,
               }))
             : [
                 {
@@ -151,7 +151,7 @@ export async function renderPurchaseGiftDetailScreen(
     breadcrumb: buildBreadcrumb(
       t(ctx, 'admin_sales_title'),
       isFa ? 'هدیه خرید' : 'Purchase Gifts',
-      escapeTelegramMarkdown(gift.title)
+      gift.title
     ),
     notice,
     sections: [
@@ -357,7 +357,7 @@ export function registerPurchaseGiftsRoutes(): void {
         `adm:pgft:nr:${trigger}:wallet_credit`
       )
       .text(
-        isFa ? '🎟️ کد تخفیف یک‌بارمصرف (%)' : '🎟️ Single-Use Promo (%)',
+        isFa ? '🎟️ کد تخفیف یک‌بارمصرف (٪)' : '🎟️ Single-Use Promo (%)',
         `adm:pgft:nr:${trigger}:promo_code`
       )
       .row()

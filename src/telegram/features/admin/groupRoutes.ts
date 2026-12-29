@@ -190,7 +190,7 @@ export async function renderAdminGroupDetail(
     breadcrumb: buildBreadcrumb(
       t(ctx, 'admin_home_title'),
       t(ctx, 'admin_groups_title'),
-      escapeTelegramMarkdown(group.name)
+      group.name
     ),
     notice,
     primary: {
@@ -304,7 +304,7 @@ async function renderAdminGroupDeleteTransferPicker(
     breadcrumb: buildBreadcrumb(
       t(ctx, 'admin_home_title'),
       t(ctx, 'admin_groups_title'),
-      escapeTelegramMarkdown(group.name)
+      group.name
     ),
     primary: {
       label: t(ctx, 'admin_groups_members_label'),
@@ -641,7 +641,7 @@ export function registerAdminGroupRoutes(): void {
       breadcrumb: buildBreadcrumb(
         t(ctx, 'admin_home_title'),
         t(ctx, 'admin_groups_title'),
-        escapeTelegramMarkdown(group.name)
+        group.name
       ),
       primary: {
         label: t(ctx, 'admin_groups_delete_target_label'),

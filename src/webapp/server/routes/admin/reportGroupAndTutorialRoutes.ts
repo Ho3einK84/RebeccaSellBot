@@ -53,6 +53,7 @@ export function registerAdminReportGroupAndTutorialRoutes(
       dailyReportEnabled?: boolean;
       dailyReportTime?: string;
       autoCreateTopics?: boolean;
+      locale?: 'fa' | 'en';
     };
   }>('/api/admin/report-group', async (request, reply) => {
     const svc = resolveReportGroup();
@@ -90,7 +91,8 @@ export function registerAdminReportGroupAndTutorialRoutes(
             svc.canAutoCreateTopics()));
 
       if (shouldAutoCreate) {
-        const res = await svc.autoCreateTopics();
+        const autoLocale = body.locale === 'en' ? 'en' : body.locale === 'fa' ? 'fa' : undefined;
+        const res = await svc.autoCreateTopics(autoLocale ? { locale: autoLocale } : {});
         finalConfig = res.config;
         autoCreate = {
           ok: res.ok,

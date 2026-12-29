@@ -306,7 +306,7 @@ export const AuditLogsModal: React.FC<AuditLogsModalProps> = ({
               autoCapitalize="none"
               spellCheck={false}
               enterKeyHint="search"
-              className={`w-full rounded-xl border border-line bg-surface-2 py-2 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none ${
+              className={`w-full rounded-xl border border-line bg-surface-2 py-2 text-base sm:text-xs text-ink placeholder:text-ink-muted focus:border-brand rs-focus ${
                 isRtl ? 'pr-9 pl-8' : 'pl-9 pr-8'
               }`}
             />
@@ -341,7 +341,7 @@ export const AuditLogsModal: React.FC<AuditLogsModalProps> = ({
             className="shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline">{t('admin.auditLogs.advancedFilters')}</span>
+            <span className="hidden sm:inline">{t('admin.auditLogs.advancedFilters')}</span>
             {advancedFilterCount > 0 && (
               <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white/20 text-[10px] font-bold tnum">
                 {formatNumber(advancedFilterCount)}

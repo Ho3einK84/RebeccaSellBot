@@ -58,7 +58,7 @@ export async function renderGrowthScreen(
           },
           {
             label: t(ctx, 'admin_setting_cashback_percent'),
-            value: `${localizedNumber(cashback, ctx)}%`,
+            value: `${localizedNumber(cashback, ctx)}${isFa ? '٪' : '%'}`,
           },
           {
             label: t(ctx, 'admin_setting_referral_antifraud_enabled'),
@@ -68,7 +68,9 @@ export async function renderGrowthScreen(
             ? [
                 {
                   label: t(ctx, 'admin_setting_referral_burst_max_signups'),
-                  value: `${localizedNumber(burstMax, ctx)} / ${localizedNumber(burstWindow, ctx)}m`,
+                  value: isFa
+                    ? `${localizedNumber(burstMax, ctx)} در ${localizedNumber(burstWindow, ctx)} دقیقه`
+                    : `${localizedNumber(burstMax, ctx)} / ${localizedNumber(burstWindow, ctx)}m`,
                 },
                 {
                   label: t(ctx, 'admin_setting_referral_idle_min_invited'),
@@ -152,6 +154,7 @@ export async function renderLuckyWheelScreen(
   if (!ctx.services) return;
   markAdminContext(ctx);
   const ts = ctx.services.translationService;
+  const isFa = resolveContextLocale(ctx) === 'fa';
   const enabled = ts.getSettingBool('lucky_wheel_enabled', true);
   const minAmount = ts.getSettingNum('lucky_wheel_min_amount', 1_000);
   const maxAmount = ts.getSettingNum('lucky_wheel_max_amount', 50_000);
@@ -188,11 +191,11 @@ export async function renderLuckyWheelScreen(
           },
           {
             label: t(ctx, 'admin_setting_lucky_wheel_base_luck_percent'),
-            value: `${localizedNumber(baseLuck, ctx)}%`,
+            value: `${localizedNumber(baseLuck, ctx)}${isFa ? '٪' : '%'}`,
           },
           {
             label: t(ctx, 'admin_setting_lucky_wheel_decay_percent'),
-            value: `${localizedNumber(decayPercent, ctx)}%`,
+            value: `${localizedNumber(decayPercent, ctx)}${isFa ? '٪' : '%'}`,
           },
           {
             label: t(ctx, 'admin_setting_lucky_wheel_cooldown_hours'),

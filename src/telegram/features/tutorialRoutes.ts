@@ -6,9 +6,16 @@ import {
   type TutorialOs,
 } from '../../domain/services/TutorialService.js';
 import { formatWebAppLaunchUrl } from '../../infra/appBasePath.js';
-import { localizedNumber, resolveContextLocale, t } from '../locale.js';
-import { buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
-import { escapeTelegramMarkdown } from '../rendering.js';
+import {
+  bidiLtr,
+  joinRtlSegments,
+  localizedNumber,
+  resolveContextLocale,
+  stripLeadingEmoji,
+  t,
+} from '../locale.js';
+import { escapeTelegramHtml } from '../richHtml.js';
+import { buildRichHtmlScreen, renderScreen } from '../ui.js';
 
 const OS_LABEL_KEYS: Record<TutorialOs, string> = {
   android: 'tutorial_os_android',
@@ -40,17 +47,56 @@ export function hasActiveDeviceTutorials(ctx: MenuContext): boolean {
 export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
   const svc = resolveTutorialService(ctx);
   const activeOsList = svc ? svc.listActiveOs() : [];
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const menuTitle = stripLeadingEmoji(t(ctx, 'tutorial_menu_title'));
+
   if (activeOsList.length === 0) {
-    await renderScreen(
-      ctx,
-      buildUserEmptyState('📘', t(ctx, 'tutorial_menu_title'), t(ctx, 'tutorial_empty')),
-      {
-        parse_mode: 'Markdown',
-        reply_markup: new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main'),
-      }
-    );
+    const html = buildRichHtmlScreen({
+      emoji: '📘',
+      title: menuTitle,
+      direction: isFa ? 'rtl' : 'ltr',
+      sections: [
+        {
+          boxed: true,
+          bodyHtml: escapeTelegramHtml(t(ctx, 'tutorial_empty')),
+        },
+      ],
+    });
+    await renderScreen(ctx, html, {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main'),
+    });
     return;
   }
+
+  const platformLines = activeOsList.map((os) => {
+    const appsCount = svc ? svc.listTutorials({ os, includeDisabled: false }).length : 0;
+    const cleanName = stripLeadingEmoji(t(ctx, OS_LABEL_KEYS[os]));
+    const countText = isFa
+      ? `${localizedNumber(appsCount, ctx)} اپلیکیشن`
+      : `${localizedNumber(appsCount, ctx)} ${appsCount === 1 ? 'app' : 'apps'}`;
+    if (isFa) {
+      return joinRtlSegments([
+        `${OS_EMOJIS[os]} <b>${escapeTelegramHtml(cleanName)}</b>`,
+        escapeTelegramHtml(countText),
+      ]);
+    }
+    return `${OS_EMOJIS[os]} <b>${escapeTelegramHtml(cleanName)}</b> · ${escapeTelegramHtml(countText)}`;
+  });
+
+  const html = buildRichHtmlScreen({
+    emoji: '📘',
+    title: menuTitle,
+    subtitle: t(ctx, 'tutorial_menu_subtitle'),
+    direction: isFa ? 'rtl' : 'ltr',
+    sections: [
+      {
+        emoji: '📱',
+        title: isFa ? 'سیستم‌عامل‌های پشتیبانی‌شده' : 'Supported Platforms',
+        bodyHtml: platformLines.join('\n'),
+      },
+    ],
+  });
 
   const kb = new InlineKeyboard();
   activeOsList.forEach((os, idx) => {
@@ -59,15 +105,7 @@ export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
   });
   kb.text(t(ctx, 'menu_back_main'), 'nav:main');
 
-  await renderScreen(
-    ctx,
-    buildUserScreen({
-      emoji: '📘',
-      title: t(ctx, 'tutorial_menu_title'),
-      subtitle: t(ctx, 'tutorial_menu_subtitle'),
-    }),
-    { parse_mode: 'Markdown', reply_markup: kb }
-  );
+  await renderScreen(ctx, html, { parse_mode: 'HTML', reply_markup: kb });
 }
 
 async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void> {
@@ -77,36 +115,68 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
     return;
   }
   const items = svc.listTutorials({ os, includeDisabled: false });
-  const osLabel = t(ctx, OS_LABEL_KEYS[os]);
+  const isFa = resolveContextLocale(ctx) === 'fa';
+  const menuTitle = stripLeadingEmoji(t(ctx, 'tutorial_menu_title'));
+  const cleanOsTitle = stripLeadingEmoji(t(ctx, OS_LABEL_KEYS[os]));
+  const breadcrumb = `${menuTitle} › ${cleanOsTitle}`;
 
   if (items.length === 0) {
+    const html = buildRichHtmlScreen({
+      emoji: OS_EMOJIS[os],
+      title: cleanOsTitle,
+      breadcrumb,
+      direction: isFa ? 'rtl' : 'ltr',
+      sections: [
+        {
+          boxed: true,
+          bodyHtml: escapeTelegramHtml(t(ctx, 'tutorial_empty')),
+        },
+      ],
+    });
     const kb = new InlineKeyboard()
       .text(t(ctx, 'tutorial_back_menu'), 'tut:menu')
       .row()
       .text(t(ctx, 'menu_back_main'), 'nav:main');
-    await renderScreen(ctx, buildUserEmptyState(OS_EMOJIS[os], osLabel, t(ctx, 'tutorial_empty')), {
-      parse_mode: 'Markdown',
+    await renderScreen(ctx, html, {
+      parse_mode: 'HTML',
       reply_markup: kb,
     });
     return;
   }
 
+  const appLines = items.map((app) => {
+    const safeName = escapeTelegramHtml(app.appName);
+    const nameHtml = isFa ? bidiLtr(`<b>${safeName}</b>`) : `<b>${safeName}</b>`;
+    if (!app.recommended) return `• ${nameHtml}`;
+    const badge = `⭐ ${escapeTelegramHtml(t(ctx, 'tutorial_recommended_badge'))}`;
+    return isFa ? `• ${joinRtlSegments([nameHtml, badge])}` : `• ${nameHtml} · ${badge}`;
+  });
+
+  const html = buildRichHtmlScreen({
+    emoji: OS_EMOJIS[os],
+    title: cleanOsTitle,
+    breadcrumb,
+    subtitle: t(ctx, 'tutorial_os_subtitle'),
+    direction: isFa ? 'rtl' : 'ltr',
+    sections: [
+      {
+        emoji: '📲',
+        title: isFa
+          ? `اپلیکیشن‌های آماده اتصال (${localizedNumber(items.length, ctx)})`
+          : `Available Apps (${localizedNumber(items.length, ctx)})`,
+        bodyHtml: appLines.join('\n'),
+      },
+    ],
+  });
+
   const kb = new InlineKeyboard();
   for (const app of items) {
-    const badge = app.recommended ? ` ⭐` : '';
+    const badge = app.recommended ? ' ⭐' : '';
     kb.text(`${app.appName}${badge}`, `tut:app:${app.id}`).row();
   }
   kb.text(t(ctx, 'tutorial_back_menu'), 'tut:menu').text(t(ctx, 'menu_back_main'), 'nav:main');
 
-  await renderScreen(
-    ctx,
-    buildUserScreen({
-      emoji: OS_EMOJIS[os],
-      title: osLabel,
-      subtitle: t(ctx, 'tutorial_os_subtitle'),
-    }),
-    { parse_mode: 'Markdown', reply_markup: kb }
-  );
+  await renderScreen(ctx, html, { parse_mode: 'HTML', reply_markup: kb });
 }
 
 async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise<void> {
@@ -118,16 +188,24 @@ async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise
   }
 
   const locale = resolveContextLocale(ctx);
+  const isFa = locale === 'fa';
+  const menuTitle = stripLeadingEmoji(t(ctx, 'tutorial_menu_title'));
+  const cleanOsTitle = stripLeadingEmoji(t(ctx, OS_LABEL_KEYS[app.os]));
   const steps = locale === 'en' ? app.stepsEn : app.stepsFa;
-  const formattedSteps = steps
-    .map((step, idx) => `${localizedNumber(idx + 1, ctx)}. ${escapeTelegramMarkdown(step)}`)
-    .join('\n');
+  const formattedStepsHtml = steps
+    .map(
+      (step, idx) =>
+        `<b>${escapeTelegramHtml(localizedNumber(idx + 1, ctx))}.</b> ${escapeTelegramHtml(step)}`
+    )
+    .join('\n\n');
+
+  const hasSmartConnect = Boolean(app.smartConnectAppId && ctx.services?.webAppUrl);
 
   const kb = new InlineKeyboard();
   if (app.installUrl) {
     kb.url(t(ctx, 'tutorial_install_button'), app.installUrl).row();
   }
-  if (app.smartConnectAppId && ctx.services?.webAppUrl) {
+  if (hasSmartConnect && ctx.services?.webAppUrl) {
     const baseLaunchUrl = formatWebAppLaunchUrl(ctx.services.webAppUrl);
     const servicesUrl = baseLaunchUrl.includes('?')
       ? `${baseLaunchUrl}&tab=services`
@@ -139,21 +217,27 @@ async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise
     .row()
     .text(t(ctx, 'menu_back_main'), 'nav:main');
 
-  await renderScreen(
-    ctx,
-    buildUserScreen({
-      emoji: OS_EMOJIS[app.os],
-      title: `${escapeTelegramMarkdown(app.appName)}${app.recommended ? ` · ${t(ctx, 'tutorial_recommended_badge')}` : ''}`,
-      subtitle: t(ctx, OS_LABEL_KEYS[app.os]),
-      sections: [
-        {
-          bullet: '',
-          fields: [{ value: formattedSteps }],
-        },
-      ],
-    }),
-    { parse_mode: 'Markdown', reply_markup: kb }
-  );
+  const html = buildRichHtmlScreen({
+    emoji: OS_EMOJIS[app.os],
+    title: app.appName,
+    breadcrumb: `${menuTitle} › ${cleanOsTitle}`,
+    subtitle: app.recommended ? `⭐ ${t(ctx, 'tutorial_recommended_badge')}` : undefined,
+    direction: isFa ? 'rtl' : 'ltr',
+    sections: [
+      {
+        emoji: '📋',
+        title: isFa ? 'مراحل نصب و اتصال' : 'Setup Steps',
+        bodyHtml: formattedStepsHtml,
+      },
+    ],
+    footer: hasSmartConnect
+      ? isFa
+        ? '💡 برای افزودن خودکار اشتراک بدون کپی لینک، از «اتصال هوشمند در مینی‌اپ» زیر استفاده کنید.'
+        : '💡 Tap Smart Connect below to import your subscription automatically without copying links.'
+      : undefined,
+  });
+
+  await renderScreen(ctx, html, { parse_mode: 'HTML', reply_markup: kb });
 }
 
 export function registerTutorialRoutes(bot: Bot<MenuContext>): void {

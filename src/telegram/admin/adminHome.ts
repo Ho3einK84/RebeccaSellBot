@@ -8,7 +8,14 @@ import {
   type AdminScreenNotice,
 } from '../designSystem.js';
 import { escapeTelegramHtml } from '../richHtml.js';
-import { localizedNumber, resolveContextLocale, t } from '../locale.js';
+import {
+  bidiAuto,
+  bidiRtl,
+  joinRtlSegments,
+  localizedNumber,
+  resolveContextLocale,
+  t,
+} from '../locale.js';
 import type { MenuContext } from '../types.js';
 import { renderScreen } from '../ui.js';
 import { appendAdminFooterNav, markAdminContext, resetAdminNav } from './adminNav.js';
@@ -364,10 +371,15 @@ export async function renderAdminAnalyticsReportScreen(
     report.topPackages.length > 0
       ? report.topPackages
           .slice(0, 6)
-          .map(
-            (p, idx) =>
-              `${localizedNumber(idx + 1, ctx)}. <b>${escapeTelegramHtml(formatPackageLabel(p.packageName))}</b> — ${localizedNumber(p.count, ctx)}${isFa ? ' فروش' : '×'} (${localizedNumber(p.revenue, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))})`
-          )
+          .map((p, idx) => {
+            const labelHtml = `<b>${escapeTelegramHtml(formatPackageLabel(p.packageName))}</b>`;
+            const countText = `${localizedNumber(p.count, ctx)}${isFa ? ' فروش' : '×'}`;
+            const revText = `(${localizedNumber(p.revenue, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))})`;
+            if (isFa) {
+              return `${localizedNumber(idx + 1, ctx)}.\u200f ${joinRtlSegments([bidiAuto(labelHtml), bidiRtl(`${countText} ${revText}`)], ' — ')}`;
+            }
+            return `${localizedNumber(idx + 1, ctx)}. ${labelHtml} — ${countText} ${revText}`;
+          })
           .join('\n')
       : isFa
         ? 'فروشی در این بازه ثبت نشده است.'
@@ -384,10 +396,15 @@ export async function renderAdminAnalyticsReportScreen(
   const paymentsHtml =
     report.paymentBreakdown.length > 0
       ? report.paymentBreakdown
-          .map(
-            (pm) =>
-              `• <b>${escapeTelegramHtml(localizeMethodLabel(pm.method))}</b>: ${localizedNumber(pm.count, ctx)} ${isFa ? 'تراکنش' : 'tx'} · ${localizedNumber(pm.amount, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))}`
-          )
+          .map((pm) => {
+            const methodHtml = `<b>${escapeTelegramHtml(localizeMethodLabel(pm.method))}</b>`;
+            const countText = `${localizedNumber(pm.count, ctx)} ${isFa ? 'تراکنش' : 'tx'}`;
+            const amtText = `${localizedNumber(pm.amount, ctx)} ${escapeTelegramHtml(t(ctx, 'currency_toman'))}`;
+            if (isFa) {
+              return `• ${bidiAuto(methodHtml)}\u200f: \u200f${joinRtlSegments([bidiRtl(countText), bidiRtl(amtText)])}`;
+            }
+            return `• ${methodHtml}: ${countText} · ${amtText}`;
+          })
           .join('\n')
       : '—';
 

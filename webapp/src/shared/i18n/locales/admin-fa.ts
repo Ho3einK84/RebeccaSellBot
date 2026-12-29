@@ -1027,7 +1027,7 @@ export const adminFa = {
       usdtLivePreviewTitle: 'پیش‌نمایش قیمت نهایی مشتری (تومان)',
       usdtLivePreviewMeta: 'نرخ زنده: {rate} ت/دلار · گام گرد کردن: {step} ت',
       usdtRateUnavailableWarn:
-        'نرخ زنده تتر هم‌اکنون در دسترس نیست یا منقضی شده است؛ تا دریافت نرخ تازه، فروش بسته‌های ارزی به صورت امن (fail-closed) متوقف می‌ماند.',
+        'نرخ زنده تتر هم‌اکنون در دسترس نیست یا منقضی شده است؛ تا دریافت نرخ تازه، فروش بسته‌های ارزی به‌صورت ایمن متوقف می‌ماند.',
       firstPurchasePriceLabel: 'قیمت ویژه خرید اول (تومان)',
       firstPurchasePricePlaceholder: 'خالی = همان قیمت عادی',
       firstPurchasePriceHint:

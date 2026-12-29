@@ -1959,6 +1959,7 @@ export interface UpdateAdminReportGroupPayload {
   dailyReportEnabled?: boolean;
   dailyReportTime?: string;
   autoCreateTopics?: boolean;
+  locale?: 'fa' | 'en';
 }
 
 export interface AdminReportGroupAutoCreateResult {

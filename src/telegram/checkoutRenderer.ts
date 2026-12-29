@@ -165,6 +165,7 @@ export function formatCompactDiscountedPackageLabel(
     price: number;
     gbAmount?: number;
     durationDays?: number;
+    durationHours?: number;
   },
   options: {
     effectivePrice: number;
@@ -372,7 +373,7 @@ export function buildUnifiedCheckoutScreen(
           label: t(ctx, 'checkout_group_discount_label'),
           value: `-${localizedNumber(input.groupDiscountAmount, ctx)} ${currency}${
             input.groupDiscountPercent
-              ? ` (${localizedNumber(input.groupDiscountPercent, ctx)}%)`
+              ? ` (${localizedNumber(input.groupDiscountPercent, ctx)}${locale === 'fa' ? '٪' : '%'})`
               : ''
           }`,
         },

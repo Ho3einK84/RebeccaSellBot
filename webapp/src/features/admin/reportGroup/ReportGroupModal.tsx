@@ -163,6 +163,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
           dailyReportEnabled: dailyEnabled,
           dailyReportTime: safeTime,
           autoCreateTopics: true,
+          locale,
         });
         return {
           ok: saved.autoCreate?.ok ?? true,
@@ -275,6 +276,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       topics: parsedTopics,
       dailyReportEnabled: dailyEnabled,
       dailyReportTime: cleanedTime,
+      locale,
     });
   };
 

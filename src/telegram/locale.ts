@@ -44,6 +44,40 @@ export function normalizeInputDigits(input: string): string {
 }
 
 /**
+ * Isolate a Left-to-Right span (Latin names, versions, codes, metrics) inside an
+ * RTL Telegram paragraph using Unicode LRI…PDI (U+2066…U+2069).
+ */
+export function bidiLtr(value: string): string {
+  return value ? `\u2066${value}\u2069` : '';
+}
+
+/**
+ * Isolate a Right-to-Left span (Persian numbers + Persian units like "۴۹٫۹۹ ترابایت")
+ * inside a mixed Telegram line using Unicode RLI…PDI (U+2067…U+2069).
+ */
+export function bidiRtl(value: string): string {
+  return value ? `\u2067${value}\u2069` : '';
+}
+
+/**
+ * Isolate an arbitrary label whose script may be Latin, Persian, or emoji+Latin
+ * (e.g. node names like "DE 🇩🇪" or "آلمان 🇩🇪") using Unicode FSI…PDI (U+2068…U+2069).
+ */
+export function bidiAuto(value: string): string {
+  return value ? `\u2068${value}\u2069` : '';
+}
+
+/**
+ * Join inline segments inside a Persian RTL line with RLM-anchored separators so
+ * adjacent LTR runs never merge and reorder across `·` or `—`.
+ */
+export function joinRtlSegments(parts: readonly string[], separator = ' · '): string {
+  const clean = parts.filter((part) => part.length > 0);
+  if (clean.length <= 1) return clean[0] ?? '';
+  return clean.join(`\u200f${separator}\u200f`);
+}
+
+/**
  * Format a labeled value ensuring the Latin value comes after a Persian label or emoji prefix.
  */
 export function formatRtlLabeledValue(
@@ -382,6 +416,7 @@ export function formatPackageButtonLabel(
     price: number;
     gbAmount?: number;
     durationDays?: number;
+    durationHours?: number;
   },
   options?: {
     effectivePrice?: number;
@@ -400,6 +435,8 @@ export function formatPackageButtonLabel(
 
   let gbAmount = pkg.gbAmount;
   let durationDays = pkg.durationDays;
+  const durationHours =
+    typeof pkg.durationHours === 'number' && pkg.durationHours > 0 ? pkg.durationHours : undefined;
 
   if (gbAmount === undefined || durationDays === undefined) {
     const match = /^(?:pkg|custom)_(\d+)gb(?:_(\d+)d)?$/i.exec(pkg.id);
@@ -407,6 +444,13 @@ export function formatPackageButtonLabel(
       if (gbAmount === undefined) gbAmount = Number(match[1]);
       if (durationDays === undefined && match[2]) durationDays = Number(match[2]);
     }
+  }
+
+  if (gbAmount !== undefined && gbAmount > 0 && durationHours !== undefined) {
+    const volume = `${localizedNumber(gbAmount, ctx)} ${t(ctx, 'traffic_unit_gb')}`;
+    const durationText = `${localizedNumber(durationHours, ctx)} ${t(ctx, 'hours_unit')}`;
+    const price = localizedNumber(effectivePrice, ctx);
+    return `${tag}${t(ctx, 'package_button_specs', { volume, days: durationText, price })}`;
   }
 
   if (gbAmount !== undefined && durationDays !== undefined && gbAmount > 0 && durationDays > 0) {

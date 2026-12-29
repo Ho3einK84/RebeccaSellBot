@@ -178,7 +178,13 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
       return;
     }
     const parsedReward = Number(normalizeInputDigits(rewardValue));
-    if (!Number.isSafeInteger(parsedReward) || parsedReward <= 0) {
+    if (
+      !Number.isSafeInteger(parsedReward) ||
+      parsedReward <= 0 ||
+      (rewardType === 'promo_code' &&
+        promoDiscountType === 'discount_percent' &&
+        parsedReward > 100)
+    ) {
       setFormError(t('admin.purchaseGifts.validationValue'));
       return;
     }
@@ -199,6 +205,15 @@ export const PurchaseGiftsModal: React.FC<PurchaseGiftsModalProps> = ({
     const parsedMaxUses = parsedMaxUsesRaw ? Number(parsedMaxUsesRaw) : null;
     const parsedPromoDays =
       rewardType === 'promo_code' ? Number(normalizeInputDigits(promoValidDays) || '30') : null;
+    if (
+      rewardType === 'promo_code' &&
+      (!Number.isSafeInteger(parsedPromoDays) ||
+        (parsedPromoDays ?? 0) < 1 ||
+        (parsedPromoDays ?? 0) > 365)
+    ) {
+      setFormError(t('admin.purchaseGifts.validationValue'));
+      return;
+    }
 
     const payload = {
       title: cleanTitle,
