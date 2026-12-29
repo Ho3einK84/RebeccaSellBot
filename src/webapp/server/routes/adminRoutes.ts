@@ -7,6 +7,7 @@ import { registerAdminUserManagementRoutes } from './admin/userManagementRoutes.
 import { registerAdminPanelManagementRoutes } from './admin/panelManagementRoutes.js';
 import { registerAdminAuditLogRoutes } from './admin/auditLogRoutes.js';
 import { registerAdminPurchaseGiftAndFraudRoutes } from './admin/purchaseGiftRoutes.js';
+import { registerAdminReportGroupAndTutorialRoutes } from './admin/reportGroupAndTutorialRoutes.js';
 
 export type { AdminRoutesServices };
 
@@ -28,5 +29,6 @@ export function registerAdminRoutes(app: FastifyInstance, services: AdminRoutesS
     registerAdminPanelManagementRoutes(adminScope, services);
     registerAdminAuditLogRoutes(adminScope, services);
     registerAdminPurchaseGiftAndFraudRoutes(adminScope, services);
+    registerAdminReportGroupAndTutorialRoutes(adminScope, services);
   });
 }

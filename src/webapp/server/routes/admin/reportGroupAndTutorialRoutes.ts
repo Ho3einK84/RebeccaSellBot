@@ -1,0 +1,170 @@
+import type { FastifyInstance } from 'fastify';
+import {
+  ReportGroupService,
+  type ReportTopicKey,
+} from '../../../../domain/services/ReportGroupService.js';
+import { TutorialService } from '../../../../domain/services/TutorialService.js';
+import type { AdminRoutesServices } from './shared.js';
+
+const VALID_TOPICS = new Set<ReportTopicKey>([
+  'purchases',
+  'renewals',
+  'receipts',
+  'errors',
+  'backups',
+  'daily_report',
+]);
+
+export function registerAdminReportGroupAndTutorialRoutes(
+  adminScope: FastifyInstance,
+  services: AdminRoutesServices
+): void {
+  const resolveReportGroup = (): ReportGroupService | null => {
+    if (services.reportGroupService) return services.reportGroupService;
+    if (services.translationService) {
+      return new ReportGroupService(services.translationService);
+    }
+    return null;
+  };
+
+  const resolveTutorialService = (): TutorialService | null => {
+    if (services.tutorialService) return services.tutorialService;
+    if (services.translationService) {
+      return new TutorialService(services.translationService);
+    }
+    return null;
+  };
+
+  // ── Report Group & Automated Daily Report ─────────────────────────────────
+
+  adminScope.get('/api/admin/report-group', async (_request, reply) => {
+    const svc = resolveReportGroup();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Report group service unavailable' });
+    }
+    return reply.code(200).send({ config: svc.getConfig() });
+  });
+
+  adminScope.put<{
+    Body: {
+      chatId?: string | null;
+      topics?: Partial<Record<ReportTopicKey, number | null>>;
+      dailyReportEnabled?: boolean;
+      dailyReportTime?: string;
+    };
+  }>('/api/admin/report-group', async (request, reply) => {
+    const svc = resolveReportGroup();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Report group service unavailable' });
+    }
+    try {
+      const updated = await svc.updateConfig(request.body ?? {});
+      await services.userService.recordAdminAction({
+        actorTelegramId: request.userSession!.telegramId,
+        action: 'admin_update_report_group',
+        entityType: 'report_group',
+        entityId: updated.chatId || 'disabled',
+        metadata: {
+          configured: Boolean(updated.chatId),
+          dailyReportEnabled: updated.dailyReportEnabled,
+          dailyReportTime: updated.dailyReportTime,
+        },
+      });
+      return reply.code(200).send({ config: updated });
+    } catch (err) {
+      const code = err instanceof Error ? err.message : 'INVALID_REPORT_GROUP_CONFIG';
+      return reply.code(400).send({ error: code, code });
+    }
+  });
+
+  adminScope.post<{
+    Body: { topic?: string };
+  }>('/api/admin/report-group/test', async (request, reply) => {
+    const svc = resolveReportGroup();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Report group service unavailable' });
+    }
+    const topic = (request.body?.topic ?? 'daily_report') as ReportTopicKey;
+    if (!VALID_TOPICS.has(topic)) {
+      return reply.code(400).send({ error: 'Invalid topic key', code: 'INVALID_TOPIC' });
+    }
+    const res = await svc.testTopic(topic);
+    return reply.code(res.ok ? 200 : 400).send(res);
+  });
+
+  adminScope.post('/api/admin/report-group/send-daily-now', async (request, reply) => {
+    const svc = resolveReportGroup();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Report group service unavailable' });
+    }
+    const timezone = services.timezone ?? 'Asia/Tehran';
+    const fallbackAdminIds = services.adminService?.adminIds ?? services.adminIds ?? [];
+    const res = await svc.sendDailyReport({
+      force: true,
+      windowMode: 'rolling_24h',
+      timezone,
+      fallbackAdminIds,
+    });
+    await services.userService.recordAdminAction({
+      actorTelegramId: request.userSession!.telegramId,
+      action: 'admin_send_daily_report_now',
+      entityType: 'report_group',
+      entityId: res.metrics.dateLabel,
+      metadata: { sent: res.sent, totalInflows: res.metrics.inflows.total },
+    });
+    return reply.code(200).send(res);
+  });
+
+  // ── Structured Device Tutorials ───────────────────────────────────────────
+
+  adminScope.get('/api/admin/tutorials', async (_request, reply) => {
+    const svc = resolveTutorialService();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Tutorial service unavailable' });
+    }
+    return reply.code(200).send({
+      tutorials: svc.listTutorials({ includeDisabled: true }),
+    });
+  });
+
+  adminScope.put<{
+    Body: { tutorials?: unknown[] };
+  }>('/api/admin/tutorials', async (request, reply) => {
+    const svc = resolveTutorialService();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Tutorial service unavailable' });
+    }
+    if (!Array.isArray(request.body?.tutorials)) {
+      return reply.code(400).send({ error: 'tutorials array is required' });
+    }
+    try {
+      const saved = await svc.saveTutorials(request.body.tutorials);
+      await services.userService.recordAdminAction({
+        actorTelegramId: request.userSession!.telegramId,
+        action: 'admin_update_tutorials',
+        entityType: 'device_tutorials',
+        entityId: 'all',
+        metadata: { count: saved.length },
+      });
+      return reply.code(200).send({ tutorials: saved });
+    } catch (err) {
+      const code = err instanceof Error ? err.message : 'INVALID_TUTORIALS';
+      return reply.code(400).send({ error: code, code });
+    }
+  });
+
+  adminScope.post('/api/admin/tutorials/reset', async (request, reply) => {
+    const svc = resolveTutorialService();
+    if (!svc) {
+      return reply.code(503).send({ error: 'Tutorial service unavailable' });
+    }
+    const defaults = await svc.resetToDefaults();
+    await services.userService.recordAdminAction({
+      actorTelegramId: request.userSession!.telegramId,
+      action: 'admin_reset_tutorials',
+      entityType: 'device_tutorials',
+      entityId: 'defaults',
+    });
+    return reply.code(200).send({ tutorials: defaults });
+  });
+}

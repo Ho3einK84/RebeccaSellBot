@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Sparkles,
   AlertTriangle,
+  BookOpen,
 } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
@@ -59,6 +60,7 @@ interface DashboardTabProps {
   onOpenService?: (configId: string) => void;
   onRenewConfig?: (config: UserConfigRecord) => void;
   onTrialClaimed?: (res: TrialClaimResponse) => void;
+  onOpenTutorials?: () => void;
   onNotify?: (message: string, type?: 'success' | 'error') => void;
 }
 
@@ -90,6 +92,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onOpenService,
   onRenewConfig,
   onTrialClaimed,
+  onOpenTutorials,
   onNotify,
 }) => {
   const { t, locale } = useLanguage();
@@ -484,6 +487,36 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <span className="text-xs font-semibold text-ink">{t('user.dashboard.inviteEarn')}</span>
           </button>
         </section>
+
+        {/* Structured Device Tutorials Card */}
+        {onOpenTutorials && (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              onOpenTutorials();
+            }}
+            className="group rs-card-interactive w-full rounded-card border border-line rs-glass-card hover:bg-surface-2/80 p-3.5 flex items-center justify-between gap-3 text-start press rs-focus cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <IconTile tone="info" size="md">
+                <BookOpen />
+              </IconTile>
+              <div className="flex flex-col min-w-0">
+                <span className="text-[13px] font-semibold text-ink">
+                  {t('user.dashboard.tutorialsTitle')}
+                </span>
+                <span className="mt-0.5 text-xs leading-snug text-ink-muted">
+                  {t('user.dashboard.tutorialsSub')}
+                </span>
+              </div>
+            </div>
+            <ChevronLeft
+              className="w-4 h-4 shrink-0 text-ink-muted group-hover:text-brand-fg ltr:rotate-180 transition-all duration-200 group-hover:-translate-x-0.5 ltr:group-hover:translate-x-0.5"
+              aria-hidden="true"
+            />
+          </button>
+        )}
 
         {/* Support Card */}
         {settings?.supportEnabled !== false && Boolean(supportUrl) && (

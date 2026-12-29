@@ -19,6 +19,8 @@ import {
 import type { PromoService } from '../../../../domain/services/PromoService.js';
 import type { PurchaseGiftService } from '../../../../domain/services/PurchaseGiftService.js';
 import type { ReferralFraudService } from '../../../../domain/services/ReferralFraudService.js';
+import { ReportGroupService } from '../../../../domain/services/ReportGroupService.js';
+import { TutorialService } from '../../../../domain/services/TutorialService.js';
 import type { TranslationService } from '../../../../domain/services/TranslationService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
 import { referralAntiFraudEnabled } from '../../../../domain/services/FeatureSettings.js';
@@ -38,6 +40,8 @@ export interface AdminModulesSummaryRouteOptions {
   catalogDiscountService?: CatalogDiscountService;
   purchaseGiftService?: PurchaseGiftService;
   referralFraudService?: ReferralFraudService;
+  reportGroupService?: ReportGroupService;
+  tutorialService?: TutorialService;
 }
 
 export function registerAdminModulesSummaryRoute(
@@ -257,6 +261,23 @@ export function registerAdminModulesSummaryRoute(
         openCount: Number(referralFraudOpenCount ?? 0),
       };
 
+      const resolvedReportGroup =
+        options.reportGroupService ?? (ts ? new ReportGroupService(ts) : null);
+      const rgCfg = resolvedReportGroup?.getConfig();
+      const reportGroup = {
+        configured: Boolean(rgCfg?.chatId),
+        dailyReportEnabled: Boolean(rgCfg?.dailyReportEnabled),
+      };
+
+      const resolvedTutorials = options.tutorialService ?? (ts ? new TutorialService(ts) : null);
+      const allTutorials = resolvedTutorials
+        ? resolvedTutorials.listTutorials({ includeDisabled: true })
+        : [];
+      const tutorials = {
+        totalCount: allTutorials.length,
+        enabledCount: allTutorials.filter((item) => item.enabled).length,
+      };
+
       return reply.code(200).send({
         bankCards,
         gateways,
@@ -271,6 +292,8 @@ export function registerAdminModulesSummaryRoute(
         discounts,
         purchaseGifts,
         referralFraud,
+        reportGroup,
+        tutorials,
       });
     });
   });

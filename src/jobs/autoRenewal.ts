@@ -31,6 +31,7 @@ import {
   type UserGroupService,
 } from '../domain/services/UserGroupService.js';
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
+import type { ReportGroupService } from '../domain/services/ReportGroupService.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
 import { tForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown } from '../telegram/rendering.js';
@@ -212,6 +213,7 @@ export type AutoRenewalSweepSummary = {
 export interface AutoRenewalPolicyDeps {
   userGroupService?: Pick<UserGroupService, 'getEffectiveUserPolicy'>;
   catalogDiscountService?: Pick<CatalogDiscountService, 'listActiveDiscounts'>;
+  reportGroupService?: Pick<ReportGroupService, 'notifyRenewalOrAddon'>;
 }
 
 let task: ReturnType<typeof cron.schedule> | null = null;
@@ -771,6 +773,18 @@ export async function runAutoRenewalSweep(
         }
 
         summary.renewed += 1;
+        void policyDeps?.reportGroupService
+          ?.notifyRenewalOrAddon({
+            telegramId: config.telegramId,
+            configUsername: config.configUsername,
+            kind: 'renew_config',
+            packageName: selectedPackage.name,
+            amount: effectivePrice,
+            gbAmount: selectedPackage.gbAmount,
+            durationDays: selectedPackage.durationDays,
+            source: 'auto_renewal',
+          })
+          .catch(() => {});
         try {
           const locale = config.locale ?? translationService.resolveLocale();
           const expireAt =

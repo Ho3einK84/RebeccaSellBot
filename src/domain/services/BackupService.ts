@@ -24,7 +24,7 @@ export interface BackupTelegramClient {
   sendDocument(
     chatId: number | string,
     document: unknown,
-    options?: { caption?: string; parse_mode?: string }
+    options?: { caption?: string; parse_mode?: string; message_thread_id?: number }
   ): Promise<{ message_id: number }>;
 }
 
@@ -554,6 +554,7 @@ export class BackupService {
       customCaption?: string;
       locale?: string;
       now?: Date;
+      messageThreadId?: number;
     } = {}
   ): Promise<BackupSendResult> {
     const attemptNow = options.now ?? new Date();
@@ -590,6 +591,7 @@ export class BackupService {
         sent = await telegramApi.sendDocument(targetChatId, inputFile, {
           caption,
           parse_mode: 'Markdown',
+          ...(options.messageThreadId ? { message_thread_id: options.messageThreadId } : {}),
         });
       } catch (sendErr) {
         // Only retry with plain text when Telegram rejected Markdown entities;
@@ -605,6 +607,7 @@ export class BackupService {
         const retryInputFile = this.createDocumentInput(bundle.archivePath, bundle.fileName);
         sent = await telegramApi.sendDocument(targetChatId, retryInputFile, {
           caption: plainCaption,
+          ...(options.messageThreadId ? { message_thread_id: options.messageThreadId } : {}),
         });
       }
 
@@ -674,12 +677,15 @@ export class BackupService {
    */
   async performScheduledSweep(
     telegramApi: BackupTelegramClient,
-    now = new Date()
+    now = new Date(),
+    fallbackTarget?: { chatId: string; messageThreadId?: number } | null
   ): Promise<BackupSweepResult> {
     if (!backupEnabled(this.translationService)) {
       return { ran: false, reason: 'disabled' };
     }
-    const target = backupTargetChatId(this.translationService);
+    const explicitTarget = backupTargetChatId(this.translationService);
+    const target = explicitTarget || fallbackTarget?.chatId || '';
+    const messageThreadId = !explicitTarget ? fallbackTarget?.messageThreadId : undefined;
     if (!target) {
       logger.warn('Automated backup is enabled but no destination chat ID is configured');
       return { ran: false, reason: 'missing_target' };
@@ -691,10 +697,11 @@ export class BackupService {
       return { ran: false, reason: 'backoff' };
     }
 
-    logger.info({ targetChatId: target }, 'Running scheduled automated backup...');
+    logger.info({ targetChatId: target, messageThreadId }, 'Running scheduled automated backup...');
     const result = await this.sendBackupToChat(telegramApi, target, {
       label: 'auto_backup',
       now,
+      ...(messageThreadId ? { messageThreadId } : {}),
     });
 
     return {

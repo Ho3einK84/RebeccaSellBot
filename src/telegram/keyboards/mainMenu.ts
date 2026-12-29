@@ -44,6 +44,7 @@ import { enforceForcedJoin } from '../middleware/forcedJoin.js';
 import { backKeyboard, buildUserEmptyState, buildUserScreen, renderScreen } from '../ui.js';
 import { showUserSubscriptions } from '../features/subscriptions/routes.js';
 import { renderLuckyWheelScreen } from '../features/luckyWheelRoutes.js';
+import { renderTutorialsMenu } from '../features/tutorialRoutes.js';
 import { renderAdminHomeScreen } from '../admin/adminHome.js';
 import {
   customVolumeEnabled,
@@ -761,6 +762,13 @@ export const mainMenu = new Menu<MenuContext>('main-menu', {
       );
     }
   })
+  .row()
+  .text(
+    (ctx) => t(ctx, 'menu_tutorials'),
+    async (ctx) => {
+      await renderTutorialsMenu(ctx);
+    }
+  )
   .row()
   .dynamic((ctx, range) => {
     const languageSelectionEnabled =

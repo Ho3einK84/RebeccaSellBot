@@ -1649,6 +1649,14 @@ export interface AdminModulesSummaryResponse {
     enabled: boolean;
     openCount: number;
   };
+  reportGroup?: {
+    configured: boolean;
+    dailyReportEnabled: boolean;
+  };
+  tutorials?: {
+    totalCount: number;
+    enabledCount: number;
+  };
 }
 
 // ── v0.8.0 Native Promo & Gift Codes + Seasonal / Catalog Discounts ──
@@ -1892,4 +1900,40 @@ export interface AdminReferralFraudResponse {
   page: number;
   totalPages: number;
   settings: AdminReferralFraudSettingsDto;
+}
+
+// ── v0.9.5 Telegram Report Group & Device Tutorials ──
+
+export type AdminReportTopicKey =
+  'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
+
+export interface AdminReportGroupConfigDto {
+  chatId: string;
+  topics: Record<AdminReportTopicKey, number | null>;
+  dailyReportEnabled: boolean;
+  dailyReportTime: string;
+  dailyReportLastSentDate: string | null;
+}
+
+export interface UpdateAdminReportGroupPayload {
+  chatId?: string | null;
+  topics?: Partial<Record<AdminReportTopicKey, number | null>>;
+  dailyReportEnabled?: boolean;
+  dailyReportTime?: string;
+}
+
+export type DeviceTutorialOs = 'android' | 'ios' | 'windows' | 'macos';
+export type DeviceTutorialSmartConnectId =
+  'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | null;
+
+export interface DeviceTutorialAppDto {
+  id: string;
+  os: DeviceTutorialOs;
+  appName: string;
+  smartConnectAppId: DeviceTutorialSmartConnectId;
+  installUrl: string;
+  stepsFa: string[];
+  stepsEn: string[];
+  recommended: boolean;
+  enabled: boolean;
 }

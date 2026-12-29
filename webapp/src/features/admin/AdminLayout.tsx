@@ -95,6 +95,12 @@ const PurchaseGiftsModal = lazy(() =>
 const ReferralFraudModal = lazy(() =>
   import('./referralFraud/ReferralFraudModal.js').then((m) => ({ default: m.ReferralFraudModal }))
 );
+const ReportGroupModal = lazy(() =>
+  import('./reportGroup/ReportGroupModal.js').then((m) => ({ default: m.ReportGroupModal }))
+);
+const TutorialsModal = lazy(() =>
+  import('./tutorials/TutorialsModal.js').then((m) => ({ default: m.TutorialsModal }))
+);
 
 interface AdminLayoutProps {
   user: TelegramWebAppUser;
@@ -136,6 +142,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isDiscountsModalOpen, setIsDiscountsModalOpen] = useState(false);
   const [isPurchaseGiftsModalOpen, setIsPurchaseGiftsModalOpen] = useState(false);
   const [isReferralFraudModalOpen, setIsReferralFraudModalOpen] = useState(false);
+  const [isReportGroupModalOpen, setIsReportGroupModalOpen] = useState(false);
+  const [isTutorialsModalOpen, setIsTutorialsModalOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   useEffect(() => {
@@ -446,6 +454,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 onOpenDiscounts={() => setIsDiscountsModalOpen(true)}
                 onOpenPurchaseGifts={() => setIsPurchaseGiftsModalOpen(true)}
                 onOpenReferralFraud={() => setIsReferralFraudModalOpen(true)}
+                onOpenReportGroup={() => setIsReportGroupModalOpen(true)}
+                onOpenTutorials={() => setIsTutorialsModalOpen(true)}
               />
             </div>
           )}
@@ -556,6 +566,20 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             onClose={() => closeModuleModal(() => setIsReferralFraudModalOpen(false))}
             onNotify={(msg, type) => notify(msg, type ?? 'success')}
             onInspectUser={handleInspectUserFromReceipts}
+          />
+        )}
+        {isReportGroupModalOpen && (
+          <ReportGroupModal
+            isOpen={isReportGroupModalOpen}
+            onClose={() => closeModuleModal(() => setIsReportGroupModalOpen(false))}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
+          />
+        )}
+        {isTutorialsModalOpen && (
+          <TutorialsModal
+            isOpen={isTutorialsModalOpen}
+            onClose={() => closeModuleModal(() => setIsTutorialsModalOpen(false))}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
       </Suspense>

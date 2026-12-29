@@ -24,6 +24,8 @@ import {
   Users,
   Wrench,
   History,
+  BellRing,
+  BookOpen,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/shared/components/ui/Card.js';
@@ -59,6 +61,8 @@ interface ModulesTabProps {
   onOpenDiscounts?: () => void;
   onOpenPurchaseGifts?: () => void;
   onOpenReferralFraud?: () => void;
+  onOpenReportGroup?: () => void;
+  onOpenTutorials?: () => void;
 }
 
 interface StatusPill {
@@ -129,6 +133,8 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   onOpenDiscounts,
   onOpenPurchaseGifts,
   onOpenReferralFraud,
+  onOpenReportGroup,
+  onOpenTutorials,
 }) => {
   const { t } = useLanguage();
   const { formatNumber } = useFormatters();
@@ -477,6 +483,34 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     }
   }
 
+  const reportGroupPills: StatusPill[] = [];
+  if (summary?.reportGroup) {
+    reportGroupPills.push({
+      label: summary.reportGroup.configured
+        ? t('admin.modules.statusReportGroupActive')
+        : t('admin.modules.statusReportGroupOff'),
+      variant: summary.reportGroup.configured ? 'success' : 'neutral',
+      dot: true,
+    });
+    if (summary.reportGroup.dailyReportEnabled) {
+      reportGroupPills.push({
+        label: t('admin.modules.statusDailyReportOn'),
+        variant: 'info',
+      });
+    }
+  }
+
+  const tutorialsPills: StatusPill[] = [];
+  if (summary?.tutorials) {
+    tutorialsPills.push({
+      label: t('admin.modules.statusTutorialsActive', {
+        count: formatNumber(summary.tutorials.enabledCount),
+      }),
+      variant: summary.tutorials.enabledCount > 0 ? 'success' : 'neutral',
+      dot: true,
+    });
+  }
+
   // Zone 1: Categorized Live WebApp Settings (Apple Settings Inset Grouped Style)
   const activeToolGroups: ActiveToolGroup[] = [
     {
@@ -616,6 +650,24 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           desc: t('admin.modules.managedChannelsSub'),
           pills: managedChannelPills,
           onOpen: onOpenChannels,
+        },
+        {
+          id: 'report-group',
+          icon: BellRing,
+          tone: 'brand',
+          title: t('admin.modules.reportGroup'),
+          desc: t('admin.modules.reportGroupSub'),
+          pills: reportGroupPills,
+          onOpen: onOpenReportGroup,
+        },
+        {
+          id: 'device-tutorials',
+          icon: BookOpen,
+          tone: 'info',
+          title: t('admin.modules.deviceTutorials'),
+          desc: t('admin.modules.deviceTutorialsSub'),
+          pills: tutorialsPills,
+          onOpen: onOpenTutorials,
         },
       ],
     },

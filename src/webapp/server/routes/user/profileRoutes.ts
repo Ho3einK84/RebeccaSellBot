@@ -27,6 +27,7 @@ import {
 } from '../../../../domain/services/AutomatedPaymentService.js';
 import type { ContactVerificationService } from '../../../../domain/services/ContactVerificationService.js';
 import { mapInventoryReasonToCode } from '../../../../domain/services/InventoryService.js';
+import { TutorialService } from '../../../../domain/services/TutorialService.js';
 import { safeGetEffectiveUserPolicy } from '../../../../domain/services/UserGroupService.js';
 import { sendWebAppConfigArtifact } from '../../../../telegram/webappNotifications.js';
 import { getAppVersionInfo, toPublicAppVersion } from '../../../../infra/appVersion.js';
@@ -1031,6 +1032,28 @@ export function registerUserProfileRoutes(
         }
         return reply.code(500).send({ error: 'Spin failed', code: 'WHEEL_SPIN_FAILED' });
       }
+    }
+  );
+
+  // GET /api/user/tutorials — structured OS-categorized device setup tutorials
+  userScope.get(
+    '/api/user/tutorials',
+    {
+      config: {
+        rateLimit: limits.standard,
+      },
+    },
+    async (request, reply) => {
+      const telegramId = request.userSession?.telegramId;
+      if (!telegramId) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
+      const svc =
+        options.tutorialService ??
+        (options.translationService ? new TutorialService(options.translationService) : null);
+      return reply.code(200).send({
+        tutorials: svc ? svc.listTutorials({ includeDisabled: false }) : [],
+      });
     }
   );
 }

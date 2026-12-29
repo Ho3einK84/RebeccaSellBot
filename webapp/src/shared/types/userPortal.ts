@@ -732,3 +732,23 @@ export interface UserBootstrapResponse {
   configs: UserConfigsResponse;
   transactions: UserTransactionsResponse;
 }
+
+export type UserTutorialOs = 'android' | 'ios' | 'windows' | 'macos';
+export type UserTutorialSmartConnectId =
+  'happ' | 'v2rayng' | 'hiddify' | 'streisand' | 'v2box' | null;
+
+export interface UserDeviceTutorialDto {
+  id: string;
+  os: UserTutorialOs;
+  appName: string;
+  smartConnectAppId: UserTutorialSmartConnectId;
+  installUrl: string;
+  stepsFa: string[];
+  stepsEn: string[];
+  recommended: boolean;
+  enabled: boolean;
+}
+
+export interface UserTutorialsResponse {
+  tutorials: UserDeviceTutorialDto[];
+}

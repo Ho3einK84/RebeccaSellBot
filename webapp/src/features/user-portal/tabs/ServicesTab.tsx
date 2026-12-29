@@ -11,6 +11,7 @@ import {
   Search,
   Link2,
   X,
+  BookOpen,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
@@ -62,6 +63,7 @@ interface ServicesTabProps {
   onGoToShop: () => void;
   onRenewConfig?: (config: UserConfigRecord) => void;
   onTrialClaimed?: (res: TrialClaimResponse) => void;
+  onOpenTutorials?: () => void;
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
@@ -79,6 +81,7 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
   onGoToShop,
   onRenewConfig,
   onTrialClaimed,
+  onOpenTutorials,
   onNotify,
 }) => {
   const { t, locale } = useLanguage();
@@ -198,6 +201,24 @@ export const ServicesTab: React.FC<ServicesTabProps> = ({
                 {t('user.services.claimLinkButton')}
               </span>
             </LiquidButtonGroupItem>
+
+            {onOpenTutorials && (
+              <>
+                <LiquidButtonGroupSeparator />
+                <LiquidButtonGroupItem
+                  onClick={onOpenTutorials}
+                  title={t('user.services.tutorialsButton')}
+                  aria-label={t('user.services.tutorialsButton')}
+                  haptic="selection"
+                  className="!px-2.5 sm:!px-3.5"
+                >
+                  <BookOpen className="w-4 h-4 text-info-fg shrink-0" />
+                  <span className="hidden sm:inline text-xs font-medium">
+                    {t('user.services.tutorialsButton')}
+                  </span>
+                </LiquidButtonGroupItem>
+              </>
+            )}
 
             {configs.length > 0 && (
               <>

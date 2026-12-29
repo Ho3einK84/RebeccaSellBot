@@ -81,6 +81,7 @@ interface CheckoutModalProps {
   onGoToWallet: () => void;
   onGoToWalletWithDeficit?: (context: WalletDeficitContext) => void;
   onGoToServices?: () => void;
+  onOpenTutorials?: () => void;
   onSuccess: (message: string) => void;
 }
 
@@ -108,6 +109,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onGoToWallet,
   onGoToWalletWithDeficit,
   onGoToServices,
+  onOpenTutorials,
   onSuccess,
 }) => {
   const { t } = useLanguage();
@@ -2097,6 +2099,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               >
                 {t('user.shop.goToServices')}
               </LiquidGlassButton>
+
+              {!isRenewal && onOpenTutorials && (
+                <Button
+                  type="button"
+                  variant="tonal"
+                  size="md"
+                  block
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    onClose();
+                    onOpenTutorials();
+                  }}
+                >
+                  {t('user.services.tutorialsButton')}
+                </Button>
+              )}
 
               <Button type="button" variant="secondary" size="md" block onClick={handleClose}>
                 {t('common.close')}

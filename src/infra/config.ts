@@ -149,6 +149,7 @@ const configSchema = z
     PORT: portRange('PORT'),
     HEALTH_CHECK_PORT: portRange('HEALTH_CHECK_PORT'),
     DEFAULT_LOCALE: z.enum(['fa', 'en']).default('fa'),
+    TIMEZONE: optionalSecretSchema,
     INSTANCE_NAME: optionalStringWithDefault('main'),
     SUPPORT_URL: z
       .string()

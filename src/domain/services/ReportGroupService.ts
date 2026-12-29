@@ -1,0 +1,827 @@
+import { and, count, desc, eq, gte, isNull, lt, sql } from 'drizzle-orm';
+import { getDb } from '../../infra/db.js';
+import {
+  forappDeposits,
+  paymentOrders,
+  purchaseIntents,
+  referralFraudFlags,
+  topupReceipts,
+  trialClaims,
+  userConfigs,
+  users,
+} from '../../infra/schema.js';
+import { logger } from '../../infra/logger.js';
+import { dbIntegerToSafeNumber } from './DbNumber.js';
+import type { TranslationService } from './TranslationService.js';
+
+export type ReportTopicKey =
+  'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
+
+export interface ReportGroupConfigDto {
+  chatId: string;
+  topics: Record<ReportTopicKey, number | null>;
+  dailyReportEnabled: boolean;
+  dailyReportTime: string;
+  dailyReportLastSentDate: string | null;
+}
+
+export type ReportInlineButton =
+  | {
+      text: string;
+      callback_data: string;
+    }
+  | {
+      text: string;
+      url: string;
+    };
+
+export interface ReportGroupTransport {
+  sendMessage(
+    chatId: string | number,
+    text: string,
+    options?: {
+      parse_mode?: 'Markdown' | 'HTML';
+      message_thread_id?: number;
+      reply_markup?: { inline_keyboard: ReportInlineButton[][] };
+    }
+  ): Promise<unknown>;
+  sendPhoto?(
+    chatId: string | number,
+    fileId: string,
+    options?: {
+      caption?: string;
+      parse_mode?: 'Markdown' | 'HTML';
+      message_thread_id?: number;
+      reply_markup?: { inline_keyboard: ReportInlineButton[][] };
+    }
+  ): Promise<unknown>;
+  sendDocument?(
+    chatId: string | number,
+    fileId: string,
+    options?: {
+      caption?: string;
+      parse_mode?: 'Markdown' | 'HTML';
+      message_thread_id?: number;
+      reply_markup?: { inline_keyboard: ReportInlineButton[][] };
+    }
+  ): Promise<unknown>;
+}
+
+export interface DailyReportMetrics {
+  dateLabel: string;
+  timezone: string;
+  inflows: {
+    manualReceipts: number;
+    forapp: number;
+    nowpayments: number;
+    total: number;
+    prevManualReceipts: number;
+    prevForapp: number;
+    prevNowpayments: number;
+    prevTotal: number;
+    deltaPercent: number | null;
+  };
+  orders: {
+    newCount: number;
+    newRevenue: number;
+    renewCount: number;
+    renewRevenue: number;
+    addonCount: number;
+    addonRevenue: number;
+  };
+  topPackages: Array<{
+    packageName: string;
+    count: number;
+    revenue: number;
+  }>;
+  growth: {
+    newUsers: number;
+    trialsClaimed: number;
+    activeServices: number;
+  };
+  pendingQueues: {
+    pendingReceipts: number;
+    manualReviewIntents: number;
+    unmatchedForappDeposits: number;
+    openReferralFraudFlags: number;
+  };
+}
+
+const TOPIC_SETTING_KEYS: Record<ReportTopicKey, string> = {
+  purchases: 'report_topic_purchases',
+  renewals: 'report_topic_renewals',
+  receipts: 'report_topic_receipts',
+  errors: 'report_topic_errors',
+  backups: 'report_topic_backups',
+  daily_report: 'report_topic_daily_report',
+};
+
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
+
+function parseOptionalThreadId(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export function computePercentDelta(current: number, previous: number): number | null {
+  if (previous <= 0) {
+    return current > 0 ? 100 : 0;
+  }
+  return Number((((current - previous) / previous) * 100).toFixed(1));
+}
+
+/**
+ * Extract local `YYYY-MM-DD` and `HH:MM` in the given IANA timezone without
+ * external date libraries.
+ */
+export function getLocalDateAndTime(
+  date: Date,
+  timezone: string
+): { dateStr: string; timeStr: string } {
+  const safeTz = timezone?.trim() || 'Asia/Tehran';
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: safeTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+  } catch {
+    parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+  }
+  const byType = new Map(parts.map((p) => [p.type, p.value]));
+  const year = byType.get('year') ?? '1970';
+  const month = byType.get('month') ?? '01';
+  const day = byType.get('day') ?? '01';
+  const rawHour = byType.get('hour') ?? '00';
+  const hour = rawHour === '24' ? '00' : rawHour;
+  const minute = byType.get('minute') ?? '00';
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    timeStr: `${hour}:${minute}`,
+  };
+}
+
+/**
+ * Compute UTC boundaries `[start, end)` for a 24-hour reporting window ending
+ * cleanly near the current local boundary in `timezone`.
+ */
+export function resolveDailyReportWindow(
+  now: Date,
+  timezone: string,
+  mode: 'previous_day' | 'rolling_24h' = 'previous_day'
+): {
+  dateLabel: string;
+  windowStart: Date;
+  windowEnd: Date;
+  prevStart: Date;
+  prevEnd: Date;
+} {
+  if (mode === 'rolling_24h') {
+    const windowEnd = now;
+    const windowStart = new Date(now.getTime() - 86_400_000);
+    const prevEnd = windowStart;
+    const prevStart = new Date(prevEnd.getTime() - 86_400_000);
+    const { dateStr } = getLocalDateAndTime(now, timezone);
+    return { dateLabel: dateStr, windowStart, windowEnd, prevStart, prevEnd };
+  }
+
+  // Approximate local midnight by subtracting local HH:MM offset from `now`.
+  const { timeStr } = getLocalDateAndTime(now, timezone);
+  const [hh, mm] = timeStr.split(':').map(Number);
+  const elapsedMs =
+    ((hh ?? 0) * 60 + (mm ?? 0)) * 60_000 + (now.getSeconds() * 1000 + now.getMilliseconds());
+  const localMidnightEnd = new Date(now.getTime() - elapsedMs);
+  const windowEnd = localMidnightEnd;
+  const windowStart = new Date(windowEnd.getTime() - 86_400_000);
+  const prevEnd = windowStart;
+  const prevStart = new Date(prevEnd.getTime() - 86_400_000);
+  const { dateStr } = getLocalDateAndTime(new Date(windowEnd.getTime() - 3_600_000), timezone);
+  return { dateLabel: dateStr, windowStart, windowEnd, prevStart, prevEnd };
+}
+
+function escapeMd(raw: string): string {
+  return raw.replace(/([_*`[\]])/gu, '\\$1');
+}
+
+export class ReportGroupService {
+  private transport: ReportGroupTransport | null = null;
+
+  constructor(private readonly translationService: TranslationService) {}
+
+  attachTransport(transport: ReportGroupTransport): void {
+    this.transport = transport;
+  }
+
+  getConfig(): ReportGroupConfigDto {
+    const ts = this.translationService;
+    const rawTime = ts.getSetting('daily_report_time', '00:00').trim();
+    return {
+      chatId: ts.getSetting('report_group_chat_id', '').trim(),
+      topics: {
+        purchases: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.purchases, '')),
+        renewals: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.renewals, '')),
+        receipts: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.receipts, '')),
+        errors: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.errors, '')),
+        backups: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.backups, '')),
+        daily_report: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.daily_report, '')),
+      },
+      dailyReportEnabled: ts.getSettingBool('daily_report_enabled', false),
+      dailyReportTime: TIME_HHMM_RE.test(rawTime) ? rawTime : '00:00',
+      dailyReportLastSentDate: ts.getSetting('daily_report_last_sent_date', '').trim() || null,
+    };
+  }
+
+  isConfigured(): boolean {
+    return this.getConfig().chatId.length > 0;
+  }
+
+  getBackupTarget(): { chatId: string; messageThreadId?: number } | null {
+    const cfg = this.getConfig();
+    if (!cfg.chatId) return null;
+    return {
+      chatId: cfg.chatId,
+      ...(cfg.topics.backups ? { messageThreadId: cfg.topics.backups } : {}),
+    };
+  }
+
+  async updateConfig(patch: {
+    chatId?: string | null;
+    topics?: Partial<Record<ReportTopicKey, number | null>>;
+    dailyReportEnabled?: boolean;
+    dailyReportTime?: string;
+  }): Promise<ReportGroupConfigDto> {
+    const updates: Record<string, string> = {};
+
+    if (patch.chatId !== undefined) {
+      const cleaned = (patch.chatId ?? '').trim();
+      if (cleaned !== '' && !/^-?\d{5,20}$/u.test(cleaned)) {
+        throw new Error('INVALID_REPORT_GROUP_CHAT_ID');
+      }
+      updates.report_group_chat_id = cleaned;
+    }
+
+    if (patch.topics) {
+      for (const key of Object.keys(TOPIC_SETTING_KEYS) as ReportTopicKey[]) {
+        if (!(key in patch.topics)) continue;
+        const val = patch.topics[key];
+        if (val === null || val === undefined || val === 0) {
+          updates[TOPIC_SETTING_KEYS[key]] = '';
+        } else if (!Number.isSafeInteger(val) || val < 1 || val > 2_147_483_647) {
+          throw new Error(`INVALID_REPORT_TOPIC_ID:${key}`);
+        } else {
+          updates[TOPIC_SETTING_KEYS[key]] = String(val);
+        }
+      }
+    }
+
+    if (typeof patch.dailyReportEnabled === 'boolean') {
+      updates.daily_report_enabled = patch.dailyReportEnabled ? 'true' : 'false';
+    }
+
+    if (patch.dailyReportTime !== undefined) {
+      const cleanedTime = patch.dailyReportTime.trim();
+      if (!TIME_HHMM_RE.test(cleanedTime)) {
+        throw new Error('INVALID_DAILY_REPORT_TIME');
+      }
+      updates.daily_report_time = cleanedTime;
+    }
+
+    if (Object.keys(updates).length > 0) {
+      await this.translationService.updateSettings(updates);
+    }
+    return this.getConfig();
+  }
+
+  private async sendToTopic(
+    topic: ReportTopicKey,
+    text: string,
+    buttons?: ReportInlineButton[][]
+  ): Promise<boolean> {
+    if (!this.transport) return false;
+    const cfg = this.getConfig();
+    if (!cfg.chatId) return false;
+    const threadId = cfg.topics[topic] ?? undefined;
+    try {
+      await this.transport.sendMessage(cfg.chatId, text, {
+        parse_mode: 'Markdown',
+        ...(threadId ? { message_thread_id: threadId } : {}),
+        ...(buttons && buttons.length > 0 ? { reply_markup: { inline_keyboard: buttons } } : {}),
+      });
+      return true;
+    } catch (err) {
+      logger.warn(
+        { err, topic, chatId: cfg.chatId, threadId },
+        'Failed to post to Report Group topic'
+      );
+      return false;
+    }
+  }
+
+  async testTopic(topic: ReportTopicKey): Promise<{ ok: boolean; error?: string }> {
+    const cfg = this.getConfig();
+    if (!cfg.chatId) {
+      return { ok: false, error: 'REPORT_GROUP_NOT_CONFIGURED' };
+    }
+    if (!this.transport) {
+      return { ok: false, error: 'TRANSPORT_UNAVAILABLE' };
+    }
+    const threadId = cfg.topics[topic] ?? undefined;
+    try {
+      await this.transport.sendMessage(
+        cfg.chatId,
+        `✅ *تست اتصال گروه گزارش*\n\n• تاپیک: \`${topic}\`\n• Thread ID: \`${threadId ?? 'General'}\``,
+        {
+          parse_mode: 'Markdown',
+          ...(threadId ? { message_thread_id: threadId } : {}),
+        }
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'SEND_FAILED' };
+    }
+  }
+
+  async notifyPurchase(event: {
+    telegramId: number;
+    configUsername: string;
+    packageName: string;
+    amount: number;
+    gbAmount: number;
+    durationDays: number;
+    durationHours?: number;
+    source: 'telegram' | 'webapp';
+  }): Promise<boolean> {
+    if (!this.isConfigured()) return false;
+    const durationText =
+      event.durationHours && event.durationHours > 0
+        ? `${event.durationHours} ساعت`
+        : `${event.durationDays} روز`;
+    const text =
+      `🛍️ *خرید سرویس جدید*\n\n` +
+      `• کاربر: \`${event.telegramId}\`\n` +
+      `• سرویس: \`${escapeMd(event.configUsername)}\`\n` +
+      `• بسته: *${escapeMd(event.packageName)}* (${event.gbAmount} GB · ${durationText})\n` +
+      `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
+      `• کانال: \`${event.source}\``;
+    return this.sendToTopic('purchases', text, [
+      [{ text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` }],
+    ]);
+  }
+
+  async notifyRenewalOrAddon(event: {
+    telegramId: number;
+    configUsername: string;
+    kind: 'renew_config' | 'extra_gb' | 'extra_days';
+    packageName: string;
+    amount: number;
+    gbAmount?: number;
+    durationDays?: number;
+    queuedAsNextPlan?: boolean;
+    source: 'telegram' | 'webapp' | 'auto_renewal';
+  }): Promise<boolean> {
+    if (!this.isConfigured()) return false;
+    const heading =
+      event.kind === 'extra_gb'
+        ? '➕ *خرید حجم اضافه*'
+        : event.kind === 'extra_days'
+          ? '📅 *خرید زمان اضافه*'
+          : event.queuedAsNextPlan
+            ? '⏭️ *رزرو دورهٔ بعدی (Next Plan)*'
+            : '🔄 *تمدید سرویس*';
+    const text =
+      `${heading}\n\n` +
+      `• کاربر: \`${event.telegramId}\`\n` +
+      `• سرویس: \`${escapeMd(event.configUsername)}\`\n` +
+      `• بسته/افزونه: *${escapeMd(event.packageName)}*\n` +
+      `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
+      `• کانال: \`${event.source}\``;
+    return this.sendToTopic('renewals', text, [
+      [{ text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` }],
+    ]);
+  }
+
+  async notifyReceipt(event: {
+    receiptId: string;
+    shortId: string;
+    telegramId: number;
+    amount: number;
+    photoFileId?: string;
+    mediaType?: 'photo' | 'document';
+    cardSummary?: string | null;
+    duplicateOfReceiptId?: string | null;
+  }): Promise<boolean> {
+    if (!this.transport || !this.isConfigured()) return false;
+    const cfg = this.getConfig();
+    const threadId = cfg.topics.receipts ?? undefined;
+    const dupLine = event.duplicateOfReceiptId
+      ? `\n⚠️ *احتمال رسید تکراری* (مشابه \`${event.duplicateOfReceiptId}\`)`
+      : '';
+    const cardLine = event.cardSummary ? `\n• کارت مقصد: ${escapeMd(event.cardSummary)}` : '';
+    const caption =
+      `🧾 *رسید واریز جدید* (\`#${escapeMd(event.shortId)}\`)\n\n` +
+      `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
+      `• کاربر: \`${event.telegramId}\`${cardLine}${dupLine}`;
+
+    const buttons: ReportInlineButton[][] = [
+      [
+        { text: '✅ تأیید رسید', callback_data: `receipt:quick_approve:${event.receiptId}` },
+        { text: '❌ رد رسید', callback_data: `receipt:reject_prompt:${event.receiptId}` },
+      ],
+      [
+        { text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` },
+        { text: '📋 صف رسیدها', callback_data: 'adm:rcpt:q:1' },
+      ],
+    ];
+
+    try {
+      if (event.photoFileId && event.mediaType === 'document' && this.transport.sendDocument) {
+        await this.transport.sendDocument(cfg.chatId, event.photoFileId, {
+          caption,
+          parse_mode: 'Markdown',
+          ...(threadId ? { message_thread_id: threadId } : {}),
+          reply_markup: { inline_keyboard: buttons },
+        });
+        return true;
+      }
+      if (event.photoFileId && this.transport.sendPhoto) {
+        await this.transport.sendPhoto(cfg.chatId, event.photoFileId, {
+          caption,
+          parse_mode: 'Markdown',
+          ...(threadId ? { message_thread_id: threadId } : {}),
+          reply_markup: { inline_keyboard: buttons },
+        });
+        return true;
+      }
+    } catch (err) {
+      logger.warn(
+        { err, receiptId: event.receiptId },
+        'Report Group media receipt failed; falling back to text'
+      );
+    }
+
+    return this.sendToTopic('receipts', caption, buttons);
+  }
+
+  async notifyErrorOrManualReview(event: {
+    title: string;
+    body: string;
+    telegramId?: number;
+    actionButtons?: ReportInlineButton[][];
+  }): Promise<boolean> {
+    if (!this.isConfigured()) return false;
+    const text = `🚨 *${escapeMd(event.title)}*\n\n${event.body}`;
+    const buttons: ReportInlineButton[][] = event.actionButtons ?? [
+      [
+        { text: '🛠️ بررسی دستی', callback_data: 'adm:cln:mr' },
+        ...(event.telegramId
+          ? [{ text: '👤 پروندهٔ کاربر', callback_data: `adm:usr:v:${event.telegramId}` }]
+          : []),
+      ],
+    ];
+    return this.sendToTopic('errors', text, buttons);
+  }
+
+  async notifyBackupSummary(event: {
+    success: boolean;
+    fileName?: string;
+    sizeBytes?: number;
+    error?: string;
+  }): Promise<boolean> {
+    if (!this.isConfigured()) return false;
+    const sizeMb = event.sizeBytes ? `${(event.sizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—';
+    const text = event.success
+      ? `💾 *بکاپ دیتابیس تکمیل شد*\n\n• فایل: \`${escapeMd(event.fileName ?? 'backup')}\`\n• حجم: *${sizeMb}*`
+      : `🚨 *خطا در بکاپ خودکار*\n\n• جزئیات: \`${escapeMd((event.error ?? 'Unknown').slice(0, 180))}\``;
+    return this.sendToTopic('backups', text);
+  }
+
+  async buildDailyReportMetrics(
+    now: Date = new Date(),
+    timezone = 'Asia/Tehran',
+    windowMode: 'previous_day' | 'rolling_24h' = 'previous_day'
+  ): Promise<DailyReportMetrics> {
+    const db = getDb();
+    const { dateLabel, windowStart, windowEnd, prevStart, prevEnd } = resolveDailyReportWindow(
+      now,
+      timezone,
+      windowMode
+    );
+
+    const sumReceipts = async (from: Date, to: Date): Promise<number> => {
+      const [row] = await db
+        .select({ total: sql<number>`coalesce(sum(${topupReceipts.amount}), 0)` })
+        .from(topupReceipts)
+        .where(
+          and(
+            eq(topupReceipts.status, 'approved'),
+            gte(topupReceipts.updatedAt, from),
+            lt(topupReceipts.updatedAt, to)
+          )
+        );
+      return dbIntegerToSafeNumber(row?.total ?? 0, 'daily_manual_receipts');
+    };
+
+    const sumOrdersByProvider = async (provider: string, from: Date, to: Date): Promise<number> => {
+      const [row] = await db
+        .select({
+          total: sql<number>`coalesce(sum(coalesce(${paymentOrders.creditedAmount}, ${paymentOrders.payableAmount})), 0)`,
+        })
+        .from(paymentOrders)
+        .where(
+          and(
+            eq(paymentOrders.provider, provider),
+            eq(paymentOrders.status, 'completed'),
+            gte(paymentOrders.completedAt, from),
+            lt(paymentOrders.completedAt, to)
+          )
+        );
+      return dbIntegerToSafeNumber(row?.total ?? 0, `daily_${provider}`);
+    };
+
+    const [
+      manualReceipts,
+      prevManualReceipts,
+      forapp,
+      prevForapp,
+      nowpayments,
+      prevNowpayments,
+      intentRows,
+      topPkgRows,
+      newUsersRow,
+      trialsRow,
+      activeServicesRow,
+      pendingReceiptsRow,
+      manualReviewRow,
+      unmatchedForappRow,
+      openFraudFlagsRow,
+    ] = await Promise.all([
+      sumReceipts(windowStart, windowEnd),
+      sumReceipts(prevStart, prevEnd),
+      sumOrdersByProvider('forapp_card', windowStart, windowEnd),
+      sumOrdersByProvider('forapp_card', prevStart, prevEnd),
+      sumOrdersByProvider('nowpayments', windowStart, windowEnd),
+      sumOrdersByProvider('nowpayments', prevStart, prevEnd),
+      db
+        .select({
+          type: purchaseIntents.type,
+          cnt: count(),
+          rev: sql<number>`coalesce(sum(${purchaseIntents.amount}), 0)`,
+        })
+        .from(purchaseIntents)
+        .where(
+          and(
+            eq(purchaseIntents.status, 'completed'),
+            isNull(purchaseIntents.refundedAt),
+            gte(purchaseIntents.createdAt, windowStart),
+            lt(purchaseIntents.createdAt, windowEnd)
+          )
+        )
+        .groupBy(purchaseIntents.type),
+      db
+        .select({
+          packageName: purchaseIntents.packageName,
+          cnt: count(),
+          rev: sql<number>`coalesce(sum(${purchaseIntents.amount}), 0)`,
+        })
+        .from(purchaseIntents)
+        .where(
+          and(
+            eq(purchaseIntents.status, 'completed'),
+            isNull(purchaseIntents.refundedAt),
+            gte(purchaseIntents.createdAt, windowStart),
+            lt(purchaseIntents.createdAt, windowEnd)
+          )
+        )
+        .groupBy(purchaseIntents.packageName)
+        .orderBy(desc(count()))
+        .limit(5),
+      db
+        .select({ value: count() })
+        .from(users)
+        .where(and(gte(users.createdAt, windowStart), lt(users.createdAt, windowEnd))),
+      db
+        .select({ value: count() })
+        .from(trialClaims)
+        .where(
+          and(
+            eq(trialClaims.status, 'completed'),
+            gte(trialClaims.createdAt, windowStart),
+            lt(trialClaims.createdAt, windowEnd)
+          )
+        ),
+      db.select({ value: count() }).from(userConfigs).where(eq(userConfigs.panelStatus, 'active')),
+      db.select({ value: count() }).from(topupReceipts).where(eq(topupReceipts.status, 'pending')),
+      db
+        .select({ value: count() })
+        .from(purchaseIntents)
+        .where(eq(purchaseIntents.status, 'needs_manual_review')),
+      db
+        .select({ value: count() })
+        .from(forappDeposits)
+        .where(eq(forappDeposits.status, 'unmatched')),
+      db
+        .select({ value: count() })
+        .from(referralFraudFlags)
+        .where(eq(referralFraudFlags.status, 'open')),
+    ]);
+
+    const total = manualReceipts + forapp + nowpayments;
+    const prevTotal = prevManualReceipts + prevForapp + prevNowpayments;
+
+    let newCount = 0;
+    let newRevenue = 0;
+    let renewCount = 0;
+    let renewRevenue = 0;
+    let addonCount = 0;
+    let addonRevenue = 0;
+
+    for (const r of intentRows) {
+      const c = dbIntegerToSafeNumber(r.cnt ?? 0, 'daily_intent_cnt');
+      const rev = dbIntegerToSafeNumber(r.rev ?? 0, 'daily_intent_rev');
+      if (r.type === 'new_config') {
+        newCount += c;
+        newRevenue += rev;
+      } else if (r.type === 'renew_config') {
+        renewCount += c;
+        renewRevenue += rev;
+      } else if (r.type === 'extra_gb' || r.type === 'extra_days') {
+        addonCount += c;
+        addonRevenue += rev;
+      }
+    }
+
+    return {
+      dateLabel,
+      timezone,
+      inflows: {
+        manualReceipts,
+        forapp,
+        nowpayments,
+        total,
+        prevManualReceipts,
+        prevForapp,
+        prevNowpayments,
+        prevTotal,
+        deltaPercent: computePercentDelta(total, prevTotal),
+      },
+      orders: {
+        newCount,
+        newRevenue,
+        renewCount,
+        renewRevenue,
+        addonCount,
+        addonRevenue,
+      },
+      topPackages: topPkgRows
+        .filter((p) => Boolean(p.packageName))
+        .map((p) => ({
+          packageName: p.packageName!,
+          count: dbIntegerToSafeNumber(p.cnt ?? 0, 'top_pkg_cnt'),
+          revenue: dbIntegerToSafeNumber(p.rev ?? 0, 'top_pkg_rev'),
+        })),
+      growth: {
+        newUsers: dbIntegerToSafeNumber(newUsersRow[0]?.value ?? 0, 'daily_new_users'),
+        trialsClaimed: dbIntegerToSafeNumber(trialsRow[0]?.value ?? 0, 'daily_trials'),
+        activeServices: dbIntegerToSafeNumber(activeServicesRow[0]?.value ?? 0, 'active_services'),
+      },
+      pendingQueues: {
+        pendingReceipts: dbIntegerToSafeNumber(pendingReceiptsRow[0]?.value ?? 0, 'pending_rcpts'),
+        manualReviewIntents: dbIntegerToSafeNumber(manualReviewRow[0]?.value ?? 0, 'manual_rev'),
+        unmatchedForappDeposits: dbIntegerToSafeNumber(
+          unmatchedForappRow[0]?.value ?? 0,
+          'unmatched_forapp'
+        ),
+        openReferralFraudFlags: dbIntegerToSafeNumber(openFraudFlagsRow[0]?.value ?? 0, 'open_rff'),
+      },
+    };
+  }
+
+  formatDailyReportMessage(metrics: DailyReportMetrics, locale: 'fa' | 'en' = 'fa'): string {
+    const nf = new Intl.NumberFormat(locale === 'fa' ? 'fa-IR' : 'en-US');
+    const fmt = (n: number) => nf.format(n);
+    const fmtDelta = (curr: number, prev: number): string => {
+      const pct = computePercentDelta(curr, prev);
+      if (pct === null) return '';
+      const sign = pct > 0 ? '+' : '';
+      return ` (${sign}${pct}%)`;
+    };
+
+    if (locale === 'en') {
+      const topLines =
+        metrics.topPackages.length > 0
+          ? metrics.topPackages
+              .map(
+                (p, i) =>
+                  `${i + 1}. ${escapeMd(p.packageName)} — *${fmt(p.count)}* (${fmt(p.revenue)} Toman)`
+              )
+              .join('\n')
+          : '—';
+      return (
+        `📊 *Daily Business Report — ${metrics.dateLabel}*\n\n` +
+        `💰 *Cash Inflows:* *${fmt(metrics.inflows.total)} Toman*${fmtDelta(metrics.inflows.total, metrics.inflows.prevTotal)}\n` +
+        `• Card Receipts: ${fmt(metrics.inflows.manualReceipts)} Toman${fmtDelta(metrics.inflows.manualReceipts, metrics.inflows.prevManualReceipts)}\n` +
+        `• ForApp Auto: ${fmt(metrics.inflows.forapp)} Toman${fmtDelta(metrics.inflows.forapp, metrics.inflows.prevForapp)}\n` +
+        `• NOWPayments: ${fmt(metrics.inflows.nowpayments)} Toman${fmtDelta(metrics.inflows.nowpayments, metrics.inflows.prevNowpayments)}\n\n` +
+        `🛒 *Orders:*\n` +
+        `• New: *${fmt(metrics.orders.newCount)}* (${fmt(metrics.orders.newRevenue)} Toman)\n` +
+        `• Renewals: *${fmt(metrics.orders.renewCount)}* (${fmt(metrics.orders.renewRevenue)} Toman)\n` +
+        `• Add-ons (GB/Days): *${fmt(metrics.orders.addonCount)}* (${fmt(metrics.orders.addonRevenue)} Toman)\n\n` +
+        `🏆 *Top Packages:*\n${topLines}\n\n` +
+        `👥 *Users & Services:* New: *${fmt(metrics.growth.newUsers)}* · Trials: *${fmt(metrics.growth.trialsClaimed)}* · Active: *${fmt(metrics.growth.activeServices)}*\n` +
+        `⏳ *Pending Queues:* Receipts: *${fmt(metrics.pendingQueues.pendingReceipts)}* · Manual Review: *${fmt(metrics.pendingQueues.manualReviewIntents)}* · ForApp Unmatched: *${fmt(metrics.pendingQueues.unmatchedForappDeposits)}* · Fraud Flags: *${fmt(metrics.pendingQueues.openReferralFraudFlags)}*`
+      );
+    }
+
+    const topLines =
+      metrics.topPackages.length > 0
+        ? metrics.topPackages
+            .map(
+              (p, i) =>
+                `${fmt(i + 1)}. ${escapeMd(p.packageName)} — *${fmt(p.count)}* (${fmt(p.revenue)} تومان)`
+            )
+            .join('\n')
+        : '—';
+    return (
+      `📊 *گزارش روزانهٔ فروش و عملیات — ${metrics.dateLabel}*\n\n` +
+      `💰 *ورودی نقدی کل:* *${fmt(metrics.inflows.total)} تومان*${fmtDelta(metrics.inflows.total, metrics.inflows.prevTotal)}\n` +
+      `• رسید کارت‌به‌کارت: ${fmt(metrics.inflows.manualReceipts)} تومان${fmtDelta(metrics.inflows.manualReceipts, metrics.inflows.prevManualReceipts)}\n` +
+      `• واریز خودکار ForApp: ${fmt(metrics.inflows.forapp)} تومان${fmtDelta(metrics.inflows.forapp, metrics.inflows.prevForapp)}\n` +
+      `• درگاه کریپتو NOWPayments: ${fmt(metrics.inflows.nowpayments)} تومان${fmtDelta(metrics.inflows.nowpayments, metrics.inflows.prevNowpayments)}\n\n` +
+      `🛒 *سفارش‌ها:*\n` +
+      `• خرید جدید: *${fmt(metrics.orders.newCount)}* (${fmt(metrics.orders.newRevenue)} تومان)\n` +
+      `• تمدید: *${fmt(metrics.orders.renewCount)}* (${fmt(metrics.orders.renewRevenue)} تومان)\n` +
+      `• حجم/زمان اضافه: *${fmt(metrics.orders.addonCount)}* (${fmt(metrics.orders.addonRevenue)} تومان)\n\n` +
+      `🏆 *پرفروش‌ترین بسته‌ها:*\n${topLines}\n\n` +
+      `👥 *کاربران و سرویس‌ها:* کاربران جدید: *${fmt(metrics.growth.newUsers)}* · تست رایگان: *${fmt(metrics.growth.trialsClaimed)}* · سرویس فعال: *${fmt(metrics.growth.activeServices)}*\n` +
+      `⏳ *صف‌های منتظر اقدام:* رسید: *${fmt(metrics.pendingQueues.pendingReceipts)}* · بررسی دستی: *${fmt(metrics.pendingQueues.manualReviewIntents)}* · ForApp تطبیق‌نخورده: *${fmt(metrics.pendingQueues.unmatchedForappDeposits)}* · ضدتقلب رفرال: *${fmt(metrics.pendingQueues.openReferralFraudFlags)}*`
+    );
+  }
+
+  async sendDailyReport(
+    options: {
+      now?: Date;
+      timezone?: string;
+      force?: boolean;
+      windowMode?: 'previous_day' | 'rolling_24h';
+      fallbackAdminIds?: readonly number[];
+    } = {}
+  ): Promise<{ sent: boolean; metrics: DailyReportMetrics }> {
+    const now = options.now ?? new Date();
+    const timezone = options.timezone ?? 'Asia/Tehran';
+    const cfg = this.getConfig();
+    const { dateStr } = getLocalDateAndTime(now, timezone);
+
+    const metrics = await this.buildDailyReportMetrics(
+      now,
+      timezone,
+      options.windowMode ?? (options.force ? 'rolling_24h' : 'previous_day')
+    );
+
+    if (!options.force && cfg.dailyReportLastSentDate === dateStr) {
+      return { sent: false, metrics };
+    }
+
+    const locale =
+      typeof this.translationService.getDefaultLocale === 'function' &&
+      this.translationService.getDefaultLocale() === 'en'
+        ? 'en'
+        : 'fa';
+    const text = this.formatDailyReportMessage(metrics, locale);
+
+    let delivered = false;
+    if (cfg.chatId) {
+      delivered = await this.sendToTopic('daily_report', text);
+    } else if (this.transport && options.fallbackAdminIds && options.fallbackAdminIds.length > 0) {
+      for (const adminId of options.fallbackAdminIds) {
+        try {
+          await this.transport.sendMessage(adminId, text, { parse_mode: 'Markdown' });
+          delivered = true;
+        } catch (err) {
+          logger.warn({ err, adminId }, 'Failed to deliver daily report to fallback admin DM');
+        }
+      }
+    }
+
+    if (delivered && !options.force) {
+      await this.translationService.updateSettings({ daily_report_last_sent_date: dateStr });
+    }
+
+    return { sent: delivered, metrics };
+  }
+}

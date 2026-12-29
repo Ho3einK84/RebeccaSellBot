@@ -2505,4 +2505,21 @@ export const FA_TEXTS: Record<string, string> = {
   admin_user_rff_already_resolved: 'این گزارش ضدتقلب قبلاً بررسی شده است.',
   admin_user_rff_approve_btn: '✅ تأیید و آزادسازی',
   admin_user_rff_reject_btn: '🚫 رد و حفظ تعلیق',
+
+  // v0.9.5 آموزش اتصال ساختاربندی‌شده
+  menu_tutorials: '📘 آموزش اتصال',
+  tutorial_menu_title: 'آموزش اتصال',
+  tutorial_menu_subtitle:
+    'سیستم‌عامل دستگاه خود را انتخاب کنید تا راهنمای گام‌به‌گام نمایش داده شود.',
+  tutorial_os_android: '🤖 اندروید (Android)',
+  tutorial_os_ios: '🍎 آیفون (iOS)',
+  tutorial_os_windows: '🪟 ویندوز (Windows)',
+  tutorial_os_macos: '💻 مک (macOS)',
+  tutorial_os_subtitle: 'اپلیکیشن دلخواه را انتخاب کنید تا لینک نصب و مراحل اتصال را ببینید.',
+  tutorial_recommended_badge: 'پیشنهادی',
+  tutorial_install_button: '⬇️ دانلود و نصب اپلیکیشن',
+  tutorial_smart_connect_button: '⚡ اتصال هوشمند در مینی‌اپ',
+  tutorial_back_os: '‹ فهرست اپلیکیشن‌ها',
+  tutorial_back_menu: '‹ تغییر سیستم‌عامل',
+  tutorial_empty: 'هنوز راهنمای اتصالی برای این سیستم‌عامل فعال نشده است.',
 };

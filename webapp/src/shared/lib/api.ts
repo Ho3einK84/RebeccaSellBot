@@ -127,6 +127,10 @@ import type {
   UpdateAdminPurchaseGiftPayload,
   AdminReferralFraudResponse,
   AdminReferralFraudSettingsDto,
+  AdminReportGroupConfigDto,
+  AdminReportTopicKey,
+  UpdateAdminReportGroupPayload,
+  DeviceTutorialAppDto,
 } from '@/shared/types/admin.js';
 import type {
   UserBootstrapResponse,
@@ -170,6 +174,7 @@ import type {
   TrialClaimResponse,
   LuckyWheelStatusResponse,
   LuckyWheelSpinResponse,
+  UserTutorialsResponse,
 } from '@/shared/types/userPortal.js';
 
 import { withBasePath } from './basePath.js';
@@ -1965,4 +1970,49 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
+
+  // ── v0.9.5 Telegram Report Group & Device Tutorials ──
+  getAdminReportGroup: (): Promise<{ config: AdminReportGroupConfigDto }> =>
+    request<{ config: AdminReportGroupConfigDto }>('/api/admin/report-group'),
+
+  updateAdminReportGroup: (
+    payload: UpdateAdminReportGroupPayload
+  ): Promise<{ config: AdminReportGroupConfigDto }> =>
+    request<{ config: AdminReportGroupConfigDto }>('/api/admin/report-group', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  testAdminReportGroupTopic: (
+    topic: AdminReportTopicKey
+  ): Promise<{ ok: boolean; error?: string }> =>
+    request<{ ok: boolean; error?: string }>('/api/admin/report-group/test', {
+      method: 'POST',
+      body: JSON.stringify({ topic }),
+    }),
+
+  sendAdminDailyReportNow: (): Promise<{ sent: boolean; metrics: unknown }> =>
+    request<{ sent: boolean; metrics: unknown }>('/api/admin/report-group/send-daily-now', {
+      method: 'POST',
+      timeoutMs: 45_000,
+    }),
+
+  getAdminTutorials: (): Promise<{ tutorials: DeviceTutorialAppDto[] }> =>
+    request<{ tutorials: DeviceTutorialAppDto[] }>('/api/admin/tutorials'),
+
+  updateAdminTutorials: (
+    tutorials: DeviceTutorialAppDto[]
+  ): Promise<{ tutorials: DeviceTutorialAppDto[] }> =>
+    request<{ tutorials: DeviceTutorialAppDto[] }>('/api/admin/tutorials', {
+      method: 'PUT',
+      body: JSON.stringify({ tutorials }),
+    }),
+
+  resetAdminTutorials: (): Promise<{ tutorials: DeviceTutorialAppDto[] }> =>
+    request<{ tutorials: DeviceTutorialAppDto[] }>('/api/admin/tutorials/reset', {
+      method: 'POST',
+    }),
+
+  getUserTutorials: (): Promise<UserTutorialsResponse> =>
+    request<UserTutorialsResponse>('/api/user/tutorials'),
 };

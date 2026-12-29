@@ -2513,4 +2513,21 @@ export const EN_TEXTS: Record<string, string> = {
   admin_user_rff_already_resolved: 'This referral anti-fraud flag was already resolved.',
   admin_user_rff_approve_btn: '✅ Approve & Release',
   admin_user_rff_reject_btn: '🚫 Reject & Keep Suspended',
+
+  // v0.9.5 Structured Device Tutorials
+  menu_tutorials: '📘 Connection Guides',
+  tutorial_menu_title: 'Connection Guides',
+  tutorial_menu_subtitle:
+    'Select your device operating system for step-by-step setup instructions.',
+  tutorial_os_android: '🤖 Android',
+  tutorial_os_ios: '🍎 iOS',
+  tutorial_os_windows: '🪟 Windows',
+  tutorial_os_macos: '💻 macOS',
+  tutorial_os_subtitle: 'Choose your preferred app to view download link and setup steps.',
+  tutorial_recommended_badge: 'Recommended',
+  tutorial_install_button: '⬇️ Download / Install App',
+  tutorial_smart_connect_button: '⚡ Smart Connect in Mini App',
+  tutorial_back_os: '‹ Back to Apps',
+  tutorial_back_menu: '‹ All Platforms',
+  tutorial_empty: 'No connection guides are enabled for this platform yet.',
 };

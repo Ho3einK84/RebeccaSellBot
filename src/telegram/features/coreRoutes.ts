@@ -35,6 +35,7 @@ import { registerPurchaseRoutes } from './purchaseRoutes.js';
 import { registerPaymentOrderRoutes } from './paymentOrderRoutes.js';
 import { registerConfigRoutes } from './configRoutes.js';
 import { registerLuckyWheelRoutes } from './luckyWheelRoutes.js';
+import { registerTutorialRoutes } from './tutorialRoutes.js';
 import {
   handlePhoneVerificationCancel,
   handleStatelessPhoneContact,
@@ -67,6 +68,7 @@ export function registerCoreRoutes(bot: Bot<MenuContext>, services: BotServices)
   registerPaymentOrderRoutes(bot, services);
   registerConfigRoutes(bot, services);
   registerLuckyWheelRoutes(bot, services);
+  registerTutorialRoutes(bot);
 
   // Stateless one-step phone contact handler (both bot ReplyKeyboard and Mini App
   // `WebApp.requestContact()`). Never routes through `@grammyjs/conversations`, so

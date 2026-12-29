@@ -1003,6 +1003,19 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     }
 
     await recordCheckoutCompleted(ctx.services.purchaseCheckoutService, checkout.id);
+    void ctx.services.reportGroupService
+      ?.notifyRenewalOrAddon({
+        telegramId: checkout.telegramId,
+        configUsername: result.configUsername,
+        kind: 'renew_config',
+        packageName: checkout.packageName,
+        amount: checkout.quotedAmount,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
+        source: 'telegram',
+      })
+      .catch(() => {});
     const isAdminActingForOtherSuccess = isAdmin && config.telegramId !== ctx.from.id;
     if (!isAdminActingForOtherSuccess) {
       trackFunnelEvent('purchase_confirm');
@@ -1997,6 +2010,18 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
       });
       await recordCheckoutCompleted(ctx.services.purchaseCheckoutService, checkout.id);
+      void ctx.services.reportGroupService
+        ?.notifyRenewalOrAddon({
+          telegramId: checkout.telegramId,
+          configUsername: config.configUsername,
+          kind: checkout.kind,
+          packageName: checkout.packageName,
+          amount: checkout.quotedAmount,
+          gbAmount: checkout.gbAmount,
+          durationDays: checkout.durationDays,
+          source: 'telegram',
+        })
+        .catch(() => {});
       await renderSubscriptionScreen(
         ctx,
         buildUserScreen({

@@ -34,6 +34,8 @@ import { ScheduledMessageDeletionService } from './domain/services/ScheduledMess
 import { UserGroupService } from './domain/services/UserGroupService.js';
 import { PurchaseGiftService } from './domain/services/PurchaseGiftService.js';
 import { ReferralFraudService } from './domain/services/ReferralFraudService.js';
+import { ReportGroupService } from './domain/services/ReportGroupService.js';
+import { TutorialService } from './domain/services/TutorialService.js';
 import { InventoryService } from './domain/services/InventoryService.js';
 import { PendingUsernameGrantService } from './domain/services/PendingUsernameGrantService.js';
 import { ChannelPostService } from './domain/services/ChannelPostService.js';
@@ -100,6 +102,7 @@ import {
   stopScheduledMessageDeletionJob,
 } from './jobs/scheduledMessageDeletion.js';
 import { startDataPruningWorker, stopDataPruningWorker } from './jobs/dataPruning.js';
+import { startDailyReportCron, stopDailyReportCron } from './jobs/dailyReport.js';
 import { jobRunner } from './jobs/workerRuntime.js';
 import { waitForDetachedTelegramTasks } from './telegram/detachedTasks.js';
 
@@ -306,6 +309,7 @@ function stopScheduledWorkers(): void {
   stopForAppFallbackNudgeJob();
   stopScheduledMessageDeletionJob();
   stopDataPruningWorker();
+  stopDailyReportCron();
   stopFunnelTelemetryFlusher();
 }
 
@@ -459,6 +463,8 @@ async function main() {
   referralFraudService.registerInvalidationHook((telegramId) =>
     walletService.invalidateUserCache(telegramId)
   );
+  const reportGroupService = new ReportGroupService(translationService);
+  const tutorialService = new TutorialService(translationService);
   walletService.setReferralFraudService(referralFraudService);
   referralService.setReferralFraudService(referralFraudService);
   userGroupService.registerInvalidationHook((telegramId) =>
@@ -744,6 +750,8 @@ async function main() {
     cleanupService,
     purchaseGiftService,
     referralFraudService,
+    reportGroupService,
+    tutorialService,
     supportUrl: config.SUPPORT_URL,
     webAppUrl: currentWebAppUrl,
     webAppManagedExternally: isExternalAppManaged,
@@ -767,6 +775,11 @@ async function main() {
   services.botUsername = bot.botInfo.username;
   services.botApi = bot.api;
   botApiRef.current = bot.api;
+  reportGroupService.attachTransport({
+    sendMessage: (chatId, text, opts) => bot.api.sendMessage(chatId, text, opts),
+    sendPhoto: (chatId, fileId, opts) => bot.api.sendPhoto(chatId, fileId, opts),
+    sendDocument: (chatId, fileId, opts) => bot.api.sendDocument(chatId, fileId, opts),
+  });
 
   // Wire centralized operational admin alerts & Prometheus telemetry collectors
   const adminAlertService = new AdminAlertService();
@@ -816,11 +829,29 @@ async function main() {
       attempts: alert.retryCount,
       reason: alert.reason,
     });
+    void reportGroupService
+      .notifyErrorOrManualReview({
+        title: 'نیاز به بررسی دستی تراکنش',
+        body:
+          `• نوع: \`${alert.kind}\`\n` +
+          `• شناسه: \`${alert.intentId}\`\n` +
+          `• کاربر: \`${alert.telegramId}\`\n` +
+          `• سرویس: \`${alert.configUsername ?? '—'}\`\n` +
+          `• دلیل: ${alert.reason}`,
+        telegramId: alert.telegramId,
+      })
+      .catch(() => {});
   });
 
   backupService.registerAlertHooks({
     onFailure: async (errMsg) => {
       await adminAlertService.notifyBackupFailure(errMsg);
+      void reportGroupService
+        .notifyErrorOrManualReview({
+          title: 'خطا در بکاپ خودکار',
+          body: `\`${errMsg.slice(0, 220)}\``,
+        })
+        .catch(() => {});
     },
     onSizeWarning: async (sizeBytes, limitBytes) => {
       await adminAlertService.notifyBackupSizeWarning(sizeBytes, limitBytes);
@@ -856,6 +887,34 @@ async function main() {
         .sendMessage(adminId, msg, { parse_mode: 'Markdown', reply_markup: kb })
         .catch(() => {});
     }
+    void reportGroupService
+      .notifyErrorOrManualReview({
+        title: 'هشدار ضدتقلب رفرال',
+        body:
+          `• معرف: \`${alert.referrerTelegramId}\`\n` +
+          `• الگو: ${reasonLabel}${heldLine}\n` +
+          `• شناسهٔ گزارش: \`${alert.flagId}\``,
+        telegramId: alert.referrerTelegramId,
+        actionButtons: [
+          [
+            {
+              text: translationService.get('admin_user_rff_approve_btn', 'fa'),
+              callback_data: `adm:rff:ok:${alert.flagId}`,
+            },
+            {
+              text: translationService.get('admin_user_rff_reject_btn', 'fa'),
+              callback_data: `adm:rff:rej:${alert.flagId}`,
+            },
+          ],
+          [
+            {
+              text: '👤 پروندهٔ کاربر',
+              callback_data: `adm:usr:v:${alert.referrerTelegramId}`,
+            },
+          ],
+        ],
+      })
+      .catch(() => {});
   });
 
   startNotifierCron(panelRegistry, translationService, bot.api, purchaseGiftService);
@@ -873,6 +932,7 @@ async function main() {
   startAutoRenewalCron(panelRegistry, walletService, pricingService, translationService, bot.api, {
     userGroupService,
     catalogDiscountService,
+    reportGroupService,
   });
   const resolveRuntimeWebAppUrl = () => {
     if (isExternalAppManaged && config.WEBAPP_URL) {
@@ -895,7 +955,12 @@ async function main() {
     configService,
     translationService,
   });
-  startBackupCron(backupService, bot.api);
+  startBackupCron(backupService, bot.api, undefined, reportGroupService);
+  startDailyReportCron({
+    reportGroupService,
+    timezone: config.TIMEZONE || process.env.TZ || 'Asia/Tehran',
+    getAdminIds: () => adminService.adminIds,
+  });
   startFirstUseNudgeJob({
     panels: panelRegistry,
     translationService,

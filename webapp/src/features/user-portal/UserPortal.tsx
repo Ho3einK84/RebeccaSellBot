@@ -64,6 +64,9 @@ const QrCodeModal = lazy(() =>
 const CheckoutModal = lazy(() =>
   import('./components/CheckoutModal.js').then((m) => ({ default: m.CheckoutModal }))
 );
+const UserTutorialsModal = lazy(() =>
+  import('./components/TutorialsModal.js').then((m) => ({ default: m.UserTutorialsModal }))
+);
 
 interface UserPortalProps {
   user: TelegramWebAppUser;
@@ -192,6 +195,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
   const [trialResult, setTrialResult] = useState<TrialClaimResponse | null>(null);
   const [walletDeficit, setWalletDeficit] = useState<WalletDeficitContext | null>(null);
+  const [isTutorialsOpen, setIsTutorialsOpen] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   useEffect(() => {
@@ -740,6 +744,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   onOpenService={handleOpenServiceFromDashboard}
                   onRenewConfig={handleOpenRenewalModal}
                   onTrialClaimed={(res) => setTrialResult(res)}
+                  onOpenTutorials={() => setIsTutorialsOpen(true)}
                   onNotify={(msg, type) => notify(msg, type ?? 'success')}
                 />
               )}
@@ -775,6 +780,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                     onGoToShop={() => switchTab('shop')}
                     onRenewConfig={handleOpenRenewalModal}
                     onTrialClaimed={(res) => setTrialResult(res)}
+                    onOpenTutorials={() => setIsTutorialsOpen(true)}
                     onNotify={(msg, type) => notify(msg, type ?? 'success')}
                   />
                 )}
@@ -915,10 +921,21 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               switchTab('wallet');
             }}
             onGoToServices={() => switchTab('services')}
+            onOpenTutorials={() => setIsTutorialsOpen(true)}
             onSuccess={(msg) => {
               setWalletDeficit(null);
               notify(msg, 'success');
             }}
+          />
+        )}
+
+        {/* Structured OS Device Tutorials Modal */}
+        {isTutorialsOpen && (
+          <UserTutorialsModal
+            isOpen={isTutorialsOpen}
+            onClose={() => setIsTutorialsOpen(false)}
+            configs={configs}
+            onNotify={(msg, type) => notify(msg, type ?? 'success')}
           />
         )}
       </Suspense>

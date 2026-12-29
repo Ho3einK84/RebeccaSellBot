@@ -257,6 +257,7 @@ const USER_HOME_NAV_PREFIXES = [
   'registration_',
   'user_group_',
   'version_',
+  'tutorial_',
 ] as const;
 
 const USER_HOME_NAV_EXACT = new Set([

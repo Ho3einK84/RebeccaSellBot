@@ -1412,6 +1412,9 @@ export async function createWebAppServer(
             : undefined),
         purchaseGiftService: services.purchaseGiftService,
         referralFraudService: services.referralFraudService,
+        reportGroupService: services.reportGroupService,
+        tutorialService: services.tutorialService,
+        timezone: config.TIMEZONE || process.env.TZ || 'Asia/Tehran',
       });
 
       registerAdminGroupRoutes(scoped, {
@@ -1590,6 +1593,8 @@ export async function createWebAppServer(
         catalogDiscountService: resolvedCatalogDiscountService,
         purchaseGiftService: services.purchaseGiftService,
         referralFraudService: services.referralFraudService,
+        reportGroupService: services.reportGroupService,
+        tutorialService: services.tutorialService,
       });
 
       registerUserRoutes(scoped, {
@@ -1617,6 +1622,8 @@ export async function createWebAppServer(
         inventoryService: services.inventoryService,
         userGroupService: services.userGroupService,
         purchaseGiftService: services.purchaseGiftService,
+        reportGroupService: services.reportGroupService,
+        tutorialService: services.tutorialService,
         purchaseCheckoutService: services.purchaseCheckoutService,
         catalogDiscountService: resolvedCatalogDiscountService,
         contactVerificationService: resolvedContactVerificationService,

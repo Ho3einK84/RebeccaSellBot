@@ -581,6 +581,7 @@ export function registerUserWalletRoutes(
             userService: options.userService,
             translationService: ts,
             adminIds,
+            reportGroupService: options.reportGroupService,
           },
           {
             receiptId: submitted.receiptId,

@@ -1375,6 +1375,37 @@ export function registerUserShopRoutes(
         await safeRecordCheckoutCompleted(options.purchaseCheckoutService, checkout.id);
         trackFunnelEvent('purchase_confirm');
 
+        if (options.reportGroupService) {
+          if (!isExistingConfigOp) {
+            void options.reportGroupService
+              .notifyPurchase({
+                telegramId,
+                configUsername: result.configUsername,
+                packageName: checkout.packageName,
+                amount: checkout.quotedAmount,
+                gbAmount: checkout.gbAmount,
+                durationDays: checkout.durationDays,
+                ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
+                source: 'webapp',
+              })
+              .catch(() => {});
+          } else {
+            void options.reportGroupService
+              .notifyRenewalOrAddon({
+                telegramId,
+                configUsername: result.configUsername,
+                kind: checkoutKind as 'renew_config' | 'extra_gb' | 'extra_days',
+                packageName: checkout.packageName,
+                amount: checkout.quotedAmount,
+                gbAmount: checkout.gbAmount,
+                durationDays: checkout.durationDays,
+                queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
+                source: 'webapp',
+              })
+              .catch(() => {});
+          }
+        }
+
         // Award qualifying purchase / early-renewal gifts (non-blocking on error, idempotent by intentId)
         const grantedGifts =
           !isAddon &&

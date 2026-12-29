@@ -166,9 +166,25 @@ export function configureBotRuntime(
   });
 
   // Financial and administrative flows are private-chat only. Group updates
-  // never create sessions or expose account details to other participants.
+  // never create sessions or expose account details to other participants,
+  // EXCEPT authorized admin inline action callbacks inside the configured Report Group.
   bot.use(async (ctx, next) => {
     if (!ctx.chat || ctx.chat.type === 'private') return next();
+    const cbData = ctx.callbackQuery?.data;
+    const configuredReportGroupId =
+      typeof services.translationService?.getSetting === 'function'
+        ? services.translationService.getSetting('report_group_chat_id', '').trim()
+        : '';
+    if (
+      cbData &&
+      configuredReportGroupId &&
+      String(ctx.chat.id) === configuredReportGroupId &&
+      ctx.from?.id &&
+      services.isAdmin(ctx.from.id) &&
+      isAdminCallbackData(cbData)
+    ) {
+      return next();
+    }
     if (ctx.callbackQuery) {
       await ctx.answerCallbackQuery({ text: t(ctx, 'private_chat_only'), show_alert: true });
     }

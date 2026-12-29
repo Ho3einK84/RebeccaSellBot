@@ -286,6 +286,26 @@ const AUDIT_LABELS: Record<string, { fa: string; en: string; tone: AuditTone }> 
     en: 'User Card Policy Updated',
     tone: 'warn',
   },
+  admin_update_report_group: {
+    fa: 'ویرایش تنظیمات گروه گزارش',
+    en: 'Report Group Updated',
+    tone: 'brand',
+  },
+  admin_send_daily_report_now: {
+    fa: 'ارسال فوری گزارش روزانه',
+    en: 'Daily Report Sent Now',
+    tone: 'ok',
+  },
+  admin_update_tutorials: {
+    fa: 'ویرایش آموزش‌های اتصال',
+    en: 'Device Tutorials Updated',
+    tone: 'brand',
+  },
+  admin_reset_tutorials: {
+    fa: 'بازنشانی آموزش‌های اتصال به پیش‌فرض',
+    en: 'Device Tutorials Reset to Defaults',
+    tone: 'warn',
+  },
 };
 
 const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {
@@ -308,6 +328,8 @@ const ENTITY_TYPE_LABELS: Record<string, { fa: string; en: string }> = {
   catalog_discount: { fa: 'تخفیف فصلی', en: 'Seasonal Discount' },
   purchase_gift: { fa: 'هدیه خرید', en: 'Purchase Gift' },
   referral_fraud_flag: { fa: 'ضدتقلب رفرال', en: 'Referral Anti-Fraud' },
+  report_group: { fa: 'گروه گزارش', en: 'Report Group' },
+  device_tutorials: { fa: 'آموزش اتصال', en: 'Device Tutorials' },
 };
 
 const SHORTENABLE_ID_PREFIX_RE = /^(?:rec|fad|po|pi|uc|tx|aud|audit|co|bg|pug)_/iu;

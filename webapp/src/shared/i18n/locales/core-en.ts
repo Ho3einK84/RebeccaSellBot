@@ -136,6 +136,8 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       noRecentActivity: 'No transactions recorded yet.',
       supportHelp: 'Live Support',
       supportSub: 'Direct Telegram support assistance',
+      tutorialsTitle: 'Connection Guides',
+      tutorialsSub: 'Step-by-step setup for Android, iOS, Windows & macOS with SmartConnect',
       servicesNeedAttention: 'Needs Attention',
       expiredServicesNotice:
         '{count} service(s) are expired, near limit, or expiring soon. Renew with one tap.',
@@ -320,6 +322,7 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       syncAllSuccess: 'Synced {synced} service(s).',
       lastSyncedLabel: 'Last synced: {time}',
       claimLinkButton: 'Add Sub Link',
+      tutorialsButton: 'Setup Guides',
       subPageLabel: 'Sub Page',
       resetDaily: 'Daily',
       resetWeekly: 'Weekly',
@@ -718,6 +721,23 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
       cashbackRate: 'Your purchase cashback: {percent}%',
       ruleDesc:
         'Bonuses are automatically and instantly credited to your wallet upon qualifying purchases.',
+    },
+    tutorials: {
+      title: 'Connection Guides',
+      subtitle: 'Your detected operating system is automatically prioritized first.',
+      yourDeviceBadge: 'Your Device',
+      recommendedBadge: 'Recommended',
+      osAndroid: 'Android',
+      osIos: 'iOS',
+      osWindows: 'Windows',
+      osMacos: 'macOS',
+      installBtn: 'Download / Install',
+      smartConnectBtn: 'SmartConnect Now',
+      selectServiceLabel: 'Service for direct connect:',
+      noActiveServiceHint:
+        'Once you have an active service, one-tap SmartConnect will appear right here.',
+      emptyOs: 'No guides are enabled for this platform yet.',
+      copyLinkFallback: 'Subscription link copied — paste it inside the app.',
     },
   },
 };

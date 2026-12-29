@@ -394,6 +394,19 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
     delete ctx.session.pendingTopupIntent;
     trackFunnelEvent('purchase_confirm');
 
+    void services.reportGroupService
+      ?.notifyPurchase({
+        telegramId,
+        configUsername: result.configUsername,
+        packageName: checkout.packageName,
+        amount: checkout.quotedAmount,
+        gbAmount: checkout.gbAmount,
+        durationDays: checkout.durationDays,
+        ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
+        source: 'telegram',
+      })
+      .catch(() => {});
+
     const grantedGifts =
       result.intentId &&
       typeof services.purchaseGiftService?.grantForCompletedPurchase === 'function'
@@ -507,6 +520,7 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
     }
     navKeyboard
       .text(t(ctx, 'menu_my_configs'), 'subs:page:1')
+      .text(t(ctx, 'menu_tutorials'), 'tut:menu')
       .row()
       .text(t(ctx, 'menu_back_main'), 'nav:main');
 

@@ -9,6 +9,7 @@ import type { Api } from 'grammy';
 import { logger } from '../infra/logger.js';
 import { jobRunner, scheduleColdStartRun } from './workerRuntime.js';
 import type { BackupService, BackupSweepResult } from '../domain/services/BackupService.js';
+import type { ReportGroupService } from '../domain/services/ReportGroupService.js';
 
 let task: ReturnType<typeof cron.schedule> | null = null;
 let bootTimer: NodeJS.Timeout | null = null;
@@ -16,7 +17,8 @@ let bootTimer: NodeJS.Timeout | null = null;
 export function startBackupCron(
   backupService: BackupService,
   telegramApi: Api,
-  schedule = '*/10 * * * *'
+  schedule = '*/10 * * * *',
+  reportGroupService?: Pick<ReportGroupService, 'getBackupTarget' | 'notifyBackupSummary'>
 ): void {
   stopBackupCron();
 
@@ -24,7 +26,12 @@ export function startBackupCron(
     try {
       await jobRunner.run('auto-backup', async (signal) => {
         if (signal.aborted) return;
-        const result = await runBackupSweep(backupService, telegramApi);
+        const result = await runBackupSweep(
+          backupService,
+          telegramApi,
+          new Date(),
+          reportGroupService
+        );
         if (result.ran && result.success === false) {
           throw new Error(result.error || 'Scheduled backup failed');
         }
@@ -69,7 +76,20 @@ export function stopBackupCron(): void {
 export async function runBackupSweep(
   backupService: BackupService,
   telegramApi: Api,
-  now = new Date()
+  now = new Date(),
+  reportGroupService?: Pick<ReportGroupService, 'getBackupTarget' | 'notifyBackupSummary'>
 ): Promise<BackupSweepResult> {
-  return backupService.performScheduledSweep(telegramApi, now);
+  const fallbackTarget = reportGroupService?.getBackupTarget?.() ?? null;
+  const result = fallbackTarget
+    ? await backupService.performScheduledSweep(telegramApi, now, fallbackTarget)
+    : await backupService.performScheduledSweep(telegramApi, now);
+  if (result.ran && reportGroupService?.notifyBackupSummary) {
+    void reportGroupService
+      .notifyBackupSummary({
+        success: Boolean(result.success),
+        ...(result.error ? { error: result.error } : {}),
+      })
+      .catch(() => {});
+  }
+  return result;
 }

@@ -1,0 +1,499 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMockDb, type MockDbHarness } from './_helpers/mockDb.js';
+
+let mockHarness: MockDbHarness;
+vi.mock('../../src/infra/db.js', () => ({
+  getDb: () => mockHarness.db,
+}));
+
+import {
+  ReportGroupService,
+  computePercentDelta,
+  getLocalDateAndTime,
+  type ReportGroupTransport,
+} from '../../src/domain/services/ReportGroupService.js';
+import {
+  DEFAULT_DEVICE_TUTORIALS,
+  TutorialService,
+  normalizeDeviceTutorialItem,
+} from '../../src/domain/services/TutorialService.js';
+import { runDailyReportSweep } from '../../src/jobs/dailyReport.js';
+import type { TranslationService } from '../../src/domain/services/TranslationService.js';
+import {
+  TEST_BOT_TOKEN,
+  createMockUserServices,
+  createResettableRateLimitStore,
+  createSignedInitData,
+  createTestConfig,
+  withWebAppClientHeaders,
+} from '../webapp/helpers/webappTestHarness.js';
+import { createWebAppServer } from '../../src/webapp/server/server.js';
+
+function makeTranslationMock(settings: Record<string, string> = {}): TranslationService {
+  const store = { ...settings };
+  return {
+    getSetting: (k: string, def = '') => (k in store ? store[k]! : def),
+    getSettingNum: (k: string, def = 0) => {
+      const raw = store[k];
+      if (raw === undefined) return def;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : def;
+    },
+    getSettingBool: (k: string, def = false) => {
+      const raw = store[k];
+      if (raw === undefined) return def;
+      return raw === 'true' || raw === '1';
+    },
+    getDefaultLocale: () => 'fa',
+    updateSettings: vi.fn(async (entries: Record<string, string>) => {
+      Object.assign(store, entries);
+    }),
+    updateSetting: vi.fn(async (k: string, v: string) => {
+      store[k] = v;
+    }),
+    get: (k: string) => k,
+  } as unknown as TranslationService;
+}
+
+describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutorials', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockHarness = createMockDb();
+  });
+
+  describe('ReportGroupService', () => {
+    it('validates config updates and persists topic thread IDs & schedule', async () => {
+      const ts = makeTranslationMock();
+      const svc = new ReportGroupService(ts);
+
+      expect(svc.isConfigured()).toBe(false);
+      expect(svc.getBackupTarget()).toBeNull();
+
+      await expect(svc.updateConfig({ chatId: 'not-a-chat-id' })).rejects.toThrow(
+        'INVALID_REPORT_GROUP_CHAT_ID'
+      );
+      await expect(svc.updateConfig({ topics: { purchases: -5 } })).rejects.toThrow(
+        'INVALID_REPORT_TOPIC_ID:purchases'
+      );
+      await expect(svc.updateConfig({ dailyReportTime: '25:99' })).rejects.toThrow(
+        'INVALID_DAILY_REPORT_TIME'
+      );
+
+      const updated = await svc.updateConfig({
+        chatId: '-1001234567890',
+        topics: {
+          purchases: 11,
+          renewals: 12,
+          receipts: 13,
+          errors: 14,
+          backups: 15,
+          daily_report: 16,
+        },
+        dailyReportEnabled: true,
+        dailyReportTime: '00:15',
+      });
+
+      expect(svc.isConfigured()).toBe(true);
+      expect(updated.chatId).toBe('-1001234567890');
+      expect(updated.topics.receipts).toBe(13);
+      expect(updated.dailyReportEnabled).toBe(true);
+      expect(updated.dailyReportTime).toBe('00:15');
+      expect(svc.getBackupTarget()).toEqual({ chatId: '-1001234567890', messageThreadId: 15 });
+    });
+
+    it('routes purchase, renewal, receipt (with synced approve/reject buttons), and error events to their topics', async () => {
+      const ts = makeTranslationMock({
+        report_group_chat_id: '-100999888777',
+        report_topic_purchases: '101',
+        report_topic_renewals: '102',
+        report_topic_receipts: '103',
+        report_topic_errors: '104',
+      });
+      const svc = new ReportGroupService(ts);
+      const sendMessage = vi.fn(async () => ({ message_id: 1 }));
+      const sendPhoto = vi.fn(async () => ({ message_id: 2 }));
+      const transport: ReportGroupTransport = { sendMessage, sendPhoto };
+      svc.attachTransport(transport);
+
+      const okPurchase = await svc.notifyPurchase({
+        telegramId: 555001,
+        configUsername: 'u_demo_1',
+        packageName: 'Pro 50GB',
+        amount: 250_000,
+        gbAmount: 50,
+        durationDays: 30,
+        source: 'webapp',
+      });
+      expect(okPurchase).toBe(true);
+      expect(sendMessage).toHaveBeenCalledWith(
+        '-100999888777',
+        expect.stringContaining('u\\_demo\\_1'),
+        expect.objectContaining({ message_thread_id: 101 })
+      );
+
+      const okAddon = await svc.notifyRenewalOrAddon({
+        telegramId: 555001,
+        configUsername: 'u_demo_1',
+        kind: 'extra_gb',
+        packageName: '+10 GB',
+        amount: 50_000,
+        source: 'telegram',
+      });
+      expect(okAddon).toBe(true);
+      expect(sendMessage).toHaveBeenCalledWith(
+        '-100999888777',
+        expect.stringContaining('خرید حجم اضافه'),
+        expect.objectContaining({ message_thread_id: 102 })
+      );
+
+      const okReceipt = await svc.notifyReceipt({
+        receiptId: 'rec_abc123',
+        shortId: 'abc123',
+        telegramId: 555001,
+        amount: 300_000,
+        photoFileId: 'AgAC_photo_1',
+        mediaType: 'photo',
+        cardSummary: '6037-****-1234',
+      });
+      expect(okReceipt).toBe(true);
+      expect(sendPhoto).toHaveBeenCalledWith(
+        '-100999888777',
+        'AgAC_photo_1',
+        expect.objectContaining({
+          message_thread_id: 103,
+          reply_markup: {
+            inline_keyboard: expect.arrayContaining([
+              [
+                expect.objectContaining({ callback_data: 'receipt:quick_approve:rec_abc123' }),
+                expect.objectContaining({ callback_data: 'receipt:reject_prompt:rec_abc123' }),
+              ],
+            ]),
+          },
+        })
+      );
+
+      const okErr = await svc.notifyErrorOrManualReview({
+        title: 'Manual Review Required',
+        body: 'Intent stuck',
+        telegramId: 555001,
+      });
+      expect(okErr).toBe(true);
+      expect(sendMessage).toHaveBeenCalledWith(
+        '-100999888777',
+        expect.stringContaining('Manual Review Required'),
+        expect.objectContaining({
+          message_thread_id: 104,
+          reply_markup: {
+            inline_keyboard: [
+              [
+                expect.objectContaining({ callback_data: 'adm:cln:mr' }),
+                expect.objectContaining({ callback_data: 'adm:usr:v:555001' }),
+              ],
+            ],
+          },
+        })
+      );
+    });
+
+    it('aggregates daily report metrics, formats FA/EN digests with % delta, and enforces timezone idempotency', async () => {
+      expect(computePercentDelta(150_000, 100_000)).toBe(50);
+      expect(computePercentDelta(0, 0)).toBe(0);
+      expect(computePercentDelta(50_000, 0)).toBe(100);
+
+      const ts = makeTranslationMock({
+        report_group_chat_id: '-100777666555',
+        report_topic_daily_report: '99',
+        daily_report_enabled: 'true',
+        daily_report_time: '00:00',
+      });
+      const svc = new ReportGroupService(ts);
+      const sendMessage = vi.fn(async () => ({ message_id: 99 }));
+      svc.attachTransport({ sendMessage });
+
+      // Queue all 15 parallel queries executed by buildDailyReportMetrics
+      mockHarness = createMockDb({
+        selectResults: [
+          [{ total: 400_000 }], // manualReceipts
+          [{ total: 200_000 }], // prevManualReceipts
+          [{ total: 300_000 }], // forapp
+          [{ total: 300_000 }], // prevForapp
+          [{ total: 100_000 }], // nowpayments
+          [{ total: 0 }], // prevNowpayments
+          [
+            { type: 'new_config', cnt: 4, rev: 600_000 },
+            { type: 'renew_config', cnt: 2, rev: 250_000 },
+            { type: 'extra_gb', cnt: 1, rev: 50_000 },
+          ], // intentRows
+          [{ packageName: 'Pro 50GB', cnt: 4, rev: 600_000 }], // topPkgRows
+          [{ value: 12 }], // newUsers
+          [{ value: 5 }], // trials
+          [{ value: 84 }], // activeServices
+          [{ value: 2 }], // pendingReceipts
+          [{ value: 1 }], // manualReview
+          [{ value: 3 }], // unmatchedForapp
+          [{ value: 1 }], // openFraudFlags
+        ],
+      });
+
+      const now = new Date('2026-06-10T21:00:00Z'); // 00:30 Asia/Tehran on 2026-06-11
+      const { dateStr } = getLocalDateAndTime(now, 'Asia/Tehran');
+      expect(dateStr).toBe('2026-06-11');
+
+      const sweep1 = await runDailyReportSweep(
+        { reportGroupService: svc, timezone: 'Asia/Tehran' },
+        now
+      );
+      expect(sweep1).toEqual({ triggered: true, sent: true });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const sentText = String((sendMessage.mock.calls[0] as unknown[])[1]);
+      expect(sentText).toContain('+60%'); // 800k vs 500k => +60%
+      expect(sentText).toContain('Pro 50GB');
+      expect(svc.getConfig().dailyReportLastSentDate).toBe('2026-06-11');
+
+      // Second sweep on the same local date must be skipped (idempotent)
+      const sweep2 = await runDailyReportSweep(
+        { reportGroupService: svc, timezone: 'Asia/Tehran' },
+        new Date('2026-06-10T21:15:00Z')
+      );
+      expect(sweep2).toEqual({ triggered: false, sent: false });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+
+      // Verify English formatting helper as well
+      const enMsg = svc.formatDailyReportMessage(
+        {
+          dateLabel: '2026-06-10',
+          timezone: 'Asia/Tehran',
+          inflows: {
+            manualReceipts: 400_000,
+            forapp: 300_000,
+            nowpayments: 100_000,
+            total: 800_000,
+            prevManualReceipts: 200_000,
+            prevForapp: 300_000,
+            prevNowpayments: 0,
+            prevTotal: 500_000,
+            deltaPercent: 60,
+          },
+          orders: {
+            newCount: 4,
+            newRevenue: 600_000,
+            renewCount: 2,
+            renewRevenue: 250_000,
+            addonCount: 1,
+            addonRevenue: 50_000,
+          },
+          topPackages: [{ packageName: 'Pro 50GB', count: 4, revenue: 600_000 }],
+          growth: { newUsers: 12, trialsClaimed: 5, activeServices: 84 },
+          pendingQueues: {
+            pendingReceipts: 2,
+            manualReviewIntents: 1,
+            unmatchedForappDeposits: 3,
+            openReferralFraudFlags: 1,
+          },
+        },
+        'en'
+      );
+      expect(enMsg).toContain('Daily Business Report');
+      expect(enMsg).toContain('800,000 Toman');
+      expect(enMsg).toContain('(+60%)');
+    });
+  });
+
+  describe('TutorialService', () => {
+    it('serves defaults across Android/iOS/Windows/macOS, sanitizes URLs, saves custom items, and resets cleanly', async () => {
+      const ts = makeTranslationMock();
+      const svc = new TutorialService(ts);
+
+      const defaults = svc.listTutorials({ includeDisabled: true });
+      expect(defaults.length).toBe(DEFAULT_DEVICE_TUTORIALS.length);
+      expect(defaults.some((t) => t.os === 'android' && t.appName === 'Happ')).toBe(true);
+      expect(defaults.some((t) => t.os === 'android' && t.appName === 'v2rayNG')).toBe(true);
+      expect(defaults.some((t) => t.os === 'ios' && t.appName === 'Streisand')).toBe(true);
+      expect(defaults.some((t) => t.os === 'windows' && t.appName === 'v2rayN')).toBe(true);
+      expect(defaults.some((t) => t.os === 'macos' && t.appName === 'Hiddify')).toBe(true);
+
+      // Unsafe javascript: URL is stripped cleanly
+      const sanitized = normalizeDeviceTutorialItem({
+        id: 'custom_1',
+        os: 'android',
+        appName: 'CustomVPN',
+        smartConnectAppId: 'happ',
+        installUrl: 'javascript:alert(1)',
+        stepsFa: ['گام اول'],
+        stepsEn: ['Step 1'],
+      });
+      expect(sanitized?.installUrl).toBe('');
+
+      const saved = await svc.saveTutorials([
+        {
+          id: 'ios_custom',
+          os: 'ios',
+          appName: 'ShadowApp',
+          smartConnectAppId: 'streisand',
+          installUrl: 'https://apps.apple.com/app/example',
+          stepsFa: ['نصب کنید', 'متصل شوید'],
+          stepsEn: ['Install', 'Connect'],
+          recommended: true,
+          enabled: true,
+        },
+        {
+          id: 'ios_hidden',
+          os: 'ios',
+          appName: 'DisabledApp',
+          smartConnectAppId: null,
+          installUrl: '',
+          stepsFa: ['مخفی'],
+          stepsEn: ['Hidden'],
+          recommended: false,
+          enabled: false,
+        },
+      ]);
+      expect(saved).toHaveLength(2);
+      expect(svc.listTutorials({ os: 'ios', includeDisabled: false })).toHaveLength(1);
+      expect(svc.listTutorials({ includeDisabled: true })).toHaveLength(2);
+
+      // Reset restores built-in defaults
+      const afterReset = await svc.resetToDefaults();
+      expect(afterReset.length).toBe(DEFAULT_DEVICE_TUTORIALS.length);
+    });
+  });
+
+  describe('WebApp Admin & User API Routes (Report Group + Tutorials)', () => {
+    it('supports admin report-group/tutorials CRUD, user tutorials listing, and modules summary badges', async () => {
+      const ts = makeTranslationMock();
+      const reportGroupService = new ReportGroupService(ts);
+      const sendMessage = vi.fn(async () => ({ message_id: 1 }));
+      reportGroupService.attachTransport({ sendMessage });
+      const tutorialService = new TutorialService(ts);
+
+      const base = createMockUserServices();
+      Object.assign(base.mockServices, {
+        translationService: ts,
+        reportGroupService,
+        tutorialService,
+      });
+      Object.assign(base.mockUserService, {
+        recordAdminAction: vi.fn(async () => undefined),
+      });
+      const { Store } = createResettableRateLimitStore();
+      const app = withWebAppClientHeaders(
+        await createWebAppServer(createTestConfig({ ADMIN_IDS: [12345] }), base.mockServices, {
+          serveStatic: false,
+          rateLimitStore: Store,
+          probeDatabase: async () => undefined,
+        })
+      );
+
+      const authRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/telegram-validate',
+        payload: {
+          initData: createSignedInitData({ userId: 12345, botToken: TEST_BOT_TOKEN }),
+        },
+      });
+      expect(authRes.statusCode).toBe(200);
+      const token = (authRes.json() as { token: string }).token;
+      const authHeaders = { authorization: `Bearer ${token}` };
+
+      // PUT /api/admin/report-group
+      const putRg = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/report-group',
+        headers: authHeaders,
+        payload: {
+          chatId: '-100555444333',
+          topics: { purchases: 7, daily_report: 9 },
+          dailyReportEnabled: true,
+          dailyReportTime: '00:00',
+        },
+      });
+      expect(putRg.statusCode).toBe(200);
+      expect((putRg.json() as { config: { chatId: string } }).config.chatId).toBe('-100555444333');
+
+      // POST /api/admin/report-group/test
+      const testRg = await app.inject({
+        method: 'POST',
+        url: '/api/admin/report-group/test',
+        headers: authHeaders,
+        payload: { topic: 'purchases' },
+      });
+      expect(testRg.statusCode).toBe(200);
+      expect(testRg.json()).toEqual({ ok: true });
+      expect(sendMessage).toHaveBeenCalledWith(
+        '-100555444333',
+        expect.stringContaining('تست اتصال گروه گزارش'),
+        expect.objectContaining({ message_thread_id: 7 })
+      );
+
+      // PUT /api/admin/tutorials & GET /api/user/tutorials (disabled hidden for users)
+      const putTut = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/tutorials',
+        headers: authHeaders,
+        payload: {
+          tutorials: [
+            {
+              id: 'android_happ',
+              os: 'android',
+              appName: 'Happ',
+              smartConnectAppId: 'happ',
+              installUrl: 'https://play.google.com/store/apps/details?id=com.happproxy',
+              stepsFa: ['نصب', 'اتصال'],
+              stepsEn: ['Install', 'Connect'],
+              recommended: true,
+              enabled: true,
+            },
+            {
+              id: 'windows_off',
+              os: 'windows',
+              appName: 'OffApp',
+              smartConnectAppId: null,
+              installUrl: '',
+              stepsFa: ['غیرفعال'],
+              stepsEn: ['Disabled'],
+              recommended: false,
+              enabled: false,
+            },
+          ],
+        },
+      });
+      expect(putTut.statusCode).toBe(200);
+
+      const userTut = await app.inject({
+        method: 'GET',
+        url: '/api/user/tutorials',
+        headers: authHeaders,
+      });
+      expect(userTut.statusCode).toBe(200);
+      const userItems = (userTut.json() as { tutorials: Array<{ id: string }> }).tutorials;
+      expect(userItems.map((t) => t.id)).toEqual(['android_happ']);
+
+      // GET /api/admin/modules/summary includes reportGroup & tutorials badges
+      const summaryRes = await app.inject({
+        method: 'GET',
+        url: '/api/admin/modules/summary',
+        headers: authHeaders,
+      });
+      expect(summaryRes.statusCode).toBe(200);
+      const summary = summaryRes.json() as {
+        reportGroup: { configured: boolean; dailyReportEnabled: boolean };
+        tutorials: { totalCount: number; enabledCount: number };
+      };
+      expect(summary.reportGroup).toEqual({ configured: true, dailyReportEnabled: true });
+      expect(summary.tutorials).toEqual({ totalCount: 2, enabledCount: 1 });
+
+      // POST /api/admin/tutorials/reset
+      const resetRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/tutorials/reset',
+        headers: authHeaders,
+      });
+      expect(resetRes.statusCode).toBe(200);
+      expect((resetRes.json() as { tutorials: unknown[] }).tutorials.length).toBe(
+        DEFAULT_DEVICE_TUTORIALS.length
+      );
+
+      await app.close();
+    });
+  });
+});

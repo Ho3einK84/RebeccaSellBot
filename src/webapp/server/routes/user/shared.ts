@@ -27,6 +27,8 @@ import type { RebeccaPanelRegistry } from '../../../../domain/services/RebeccaPa
 import type { InventoryService } from '../../../../domain/services/InventoryService.js';
 import type { UserGroupService } from '../../../../domain/services/UserGroupService.js';
 import type { PurchaseGiftService } from '../../../../domain/services/PurchaseGiftService.js';
+import type { ReportGroupService } from '../../../../domain/services/ReportGroupService.js';
+import type { TutorialService } from '../../../../domain/services/TutorialService.js';
 import { resolveConfiguredSupportPayload } from '../../../../domain/services/SupportDestination.js';
 
 export interface UserRoutesOptions {
@@ -52,6 +54,8 @@ export interface UserRoutesOptions {
   inventoryService?: InventoryService;
   userGroupService?: UserGroupService;
   purchaseGiftService?: PurchaseGiftService;
+  reportGroupService?: ReportGroupService;
+  tutorialService?: TutorialService;
   adminService?: AdminService;
   adminIds?: number[];
   botApi?: Api;

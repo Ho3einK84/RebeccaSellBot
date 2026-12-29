@@ -11,6 +11,7 @@ import type {
   SupportedLocale,
   TranslationService,
 } from '../../../domain/services/TranslationService.js';
+import type { ReportGroupService } from '../../../domain/services/ReportGroupService.js';
 import { logger } from '../../../infra/logger.js';
 import { callbackData } from '../../callbackData.js';
 import { buildAdminScreen, buildUserScreen } from '../../designSystem.js';
@@ -29,6 +30,7 @@ export interface AdminNotificationServices {
   userService: UserService;
   translationService: TranslationService;
   adminIds?: number[];
+  reportGroupService?: Pick<ReportGroupService, 'isConfigured' | 'notifyReceipt'>;
 }
 
 const VALID_REJECT_REASONS = new Set([
@@ -260,6 +262,26 @@ export async function sendAdminNewReceiptNotification(
         'Failed to notify admin of new receipt'
       );
     }
+  }
+
+  if (services.reportGroupService?.isConfigured?.()) {
+    await services.reportGroupService
+      .notifyReceipt({
+        receiptId: params.receiptId,
+        shortId,
+        telegramId: params.telegramId,
+        amount: params.amount,
+        photoFileId: params.photoFileId,
+        mediaType,
+        cardSummary: params.cardSummary,
+        duplicateOfReceiptId: params.duplicateOfReceiptId,
+      })
+      .catch((err) => {
+        logger.warn(
+          { err, receiptId: params.receiptId },
+          'Failed to mirror receipt notification to Report Group'
+        );
+      });
   }
 }
 
