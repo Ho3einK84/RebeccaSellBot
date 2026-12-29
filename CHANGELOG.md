@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-29
+
+Major **production stabilization, P0 bugfix, Rebecca native API liberation, WebApp/Bot parity, and high-impact commerce, retention & anti-fraud** release — backed by a 100% additive zero-downtime PostgreSQL 19 migration (`drizzle/0001_v095_upgrade.sql`, expanding from 37 to 42 tables) with full backward compatibility for live `v0.9.1` databases.
+
+### Added
+
+- **Additive PostgreSQL 19 Schema Upgrade (`drizzle/0001_v095_upgrade.sql`, `src/infra/schema.ts`):**
+  - Added 5 additive tables (`job_leases`, `rebecca_webhook_dedupe`, `purchase_gifts`, `purchase_gift_grants`, `referral_fraud_flags`) plus additive columns (`users.card_payment_policy`, `users.referral_rewards_suspended`, `purchase_checkouts.{duration_hours,use_next_plan}`, `purchase_intents.{duration_hours,use_next_plan}`, `trial_claims.remote_user_id`), extending check constraints (`extra_gb`, `extra_days`, `purchase_gift`, `purchase_gift_clawback`).
+- **Global Audit Log Explorer, User Portal & Admin Dossier Parity (`AuditLogsModal.tsx`, `UserDossierModal.tsx`, `ClaimSubLinkModal.tsx`, `admin/overviewRoutes.ts`, `admin/userManagementRoutes.ts`):**
+  - Added Global Audit Log Explorer (`GET /api/admin/audit-logs`, Zone 1 in `ModulesTab`) with actor/action/target-user/date filters, pagination, and shared bilingual labels (`auditFormatters.ts`).
+  - Added external subscription-link binding (`POST /api/user/configs/claim` + `ClaimSubLinkModal.tsx`) in the Mini App User Portal, matching Telegram's `ConfigService.claimSubLink`.
+  - Upgraded `UserDossierModal` with live online IPs, per-node traffic breakdown (`GET /api/admin/users/:id/configs/:username/usage`), and admin service ownership transfer (`POST /api/admin/users/:id/configs/:username/transfer`).
+- **Rebecca Panel Native API Capabilities (`RebeccaApiClient.ts`, `PricingService.ts`, `WalletPurchaseSaga.ts`, `BulkGiftService.ts`, `ConfigReconciliationService.ts`, `expiredConfigCleanup.ts`):**
+  - Added optional package-level `ipLimit`, `speedLimitKbps`, and `dataLimitResetStrategy` (`no_reset`/`day`/`week`/`month`/`year`), configurable in Admin and enforced during provisioning and renewal.
+  - Added native Rebecca `next_plans` reservation queuing (gated on panel/admin `allow_next_plan`), queue display, and instant manual activation (`activateNextPlanById`) across Telegram and Mini App.
+  - Adopted bulk `/api/users/actions` (`runBulkUserAction`) in `BulkGiftService` / `expiredConfigCleanup` and service-scoped `/api/v2/services/:id/users` (`listServiceUsers`) for orphan scanning and panel syncs.
+- **Non-Resetting Extra Traffic & Extra Days Add-Ons (`WalletPurchaseSaga.ts`, `PricingService.ts`, `subscriptions/routes.ts`, `user/shopRoutes.ts`, `ServiceManagementModal.tsx`):**
+  - Enabled buying `extra_gb` and `extra_days` on active/limited configs in both Telegram and Mini App **without resetting existing traffic usage**, traversing the full 3-phase `WalletPurchaseSaga`, `ConfigLock`, group/promo discounts, and `reconciler.ts`.
+- **Enhanced Package & Pricing Engine (`PricingService.ts`, `PackageFormModal.tsx`, `ShopTab.tsx`, `checkoutRenderer.ts`):**
+  - Added `firstPurchasePrice` (for users without prior non-refunded paid orders; renewals use standard pricing), separate `forPurchase` / `forRenewal` visibility toggles, hourly plans (`durationHours`), per-package checkout notes (`checkoutNote`), and optional fail-closed USDT pricing (`priceCurrency: 'IRT' | 'USDT'`, `currencyPrice`) connected to `ExchangeRateClient` with configurable Toman rounding step (`100` / `1000` / `10000`).
+- **Purchase Gifts, Early-Renewal Incentives & Referral Anti-Fraud (`PurchaseGiftService.ts`, `ReferralFraudService.ts`, `PurchaseGiftsModal.tsx`, `ReferralFraudModal.tsx`):**
+  - Added configurable `Purchase Gifts` for first purchase, specific package/category, or early renewal (≥ N days before expiry, surfaced on service cards & expiry reminders) awarding extra GB, extra days, wallet credit, or single-use promo codes—with automatic clawback on refund.
+  - Added Referral Anti-Fraud detecting Burst signup waves and Idle referral patterns, auto-suspending suspicious referrer payouts, holding pending bonuses, alerting admins (with inline approve/reject buttons), and providing a WebApp review queue.
+- **Card Payment Anti-Fraud & Group-Scoped VIP Bank Cards (`PaymentService.ts`, `ForAppProcessor.ts`, `BankCardsModal.tsx`, `UserDossierModal.tsx`):**
+  - Added `card_payment_min_account_days` and per-user `card_payment_policy` (`allow` / `block`) enforced atomically in Bot, Mini App, and ForApp SMS webhooks (hiding card details and disabling auto-credit for restricted accounts without blocking crypto or bot access).
+  - Added optional `allowedGroupIds` per card in `bank_cards_json` for dedicated VIP card pools with clean fallback to public cards.
+- **Telegram Report Group (Forum Topics) & Automated Daily Report (`ReportGroupService.ts`, `src/jobs/dailyReport.ts`, `ReportGroupModal.tsx`):**
+  - Added optional supergroup routing into 6 dedicated Forum Topics (`purchases`, `renewals`, `receipts` with live synced Approve/Reject buttons, `errors` with action buttons, `backups`, `daily_report`), preserving existing direct admin DM notifications unchanged when unset.
+  - Added timezone-aware automated Daily Report worker (`TIMEZONE`, default `00:00`, idempotent per local date) summarizing cash inflows by payment method with day-over-day `%` delta, new/renewal/add-on orders, top packages, new users & trials, active services, and pending action queues—plus on-demand manual dispatch.
+- **Structured Device Tutorials (`TutorialService.ts`, `tutorialRoutes.ts`, `TutorialsModal.tsx` [Admin & User Portal]):**
+  - Added OS-categorized setup guides (`Android`, `iOS`, `Windows`, `macOS`) preloaded with Happ, v2rayNG, Hiddify, Streisand, and v2rayN, download links, numbered FA/EN steps, direct SmartConnect handoff, automatic user-OS prioritization in the Mini App, and full admin CRUD + reset-to-defaults.
+
+### Fixed
+
+- **Broadcast `FloodWait > 60s` Batch Handling (`src/jobs/broadcast.ts`):**
+  - Released remaining claimed batch recipients unconditionally whenever Telegram returns `429 retry_after > 60` (not only on `signal?.aborted`) and paused the worker loop for `retry_after` honoring `AbortSignal` so subsequent batches never fire immediately into an active FloodWait.
+- **Premature Short-Plan Auto-Renewal Low-Balance Alerts (`src/jobs/autoRenewal.ts`):**
+  - Enforced the half-duration short-plan guard (`durationDays * 0.5`) prior to checking wallet balance and dispatching `auto_renew_low_balance` notices.
+- **Rebecca Webhook Wiring & Durable Deduplication (`src/domain/services/RebeccaWebhookService.ts`):**
+  - Wired injected services previously dropped via `void`: immediately updates local `user_configs.panelStatus` on `user_limited`/`user_expired`/`user_disabled`/`user_enabled`, suppresses redundant manual renewal prompts when `autoRenewEnabled === true`, and upgraded deduplication from in-memory `Map` to PostgreSQL-backed `rebecca_webhook_dedupe`.
+- **Translation Cache Resilience & Cross-Instance Sync (`src/domain/services/TranslationService.ts`):**
+  - Preserved the last known-good cache on transient DB errors in `reloadCache()` (never resetting to an empty `Map`) and added safe periodic / `LISTEN`/`NOTIFY` cache refresh with graceful shutdown cleanup.
+- **Worker Pool Pinning Elimination & N+1 Query Removal (`src/jobs/workerRuntime.ts`, `autoRenewal.ts`, `expiredConfigCleanup.ts`, `firstUseNudge.ts`, `trialCleanup.ts`, `TrialService.ts`):**
+  - Replaced session-pinned `pg.Pool` advisory locks across all background workers with PostgreSQL row-based `job_leases` + heartbeat renewal so `/api/health` never starves or times out under long-running sweeps.
+  - Migrated `autoRenewal`, `expiredConfigCleanup`, and `firstUseNudge` to cursor-paginated queries + bulk/service-scoped panel snapshots, and migrated `TrialService` / `trialCleanup` to `remote_user_id` lookup with fail-closed `409` recovery.
+- **NOWPayments Resilience, Non-Blocking Streaming Backup Encryption & Transient `401` Handling (`NowPaymentsClient.ts`, `BackupService.ts`, `RebeccaService.ts`):**
+  - Added bounded exponential retry/backoff and circuit breaker protection for idempotent `GET` calls in `NowPaymentsClient`.
+  - Migrated `BackupService` `RSBOTENC1` encryption from synchronous `fs.readFile` + `crypto.scryptSync` to async `crypto.scrypt` and streaming `createCipheriv` to avoid blocking the Node.js event loop and eliminate RAM spikes.
+  - Distinguished transient single-hit `401` responses during Rebecca panel restarts from confirmed invalid credentials before firing admin auth-failure alerts.
+
+### Changed
+
+- **Targeted Domain Refactoring & Expanded Test Coverage (`ConfigService.ts`, `WalletService.ts`, `tests/domain/v095Phase*.test.ts`):**
+  - Extracted cohesive helpers from `ConfigService` (`config/configNamingAndSubUrl.ts`) and `WalletService` (`wallet/walletCreditHelpers.ts`) and expanded automated regression coverage across `AnalyticsService`, `ChannelPostService`, `UserGroupService`, `BulkGiftService`, and all `v0.9.5` Phase 1–3 workflows (`117` test files, `1,166` tests).
+
 ## [0.9.1] - 2026-12-22
 
 Targeted **Mini App mobile keyboard & Liquid Glass UI bugfix + Telegram service button emoji & unified Panel Role/Quotas/Telemetry upgrade** — zero database migrations and full backward compatibility with `v0.9.0`.

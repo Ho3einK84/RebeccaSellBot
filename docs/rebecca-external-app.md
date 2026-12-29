@@ -1,6 +1,6 @@
 # Rebecca External Apps Integration Contract (`RebeccaSellBot`)
 
-> **Last synced with version:** `v0.9.1`
+> **Last synced with version:** `v0.9.5`
 
 Runtime contract for hosting **RebeccaSellBot** (`v0.7.5+`) under **Rebecca Panel's External Apps** engine (`EXTERNAL_APP_MODE=rebecca`).
 

@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v0.9.1`
+> **Last synced with version:** `v0.9.5`
 
 Telegram is strictly an ephemeral delivery and UI layer. Modules under [`src/telegram/`](../src/telegram/) never query PostgreSQL or instantiate panel HTTP clients directly; all business logic flows through `ctx.services`.
 
@@ -15,7 +15,7 @@ Incoming Telegram Update
   │      ├─ @grammyjs/auto-retry + apiThrottler() + safeFormattingTransformer()
   │      └─ uiMessageTrackingTransformer() (AsyncLocalStorage) + detachedTasks.ts (drained on shutdown)
   ├─► 2. Context & Security Guards
-  │      ├─ Service Injection → Private Chat Gate → Registration Policy → User Upsert & Locale
+  │      ├─ Service Injection → Private Chat Gate (+ Report Group Admin Callbacks) → Registration Policy → User Upsert & Locale
   │      ├─ Admin Callback Firewall → PostgresSessionAdapter → cleanChatUiMiddleware()
   │      └─ Ban Guard → Maintenance Guard → Forced Channel Join Guard
   ├─► 3. Non-Blocking Pre-Conversation Layer
@@ -45,7 +45,7 @@ Every outbound message carries one of four roles via `AsyncLocalStorage`:
 - **Clean-Chat Discipline:** `ui:dismiss` works even mid-input; QR popovers replace prior QR messages via `session.activeQrPopoverMessageId`; per-update `UiTurnState` prevents stranded `"⏳ Processing..."` screens; replacement artifacts clear superseded prompts; custom phone `ReplyKeyboard`s dismiss cleanly without leaving orphan messages.
 - **Normalization & Canonical Badges:** `normalizeInputDigits` converts Persian (`۰–۹`) / Arabic (`٠–٩`) digits to ASCII; status formatters emit exactly one canonical emoji per state.
 - **Detached Tasks & Push Safety:** `launchDetachedTelegramTask` detaches `AsyncLocalStorage` and guards late edits with `screenRevision`; untracked post-restart push messages are never overwritten in place; `PostgresSessionAdapter` refreshes `updated_at` every 12h during write-elision.
-- **White-Label Surface:** Regular users see zero version/brand strings; admins see concise SemVer tags (`🏷️ v0.9.1` or `🧪 v0.9.1-dev.N · <sha>`) on Admin Home, Settings, Stats, and `/version`.
+- **White-Label Surface:** Regular users see zero version/brand strings; admins see concise SemVer tags (`🏷️ v0.9.5` or `🧪 v0.9.5-dev.N · <sha>`) on Admin Home, Settings, Stats, and `/version`.
 
 ---
 
@@ -75,6 +75,7 @@ src/telegram/admin/
 | `adm:msg` · `adm:gift:*`  | Group-filtered broadcasts, DMs, and durable Bulk Gift campaigns.                                                                                                                                       |
 | `adm:cfg:*` · `adm:bc:*`  | 8-section Settings Hub, Bank Cards, Forced Join (`adm:fj:*`), Gateways (`adm:pg:*`).                                                                                                                   |
 | `adm:txt:*`               | Bilingual bot text catalog editor with placeholder validation.                                                                                                                                         |
+| `adm:rff:*` · `tut:*`     | Referral anti-fraud inline Approve/Reject (`adm:rff:*`) and structured OS connection tutorials (`tut:menu`, `tut:os:*`, `tut:app:*`).                                                                  |
 
 ### Admin Quick Commands (`BotCommandScopeChat`)
 

@@ -26,9 +26,9 @@
 
 ## Key Features
 
-- **Storefront & VIP Pricing:** Fixed plans, custom GB/day orders, VIP user groups with custom rates & credit limits, timed flash sales, stock/per-user caps, free trials, and Lucky Wheel.
-- **Multi-Panel & Lifecycle:** Multiple Rebecca panels (`AES-256-GCM` vault, `rk_...` API keys), `on_hold`, quota/time rollover, auto-renewal, P2P transfers, self-refunds, personal labels, and SmartConnect deep links.
-- **Payments & Fraud Controls:** Automated ForApp card-to-card matching, NOWPayments crypto invoices, multi-card rotation, `SHA-256` receipt deduplication, atomic voiding, and optional `HMAC-SHA256` phone verification.
+- **Storefront & VIP Pricing:** Fixed plans (with first-purchase price, separate purchase/renewal visibility, hourly plans, checkout notes, and optional fail-closed USDT pricing), non-resetting Extra GB / Extra Days add-ons, custom GB/day orders, VIP user groups with custom rates & credit limits, timed flash sales, purchase gifts & early-renewal incentives, stock/per-user caps, free trials, and Lucky Wheel.
+- **Multi-Panel & Lifecycle:** Multiple Rebecca panels (`AES-256-GCM` vault, `rk_...` API keys), per-package IP/speed/reset-cycle limits, native `next_plans` queuing & activation, `on_hold`, quota/time rollover, auto-renewal, P2P transfers, self-refunds, personal labels, structured OS connection tutorials, and SmartConnect deep links.
+- **Payments, Ops & Anti-Fraud:** Automated ForApp card-to-card matching, NOWPayments crypto invoices, group-scoped VIP card rotation, card payment age & allow/block controls, referral Burst/Idle anti-fraud, `SHA-256` receipt deduplication, atomic voiding, Telegram Report Group Forum Topics + automated daily report, and optional `HMAC-SHA256` phone verification.
 - **Telegram Bot + Mini App Parity:** Ephemeral clean-chat bot (`grammY`) and unified User/Admin Mini App (`Fastify 5` + `React 19`), bilingual `fa`/`en`, supporting Polling, Webhook, and single-port Rebecca External Apps modes.
 - **Financial Integrity:** 64-bit integer accounting and a 3-phase purchase/inventory saga (`FOR UPDATE` + `FOR NO KEY UPDATE`) with automatic crash reconciliation.
 
@@ -104,11 +104,11 @@ npm run verify:fast  # Cached static checks + changed tests
 
 ## Documentation
 
-> **Last synced with version:** `v0.9.1`
+> **Last synced with version:** `v0.9.5`
 
 | Document                                                     | Scope                                                                       |
 | :----------------------------------------------------------- | :-------------------------------------------------------------------------- |
-| 🏛️ **[System Architecture](docs/architecture.md)**           | Layered design, 3-phase saga, 37-table schema, and 13 background workers.   |
+| 🏛️ **[System Architecture](docs/architecture.md)**           | Layered design, 3-phase saga, 42-table schema, and 14 background workers.   |
 | 💬 **[Telegram & UI Layer](docs/telegram-architecture.md)**  | Ephemeral UI engine, stateless `adm:*` admin router, and callback guards.   |
 | 📱 **[Mini App Architecture](docs/webapp-architecture.md)**  | Fastify 5 + React 19 portal, subpath build, API routes, and chat sync.      |
 | ⚙️ **[Configuration Reference](docs/configuration.md)**      | Complete `.env` specification and runtime `/admin` database settings.       |

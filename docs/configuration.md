@@ -1,6 +1,6 @@
 # RebeccaSellBot — Configuration Reference
 
-> **Last synced with version:** `v0.9.1`
+> **Last synced with version:** `v0.9.5`
 
 Reference for `.env` variables validated by [`src/infra/config.ts`](../src/infra/config.ts) and runtime database settings managed via `/admin` or the Mini App Admin Portal.
 
@@ -103,51 +103,55 @@ Persisted in PostgreSQL `settings` and relational policy tables; updates apply l
 
 ### Storefront, Service Rules & Custom Volume (`adm:cfg:svc`, `adm:pkg:*`, `adm:cv`)
 
-| Key                              | Default                              | Description                                                                  |
-| :------------------------------- | :----------------------------------- | :--------------------------------------------------------------------------- |
-| `packages_json`                  | 4 starter plans                      | Fixed package catalog (`adm:pkg:p:1`).                                       |
-| `package_display_mode`           | `'specs'`                            | Storefront button label format (`'specs'` or `'name'`).                      |
-| `shop_show_out_of_stock`         | `'true'`                             | Show sold-out plans with disabled badge (`'true'`) or hide them (`'false'`). |
-| `shop_low_stock_threshold`       | `'5'`                                | Remaining units (`1–1000`) triggering low-stock badges & capacity warnings.  |
-| `on_hold_default_enabled`        | `'false'`                            | Provision new plans in Rebecca `on_hold` (start-on-first-use).               |
-| `renewal_rollover_enabled`       | `'true'`                             | Carry remaining traffic & days into renewed subscriptions.                   |
-| `low_traffic_threshold_gb`       | `'2'`                                | Remaining GB threshold for low-traffic alerts.                               |
-| `expiry_warning_days`            | `'3'`                                | Days before expiry for near-expiry alerts.                                   |
-| `refund_window_hours`            | `'0'`                                | Unused-config self-refund window in hours (`'0'` = unlimited).               |
-| `naming_mode` / `naming_prefix`  | `'custom'` / `'rebecca'`             | Panel username strategy and `{prefix}` token.                                |
-| `custom_naming_template`         | `'{prefix}_{telegram_id}_{counter}'` | Pattern for generated usernames.                                             |
-| `custom_service_name_enabled`    | `'false'`                            | Prompt buyers for a custom English username at checkout.                     |
-| `custom_volume_enabled`          | `'true'`                             | Enable custom GB/day ordering & renewal.                                     |
-| `price_per_gb` / `price_per_day` | `'5000'` / `'0'`                     | Base custom-volume unit prices (Tomans).                                     |
-| `custom_default_days`            | `'30'`                               | Default custom-volume duration in days.                                      |
-| `custom_min_gb` / `max_gb`       | `'5'` / `'500'`                      | Selectable custom traffic bounds (GB).                                       |
-| `custom_volume_daily_limit`      | `'0'`                                | Daily Tehran-day cap (`0–100000`, `'0'` = unlimited).                        |
-| `volume_pricing_tiers_json`      | `'[]'`                               | Tiered per-GB pricing breakpoints JSON.                                      |
-| `custom_price_overrides_json`    | `'[]'`                               | Exact GB/day price override rules JSON.                                      |
-| `custom_volume_target_json`      | `'{}'`                               | Target `{ panelId, serviceId }` for custom-volume orders.                    |
+| Key                                  | Default                              | Description                                                                   |
+| :----------------------------------- | :----------------------------------- | :---------------------------------------------------------------------------- |
+| `packages_json`                      | 4 starter plans                      | Fixed package catalog (`adm:pkg:p:1`).                                        |
+| `package_display_mode`               | `'specs'`                            | Storefront button label format (`'specs'` or `'name'`).                       |
+| `shop_show_out_of_stock`             | `'true'`                             | Show sold-out plans with disabled badge (`'true'`) or hide them (`'false'`).  |
+| `shop_low_stock_threshold`           | `'5'`                                | Remaining units (`1–1000`) triggering low-stock badges & capacity warnings.   |
+| `on_hold_default_enabled`            | `'false'`                            | Provision new plans in Rebecca `on_hold` (start-on-first-use).                |
+| `renewal_rollover_enabled`           | `'true'`                             | Carry remaining traffic & days into renewed subscriptions.                    |
+| `low_traffic_threshold_gb`           | `'2'`                                | Remaining GB threshold for low-traffic alerts.                                |
+| `expiry_warning_days`                | `'3'`                                | Days before expiry for near-expiry alerts.                                    |
+| `refund_window_hours`                | `'0'`                                | Unused-config self-refund window in hours (`'0'` = unlimited).                |
+| `naming_mode` / `naming_prefix`      | `'custom'` / `'rebecca'`             | Panel username strategy and `{prefix}` token.                                 |
+| `custom_naming_template`             | `'{prefix}_{telegram_id}_{counter}'` | Pattern for generated usernames.                                              |
+| `custom_service_name_enabled`        | `'false'`                            | Prompt buyers for a custom English username at checkout.                      |
+| `custom_volume_enabled`              | `'true'`                             | Enable custom GB/day ordering & renewal.                                      |
+| `price_per_gb` / `price_per_day`     | `'5000'` / `'0'`                     | Base custom-volume unit prices (Tomans).                                      |
+| `custom_default_days`                | `'30'`                               | Default custom-volume duration in days.                                       |
+| `custom_min_gb` / `max_gb`           | `'5'` / `'500'`                      | Selectable custom traffic bounds (GB).                                        |
+| `custom_volume_daily_limit`          | `'0'`                                | Daily Tehran-day cap (`0–100000`, `'0'` = unlimited).                         |
+| `volume_pricing_tiers_json`          | `'[]'`                               | Tiered per-GB pricing breakpoints JSON.                                       |
+| `custom_price_overrides_json`        | `'[]'`                               | Exact GB/day price override rules JSON.                                       |
+| `custom_volume_target_json`          | `'{}'`                               | Target `{ panelId, serviceId }` for custom-volume orders.                     |
+| `addon_extra_gb_enabled` / `price`   | `'true'` / `'5000'`                  | Non-resetting extra traffic add-on toggle, per-GB price, and `min`/`max` GB.  |
+| `addon_extra_days_enabled` / `price` | `'true'` / `'3000'`                  | Non-resetting extra validity add-on toggle, per-day price, and `min`/`max` d. |
+| `currency_price_rounding_step`       | `'1000'`                             | Toman rounding step (`100`, `1000`, `10000`) for fail-closed USDT plans.      |
 
 ### Payments, Automated Gateways & Receipt Security (`adm:cfg:pay`, `adm:bc:*`, `adm:pg:*`)
 
-| Key                                                      | Default                         | Description                                                                              |
-| :------------------------------------------------------- | :------------------------------ | :--------------------------------------------------------------------------------------- |
-| `bank_cards_json`                                        | `'[]'`                          | Multi-card rotation pool (`id`, `cardNumber`, `cardHolder`, `enabled`, `dailyCapToman`). |
-| `card_number` / `card_holder`                            | `'6037997900000000'` / `'Name'` | Primary/fallback card details for manual top-ups.                                        |
-| `unique_topup_amount_enabled`                            | `'false'`                       | Add collision-free `+1..+999` Toman offset to manual card transfers.                     |
-| `payment_message_auto_delete_hours`                      | `'0'`                           | Auto-delete Telegram card prompts after `1–48`h (`0` disables).                          |
-| `topup_min_amount` / `max_amount`                        | `'10000'` / `'10000000'`        | Manual top-up bounds (Tomans).                                                           |
-| `receipt_duplicate_policy`                               | `'warn'`                        | Duplicate receipt handling (`SHA-256` / `file_unique_id`): `'warn'` or `'block'`.        |
-| `wallet_transfer_enabled` / `min_amount`                 | `'true'` / `'5000'`             | Enable positive-balance P2P wallet transfers and minimum amount.                         |
-| `receipt_notify_enabled` / `mode` / `admins`             | `'true'` / `'full'` / `''`      | Admin receipt alerts (`'full'` or `'simple'`, optional admin ID subset).                 |
-| `forapp_enabled`                                         | `'false'`                       | Automated card-to-card matching via `POST /api/webhooks/forapp`.                         |
-| `forapp_api_key_encrypted`                               | `''`                            | Encrypted `X-API-Key` secret for ForApp webhooks.                                        |
-| `forapp_order_expiry_minutes`                            | `'20'`                          | Pending ForApp order TTL (`5–120` min).                                                  |
-| `forapp_auto_match_round_amount`                         | `'false'`                       | Opt-in auto-match for unambiguous single-order round-amount deposits.                    |
-| `nowpayments_enabled` / `sandbox`                        | `'false'` / `'false'`           | Automated crypto top-ups via `POST /api/webhooks/nowpayments` + sandbox flag.            |
-| `nowpayments_api_key_encrypted` / `ipn_secret_encrypted` | `''`                            | Encrypted NOWPayments API key & `HMAC-SHA512` IPN secret.                                |
-| `nowpayments_rate_mode` / `usd_rate_toman`               | `'manual'` / `'80000'`          | `'manual'` or `'auto'` (Nobitex/Wallex/TGJU) USDT/Toman rate + fallback.                 |
-| `nowpayments_min_amount_toman` / `max`                   | `'100000'` / `'50000000'`       | Crypto top-up bounds (Tomans).                                                           |
-| `nowpayments_cashback_percent`                           | `'0'`                           | Optional extra cashback (`0–50%`, respects group `allow_cashback`).                      |
-| `nowpayments_order_expiry_minutes`                       | `'60'`                          | Pending NOWPayments invoice TTL (`10–1440` min).                                         |
+| Key                                                      | Default                         | Description                                                                                                          |
+| :------------------------------------------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------- |
+| `bank_cards_json`                                        | `'[]'`                          | Multi-card rotation pool (`id`, `cardNumber`, `cardHolder`, `enabled`, `dailyCapToman`, optional `allowedGroupIds`). |
+| `card_payment_min_account_days`                          | `'0'`                           | Minimum account age in days before card-to-card / ForApp payment is allowed (`0` = disabled).                        |
+| `card_number` / `card_holder`                            | `'6037997900000000'` / `'Name'` | Primary/fallback card details for manual top-ups.                                                                    |
+| `unique_topup_amount_enabled`                            | `'false'`                       | Add collision-free `+1..+999` Toman offset to manual card transfers.                                                 |
+| `payment_message_auto_delete_hours`                      | `'0'`                           | Auto-delete Telegram card prompts after `1–48`h (`0` disables).                                                      |
+| `topup_min_amount` / `max_amount`                        | `'10000'` / `'10000000'`        | Manual top-up bounds (Tomans).                                                                                       |
+| `receipt_duplicate_policy`                               | `'warn'`                        | Duplicate receipt handling (`SHA-256` / `file_unique_id`): `'warn'` or `'block'`.                                    |
+| `wallet_transfer_enabled` / `min_amount`                 | `'true'` / `'5000'`             | Enable positive-balance P2P wallet transfers and minimum amount.                                                     |
+| `receipt_notify_enabled` / `mode` / `admins`             | `'true'` / `'full'` / `''`      | Admin receipt alerts (`'full'` or `'simple'`, optional admin ID subset).                                             |
+| `forapp_enabled`                                         | `'false'`                       | Automated card-to-card matching via `POST /api/webhooks/forapp`.                                                     |
+| `forapp_api_key_encrypted`                               | `''`                            | Encrypted `X-API-Key` secret for ForApp webhooks.                                                                    |
+| `forapp_order_expiry_minutes`                            | `'20'`                          | Pending ForApp order TTL (`5–120` min).                                                                              |
+| `forapp_auto_match_round_amount`                         | `'false'`                       | Opt-in auto-match for unambiguous single-order round-amount deposits.                                                |
+| `nowpayments_enabled` / `sandbox`                        | `'false'` / `'false'`           | Automated crypto top-ups via `POST /api/webhooks/nowpayments` + sandbox flag.                                        |
+| `nowpayments_api_key_encrypted` / `ipn_secret_encrypted` | `''`                            | Encrypted NOWPayments API key & `HMAC-SHA512` IPN secret.                                                            |
+| `nowpayments_rate_mode` / `usd_rate_toman`               | `'manual'` / `'80000'`          | `'manual'` or `'auto'` (Nobitex/Wallex/TGJU) USDT/Toman rate + fallback.                                             |
+| `nowpayments_min_amount_toman` / `max`                   | `'100000'` / `'50000000'`       | Crypto top-up bounds (Tomans).                                                                                       |
+| `nowpayments_cashback_percent`                           | `'0'`                           | Optional extra cashback (`0–50%`, respects group `allow_cashback`).                                                  |
+| `nowpayments_order_expiry_minutes`                       | `'60'`                          | Pending NOWPayments invoice TTL (`10–1440` min).                                                                     |
 
 ### User Groups & Fleet Inventory (Relational Tables)
 
@@ -156,11 +160,15 @@ Persisted in PostgreSQL `settings` and relational policy tables; updates apply l
 
 ### Free Trial, Growth, Support & Backups (`adm:trl`, `adm:grw`, `adm:cfg:adm`, `adm:cfg:bak`)
 
-| Key                                         | Default                  | Description                                                                                                                                          |
-| :------------------------------------------ | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `trial_enabled` / `trial_gb` / `trial_days` | `'true'` / `'1'` / `'3'` | One-time free trial toggle, traffic (supports `0.1+` GB), and days.                                                                                  |
-| `trial_daily_limit`                         | `'0'`                    | Daily trial creation cap (`0–100000`, `'0'` = unlimited).                                                                                            |
-| `referral_bonus_toman` / `cashback_percent` | `'10000'` / `'5'`        | First-purchase referral bonus (Tomans) and ongoing cashback (`0–100%`).                                                                              |
-| `lucky_wheel_enabled`                       | `'true'`                 | Enable Lucky Wheel (`min`/`max_amount` `'1000'`/`'50000'`, `base_luck` `'50'`, `decay` `'10'`, `cooldown_hours` `'24'`, `max_spins` `'5'`).          |
-| `support_enabled` / `support_destination`   | `'true'` / `''`          | Toggle support button and set `@username` or `https://t.me/...` target.                                                                              |
-| `backup_enabled` / `backup_interval_hours`  | `'false'` / `'24'`       | Scheduled PostgreSQL snapshots (`1–720`h) sent to `backup_target_chat_id` (`backup_include_env`, optional encrypted `backup_encryption_passphrase`). |
+| Key                                          | Default                  | Description                                                                                                                                                                          |
+| :------------------------------------------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `trial_enabled` / `trial_gb` / `trial_days`  | `'true'` / `'1'` / `'3'` | One-time free trial toggle, traffic (supports `0.1+` GB), and days.                                                                                                                  |
+| `trial_daily_limit`                          | `'0'`                    | Daily trial creation cap (`0–100000`, `'0'` = unlimited).                                                                                                                            |
+| `referral_bonus_toman` / `cashback_percent`  | `'10000'` / `'5'`        | First-purchase referral bonus (Tomans) and ongoing cashback (`0–100%`).                                                                                                              |
+| `lucky_wheel_enabled`                        | `'true'`                 | Enable Lucky Wheel (`min`/`max_amount` `'1000'`/`'50000'`, `base_luck` `'50'`, `decay` `'10'`, `cooldown_hours` `'24'`, `max_spins` `'5'`).                                          |
+| `support_enabled` / `support_destination`    | `'true'` / `''`          | Toggle support button and set `@username` or `https://t.me/...` target.                                                                                                              |
+| `backup_enabled` / `backup_interval_hours`   | `'false'` / `'24'`       | Scheduled PostgreSQL snapshots (`1–720`h) sent to `backup_target_chat_id` or Report Group `backups` topic (`backup_include_env`, optional encrypted `backup_encryption_passphrase`). |
+| `referral_antifraud_enabled`                 | `'false'`                | Burst (`burst_max_signups`, `burst_window_minutes`) & Idle (`idle_min_invited`) referral anti-fraud detection.                                                                       |
+| `report_group_chat_id` / `report_topic_*`    | `''`                     | Optional Telegram supergroup & Forum Topic thread IDs (`purchases`, `renewals`, `receipts`, `errors`, `backups`, `daily_report`).                                                    |
+| `daily_report_enabled` / `daily_report_time` | `'false'` / `'00:00'`    | Timezone-aware daily business & operations report (`TIMEZONE`, HH:MM 24h format).                                                                                                    |
+| `device_tutorials_json`                      | Built-in OS presets      | Customizable Android/iOS/Windows/macOS app connection tutorials synced between Bot & Mini App.                                                                                       |
