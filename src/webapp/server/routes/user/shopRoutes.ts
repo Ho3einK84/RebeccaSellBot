@@ -304,7 +304,23 @@ export function registerUserShopRoutes(
         });
       }
 
-      const activeDiscounts = await safeListActiveDiscounts(options.catalogDiscountService);
+      const isRenewalQuote = Boolean((request.body as { isRenewal?: unknown } | undefined)?.isRenewal);
+      const requestedPkg =
+        typeof request.body?.packageId === 'string' && request.body.packageId.trim()
+          ? options.pricingService.getPackageById(request.body.packageId.trim())
+          : undefined;
+      const [activeDiscounts, hasPaidPurchase, liveUsdRate] = await Promise.all([
+        safeListActiveDiscounts(options.catalogDiscountService),
+        !isRenewalQuote &&
+        requestedPkg?.firstPurchasePrice !== undefined &&
+        typeof options.walletService?.hasCompletedPaidPurchase === 'function'
+          ? options.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+          : Promise.resolve(true),
+        requestedPkg?.priceCurrency === 'USDT' &&
+        typeof options.pricingService.getLiveUsdRate === 'function'
+          ? options.pricingService.getLiveUsdRate().catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const resolved = resolvePurchasePackage({
         packageId: request.body?.packageId,
         custom: request.body?.custom,
@@ -312,6 +328,9 @@ export function registerUserShopRoutes(
         translationService: options.translationService,
         userPolicy,
         activeDiscounts,
+        isFirstPurchase: !isRenewalQuote && !hasPaidPurchase,
+        isRenewal: isRenewalQuote,
+        liveUsdRate,
       });
       if (!resolved.success) {
         return reply.code(resolved.status).send({ error: resolved.error, code: resolved.code });
@@ -1303,7 +1322,7 @@ export function registerUserShopRoutes(
         ) {
           prePurchaseHadPaidOrder = await options.walletService
             .hasCompletedPaidPurchase(telegramId)
-            .catch(() => false);
+            .catch(() => true);
         }
         if (isExistingConfigOp) {
           const targetConfig =
@@ -1399,6 +1418,7 @@ export function registerUserShopRoutes(
                 amount: checkout.quotedAmount,
                 gbAmount: checkout.gbAmount,
                 durationDays: checkout.durationDays,
+                ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
                 queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
                 source: 'webapp',
               })

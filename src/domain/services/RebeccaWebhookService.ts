@@ -7,7 +7,12 @@ import type { TranslationService, SupportedLocale } from './TranslationService.j
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import type { WalletService } from './WalletService.js';
 import type { PricingService } from './PricingService.js';
+import { resolvePackagePolicyPricing } from './PricingService.js';
 import type { ConfigReconciliationService } from './ConfigReconciliationService.js';
+import type { UserGroupService } from './UserGroupService.js';
+import { safeGetEffectiveUserPolicy } from './UserGroupService.js';
+import type { CatalogDiscountService } from './CatalogDiscountService.js';
+import { safeListActiveDiscounts } from './CatalogDiscountService.js';
 import { hasValidRemoteUserId } from './RebeccaService.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import { formatTelegramConfigRef, formatWebhookAlertScreen } from './TelegramFormatting.js';
@@ -59,6 +64,8 @@ export interface RebeccaWebhookServiceOptions {
   telegramApi: WebhookTelegramSender;
   walletService?: WalletService;
   pricingService?: PricingService;
+  userGroupService?: Pick<UserGroupService, 'getEffectiveUserPolicy'>;
+  catalogDiscountService?: Pick<CatalogDiscountService, 'listActiveDiscounts'>;
   configReconciliationService?: ConfigReconciliationService;
   secret?: string;
   dedupeWindowMs?: number;
@@ -85,6 +92,8 @@ export class RebeccaWebhookService {
   private readonly telegramApi: WebhookTelegramSender;
   private readonly walletService?: WalletService;
   private readonly pricingService?: PricingService;
+  private readonly userGroupService?: Pick<UserGroupService, 'getEffectiveUserPolicy'>;
+  private readonly catalogDiscountService?: Pick<CatalogDiscountService, 'listActiveDiscounts'>;
   private readonly configReconciliationService?: ConfigReconciliationService;
   private readonly secret?: string;
   private readonly dedupeWindowMs: number;
@@ -97,6 +106,8 @@ export class RebeccaWebhookService {
     this.telegramApi = options.telegramApi;
     this.walletService = options.walletService;
     this.pricingService = options.pricingService;
+    this.userGroupService = options.userGroupService;
+    this.catalogDiscountService = options.catalogDiscountService;
     this.configReconciliationService = options.configReconciliationService;
     this.secret = options.secret?.trim() || undefined;
     this.dedupeWindowMs = options.dedupeWindowMs ?? DEFAULT_DEDUPE_WINDOW_MS;
@@ -289,7 +300,7 @@ export class RebeccaWebhookService {
       (typeof this.pricingService.getPackageById === 'function'
         ? this.pricingService.getPackageById(cfg.autoRenewPackageId)
         : undefined);
-    if (!selectedPackage || selectedPackage.enabled === false) {
+    if (!selectedPackage || selectedPackage.enabled === false || selectedPackage.forRenewal === false) {
       return 'deferred';
     }
     if (
@@ -299,7 +310,60 @@ export class RebeccaWebhookService {
       return 'deferred';
     }
 
-    const effectivePrice = selectedPackage.price;
+    const now = new Date();
+    const userPolicy = await safeGetEffectiveUserPolicy(
+      this.userGroupService,
+      cfg.telegramId,
+      now
+    );
+    const activeDiscounts = userPolicy.allowCatalogDiscounts
+      ? await safeListActiveDiscounts(this.catalogDiscountService, now)
+      : [];
+    const liveUsdRate =
+      selectedPackage.priceCurrency === 'USDT' &&
+      typeof this.pricingService.getLiveUsdRate === 'function'
+        ? await this.pricingService.getLiveUsdRate().catch(() => null)
+        : null;
+
+    let effectivePrice: number;
+    const isCustomPkg = /^custom_(\d+)gb_(\d+)d$/i.test(selectedPackage.id);
+    if (
+      isCustomPkg &&
+      typeof this.pricingService.resolveCustomPriceWithDiscount === 'function'
+    ) {
+      effectivePrice = this.pricingService.resolveCustomPriceWithDiscount(
+        selectedPackage.gbAmount,
+        selectedPackage.durationDays,
+        activeDiscounts,
+        now,
+        userPolicy
+      ).effectivePrice;
+    } else if (typeof this.pricingService.resolvePackagePrice === 'function') {
+      const priced = this.pricingService.resolvePackagePrice(
+        selectedPackage,
+        activeDiscounts,
+        now,
+        userPolicy,
+        { isRenewal: true, liveUsdRate }
+      );
+      if (priced.currencyUnavailable) {
+        return 'deferred';
+      }
+      effectivePrice = priced.effectivePrice;
+    } else {
+      const priced = resolvePackagePolicyPricing(
+        selectedPackage,
+        activeDiscounts,
+        userPolicy,
+        now,
+        { isRenewal: true, liveUsdRate }
+      );
+      if (priced.currencyUnavailable) {
+        return 'deferred';
+      }
+      effectivePrice = priced.effectivePrice;
+    }
+
     if (
       typeof cfg.autoRenewPrice !== 'number' ||
       !Number.isFinite(cfg.autoRenewPrice) ||
@@ -313,7 +377,8 @@ export class RebeccaWebhookService {
         typeof this.walletService.getAvailableBalance === 'function'
           ? await this.walletService.getAvailableBalance(cfg.telegramId)
           : await this.walletService.getBalance(cfg.telegramId);
-      if (availableBalance < effectivePrice) {
+      const purchasingPower = Math.max(0, availableBalance + userPolicy.creditLimit);
+      if (purchasingPower < effectivePrice) {
         return 'deferred';
       }
 
@@ -324,6 +389,9 @@ export class RebeccaWebhookService {
         configUsername: cfg.configUsername,
         gbAmount: selectedPackage.gbAmount,
         durationDays: selectedPackage.durationDays,
+        ...(selectedPackage.durationHours !== undefined
+          ? { durationHours: selectedPackage.durationHours }
+          : {}),
         panelId: cfg.panelId,
         serviceId: cfg.serviceId,
         packageId: selectedPackage.id,

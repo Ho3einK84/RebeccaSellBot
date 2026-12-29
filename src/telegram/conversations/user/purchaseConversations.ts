@@ -610,7 +610,7 @@ export async function buyPackageCustomNameConversation(
   const pkg = await conversation.external((outsideCtx) =>
     outsideCtx.services!.pricingService.getPackageById(packageId)
   );
-  if (!pkg || pkg.enabled === false) {
+  if (!pkg || pkg.enabled === false || pkg.forPurchase === false) {
     await replyInConversation(
       conversation,
       ctx,
@@ -624,31 +624,67 @@ export async function buyPackageCustomNameConversation(
     return;
   }
 
-  const { userPolicy, groupDisc, catalogDiscount, effectivePkg, startOnFirstUse } =
-    await conversation.external(async (outsideCtx) => {
-      const services = outsideCtx?.services ?? ctx.services!;
-      const policy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
-      const activeDiscounts = policy.allowCatalogDiscounts
-        ? await safeListActiveDiscounts(services.catalogDiscountService)
-        : [];
-      const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, policy);
-      const discount = priced.catalogDiscount;
-      const defaultOnHold =
-        typeof services.translationService?.getSetting === 'function' &&
-        onHoldDefaultEnabled(services.translationService);
-      return {
-        userPolicy: policy,
-        groupDisc: {
-          discountPercent: priced.groupDiscountPercent,
-          discountAmount: priced.groupDiscountAmount,
-          finalAmount: discount.originalPrice,
-        },
-        catalogDiscount: discount,
-        effectivePkg:
-          discount.effectivePrice !== pkg.price ? { ...pkg, price: discount.effectivePrice } : pkg,
-        startOnFirstUse: pkg.startOnFirstUse ?? defaultOnHold,
-      };
+  const initialPricing = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx?.services ?? ctx.services!;
+    const [policy, hasPaidPurchase, liveUsdRate] = await Promise.all([
+      safeGetEffectiveUserPolicy(services.userGroupService, telegramId),
+      pkg.firstPurchasePrice !== undefined &&
+      typeof services.walletService.hasCompletedPaidPurchase === 'function'
+        ? services.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+        : Promise.resolve(true),
+      pkg.priceCurrency === 'USDT' && typeof services.pricingService.getLiveUsdRate === 'function'
+        ? services.pricingService.getLiveUsdRate().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const activeDiscounts = policy.allowCatalogDiscounts
+      ? await safeListActiveDiscounts(services.catalogDiscountService)
+      : [];
+    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, policy, new Date(), {
+      isFirstPurchase: !hasPaidPurchase,
+      isRenewal: false,
+      liveUsdRate,
+      ...(typeof services.pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: services.pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(typeof services.pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: services.pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
     });
+    if (priced.currencyUnavailable) {
+      return { currencyUnavailable: true as const };
+    }
+    const discount = priced.catalogDiscount;
+    const defaultOnHold =
+      typeof services.translationService?.getSetting === 'function' &&
+      onHoldDefaultEnabled(services.translationService);
+    return {
+      currencyUnavailable: false as const,
+      userPolicy: policy,
+      groupDisc: {
+        discountPercent: priced.groupDiscountPercent,
+        discountAmount: priced.groupDiscountAmount,
+        finalAmount: discount.originalPrice,
+      },
+      catalogDiscount: discount,
+      effectivePkg:
+        discount.effectivePrice !== pkg.price ? { ...pkg, price: discount.effectivePrice } : pkg,
+      startOnFirstUse: pkg.startOnFirstUse ?? defaultOnHold,
+    };
+  });
+  if (initialPricing.currencyUnavailable) {
+    await replyInConversation(
+      conversation,
+      ctx,
+      buildUserEmptyState(
+        '⚠️',
+        t(ctx, 'purchase_review_title'),
+        t(ctx, 'currency_rate_unavailable')
+      ),
+      { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'shop') }
+    );
+    return;
+  }
+  const { userPolicy, groupDisc, catalogDiscount, effectivePkg, startOnFirstUse } = initialPricing;
 
   const pendingPromo = userPolicy.allowPromoCodes
     ? await conversation.external((outsideCtx) =>
@@ -714,14 +750,37 @@ export async function buyPackageCustomNameConversation(
   const livePricing = await conversation.external(async (outsideCtx) => {
     const services = outsideCtx?.services ?? ctx.services!;
     const freshPkg = services.pricingService.getPackageById(pkg.id);
-    if (!freshPkg || freshPkg.enabled === false) {
+    if (!freshPkg || freshPkg.enabled === false || freshPkg.forPurchase === false) {
       return { ok: false as const };
     }
-    const freshPolicy = await safeGetEffectiveUserPolicy(services.userGroupService, telegramId);
+    const [freshPolicy, hasPaidPurchase, liveUsdRate] = await Promise.all([
+      safeGetEffectiveUserPolicy(services.userGroupService, telegramId),
+      freshPkg.firstPurchasePrice !== undefined &&
+      typeof services.walletService.hasCompletedPaidPurchase === 'function'
+        ? services.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+        : Promise.resolve(true),
+      freshPkg.priceCurrency === 'USDT' &&
+      typeof services.pricingService.getLiveUsdRate === 'function'
+        ? services.pricingService.getLiveUsdRate().catch(() => null)
+        : Promise.resolve(null),
+    ]);
     const freshDiscounts = freshPolicy.allowCatalogDiscounts
       ? await safeListActiveDiscounts(services.catalogDiscountService)
       : [];
-    const priced = resolvePackagePolicyPricing(freshPkg, freshDiscounts, freshPolicy);
+    const priced = resolvePackagePolicyPricing(freshPkg, freshDiscounts, freshPolicy, new Date(), {
+      isFirstPurchase: !hasPaidPurchase,
+      isRenewal: false,
+      liveUsdRate,
+      ...(typeof services.pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: services.pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(typeof services.pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: services.pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
+    });
+    if (priced.currencyUnavailable) {
+      return { ok: false as const, messageKey: 'currency_rate_unavailable' };
+    }
     const freshEffectivePkg =
       priced.catalogDiscount.effectivePrice !== freshPkg.price
         ? { ...freshPkg, price: priced.catalogDiscount.effectivePrice }

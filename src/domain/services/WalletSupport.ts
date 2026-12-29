@@ -234,7 +234,7 @@ export function assertPanelPurchaseApplied(
     if (
       result.status !== 'on_hold' ||
       actualLimit !== expectedLimit ||
-      (result.expire !== null && result.expire !== undefined) ||
+      (result.expire !== null && result.expire !== undefined && result.expire !== 0) ||
       durationMismatch
     ) {
       throw new PanelPurchaseVerificationError();

@@ -63,7 +63,7 @@ export interface AutoRenewalCandidateStore {
    */
   verifyStillEligible?(
     candidate: AutoRenewalCandidate,
-    options: { now: Date; requireRecentRenewalCooldown: boolean }
+    options: { now: Date; requireRecentRenewalCooldown: boolean; packageDurationSeconds?: number }
   ): Promise<boolean>;
 }
 
@@ -147,7 +147,7 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
 
   async verifyStillEligible(
     candidate: AutoRenewalCandidate,
-    options: { now: Date; requireRecentRenewalCooldown: boolean }
+    options: { now: Date; requireRecentRenewalCooldown: boolean; packageDurationSeconds?: number }
   ): Promise<boolean> {
     const db = getDb();
     const [fresh] = await db
@@ -180,7 +180,14 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
     }
 
     if (options.requireRecentRenewalCooldown) {
-      const cooldownSince = new Date(options.now.getTime() - AUTO_RENEWAL_RECENT_COOLDOWN_MS);
+      const effectiveCooldownMs =
+        typeof options.packageDurationSeconds === 'number' && options.packageDurationSeconds > 0
+          ? Math.min(
+              AUTO_RENEWAL_RECENT_COOLDOWN_MS,
+              Math.max(5 * 60 * 1000, Math.floor(options.packageDurationSeconds * 400))
+            )
+          : AUTO_RENEWAL_RECENT_COOLDOWN_MS;
+      const cooldownSince = new Date(options.now.getTime() - effectiveCooldownMs);
       const [recentRenewal] = await db
         .select({ id: purchaseIntents.id })
         .from(purchaseIntents)
@@ -708,9 +715,15 @@ export async function runAutoRenewalSweep(
         }
 
         if (candidateStore.verifyStillEligible) {
+          const pkgDurationSec =
+            typeof (selectedPackage as { durationHours?: number }).durationHours === 'number' &&
+            (selectedPackage as { durationHours?: number }).durationHours! > 0
+              ? (selectedPackage as { durationHours?: number }).durationHours! * 3_600
+              : Math.max(1, selectedPackage.durationDays) * 86_400;
           const stillEligible = await candidateStore.verifyStillEligible(config, {
             now,
             requireRecentRenewalCooldown: !isExpiredOrExhausted,
+            packageDurationSeconds: pkgDurationSec,
           });
           if (!stillEligible) {
             summary.skipped += 1;
@@ -782,17 +795,36 @@ export async function runAutoRenewalSweep(
             amount: effectivePrice,
             gbAmount: selectedPackage.gbAmount,
             durationDays: selectedPackage.durationDays,
+            ...(selectedPackage.durationHours !== undefined
+              ? { durationHours: selectedPackage.durationHours }
+              : {}),
             source: 'auto_renewal',
           })
           .catch(() => {});
         try {
           const locale = config.locale ?? translationService.resolveLocale();
+          const fallbackDurationMs =
+            typeof selectedPackage.durationHours === 'number' && selectedPackage.durationHours > 0
+              ? selectedPackage.durationHours * 3_600_000
+              : Math.max(1, selectedPackage.durationDays) * 86_400_000;
           const expireAt =
             typeof sagaResult?.newExpire === 'number' &&
             Number.isFinite(sagaResult.newExpire) &&
             sagaResult.newExpire > 0
               ? new Date(sagaResult.newExpire * 1000)
-              : new Date(now.getTime() + selectedPackage.durationDays * 86_400_000);
+              : new Date(now.getTime() + fallbackDurationMs);
+          const isHourly =
+            typeof selectedPackage.durationHours === 'number' &&
+            selectedPackage.durationHours > 0 &&
+            selectedPackage.durationHours < 24;
+          const formattedExpiry = isHourly
+            ? expireAt.toLocaleString(locale === 'fa' ? 'fa-IR' : 'en-US', {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US');
           const sent = await withUiMessageRole('notification', () =>
             telegramApi.sendMessage(
               config.telegramId,
@@ -825,7 +857,7 @@ export async function runAutoRenewalSweep(
                       },
                       {
                         label: tForLocale(translationService, locale, 'auto_renew_expiry_label'),
-                        value: expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US'),
+                        value: formattedExpiry,
                       },
                     ],
                   },

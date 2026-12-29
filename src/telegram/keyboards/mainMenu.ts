@@ -876,6 +876,8 @@ function renderPackageButtons(
   pricingContext?: {
     isFirstPurchase?: boolean;
     liveUsdRate?: LiveUsdRateResult | null;
+    roundingStep?: 100 | 1000 | 10000;
+    maxRateAgeMs?: number;
   }
 ) {
   for (const pkg of packages) {
@@ -886,6 +888,8 @@ function renderPackageButtons(
       isFirstPurchase: pricingContext?.isFirstPurchase,
       isRenewal: false,
       liveUsdRate: pricingContext?.liveUsdRate,
+      roundingStep: pricingContext?.roundingStep,
+      maxRateAgeMs: pricingContext?.maxRateAgeMs,
     });
     const currencyUnavailable = priced.currencyUnavailable;
     const tag = currencyUnavailable || (avail && !avail.available) ? '' : isPopular ? '⭐ ' : '';
@@ -980,7 +984,7 @@ function renderPackageButtons(
             'catalogDiscount' in livePriced
               ? livePriced.catalogDiscount
               : {
-                  originalPrice: livePriced.originalPrice,
+                  originalPrice: livePriced.effectivePrice + (livePriced.catalogDiscountAmount ?? 0),
                   effectivePrice: livePriced.effectivePrice,
                   discountAmount: livePriced.catalogDiscountAmount ?? 0,
                   activeDiscountId: livePriced.activeDiscountId,
@@ -1170,7 +1174,16 @@ export const shopMenu = new Menu<MenuContext>('shop-menu', {
         ? ctx.services.pricingService.getLiveUsdRate().catch(() => null)
         : Promise.resolve(null),
     ]);
-    const shopPricingCtx = { isFirstPurchase: !hasPaidPurchase, liveUsdRate };
+    const shopPricingCtx = {
+      isFirstPurchase: !hasPaidPurchase,
+      liveUsdRate,
+      ...(typeof ctx.services.pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: ctx.services.pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(typeof ctx.services.pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: ctx.services.pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
+    };
     const availabilityMap =
       typeof ctx.services.inventoryService?.getPackagesAvailabilityMap === 'function'
         ? await ctx.services.inventoryService

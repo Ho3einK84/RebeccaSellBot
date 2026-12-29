@@ -392,6 +392,7 @@ export class ReportGroupService {
     amount: number;
     gbAmount?: number;
     durationDays?: number;
+    durationHours?: number;
     queuedAsNextPlan?: boolean;
     source: 'telegram' | 'webapp' | 'auto_renewal';
   }): Promise<boolean> {
@@ -404,11 +405,15 @@ export class ReportGroupService {
           : event.queuedAsNextPlan
             ? '⏭️ *رزرو دورهٔ بعدی (Next Plan)*'
             : '🔄 *تمدید سرویس*';
+    const durationLine =
+      event.kind === 'renew_config' && event.durationHours
+        ? `\n• مدت: *${event.durationHours.toLocaleString('fa-IR')} ساعت*`
+        : '';
     const text =
       `${heading}\n\n` +
       `• کاربر: \`${event.telegramId}\`\n` +
       `• سرویس: \`${escapeMd(event.configUsername)}\`\n` +
-      `• بسته/افزونه: *${escapeMd(event.packageName)}*\n` +
+      `• بسته/افزونه: *${escapeMd(event.packageName)}*${durationLine}\n` +
       `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
       `• کانال: \`${event.source}\``;
     return this.sendToTopic('renewals', text, [

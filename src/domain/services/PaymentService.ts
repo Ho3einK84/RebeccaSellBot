@@ -1262,9 +1262,16 @@ export class PaymentService {
         }
       }
       return { allowed: true, policy: null };
-    } catch {
-      // If DB is uninitialized in isolated unit tests without user mocks, allow safely
-      return { allowed: true, policy: null };
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Database not initialized')) {
+        // Isolated unit tests without an initialized DB pool
+        return { allowed: true, policy: null };
+      }
+      logger.warn(
+        { err, telegramId },
+        'Card payment eligibility DB check failed; failing closed'
+      );
+      return { allowed: false, policy: null, reason: 'card_payment_blocked' };
     }
   }
 

@@ -151,6 +151,12 @@ export function buildRenewalSelectionKeyboard(
     const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
       isRenewal: true,
       liveUsdRate,
+      ...(typeof ctx.services!.pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: ctx.services!.pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(typeof ctx.services!.pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: ctx.services!.pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
     });
     if (priced.currencyUnavailable) {
       keyboard
@@ -371,6 +377,12 @@ export async function renderRenewalSelection(
       const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
         isRenewal: true,
         liveUsdRate,
+        ...(typeof ctx.services!.pricingService.getCurrencyRoundingStep === 'function'
+          ? { roundingStep: ctx.services!.pricingService.getCurrencyRoundingStep() }
+          : {}),
+        ...(typeof ctx.services!.pricingService.getCurrencyRateMaxAgeMs === 'function'
+          ? { maxRateAgeMs: ctx.services!.pricingService.getCurrencyRateMaxAgeMs() }
+          : {}),
       });
       if (priced.currencyUnavailable) continue;
       const resolved = priced.catalogDiscount;
@@ -522,6 +534,12 @@ async function renderRenewalCheckoutForResolvedPackage(
   const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), {
     isRenewal: true,
     liveUsdRate,
+    ...(typeof ctx.services!.pricingService.getCurrencyRoundingStep === 'function'
+      ? { roundingStep: ctx.services!.pricingService.getCurrencyRoundingStep() }
+      : {}),
+    ...(typeof ctx.services!.pricingService.getCurrencyRateMaxAgeMs === 'function'
+      ? { maxRateAgeMs: ctx.services!.pricingService.getCurrencyRateMaxAgeMs() }
+      : {}),
   });
   if (priced.currencyUnavailable) {
     if (ctx.callbackQuery) {
@@ -770,6 +788,12 @@ async function renderAutoRenewSelection(ctx: MenuContext, config: UserConfigReco
     const priced = resolvePackagePolicyPricing(pkg, [], userPolicy, new Date(), {
       isRenewal: true,
       liveUsdRate,
+      ...(typeof ctx.services.pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: ctx.services.pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(typeof ctx.services.pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: ctx.services.pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
     });
     if (priced.currencyUnavailable) continue;
     keyboard
@@ -1012,6 +1036,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         amount: checkout.quotedAmount,
         gbAmount: checkout.gbAmount,
         durationDays: checkout.durationDays,
+        ...(checkout.durationHours ? { durationHours: checkout.durationHours } : {}),
         queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
         source: 'telegram',
       })
@@ -1299,14 +1324,31 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         });
         return;
       }
-      const userPolicy = await safeGetEffectiveUserPolicy(
-        ctx.services!.userGroupService,
-        config.telegramId
-      );
-      const effectiveAutoRenewPrice = applyGroupDiscount(
-        pkg.price,
-        userPolicy.discountPercent
-      ).finalAmount;
+      const [userPolicy, liveUsdRate] = await Promise.all([
+        safeGetEffectiveUserPolicy(ctx.services!.userGroupService, config.telegramId),
+        pkg.priceCurrency === 'USDT' &&
+        typeof ctx.services!.pricingService.getLiveUsdRate === 'function'
+          ? ctx.services!.pricingService.getLiveUsdRate().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const priced = resolvePackagePolicyPricing(pkg, [], userPolicy, new Date(), {
+        isRenewal: true,
+        liveUsdRate,
+        ...(typeof ctx.services!.pricingService.getCurrencyRoundingStep === 'function'
+          ? { roundingStep: ctx.services!.pricingService.getCurrencyRoundingStep() }
+          : {}),
+        ...(typeof ctx.services!.pricingService.getCurrencyRateMaxAgeMs === 'function'
+          ? { maxRateAgeMs: ctx.services!.pricingService.getCurrencyRateMaxAgeMs() }
+          : {}),
+      });
+      if (priced.currencyUnavailable) {
+        await ctx.answerCallbackQuery({
+          text: t(ctx, 'currency_rate_unavailable'),
+          show_alert: true,
+        });
+        return;
+      }
+      const effectiveAutoRenewPrice = priced.effectivePrice;
       ctx.session.pendingAutoRenew = {
         configId: config.id,
         packageId: pkg.id,
@@ -1372,13 +1414,34 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       ctx.services!.userGroupService,
       config.telegramId
     );
-    const pkg = ctx
+    const candidatePkg = ctx
       .services!.pricingService.getPackages(config.panelId, config.serviceId)
-      .find(
-        (item) =>
-          item.id === pending.packageId &&
-          applyGroupDiscount(item.price, userPolicy.discountPercent).finalAmount === pending.price
-      );
+      .filter((item) => item.forRenewal !== false)
+      .find((item) => item.id === pending.packageId);
+    const liveUsdRate =
+      candidatePkg?.priceCurrency === 'USDT' &&
+      typeof ctx.services!.pricingService.getLiveUsdRate === 'function'
+        ? await ctx.services!.pricingService.getLiveUsdRate().catch(() => null)
+        : null;
+    const candidatePriced = candidatePkg
+      ? resolvePackagePolicyPricing(candidatePkg, [], userPolicy, new Date(), {
+          isRenewal: true,
+          liveUsdRate,
+          ...(typeof ctx.services!.pricingService.getCurrencyRoundingStep === 'function'
+            ? { roundingStep: ctx.services!.pricingService.getCurrencyRoundingStep() }
+            : {}),
+          ...(typeof ctx.services!.pricingService.getCurrencyRateMaxAgeMs === 'function'
+            ? { maxRateAgeMs: ctx.services!.pricingService.getCurrencyRateMaxAgeMs() }
+            : {}),
+        })
+      : null;
+    const pkg =
+      candidatePkg &&
+      candidatePriced &&
+      !candidatePriced.currencyUnavailable &&
+      candidatePriced.effectivePrice === pending.price
+        ? candidatePkg
+        : undefined;
     if (!pkg) {
       await ctx.answerCallbackQuery({
         text: t(ctx, 'auto_renew_package_unavailable'),
@@ -1799,19 +1862,30 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     const enabled = kind === 'extra_gb' ? addonCfg.extraGb.enabled : addonCfg.extraDays.enabled;
     const minVal = kind === 'extra_gb' ? addonCfg.extraGb.minGb : addonCfg.extraDays.minDays;
     const maxVal = kind === 'extra_gb' ? addonCfg.extraGb.maxGb : addonCfg.extraDays.maxDays;
-    const unitRate = applyGroupDiscount(
-      kind === 'extra_gb' ? addonCfg.extraGb.pricePerGb : addonCfg.extraDays.pricePerDay,
-      userPolicy.discountPercent
-    ).finalAmount;
+    const baseUnitRate =
+      kind === 'extra_gb' ? addonCfg.extraGb.pricePerGb : addonCfg.extraDays.pricePerDay;
+    const unitRate = applyGroupDiscount(baseUnitRate, userPolicy.discountPercent).finalAmount;
 
     const status = config.panelStatus ?? 'active';
+    const nowSec = Math.floor(Date.now() / 1000);
+    const isEffectivelyExpired =
+      status === 'expired' ||
+      (typeof config.panelExpire === 'number' &&
+        config.panelExpire > 0 &&
+        config.panelExpire <= nowSec);
+    const hasFiniteOnHold =
+      status === 'on_hold' &&
+      typeof config.panelOnHoldExpireDuration === 'number' &&
+      config.panelOnHoldExpireDuration > 0;
+    const hasFiniteExpire =
+      status !== 'on_hold' && typeof config.panelExpire === 'number' && config.panelExpire > 0;
     const eligible =
       enabled &&
       status !== 'disabled' &&
       status !== 'deleted' &&
       (kind === 'extra_gb'
-        ? status !== 'expired' && Boolean(config.panelDataLimit && config.panelDataLimit > 0)
-        : status === 'on_hold' || Boolean(config.panelExpire && config.panelExpire > 0));
+        ? !isEffectivelyExpired && Boolean(config.panelDataLimit && config.panelDataLimit > 0)
+        : hasFiniteOnHold || hasFiniteExpire);
     if (!eligible) {
       await ctx.answerCallbackQuery({ text: t(ctx, 'addon_not_eligible'), show_alert: true });
       return;
@@ -1825,7 +1899,7 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
     const currency = t(ctx, 'currency_toman');
     const kb = new InlineKeyboard();
     for (const qty of presets) {
-      const price = qty * unitRate;
+      const price = applyGroupDiscount(qty * baseUnitRate, userPolicy.discountPercent).finalAmount;
       kb.text(
         `+${localizedNumber(qty, ctx)} ${unit} · ${localizedNumber(price, ctx)} ${currency}`,
         callbackData('addon', 'pick', addonAxis, config.id, qty)
@@ -2045,11 +2119,17 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
           .text(t(ctx, 'menu_back_main'), 'nav:main')
       );
     } catch (err) {
-      await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      const isOutcomePending =
+        err instanceof Error &&
+        (err.name === 'PurchaseOutcomePendingError' ||
+          (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+      if (!isOutcomePending) {
+        await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
+      }
       await renderSubscriptionScreen(
         ctx,
         buildUserEmptyState(
-          '⚠️',
+          isOutcomePending ? '⏳' : '⚠️',
           t(ctx, 'addon_confirm_title'),
           purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
         ),

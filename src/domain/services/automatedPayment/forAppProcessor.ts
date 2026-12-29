@@ -880,13 +880,14 @@ export class ForAppProcessor {
       });
 
       if (credit.blockedCardPayment) {
-        await tx
+        const [flaggedDeposit] = await tx
           .update(forappDeposits)
           .set({
             note: `card_payment_blocked:${matchedOrder.id}`,
             updatedAt: now,
           })
-          .where(eq(forappDeposits.id, insertedDeposit.id));
+          .where(eq(forappDeposits.id, insertedDeposit.id))
+          .returning();
         logger.warn(
           {
             depositId: insertedDeposit.id,
@@ -900,7 +901,11 @@ export class ForAppProcessor {
           outcome: 'unmatched',
           idempotencyKey,
           relatedOrder: matchedOrder,
-          deposit: insertedDeposit,
+          deposit: flaggedDeposit ?? {
+            ...insertedDeposit,
+            note: `card_payment_blocked:${matchedOrder.id}`,
+            updatedAt: now,
+          },
         };
       }
 

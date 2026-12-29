@@ -304,12 +304,23 @@ export function resolvePurchasePackage(
     activeDiscountTitle = priced.activeDiscountTitle;
     discountExpiresAt = priced.discountExpiresAt;
   } else {
+    const fallbackContext = {
+      ...pricingContext,
+      ...(pricingContext?.roundingStep === undefined &&
+      typeof pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(pricingContext?.maxRateAgeMs === undefined &&
+      typeof pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
+    };
     const resolved = resolvePackagePolicyPricing(
       resolvedPkg,
       activeDiscounts ?? [],
       userPolicy,
       now,
-      pricingContext
+      fallbackContext
     );
     if (resolved.currencyUnavailable) {
       return {

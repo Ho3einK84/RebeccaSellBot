@@ -86,6 +86,8 @@ ALTER TABLE "purchase_intents" ADD COLUMN "duration_hours" integer;--> statement
 ALTER TABLE "purchase_intents" ADD COLUMN "use_next_plan" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD COLUMN "previous_next_plans_count" integer;--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD COLUMN "expected_next_plans_count" integer;--> statement-breakpoint
+ALTER TABLE "purchase_intents" ADD COLUMN "previous_on_hold_expire_duration" bigint;--> statement-breakpoint
+ALTER TABLE "purchase_intents" ADD COLUMN "expected_on_hold_expire_duration" bigint;--> statement-breakpoint
 ALTER TABLE "trial_claims" ADD COLUMN "remote_user_id" bigint;--> statement-breakpoint
 ALTER TABLE "users" ADD COLUMN "card_payment_policy" text;--> statement-breakpoint
 ALTER TABLE "users" ADD COLUMN "referral_rewards_suspended" boolean DEFAULT false NOT NULL;--> statement-breakpoint
@@ -112,6 +114,8 @@ ALTER TABLE "purchase_checkouts" ADD CONSTRAINT "purchase_checkouts_days_positiv
 ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_duration_hours_safe" CHECK ("purchase_intents"."duration_hours" IS NULL OR ("purchase_intents"."duration_hours" >= 1 AND "purchase_intents"."duration_hours" <= 87600));--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_previous_next_plans_safe" CHECK ("purchase_intents"."previous_next_plans_count" IS NULL OR "purchase_intents"."previous_next_plans_count" >= 0);--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_expected_next_plans_safe" CHECK ("purchase_intents"."expected_next_plans_count" IS NULL OR "purchase_intents"."expected_next_plans_count" >= 0);--> statement-breakpoint
+ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_previous_on_hold_expire_duration_safe" CHECK ("purchase_intents"."previous_on_hold_expire_duration" IS NULL OR "purchase_intents"."previous_on_hold_expire_duration" BETWEEN 0 AND 9007199254740991);--> statement-breakpoint
+ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_expected_on_hold_expire_duration_safe" CHECK ("purchase_intents"."expected_on_hold_expire_duration" IS NULL OR "purchase_intents"."expected_on_hold_expire_duration" BETWEEN 0 AND 9007199254740991);--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_type_supported" CHECK ("purchase_intents"."type" IN ('new_config', 'renew_config', 'extra_gb', 'extra_days'));--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_gb_amount_positive" CHECK ("purchase_intents"."gb_amount" IS NULL OR "purchase_intents"."gb_amount" >= 0);--> statement-breakpoint
 ALTER TABLE "purchase_intents" ADD CONSTRAINT "purchase_intents_duration_days_positive" CHECK ("purchase_intents"."duration_days" IS NULL OR "purchase_intents"."duration_days" >= 0);--> statement-breakpoint

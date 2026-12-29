@@ -48,7 +48,7 @@ import {
   type TopupsPageResult,
   type UnifiedTopupRecord,
 } from './wallet/walletTopupQueries.js';
-import { receiptDuplicatePolicy } from './FeatureSettings.js';
+import { cardPaymentMinAccountDays, receiptDuplicatePolicy } from './FeatureSettings.js';
 import crypto from 'crypto';
 import { WalletPurchaseSaga } from './WalletPurchaseSaga.js';
 import type { RebeccaService } from './RebeccaService.js';
@@ -563,6 +563,7 @@ export class WalletService {
           eq(purchaseIntents.telegramId, telegramId),
           eq(purchaseIntents.status, 'completed'),
           isNull(purchaseIntents.refundedAt),
+          inArray(purchaseIntents.type, ['new_config', 'renew_config']),
           sql`${purchaseIntents.amount} > 0`
         )
       )
@@ -1015,14 +1016,35 @@ export class WalletService {
       }
 
       // Serialize submissions per wallet owner. This prevents two bot workers
-      // from accepting duplicate pending receipts for the same user.
+      // from accepting duplicate pending receipts for the same user, and enforces
+      // card-payment anti-fraud policy atomically under the user row lock.
       const [owner] = await tx
-        .select({ telegramId: users.telegramId })
+        .select({
+          telegramId: users.telegramId,
+          cardPaymentPolicy: users.cardPaymentPolicy,
+          createdAt: users.createdAt,
+        })
         .from(users)
         .where(eq(users.telegramId, telegramId))
         .for('update')
         .limit(1);
       if (!owner) throw new Error('USER_NOT_FOUND');
+      if (owner.cardPaymentPolicy === 'block') {
+        throw new Error('CARD_PAYMENT_BLOCKED');
+      }
+      if (
+        owner.cardPaymentPolicy !== 'allow' &&
+        owner.createdAt &&
+        typeof this.translationService?.getSetting === 'function'
+      ) {
+        const minDays = cardPaymentMinAccountDays(this.translationService);
+        if (minDays > 0) {
+          const ageDays = (now.getTime() - new Date(owner.createdAt).getTime()) / 86_400_000;
+          if (ageDays < minDays) {
+            throw new Error('CARD_PAYMENT_ACCOUNT_TOO_NEW');
+          }
+        }
+      }
       const [pending] = await tx
         .select({ id: topupReceipts.id })
         .from(topupReceipts)

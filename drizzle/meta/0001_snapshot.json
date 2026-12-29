@@ -4493,6 +4493,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "previous_on_hold_expire_duration": {
+          "name": "previous_on_hold_expire_duration",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
         "previous_status": {
           "name": "previous_status",
           "type": "text",
@@ -4519,6 +4525,12 @@
         },
         "expected_expire": {
           "name": "expected_expire",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expected_on_hold_expire_duration": {
+          "name": "expected_on_hold_expire_duration",
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
@@ -4893,6 +4905,14 @@
         "purchase_intents_expected_expire_safe": {
           "name": "purchase_intents_expected_expire_safe",
           "value": "\"purchase_intents\".\"expected_expire\" IS NULL OR \"purchase_intents\".\"expected_expire\" BETWEEN 0 AND 9007199254740991"
+        },
+        "purchase_intents_previous_on_hold_expire_duration_safe": {
+          "name": "purchase_intents_previous_on_hold_expire_duration_safe",
+          "value": "\"purchase_intents\".\"previous_on_hold_expire_duration\" IS NULL OR \"purchase_intents\".\"previous_on_hold_expire_duration\" BETWEEN 0 AND 9007199254740991"
+        },
+        "purchase_intents_expected_on_hold_expire_duration_safe": {
+          "name": "purchase_intents_expected_on_hold_expire_duration_safe",
+          "value": "\"purchase_intents\".\"expected_on_hold_expire_duration\" IS NULL OR \"purchase_intents\".\"expected_on_hold_expire_duration\" BETWEEN 0 AND 9007199254740991"
         },
         "purchase_intents_previous_status_supported": {
           "name": "purchase_intents_previous_status_supported",

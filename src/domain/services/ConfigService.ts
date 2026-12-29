@@ -2191,6 +2191,9 @@ export class ConfigService {
     const config = await this.resolveLocalConfig(configUsername, panelId);
     return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      if (await this.hasActiveIntentsForConfig(currentConfig.panelId, currentConfig.configUsername)) {
+        throw new Error('CONFIG_HAS_ACTIVE_INTENTS');
+      }
       const remoteBefore = await this.getRemoteConfigDetail(currentConfig);
       await verifyOrEstablishConfigIncarnation(currentConfig, remoteBefore);
       if (!Array.isArray(remoteBefore.next_plans) || remoteBefore.next_plans.length === 0) {

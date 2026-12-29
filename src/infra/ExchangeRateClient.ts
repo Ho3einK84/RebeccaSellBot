@@ -68,8 +68,15 @@ export class ExchangeRateClient {
     this.inFlight = null;
   }
 
-  private getValidStaleCache(nowMs: number): LiveUsdRateResult | null {
-    if (this.cached && nowMs - this.cached.value.fetchedAt.getTime() <= DEFAULT_STALE_MAX_AGE_MS) {
+  private getValidStaleCache(
+    nowMs: number,
+    maxStaleAgeMs = DEFAULT_STALE_MAX_AGE_MS
+  ): LiveUsdRateResult | null {
+    const safeMaxAge =
+      Number.isFinite(maxStaleAgeMs) && maxStaleAgeMs > 0
+        ? maxStaleAgeMs
+        : DEFAULT_STALE_MAX_AGE_MS;
+    if (this.cached && nowMs - this.cached.value.fetchedAt.getTime() <= safeMaxAge) {
       return this.cached.value;
     }
     return null;
@@ -83,21 +90,26 @@ export class ExchangeRateClient {
    * - ±35% deviation circuit-breaker guard against last known valid rate or anchor
    */
   async fetchUsdTomanRate(
-    options: { forceRefresh?: boolean; anchorRateToman?: number } = {}
+    options: { forceRefresh?: boolean; anchorRateToman?: number; maxStaleAgeMs?: number } = {}
   ): Promise<LiveUsdRateResult | null> {
     const now = Date.now();
     const forceRefresh = Boolean(options.forceRefresh);
+    const maxStaleAgeMs = options.maxStaleAgeMs ?? DEFAULT_STALE_MAX_AGE_MS;
 
     if (!forceRefresh && this.cached && now < this.cached.expiresAtMs) {
-      return this.cached.value;
+      if (now - this.cached.value.fetchedAt.getTime() <= maxStaleAgeMs) {
+        return this.cached.value;
+      }
     }
 
     if (!forceRefresh && now < this.failureBackoffUntilMs) {
-      return this.getValidStaleCache(now);
+      return this.getValidStaleCache(now, maxStaleAgeMs);
     }
 
     if (this.inFlight) {
-      return this.inFlight;
+      const result = await this.inFlight;
+      if (!result) return null;
+      return Date.now() - result.fetchedAt.getTime() <= maxStaleAgeMs ? result : null;
     }
 
     const baselineRate =
@@ -106,7 +118,7 @@ export class ExchangeRateClient {
         ? options.anchorRateToman
         : this.anchorRateToman);
 
-    const run = this.fetchFromUpstream(baselineRate).finally(() => {
+    const run = this.fetchFromUpstream(baselineRate, maxStaleAgeMs).finally(() => {
       if (this.inFlight === run) {
         this.inFlight = null;
       }
@@ -115,7 +127,10 @@ export class ExchangeRateClient {
     return run;
   }
 
-  private async fetchFromUpstream(baselineRate: number | null): Promise<LiveUsdRateResult | null> {
+  private async fetchFromUpstream(
+    baselineRate: number | null,
+    maxStaleAgeMs = DEFAULT_STALE_MAX_AGE_MS
+  ): Promise<LiveUsdRateResult | null> {
     const providers: Array<{ name: string; run: () => Promise<number | null> }> = [
       { name: 'nobitex', run: () => this.fetchNobitexUsdtToman() },
       { name: 'wallex', run: () => this.fetchWallexUsdtToman() },
@@ -163,7 +178,7 @@ export class ExchangeRateClient {
 
     const completedAtMs = Date.now();
     this.failureBackoffUntilMs = completedAtMs + this.failureBackoffMs;
-    return this.getValidStaleCache(completedAtMs);
+    return this.getValidStaleCache(completedAtMs, maxStaleAgeMs);
   }
 
   private async fetchNobitexUsdtToman(): Promise<number | null> {

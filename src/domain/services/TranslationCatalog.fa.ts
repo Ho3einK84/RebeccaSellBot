@@ -1084,6 +1084,8 @@ export const FA_TEXTS: Record<string, string> = {
   refund_reason_renewed_service: 'این سرویس قبلاً تمدید شده و بازگشت خودکار وجه ندارد.',
   refund_reason_refund_window_expired: 'مهلت بازگشت وجه تمام شده است.',
   refund_reason_referral_reward_attached: 'این خرید پاداش دعوت ایجاد کرده و باید مدیر بررسی کند.',
+  refund_reason_gift_reward_used:
+    'کد تخفیف هدیهٔ این خرید قبلاً استفاده شده و بازگشت خودکار وجه امکان‌پذیر نیست.',
   refund_reason_already_refunded: 'وجه این خرید قبلاً بازگشته است.',
   refund_reason_refund_in_progress: 'بازگشت وجه در حال بررسی است.',
   refund_reason_service_suspended:

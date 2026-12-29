@@ -4,6 +4,14 @@ import { createMockDb, type MockDbHarness } from './_helpers/mockDb.js';
 let mockHarness: MockDbHarness;
 vi.mock('../../src/infra/db.js', () => ({
   getDb: () => mockHarness.db,
+  getPool: () => ({
+    query: vi.fn(async (sqlText: string, params?: unknown[]) => {
+      if (sqlText.includes('INSERT INTO "config_mutation_leases"')) {
+        return { rows: [{ owner_id: params?.[1] }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    }),
+  }),
 }));
 
 import {
@@ -167,7 +175,18 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
       };
 
       mockHarness = createMockDb({
-        selectResults: [[firstPurchaseWalletGift, firstPurchasePromoGift], []],
+        selectResults: [
+          [firstPurchaseWalletGift, firstPurchasePromoGift],
+          [], // loadUserGiftUsageCounts
+          // Gift 1 (wallet_credit): lock intent -> lock user -> recheck maxUsesPerUser
+          [{ id: 'pi_first_1', status: 'completed', refundedAt: null }],
+          [{ telegramId: 5001 }],
+          [{ used: 0 }],
+          // Gift 2 (promo_code): lock intent -> lock user -> recheck maxUsesPerUser
+          [{ id: 'pi_first_1', status: 'completed', refundedAt: null }],
+          [{ telegramId: 5001 }],
+          [{ used: 0 }],
+        ],
         returningResults: [[{ id: 'pgg_1' }], [{ balance: 125_000 }], [{ id: 'pgg_2' }]],
       });
 
@@ -196,7 +215,14 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
         rewardValue: 5,
       };
       mockHarness = createMockDb({
-        selectResults: [[earlyGift], []],
+        selectResults: [
+          [earlyGift],
+          [], // loadUserGiftUsageCounts
+          // Claim tx: lock intent -> lock user -> recheck maxUsesPerUser
+          [{ id: 'pi_renew_1', status: 'completed', refundedAt: null }],
+          [{ telegramId: 5001 }],
+          [{ used: 0 }],
+        ],
         returningResults: [[{ id: 'pgg_early' }]],
       });
 
@@ -275,7 +301,11 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
 
       const now = new Date('2026-06-01T12:00:00Z');
       mockHarness = createMockDb({
-        selectResults: [[{ value: 5 }], []],
+        selectResults: [
+          [{ value: 5 }], // recentCount
+          [{ telegramId: 777 }], // lock referrer row FOR UPDATE
+          [], // existingOpen
+        ],
         returningResults: [
           [
             {
@@ -390,10 +420,17 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
       };
 
       mockHarness = createMockDb({
-        selectResults: [[openFlag], []],
+        selectResults: [
+          [{ heldIntentId: 'pi_buyer_2' }], // peek heldIntentId
+          [{ id: 'pi_buyer_2', status: 'completed', refundedAt: null }], // lock purchase_intents FOR UPDATE
+          [openFlag], // lock referral_fraud_flags FOR UPDATE
+          [{ telegramId: 777 }, { telegramId: 889 }], // lock users in ascending order
+          [], // already paid check
+        ],
         returningResults: [
           [{ ...openFlag, status: 'approved', reviewedBy: 1 }],
-          [{ balance: 70_000 }],
+          [{ telegramId: 889 }], // atomic buyer referralBonusPaidAt claim
+          [{ balance: 70_000 }], // referrer credit
         ],
       });
 

@@ -67,6 +67,9 @@ import type { ConfigReconciliationService } from '../domain/services/ConfigRecon
 import type { PurchaseCheckoutService } from '../domain/services/PurchaseCheckoutService.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
 import type { InventoryService } from '../domain/services/InventoryService.js';
+import type { PurchaseGiftService } from '../domain/services/PurchaseGiftService.js';
+import { computeRemainingDaysBeforeExpiry } from '../domain/services/PurchaseGiftService.js';
+import type { PricingService } from '../domain/services/PricingService.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import { PARTIAL_RENEWAL_REVIEW_MESSAGE } from '../domain/services/WalletContracts.js';
 import {
@@ -213,6 +216,8 @@ export interface ReconciliationServices {
   configReconciliationService?: ConfigReconciliationService;
   purchaseCheckoutService?: PurchaseCheckoutService;
   inventoryService?: Pick<InventoryService, 'commitInTransaction' | 'releaseInTransaction'>;
+  purchaseGiftService?: Pick<PurchaseGiftService, 'grantForCompletedPurchase'>;
+  pricingService?: Pick<PricingService, 'getPackageById'>;
   invalidateUserCache?: (telegramId: number) => void;
   onManualReviewAlert?: ManualReviewAlertHook;
   signal?: AbortSignal;
@@ -225,6 +230,8 @@ export async function reconcilePendingIntents(
     | 'promoService'
     | 'referralService'
     | 'inventoryService'
+    | 'purchaseGiftService'
+    | 'pricingService'
     | 'invalidateUserCache'
     | 'onManualReviewAlert'
     | 'signal'
@@ -360,6 +367,12 @@ export async function reconcilePendingIntents(
               await settleRecoveredBonuses(services.referralService, intent, {
                 onManualReviewAlert: services.onManualReviewAlert,
               });
+              await settleRecoveredPurchaseGifts(
+                services.purchaseGiftService,
+                services.pricingService,
+                intent,
+                remote.user
+              );
               resolvedCount++;
               logger.info(
                 { intentId: intent.id, configUsername: intent.configUsername },
@@ -403,6 +416,14 @@ export async function reconcilePendingIntents(
             await settleRecoveredBonuses(services.referralService, intent, {
               onManualReviewAlert: services.onManualReviewAlert,
             });
+            if (intent.type === 'renew_config') {
+              await settleRecoveredPurchaseGifts(
+                services.purchaseGiftService,
+                services.pricingService,
+                intent,
+                remote.user!
+              );
+            }
             resolvedCount++;
             logger.info(
               { intentId: intent.id, configUsername: intent.configUsername },
@@ -964,7 +985,12 @@ async function lookupRemoteUser(
           if (matched.length === 0 && candidates.every((c) => hasValidRemoteUserId(c.id))) {
             return { kind: 'known', user: null };
           }
-        } else if (intent.type === 'renew_config' && candidates.length > 0) {
+        } else if (
+          (intent.type === 'renew_config' ||
+            intent.type === 'extra_gb' ||
+            intent.type === 'extra_days') &&
+          candidates.length > 0
+        ) {
           const [localConfig] = await getDb()
             .select()
             .from(userConfigs)
@@ -1027,9 +1053,24 @@ export function determineRenewalOutcome(
     if (actualCount >= intent.expectedNextPlansCount) {
       return 'applied';
     }
+    const trafficResetDetected =
+      typeof intent.previousUsedTraffic === 'number' &&
+      intent.previousUsedTraffic > 0 &&
+      typeof remote.used_traffic === 'number' &&
+      Number.isFinite(remote.used_traffic) &&
+      remote.used_traffic < intent.previousUsedTraffic;
+    const currentCycleUnchanged =
+      !trafficResetDetected &&
+      sameNullableNumber(
+        normalizeDataLimit(remote.data_limit) ?? null,
+        normalizeDataLimit(intent.previousDataLimit) ?? null
+      ) &&
+      sameNullableExpire(remote.expire, intent.previousExpire) &&
+      (intent.previousStatus === null || remote.status === intent.previousStatus);
     if (
       typeof intent.previousNextPlansCount === 'number' &&
-      actualCount <= intent.previousNextPlansCount
+      actualCount <= intent.previousNextPlansCount &&
+      currentCycleUnchanged
     ) {
       return 'not_applied';
     }
@@ -1039,6 +1080,48 @@ export function determineRenewalOutcome(
   if (intent.expectedStatus === null || intent.previousStatus === null) {
     return 'ambiguous';
   }
+
+  // `extra_days` on an `on_hold` config modifies `on_hold_expire_duration` rather
+  // than `expire` (which stays null) or `data_limit`. Compare the on-hold duration
+  // explicitly so an unapplied PUT is never misclassified as `applied`.
+  if (
+    intent.expectedOnHoldExpireDuration !== null &&
+    intent.expectedOnHoldExpireDuration !== undefined
+  ) {
+    const actualOnHold =
+      typeof remote.on_hold_expire_duration === 'number' &&
+      Number.isSafeInteger(remote.on_hold_expire_duration)
+        ? remote.on_hold_expire_duration
+        : null;
+    const matchesOnHoldTarget =
+      remote.status === 'on_hold' &&
+      sameNullableNumber(
+        normalizeDataLimit(remote.data_limit) ?? null,
+        normalizeDataLimit(intent.expectedDataLimit) ?? null
+      ) &&
+      expireWithinTolerance(actualOnHold, intent.expectedOnHoldExpireDuration);
+    if (matchesOnHoldTarget) return 'applied';
+
+    const matchesOnHoldPrevious =
+      remote.status === intent.previousStatus &&
+      sameNullableNumber(
+        normalizeDataLimit(remote.data_limit) ?? null,
+        normalizeDataLimit(intent.previousDataLimit) ?? null
+      ) &&
+      sameNullableNumber(actualOnHold, intent.previousOnHoldExpireDuration ?? null);
+    if (matchesOnHoldPrevious) return 'not_applied';
+    return 'ambiguous';
+  }
+
+  if (
+    intent.type === 'extra_days' &&
+    intent.previousStatus === 'on_hold' &&
+    (intent.expectedOnHoldExpireDuration === null ||
+      intent.expectedOnHoldExpireDuration === undefined)
+  ) {
+    return 'ambiguous';
+  }
+
   if (intent.expectedExpire === null && intent.expectedDataLimit === null) {
     return 'ambiguous';
   }
@@ -1049,14 +1132,14 @@ export function determineRenewalOutcome(
       normalizeDataLimit(intent.expectedDataLimit) ?? null
     ) &&
     (intent.expectedExpire === null
-      ? remote.expire === null || remote.expire === 0
+      ? remote.expire === null || remote.expire === undefined || remote.expire === 0
       : expireWithinTolerance(remote.expire, intent.expectedExpire));
   const matchesPrevious =
     sameNullableNumber(
       normalizeDataLimit(remote.data_limit) ?? null,
       normalizeDataLimit(intent.previousDataLimit) ?? null
     ) &&
-    sameNullableNumber(remote.expire, intent.previousExpire) &&
+    sameNullableExpire(remote.expire, intent.previousExpire) &&
     remote.status === intent.previousStatus;
 
   if (matchesTarget) return 'applied';
@@ -1145,7 +1228,7 @@ async function completePendingIntent(
       balanceAfter: updatedUsers[0]!.balance,
       type: 'purchase',
       referenceId: intent.id,
-      description: `Reconciled purchase ${intent.type}: ${intent.configUsername ?? 'unknown'} (${intent.gbAmount ?? 0}GB / ${intent.durationDays ?? 0}d)`,
+      description: formatReconciledPurchaseDescription('Reconciled purchase', intent),
     });
 
     if (intent.type === 'new_config' && intent.configUsername) {
@@ -1180,7 +1263,12 @@ async function completePendingIntent(
           throw new Error('CONFIG_BINDING_CONFLICT');
         }
       }
-    } else if (intent.type === 'renew_config' && intent.configUsername) {
+    } else if (
+      (intent.type === 'renew_config' ||
+        intent.type === 'extra_gb' ||
+        intent.type === 'extra_days') &&
+      intent.configUsername
+    ) {
       await tx
         .update(trialClaims)
         .set({ status: 'converted', updatedAt: new Date() })
@@ -1498,7 +1586,7 @@ export async function resolveManualReviewIntent(params: {
         balanceAfter: updatedUsers[0]!.balance,
         type: 'purchase',
         referenceId: intent.id,
-        description: `Admin-resolved purchase ${intent.type}: ${intent.configUsername ?? 'unknown'} (${intent.gbAmount ?? 0}GB / ${intent.durationDays ?? 0}d)`,
+        description: formatReconciledPurchaseDescription('Admin-resolved purchase', intent),
       });
 
       const subUrl = remoteUser ? subscriptionUrl(remoteUser) : undefined;
@@ -1541,7 +1629,12 @@ export async function resolveManualReviewIntent(params: {
             throw new Error('CONFIG_BINDING_CONFLICT');
           }
         }
-      } else if (intent.type === 'renew_config' && intent.configUsername) {
+      } else if (
+        (intent.type === 'renew_config' ||
+          intent.type === 'extra_gb' ||
+          intent.type === 'extra_days') &&
+        intent.configUsername
+      ) {
         await tx
           .update(trialClaims)
           .set({ status: 'converted', updatedAt: now })
@@ -1781,6 +1874,88 @@ async function deferIntentRetry(
 
 function sameNullableNumber(actual: number | null, expected: number | null): boolean {
   return actual === expected;
+}
+
+function sameNullableExpire(
+  actual: number | null | undefined,
+  expected: number | null | undefined
+): boolean {
+  const normActual = actual === null || actual === undefined || actual === 0 ? null : actual;
+  const normExpected =
+    expected === null || expected === undefined || expected === 0 ? null : expected;
+  return normActual === normExpected;
+}
+
+function formatReconciledPurchaseDescription(prefix: string, intent: PurchaseIntent): string {
+  const username = intent.configUsername ?? 'unknown';
+  if (intent.type === 'extra_gb') {
+    return `${prefix} extra_gb: ${username} (+${intent.gbAmount ?? 0}GB)`;
+  }
+  if (intent.type === 'extra_days') {
+    return `${prefix} extra_days: ${username} (+${intent.durationDays ?? 0}d)`;
+  }
+  const durationStr = intent.durationHours
+    ? `${intent.durationHours}h`
+    : `${intent.durationDays ?? 0}d`;
+  return `${prefix} ${intent.type}: ${username} (${intent.gbAmount ?? 0}GB / ${durationStr})`;
+}
+
+async function settleRecoveredPurchaseGifts(
+  purchaseGiftService: Pick<PurchaseGiftService, 'grantForCompletedPurchase'> | undefined,
+  pricingService: Pick<PricingService, 'getPackageById'> | undefined,
+  intent: PurchaseIntent,
+  remote: RebeccaUserDetail
+): Promise<void> {
+  if (!purchaseGiftService) return;
+  if (intent.type !== 'new_config' && intent.type !== 'renew_config') return;
+  try {
+    let isFirstPurchase = false;
+    if (intent.type === 'new_config') {
+      const [priorPaid] = await getDb()
+        .select({ id: purchaseIntents.id })
+        .from(purchaseIntents)
+        .where(
+          and(
+            eq(purchaseIntents.telegramId, intent.telegramId),
+            eq(purchaseIntents.status, 'completed'),
+            isNull(purchaseIntents.refundedAt),
+            inArray(purchaseIntents.type, ['new_config', 'renew_config']),
+            ne(purchaseIntents.id, intent.id),
+            gt(purchaseIntents.amount, 0)
+          )
+        )
+        .limit(1);
+      isFirstPurchase = !priorPaid;
+    }
+
+    const pkg = intent.packageId ? pricingService?.getPackageById(intent.packageId) : undefined;
+    const remainingDaysBeforeRenewal =
+      intent.type === 'renew_config'
+        ? computeRemainingDaysBeforeExpiry(
+            intent.previousExpire,
+            intent.previousStatus,
+            intent.operationStartedAt ?? intent.createdAt
+          )
+        : null;
+
+    await purchaseGiftService.grantForCompletedPurchase({
+      purchaseIntentId: intent.id,
+      telegramId: intent.telegramId,
+      kind: intent.type,
+      packageId: intent.packageId ?? null,
+      categoryId: pkg?.categoryId ?? null,
+      configUsername: intent.configUsername ?? null,
+      panelId: intent.panelId,
+      remoteUserId: hasValidRemoteUserId(remote.id) ? remote.id : intent.remoteUserId,
+      isFirstPurchase,
+      remainingDaysBeforeRenewal,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, intentId: intent.id },
+      'Reconciled purchase gift settlement failed; continuing'
+    );
+  }
 }
 
 function expireWithinTolerance(

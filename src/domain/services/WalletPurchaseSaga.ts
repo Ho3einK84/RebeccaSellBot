@@ -227,11 +227,13 @@ export class WalletPurchaseSaga {
         if (lockedUser) {
           const purchasingPower =
             lockedUser.balance - lockedUser.reservedBalance + effectiveCreditLimit;
-          const projectedAvailableAfterReserve =
-            lockedUser.balance - (lockedUser.reservedBalance + final.amount);
+          const projectedReserved = lockedUser.reservedBalance + final.amount;
+          const projectedAvailableAfterReserve = lockedUser.balance - projectedReserved;
           const projectedBalanceAfterCommit = lockedUser.balance - final.amount;
           if (
             purchasingPower < final.amount ||
+            !Number.isSafeInteger(projectedReserved) ||
+            projectedReserved > Number.MAX_SAFE_INTEGER ||
             !Number.isSafeInteger(projectedAvailableAfterReserve) ||
             projectedAvailableAfterReserve < -9007199254740991 ||
             !Number.isSafeInteger(projectedBalanceAfterCommit) ||
@@ -565,6 +567,15 @@ export class WalletPurchaseSaga {
               throw new Error('CONFIG_UNLIMITED_CANNOT_ADD_GB');
             }
             const nowSec = Math.floor(Date.now() / 1000);
+            const existingExpire =
+              typeof existing.expire === 'number' &&
+              Number.isFinite(existing.expire) &&
+              existing.expire > 0
+                ? existing.expire
+                : null;
+            if (existingExpire !== null && existingExpire <= nowSec) {
+              throw new Error('CONFIG_EXPIRED_CANNOT_ADD_GB');
+            }
             const existingUsed =
               typeof existing.used_traffic === 'number' && Number.isFinite(existing.used_traffic)
                 ? Math.max(0, existing.used_traffic)
@@ -573,8 +584,7 @@ export class WalletPurchaseSaga {
             const expectedDataLimit = Number.isSafeInteger(rawExpectedDataLimit)
               ? rawExpectedDataLimit
               : Number.MAX_SAFE_INTEGER;
-            const isUnexpired =
-              existing.expire === null || existing.expire === undefined || existing.expire > nowSec;
+            const isUnexpired = existingExpire === null || existingExpire > nowSec;
             const expectedStatus: 'active' | 'on_hold' | 'limited' =
               existing.status === 'limited' && isUnexpired && expectedDataLimit > existingUsed
                 ? 'active'
@@ -588,11 +598,11 @@ export class WalletPurchaseSaga {
                   ? { remoteUserId: renewRef.remoteUserId }
                   : {}),
                 previousDataLimit: existing.data_limit,
-                previousExpire: existing.expire,
+                previousExpire: existingExpire,
                 previousStatus: existing.status,
                 previousUsedTraffic: Math.min(Math.trunc(existingUsed), Number.MAX_SAFE_INTEGER),
                 expectedDataLimit,
-                expectedExpire: existing.expire ?? null,
+                expectedExpire: existingExpire,
                 expectedStatus,
                 updatedAt: preparedAt,
               })
@@ -613,9 +623,9 @@ export class WalletPurchaseSaga {
                   : {}),
               })
             );
-            assertPanelPurchaseApplied(res, expectedDataLimit, existing.expire ?? null, {
+            assertPanelPurchaseApplied(res, expectedDataLimit, existingExpire, {
               expectedStatus,
-              allowNullExpire: existing.expire === null || existing.expire === undefined,
+              allowNullExpire: existingExpire === null,
             });
             confirmedRemote = res;
             subUrl = res.subscription_url || Object.values(res.subscription_urls ?? {})[0];
@@ -640,6 +650,7 @@ export class WalletPurchaseSaga {
                 : 0;
 
             let expectedExpire: number | null = null;
+            let previousOnHoldDuration: number | null = null;
             let expectedOnHoldDuration: number | undefined;
             let expectedStatus: 'active' | 'on_hold' | 'limited';
 
@@ -649,8 +660,16 @@ export class WalletPurchaseSaga {
                 Number.isSafeInteger(existing.on_hold_expire_duration) &&
                 existing.on_hold_expire_duration > 0
                   ? existing.on_hold_expire_duration
-                  : 0;
-              expectedOnHoldDuration = prevOnHold + deltaSeconds;
+                  : null;
+              if (prevOnHold === null) {
+                throw new Error('CONFIG_NEVER_EXPIRES_CANNOT_ADD_DAYS');
+              }
+              const nextOnHold = prevOnHold + deltaSeconds;
+              if (!Number.isSafeInteger(nextOnHold) || nextOnHold > Number.MAX_SAFE_INTEGER) {
+                throw new Error('INVALID_DURATION_DAYS');
+              }
+              previousOnHoldDuration = prevOnHold;
+              expectedOnHoldDuration = nextOnHold;
               expectedExpire = null;
               expectedStatus = 'on_hold';
             } else {
@@ -682,10 +701,12 @@ export class WalletPurchaseSaga {
                   : {}),
                 previousDataLimit: existing.data_limit,
                 previousExpire: existing.expire,
+                previousOnHoldExpireDuration: previousOnHoldDuration,
                 previousStatus: existing.status,
                 previousUsedTraffic: Math.min(Math.trunc(existingUsed), Number.MAX_SAFE_INTEGER),
                 expectedDataLimit: existing.data_limit ?? null,
                 expectedExpire,
+                expectedOnHoldExpireDuration: expectedOnHoldDuration ?? null,
                 expectedStatus,
                 updatedAt: preparedAt,
               })
@@ -772,6 +793,12 @@ export class WalletPurchaseSaga {
                 add_remaining_time: rolloverEnabled,
               };
 
+              const previousUsedTraffic =
+                typeof existing.used_traffic === 'number' &&
+                Number.isFinite(existing.used_traffic) &&
+                existing.used_traffic >= 0
+                  ? Math.min(Math.trunc(existing.used_traffic), Number.MAX_SAFE_INTEGER)
+                  : null;
               const preparedAt = new Date();
               const prepared = await db
                 .update(purchaseIntents)
@@ -782,6 +809,7 @@ export class WalletPurchaseSaga {
                   previousDataLimit: renewalBefore.dataLimit,
                   previousExpire: renewalBefore.expire,
                   previousStatus: renewalBefore.status,
+                  previousUsedTraffic,
                   expectedDataLimit: renewalBefore.dataLimit,
                   expectedExpire: renewalBefore.expire,
                   expectedStatus: existing.status,

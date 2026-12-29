@@ -331,9 +331,13 @@ export async function topupConversation(conversation: MyConversation, ctx: Conve
 
     const cardEligibility =
       typeof ps?.evaluateCardPaymentEligibility === 'function'
-        ? await ps
-            .evaluateCardPaymentEligibility(telegramId)
-            .catch(() => ({ allowed: true as const }))
+        ? await ps.evaluateCardPaymentEligibility(telegramId).catch(() => ({
+            allowed: false as const,
+            policy: null,
+            reason: 'card_payment_blocked' as const,
+            minAccountDays: 0,
+            remainingDays: 0,
+          }))
         : { allowed: true as const };
 
     if (!cardEligibility.allowed) {

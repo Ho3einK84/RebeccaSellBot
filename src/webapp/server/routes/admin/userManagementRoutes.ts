@@ -1035,15 +1035,31 @@ export function registerAdminUserManagementRoutes(
     const eligibleDiscounts = userPolicy.allowCatalogDiscounts ? activeDiscounts : [];
     const rawPackages = services.pricingService
       .getPackages(config.panelId, config.serviceId, false)
-      .filter((p) => p.enabled !== false);
-    const availabilityMap = services.inventoryService
-      ? await services.inventoryService
-          .getPackagesAvailabilityMap(rawPackages, { telegramId, now })
-          .catch(() => null)
-      : null;
+      .filter((p) => p.enabled !== false && p.forRenewal !== false);
+    const needsUsdRate = rawPackages.some((p) => p.priceCurrency === 'USDT');
+    const [availabilityMap, liveUsdRate] = await Promise.all([
+      services.inventoryService
+        ? services.inventoryService
+            .getPackagesAvailabilityMap(rawPackages, { telegramId, now })
+            .catch(() => null)
+        : Promise.resolve(null),
+      needsUsdRate && typeof services.pricingService.getLiveUsdRate === 'function'
+        ? services.pricingService.getLiveUsdRate().catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
+    const pricingService = services.pricingService;
     const packages = rawPackages.map((pkg) => {
-      const resolved = resolvePackagePolicyPricing(pkg, eligibleDiscounts, userPolicy, now);
+      const resolved =
+        typeof pricingService.resolvePackagePrice === 'function'
+          ? pricingService.resolvePackagePrice(pkg, eligibleDiscounts, now, userPolicy, {
+              isRenewal: true,
+              liveUsdRate,
+            })
+          : resolvePackagePolicyPricing(pkg, eligibleDiscounts, userPolicy, now, {
+              isRenewal: true,
+              liveUsdRate,
+            });
       const effectivePrice = resolved.effectivePrice;
       const avail = availabilityMap?.get(pkg.id);
       const rolloverEnabled = pkg.rolloverQuota ?? rolloverDefault;
@@ -1051,6 +1067,7 @@ export function registerAdminUserManagementRoutes(
         enabled: rolloverEnabled,
         addedGb: pkg.gbAmount,
         addedDays: pkg.durationDays,
+        ...(pkg.durationHours !== undefined ? { addedHours: pkg.durationHours } : {}),
         dataLimitBytes: effectiveDataLimit,
         usedTrafficBytes: effectiveUsedTraffic,
         expireTimestampSec: effectiveExpire,
@@ -1062,23 +1079,31 @@ export function registerAdminUserManagementRoutes(
         availableBalance,
         userPolicy.creditLimit
       );
+      const currencyUnavailable = Boolean(resolved.currencyUnavailable);
+      const activeDiscountTitle =
+        'catalogDiscount' in resolved
+          ? resolved.catalogDiscount.activeDiscountTitle
+          : resolved.activeDiscountTitle;
       return {
         id: pkg.id,
         name: pkg.name,
         gbAmount: pkg.gbAmount,
         durationDays: pkg.durationDays,
+        ...(pkg.durationHours !== undefined ? { durationHours: pkg.durationHours } : {}),
         originalPrice: resolved.originalPrice,
         effectivePrice,
-        discountAmount: Math.max(0, pkg.price - effectivePrice),
-        groupDiscountPercent: resolved.groupDiscountPercent,
-        activeDiscountTitle: resolved.catalogDiscount.activeDiscountTitle ?? null,
+        discountAmount: Math.max(0, resolved.originalPrice - effectivePrice),
+        groupDiscountPercent: resolved.groupDiscountPercent ?? 0,
+        activeDiscountTitle: activeDiscountTitle ?? null,
         rolloverEnabled,
         projectedTotalGb: rollover.projectedTotalGb ?? null,
         projectedTotalDays: rollover.projectedTotalDays ?? null,
-        available: avail?.renewalAvailable ?? true,
+        available: !currencyUnavailable && (avail?.renewalAvailable ?? true),
         remainingStock: avail ? avail.renewalRemaining : null,
-        unavailableReason: avail?.renewalUnavailableReason ?? null,
-        canAfford: shortfall === 0,
+        unavailableReason: currencyUnavailable
+          ? 'currency_rate_unavailable'
+          : (avail?.renewalUnavailableReason ?? null),
+        canAfford: !currencyUnavailable && shortfall === 0,
         shortfall,
       };
     });
@@ -1319,6 +1344,7 @@ export function registerAdminUserManagementRoutes(
     let finalAmount: number;
     let targetServiceId = config.serviceId;
     let rolloverQuota: boolean | undefined;
+    let durationHours: number | undefined;
     let selectedPackage:
       | {
           ipLimit?: number;
@@ -1334,18 +1360,38 @@ export function registerAdminUserManagementRoutes(
       }
       const compatible = services.pricingService
         .getPackages(config.panelId, config.serviceId, false)
-        .filter((p) => p.enabled !== false);
+        .filter((p) => p.enabled !== false && p.forRenewal !== false);
       const pkg = compatible.find((p) => p.id === reqPkgId);
       if (!pkg) {
         return reply
           .code(404)
           .send({ error: 'Compatible renewal package not found', code: 'PACKAGE_NOT_FOUND' });
       }
-      const resolved = resolvePackagePolicyPricing(pkg, eligibleDiscounts, userPolicy, now);
+      const liveUsdRate =
+        pkg.priceCurrency === 'USDT' && typeof services.pricingService.getLiveUsdRate === 'function'
+          ? await services.pricingService.getLiveUsdRate().catch(() => null)
+          : null;
+      const resolved =
+        typeof services.pricingService.resolvePackagePrice === 'function'
+          ? services.pricingService.resolvePackagePrice(pkg, eligibleDiscounts, now, userPolicy, {
+              isRenewal: true,
+              liveUsdRate,
+            })
+          : resolvePackagePolicyPricing(pkg, eligibleDiscounts, userPolicy, now, {
+              isRenewal: true,
+              liveUsdRate,
+            });
+      if (resolved.currencyUnavailable) {
+        return reply.code(503).send({
+          error: 'Live currency exchange rate is currently unavailable',
+          code: 'CURRENCY_RATE_UNAVAILABLE',
+        });
+      }
       packageId = pkg.id;
       packageName = pkg.name;
       gbAmount = pkg.gbAmount;
       durationDays = pkg.durationDays;
+      durationHours = pkg.durationHours;
       finalAmount = resolved.effectivePrice;
       targetServiceId = pkg.serviceId ?? config.serviceId;
       rolloverQuota = pkg.rolloverQuota;
@@ -1440,6 +1486,7 @@ export function registerAdminUserManagementRoutes(
             name: packageName,
             gbAmount,
             durationDays,
+            ...(durationHours !== undefined ? { durationHours } : {}),
             price: finalAmount,
           },
           panelId: config.panelId,
@@ -1472,6 +1519,7 @@ export function registerAdminUserManagementRoutes(
         configUsername: config.configUsername,
         gbAmount,
         durationDays,
+        ...(durationHours !== undefined ? { durationHours } : {}),
         panelId: config.panelId,
         serviceId: targetServiceId,
         packageId,

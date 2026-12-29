@@ -9,7 +9,9 @@ import {
   codeRedemptions,
   notificationDeliveries,
   promoCodes,
+  purchaseGiftGrants,
   purchaseIntents,
+  referralFraudFlags,
   refundIntents,
   userConfigs,
   users,
@@ -92,6 +94,7 @@ export type RefundIneligibilityReason =
   | 'renewed_service'
   | 'refund_window_expired'
   | 'referral_reward_attached'
+  | 'gift_reward_used'
   | 'already_refunded'
   | 'refund_in_progress'
   | 'service_suspended'
@@ -236,12 +239,14 @@ export class RefundService {
     if (
       intents.some(
         (intent) =>
-          intent.type === 'renew_config' &&
+          (intent.type === 'renew_config' ||
+            intent.type === 'extra_gb' ||
+            intent.type === 'extra_days') &&
           intent.createdAt.getTime() >= initial.createdAt.getTime()
       )
     ) {
-      // Refunding a renewed service requires reversing multiple historical
-      // purchases and reward settlements; keep that case manual and safe.
+      // Refunding a renewed service or one with paid add-ons requires reversing
+      // multiple historical purchases and reward settlements; keep that case manual and safe.
       return { eligible: false, reason: 'renewed_service' };
     }
 
@@ -286,6 +291,28 @@ export class RefundService {
       .from(walletTransactions)
       .where(eq(walletTransactions.referenceId, `cashback_${initial.id}`))
       .limit(1);
+
+    const attachedGifts = await db
+      .select({
+        rewardType: purchaseGiftGrants.rewardType,
+        promoCurrentUses: promoCodes.currentUses,
+      })
+      .from(purchaseGiftGrants)
+      .leftJoin(promoCodes, eq(purchaseGiftGrants.generatedPromoCode, promoCodes.code))
+      .where(
+        and(
+          eq(purchaseGiftGrants.purchaseIntentId, initial.id),
+          eq(purchaseGiftGrants.status, 'granted')
+        )
+      );
+    if (
+      attachedGifts.some(
+        (g) => g.rewardType === 'promo_code' && typeof g.promoCurrentUses === 'number' && g.promoCurrentUses > 0
+      )
+    ) {
+      return { eligible: false, reason: 'gift_reward_used' };
+    }
+
     const cashbackWithheld = Math.max(0, cashback?.amount ?? 0);
     const refundAmount = Math.max(0, initial.amount - cashbackWithheld);
     return {
@@ -475,7 +502,7 @@ export class RefundService {
       }
 
       const [user] = await tx
-        .select({ isBanned: users.isBanned })
+        .select({ isBanned: users.isBanned, reservedBalance: users.reservedBalance })
         .from(users)
         .where(eq(users.telegramId, telegramId))
         .limit(1);
@@ -510,7 +537,7 @@ export class RefundService {
               purchaseIntents.configUsername,
               lockedPurchase.configUsername ?? quote.configUsername
             ),
-            eq(purchaseIntents.type, 'renew_config'),
+            inArray(purchaseIntents.type, ['renew_config', 'extra_gb', 'extra_days']),
             inArray(purchaseIntents.status, [
               'pending',
               'reconciliation_required',
@@ -549,6 +576,38 @@ export class RefundService {
         .from(walletTransactions)
         .where(eq(walletTransactions.referenceId, `cashback_${quote.purchaseIntentId}`))
         .limit(1);
+
+      const attachedGifts = await tx
+        .select({
+          rewardType: purchaseGiftGrants.rewardType,
+          promoCurrentUses: promoCodes.currentUses,
+        })
+        .from(purchaseGiftGrants)
+        .leftJoin(promoCodes, eq(purchaseGiftGrants.generatedPromoCode, promoCodes.code))
+        .where(
+          and(
+            eq(purchaseGiftGrants.purchaseIntentId, quote.purchaseIntentId),
+            eq(purchaseGiftGrants.status, 'granted')
+          )
+        );
+      if (
+        attachedGifts.some(
+          (g) =>
+            g.rewardType === 'promo_code' &&
+            typeof g.promoCurrentUses === 'number' &&
+            g.promoCurrentUses > 0
+        )
+      ) {
+        return { status: 'rejected' as const, reason: 'gift_reward_used' as const };
+      }
+      if (
+        typeof user.reservedBalance === 'number' &&
+        user.reservedBalance > 0 &&
+        attachedGifts.some((g) => g.rewardType === 'wallet_credit')
+      ) {
+        return { status: 'rejected' as const, reason: 'refund_in_progress' as const };
+      }
+
       const cashbackWithheld = Math.max(0, cashback?.amount ?? 0);
       const refundAmount = Math.max(0, lockedPurchase.amount - cashbackWithheld);
       const authoritativeQuote: Extract<RefundQuote, { eligible: true }> = {
@@ -885,6 +944,22 @@ async function completeRefundIntent(
           updatedAt: now,
         })
         .where(eq(purchaseIntents.id, intent.purchaseIntentId));
+
+      // Void any open held referral anti-fraud payout tied to this refunded order
+      // so an admin cannot approve and credit a bonus for a refunded purchase.
+      await tx
+        .update(referralFraudFlags)
+        .set({
+          status: 'rejected',
+          reviewedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(referralFraudFlags.heldIntentId, intent.purchaseIntentId),
+            eq(referralFraudFlags.status, 'open')
+          )
+        );
     }
 
     const [updated] = await tx

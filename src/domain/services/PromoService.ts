@@ -999,7 +999,12 @@ export class PromoService {
       .select({ value: count() })
       .from(purchaseIntents)
       .where(
-        and(eq(purchaseIntents.telegramId, telegramId), eq(purchaseIntents.status, 'completed'))
+        and(
+          eq(purchaseIntents.telegramId, telegramId),
+          eq(purchaseIntents.status, 'completed'),
+          isNull(purchaseIntents.refundedAt),
+          inArray(purchaseIntents.type, ['new_config', 'renew_config'])
+        )
       )
       .limit(1);
     if (Number(completedPurchases?.value ?? 0) > 0) {
@@ -1048,7 +1053,12 @@ export class PromoService {
         .select({ value: count() })
         .from(purchaseIntents)
         .where(
-          and(eq(purchaseIntents.telegramId, telegramId), eq(purchaseIntents.status, 'completed'))
+          and(
+            eq(purchaseIntents.telegramId, telegramId),
+            eq(purchaseIntents.status, 'completed'),
+            isNull(purchaseIntents.refundedAt),
+            inArray(purchaseIntents.type, ['new_config', 'renew_config'])
+          )
         )
         .limit(1);
       if (Number(completedPurchases?.value ?? 0) > 0) {
@@ -1165,7 +1175,7 @@ function validateBaseAmount(value: number): number {
 }
 
 function validateBaseGbAmount(value: number): number {
-  if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_DATABASE_INTEGER) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_DATABASE_INTEGER) {
     throw new Error('PROMO_BASE_GB_INVALID');
   }
   return value;
@@ -1255,6 +1265,10 @@ function applyPurchasePromo(
       };
     }
     case 'gift_gb': {
+      // `gift_gb` promo codes cannot be applied to time-only add-ons (`baseGbAmount === 0`).
+      if (validBaseGbAmount <= 0) {
+        throw new PromoValidationError('promo_invalid');
+      }
       const finalGbAmount = validBaseGbAmount + validValue;
       if (!Number.isSafeInteger(finalGbAmount) || finalGbAmount > MAX_GIFT_GB) {
         throw new PromoValidationError('promo_invalid');

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, gt, gte, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { getDb, type DbTransaction } from '../../infra/db.js';
 import {
   auditLogs,
@@ -198,47 +198,62 @@ export class ReferralFraudService {
 
     if (!detectedReason) return null;
 
-    // Avoid flooding duplicate open flags of the same reason with zero held payout
-    const [existingOpen] = await db
-      .select()
-      .from(referralFraudFlags)
-      .where(
-        and(
-          eq(referralFraudFlags.referrerTelegramId, referrerTelegramId),
-          eq(referralFraudFlags.reason, detectedReason),
-          eq(referralFraudFlags.status, 'open'),
-          isNull(referralFraudFlags.heldIntentId)
+    // Serialize per-referrer under FOR UPDATE so concurrent signups cannot create
+    // duplicate open non-held flags for the same reason.
+    const { created, existing } = await db.transaction(async (tx) => {
+      await tx
+        .select({ telegramId: users.telegramId })
+        .from(users)
+        .where(eq(users.telegramId, referrerTelegramId))
+        .for('update')
+        .limit(1);
+
+      const [existingOpen] = await tx
+        .select()
+        .from(referralFraudFlags)
+        .where(
+          and(
+            eq(referralFraudFlags.referrerTelegramId, referrerTelegramId),
+            eq(referralFraudFlags.reason, detectedReason),
+            eq(referralFraudFlags.status, 'open'),
+            isNull(referralFraudFlags.heldIntentId)
+          )
         )
-      )
-      .limit(1);
+        .limit(1);
 
-    await db
-      .update(users)
-      .set({ referralRewardsSuspended: true, updatedAt: now })
-      .where(eq(users.telegramId, referrerTelegramId));
+      await tx
+        .update(users)
+        .set({ referralRewardsSuspended: true, updatedAt: now })
+        .where(eq(users.telegramId, referrerTelegramId));
 
-    if (existingOpen) {
-      await db
-        .update(referralFraudFlags)
-        .set({ evidenceJson: JSON.stringify(evidence), updatedAt: now })
-        .where(eq(referralFraudFlags.id, existingOpen.id));
-      return existingOpen;
+      if (existingOpen) {
+        await tx
+          .update(referralFraudFlags)
+          .set({ evidenceJson: JSON.stringify(evidence), updatedAt: now })
+          .where(eq(referralFraudFlags.id, existingOpen.id));
+        return { created: null, existing: existingOpen };
+      }
+
+      const flagId = `rff_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const [inserted] = await tx
+        .insert(referralFraudFlags)
+        .values({
+          id: flagId,
+          referrerTelegramId,
+          reason: detectedReason,
+          status: 'open',
+          evidenceJson: JSON.stringify(evidence),
+          heldAmount: 0,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      return { created: inserted ?? null, existing: null };
+    });
+
+    if (existing) {
+      return existing;
     }
-
-    const flagId = `rff_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    const [created] = await db
-      .insert(referralFraudFlags)
-      .values({
-        id: flagId,
-        referrerTelegramId,
-        reason: detectedReason,
-        status: 'open',
-        evidenceJson: JSON.stringify(evidence),
-        heldAmount: 0,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
 
     if (created) {
       await this.emitAlert({
@@ -411,7 +426,34 @@ export class ReferralFraudService {
     const unsuspend = options.unsuspendReferrer !== false;
     const db = getDb();
 
+    // Peek heldIntentId before opening the transaction so we can lock
+    // purchase_intents BEFORE referral_fraud_flags, matching RefundService's
+    // lock hierarchy and preventing AB-BA deadlocks with refunds.
+    const [peek] = await db
+      .select({ heldIntentId: referralFraudFlags.heldIntentId })
+      .from(referralFraudFlags)
+      .where(eq(referralFraudFlags.id, flagId))
+      .limit(1);
+    if (!peek) return null;
+
     const outcome = await db.transaction(async (tx) => {
+      let heldIntentRow:
+        | { id: string; status: string; refundedAt: Date | null }
+        | undefined;
+      if (peek.heldIntentId) {
+        const [lockedIntent] = await tx
+          .select({
+            id: purchaseIntents.id,
+            status: purchaseIntents.status,
+            refundedAt: purchaseIntents.refundedAt,
+          })
+          .from(purchaseIntents)
+          .where(eq(purchaseIntents.id, peek.heldIntentId))
+          .for('update')
+          .limit(1);
+        heldIntentRow = lockedIntent;
+      }
+
       const [flag] = await tx
         .select()
         .from(referralFraudFlags)
@@ -421,6 +463,28 @@ export class ReferralFraudService {
       if (!flag) return null;
       if (flag.status !== 'open') {
         return { approved: false, creditedAmount: 0, flag };
+      }
+
+      // If the underlying purchase intent was refunded or is not completed,
+      // forfeit the held payout instead of crediting a bonus for a refunded order.
+      const heldIntentInvalid =
+        Boolean(flag.heldIntentId) &&
+        flag.heldAmount > 0 &&
+        (!heldIntentRow ||
+          heldIntentRow.status !== 'completed' ||
+          heldIntentRow.refundedAt !== null);
+      if (heldIntentInvalid) {
+        const [voidedFlag] = await tx
+          .update(referralFraudFlags)
+          .set({
+            status: 'rejected',
+            reviewedBy: adminTelegramId,
+            reviewedAt: now,
+            updatedAt: now,
+          })
+          .where(and(eq(referralFraudFlags.id, flagId), eq(referralFraudFlags.status, 'open')))
+          .returning();
+        return { approved: false, creditedAmount: 0, flag: voidedFlag ?? flag };
       }
 
       const [updatedFlag] = await tx
@@ -434,6 +498,24 @@ export class ReferralFraudService {
         .where(and(eq(referralFraudFlags.id, flagId), eq(referralFraudFlags.status, 'open')))
         .returning();
       if (!updatedFlag) return null;
+
+      // Lock involved user rows in deterministic ascending telegramId order
+      // (matching ReferralService) to eliminate AB-BA deadlocks across concurrent payouts.
+      const userIdsToLock = Array.from(
+        new Set(
+          [flag.referrerTelegramId, flag.heldBuyerTelegramId].filter(
+            (id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+          )
+        )
+      ).sort((a, b) => a - b);
+      if (userIdsToLock.length > 0) {
+        await tx
+          .select({ telegramId: users.telegramId })
+          .from(users)
+          .where(inArray(users.telegramId, userIdsToLock))
+          .orderBy(asc(users.telegramId))
+          .for('update');
+      }
 
       if (unsuspend) {
         await tx
@@ -452,31 +534,11 @@ export class ReferralFraudService {
           .limit(1);
 
         if (!already) {
-          const [updatedReferrer] = await tx
-            .update(users)
-            .set({
-              balance: sql`${users.balance} + ${flag.heldAmount}`,
-              updatedAt: now,
-            })
-            .where(eq(users.telegramId, flag.referrerTelegramId))
-            .returning({ balance: users.balance });
-
-          if (updatedReferrer) {
-            await tx.insert(walletTransactions).values({
-              id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-              telegramId: flag.referrerTelegramId,
-              amount: flag.heldAmount,
-              balanceAfter: updatedReferrer.balance,
-              type: 'referral_bonus',
-              referenceId,
-              description: `Approved held referral bonus (${flag.id})`,
-              createdAt: now,
-            });
-            creditedAmount = flag.heldAmount;
-          }
-
+          // Atomically claim the one-time referral payout slot on the buyer BEFORE crediting
+          // the referrer so two held flags for the same buyer can never double-pay.
+          let canCredit = true;
           if (flag.heldBuyerTelegramId) {
-            await tx
+            const [claimedBuyer] = await tx
               .update(users)
               .set({ referralBonusPaidAt: now, updatedAt: now })
               .where(
@@ -484,7 +546,34 @@ export class ReferralFraudService {
                   eq(users.telegramId, flag.heldBuyerTelegramId),
                   isNull(users.referralBonusPaidAt)
                 )
-              );
+              )
+              .returning({ telegramId: users.telegramId });
+            canCredit = Boolean(claimedBuyer);
+          }
+
+          if (canCredit) {
+            const [updatedReferrer] = await tx
+              .update(users)
+              .set({
+                balance: sql`${users.balance} + ${flag.heldAmount}`,
+                updatedAt: now,
+              })
+              .where(eq(users.telegramId, flag.referrerTelegramId))
+              .returning({ balance: users.balance });
+
+            if (updatedReferrer) {
+              await tx.insert(walletTransactions).values({
+                id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+                telegramId: flag.referrerTelegramId,
+                amount: flag.heldAmount,
+                balanceAfter: updatedReferrer.balance,
+                type: 'referral_bonus',
+                referenceId,
+                description: `Approved held referral bonus (${flag.id})`,
+                createdAt: now,
+              });
+              creditedAmount = flag.heldAmount;
+            }
           }
         }
       }

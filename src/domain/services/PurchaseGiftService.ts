@@ -5,6 +5,7 @@ import {
   promoCodes,
   purchaseGiftGrants,
   purchaseGifts,
+  purchaseIntents,
   userConfigs,
   users,
   walletTransactions,
@@ -17,7 +18,9 @@ import {
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
-import { normalizeDataLimit } from './ConfigLifecycle.js';
+import { activeConfigCountSql, normalizeDataLimit } from './ConfigLifecycle.js';
+import { withConfigLock } from './ConfigLock.js';
+import { isRemoteOutcomeIndeterminate } from './WalletSupport.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
 import {
   normalizeRebeccaPanelAccess,
@@ -510,9 +513,61 @@ export class PurchaseGiftService {
     const grantId = `pgg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const rewardType = gift.rewardType as PurchaseGiftRewardType;
 
+    const assertIntentEligibleAndUsageUnderLimitInTx = async (
+      tx: Pick<DbTransaction, 'select'>
+    ): Promise<boolean> => {
+      // Lock purchase_intents FOR UPDATE (matching RefundService's lock hierarchy)
+      // so a concurrent self-refund cannot complete while we grant rewards.
+      const [lockedIntent] = await tx
+        .select({
+          id: purchaseIntents.id,
+          status: purchaseIntents.status,
+          refundedAt: purchaseIntents.refundedAt,
+        })
+        .from(purchaseIntents)
+        .where(eq(purchaseIntents.id, params.purchaseIntentId))
+        .for('update')
+        .limit(1);
+      if (
+        !lockedIntent ||
+        lockedIntent.status !== 'completed' ||
+        lockedIntent.refundedAt !== null
+      ) {
+        return false;
+      }
+
+      // Serialize per-user maxUsesPerUser checks under the user row lock.
+      await tx
+        .select({ telegramId: users.telegramId })
+        .from(users)
+        .where(eq(users.telegramId, params.telegramId))
+        .for('update')
+        .limit(1);
+
+      if (gift.maxUsesPerUser != null) {
+        const [usageRow] = await tx
+          .select({ used: count() })
+          .from(purchaseGiftGrants)
+          .where(
+            and(
+              eq(purchaseGiftGrants.telegramId, params.telegramId),
+              eq(purchaseGiftGrants.giftId, gift.id),
+              eq(purchaseGiftGrants.status, 'granted')
+            )
+          );
+        const used = dbIntegerToSafeNumber(usageRow?.used ?? 0, 'purchase_gift_usage_count');
+        if (used >= gift.maxUsesPerUser) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     if (rewardType === 'wallet_credit') {
       const txId = `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
       const inserted = await db.transaction(async (tx) => {
+        if (!(await assertIntentEligibleAndUsageUnderLimitInTx(tx))) return null;
+
         const [grantRow] = await tx
           .insert(purchaseGiftGrants)
           .values({
@@ -571,6 +626,8 @@ export class PurchaseGiftService {
         gift.promoDiscountType === 'discount_fixed' ? 'discount_fixed' : 'discount_percent';
 
       const inserted = await db.transaction(async (tx) => {
+        if (!(await assertIntentEligibleAndUsageUnderLimitInTx(tx))) return null;
+
         const [grantRow] = await tx
           .insert(purchaseGiftGrants)
           .values({
@@ -614,111 +671,175 @@ export class PurchaseGiftService {
       };
     }
 
-    // extra_gb or extra_days applied directly onto the purchased/renewed config without resetting traffic
+    // extra_gb or extra_days applied directly onto the purchased/renewed config
+    // under `withConfigLock` without ever resetting traffic.
     if (!this.panels || !params.configUsername || !params.panelId) {
       return null;
     }
+    const panelId = params.panelId;
+    const configUsername = params.configUsername;
 
-    // Claim idempotency row first so concurrent retries never double-apply GB/days
-    const [claimed] = await db
-      .insert(purchaseGiftGrants)
-      .values({
-        id: grantId,
-        giftId: gift.id,
-        purchaseIntentId: params.purchaseIntentId,
-        telegramId: params.telegramId,
-        rewardType,
-        rewardValue: gift.rewardValue,
-        status: 'granted',
-        createdAt: now,
-      })
-      .onConflictDoNothing()
-      .returning({ id: purchaseGiftGrants.id });
-    if (!claimed) return null;
-
-    try {
-      const rebeccaService = this.panels.getService(params.panelId);
+    return withConfigLock(panelId, configUsername, async (lease) => {
+      const rebeccaService = this.panels!.getService(panelId);
       const ref = {
-        username: params.configUsername,
+        username: configUsername,
         ...(params.remoteUserId ? { remoteUserId: params.remoteUserId } : {}),
       };
       const remote = await rebeccaGetUser(rebeccaService, ref);
+      if (remote.status === 'disabled' || remote.status === 'deleted') {
+        return null;
+      }
+
+      const nowSec = Math.floor(now.getTime() / 1000);
       const gib = 1024 ** 3;
+      const existingLimit = normalizeDataLimit(remote.data_limit) ?? null;
+      const existingUsed =
+        typeof remote.used_traffic === 'number' && Number.isFinite(remote.used_traffic)
+          ? Math.max(0, remote.used_traffic)
+          : 0;
+      const existingExpire =
+        typeof remote.expire === 'number' && Number.isFinite(remote.expire) && remote.expire > 0
+          ? remote.expire
+          : null;
+
+      let updatePayload: Record<string, unknown> | null = null;
+      let expectedLocalDataLimit: number | undefined;
+      let expectedLocalExpire: number | undefined;
+      let expectedLocalOnHold: number | undefined;
+      let expectedLocalStatus: string | undefined;
 
       if (rewardType === 'extra_gb') {
-        const existingLimit = normalizeDataLimit(remote.data_limit);
-        if (existingLimit && existingLimit > 0) {
-          const nextLimit = existingLimit + gift.rewardValue * gib;
-          const updated = await rebeccaUpdateUser(rebeccaService, ref, {
-            data_limit: nextLimit,
-          });
-          await db
-            .update(userConfigs)
-            .set({
-              panelDataLimit: normalizeDataLimit(updated.data_limit) ?? nextLimit,
-              lastSyncedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(userConfigs.panelId, params.panelId),
-                eq(userConfigs.configUsername, params.configUsername)
-              )
-            );
+        if (existingLimit === null || existingLimit <= 0) return null;
+        if (remote.status === 'expired' || (existingExpire !== null && existingExpire <= nowSec)) {
+          return null;
         }
+        const rawNextLimit = existingLimit + gift.rewardValue * gib;
+        const nextLimit = Number.isSafeInteger(rawNextLimit)
+          ? rawNextLimit
+          : Number.MAX_SAFE_INTEGER;
+        const reactivate = remote.status === 'limited' && nextLimit > existingUsed;
+        updatePayload = {
+          data_limit: nextLimit,
+          ...(reactivate ? { status: 'active' } : {}),
+        };
+        expectedLocalDataLimit = nextLimit;
+        if (reactivate) expectedLocalStatus = 'active';
       } else if (rewardType === 'extra_days') {
         const deltaSec = gift.rewardValue * 86_400;
         if (remote.status === 'on_hold') {
-          const nextHold = (remote.on_hold_expire_duration ?? 0) + deltaSec;
-          const updated = await rebeccaUpdateUser(rebeccaService, ref, {
-            on_hold_expire_duration: nextHold,
-          });
-          await db
-            .update(userConfigs)
-            .set({
-              panelOnHoldExpireDuration: updated.on_hold_expire_duration ?? nextHold,
-              lastSyncedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(userConfigs.panelId, params.panelId),
-                eq(userConfigs.configUsername, params.configUsername)
-              )
-            );
-        } else if (typeof remote.expire === 'number' && remote.expire > 0) {
-          const nextExpire = remote.expire + deltaSec;
-          const updated = await rebeccaUpdateUser(rebeccaService, ref, {
+          const prevHold =
+            typeof remote.on_hold_expire_duration === 'number' &&
+            Number.isSafeInteger(remote.on_hold_expire_duration) &&
+            remote.on_hold_expire_duration > 0
+              ? remote.on_hold_expire_duration
+              : null;
+          if (prevHold === null) return null;
+          const nextHold = prevHold + deltaSec;
+          if (!Number.isSafeInteger(nextHold) || nextHold > Number.MAX_SAFE_INTEGER) return null;
+          updatePayload = { on_hold_expire_duration: nextHold };
+          expectedLocalOnHold = nextHold;
+        } else if (existingExpire !== null) {
+          const baseExpire = existingExpire > nowSec ? existingExpire : nowSec;
+          const nextExpire = baseExpire + deltaSec;
+          if (!Number.isSafeInteger(nextExpire) || nextExpire > Number.MAX_SAFE_INTEGER) return null;
+          const trafficExhausted =
+            existingLimit !== null && existingLimit > 0 && existingUsed >= existingLimit;
+          const reactivate = remote.status === 'expired' && !trafficExhausted;
+          updatePayload = {
             expire: nextExpire,
-          });
-          await db
-            .update(userConfigs)
-            .set({
-              panelExpire: updated.expire ?? nextExpire,
-              lastSyncedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(userConfigs.panelId, params.panelId),
-                eq(userConfigs.configUsername, params.configUsername)
-              )
-            );
+            ...(reactivate ? { status: 'active' } : {}),
+          };
+          expectedLocalExpire = nextExpire;
+          if (reactivate) expectedLocalStatus = 'active';
+        } else {
+          return null;
         }
       }
 
-      return {
-        grantId,
-        giftId: gift.id,
-        title: gift.title,
-        rewardType,
-        rewardValue: gift.rewardValue,
-      };
-    } catch (err) {
-      // Remove unclaimed remote grant row so retry is possible if remote failed
-      await db
-        .delete(purchaseGiftGrants)
-        .where(eq(purchaseGiftGrants.id, grantId))
-        .catch(() => undefined);
-      throw err;
-    }
+      if (!updatePayload) return null;
+
+      // Claim idempotency row AFTER verifying eligibility and BEFORE mutating remote panel.
+      const claimed = await db.transaction(async (tx) => {
+        if (!(await assertIntentEligibleAndUsageUnderLimitInTx(tx))) return null;
+        const [row] = await tx
+          .insert(purchaseGiftGrants)
+          .values({
+            id: grantId,
+            giftId: gift.id,
+            purchaseIntentId: params.purchaseIntentId,
+            telegramId: params.telegramId,
+            rewardType,
+            rewardValue: gift.rewardValue,
+            status: 'granted',
+            createdAt: now,
+          })
+          .onConflictDoNothing()
+          .returning({ id: purchaseGiftGrants.id });
+        return row ?? null;
+      });
+      if (!claimed) return null;
+
+      try {
+        lease.assertLeaseHeld();
+        const updated = await rebeccaUpdateUser(rebeccaService, ref, updatePayload);
+        const syncedAt = new Date();
+        await db.transaction(async (tx) => {
+          await tx
+            .update(userConfigs)
+            .set({
+              ...(expectedLocalDataLimit !== undefined
+                ? { panelDataLimit: normalizeDataLimit(updated.data_limit) ?? expectedLocalDataLimit }
+                : {}),
+              ...(expectedLocalOnHold !== undefined
+                ? {
+                    panelOnHoldExpireDuration:
+                      updated.on_hold_expire_duration ?? expectedLocalOnHold,
+                  }
+                : {}),
+              ...(expectedLocalExpire !== undefined
+                ? { panelExpire: updated.expire ?? expectedLocalExpire }
+                : {}),
+              ...(expectedLocalStatus !== undefined
+                ? { panelStatus: updated.status ?? expectedLocalStatus }
+                : {}),
+              lastSyncedAt: syncedAt,
+              updatedAt: syncedAt,
+            })
+            .where(
+              and(
+                eq(userConfigs.panelId, panelId),
+                eq(userConfigs.configUsername, configUsername)
+              )
+            );
+          if (expectedLocalStatus !== undefined) {
+            await tx
+              .update(users)
+              .set({
+                activeSubscriptionCount: activeConfigCountSql(params.telegramId),
+                updatedAt: syncedAt,
+              })
+              .where(eq(users.telegramId, params.telegramId));
+          }
+        });
+
+        return {
+          grantId,
+          giftId: gift.id,
+          title: gift.title,
+          rewardType,
+          rewardValue: gift.rewardValue,
+        };
+      } catch (err) {
+        // Only remove grant row when remote mutation definitely did not succeed.
+        if (!isRemoteOutcomeIndeterminate(err)) {
+          await db
+            .delete(purchaseGiftGrants)
+            .where(eq(purchaseGiftGrants.id, grantId))
+            .catch(() => undefined);
+        }
+        throw err;
+      }
+    });
   }
 
   private async loadUserGiftUsageCounts(
@@ -769,7 +890,8 @@ export async function clawbackPurchaseGiftsInTx(
         eq(purchaseGiftGrants.purchaseIntentId, purchaseIntentId),
         eq(purchaseGiftGrants.status, 'granted')
       )
-    );
+    )
+    .for('update');
 
   if (grants.length === 0) {
     return { clawedBackCount: 0, walletCreditReversed: 0, deactivatedPromoCodes: [] };

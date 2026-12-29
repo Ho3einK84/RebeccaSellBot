@@ -88,14 +88,42 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
     }).catalogDiscount;
   } else {
     pkg = services.pricingService.getPackageById(context.packageId);
-    if (!pkg || pkg.enabled === false) {
+    if (!pkg || pkg.enabled === false || pkg.forPurchase === false) {
       delete ctx.session.promoCheckoutContext;
       return false;
     }
-    const activeDiscounts = userPolicy.allowCatalogDiscounts
-      ? await safeListActiveDiscounts(services.catalogDiscountService)
-      : [];
-    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy);
+    const [activeDiscounts, hasPaidPurchase, liveUsdRate] = await Promise.all([
+      userPolicy.allowCatalogDiscounts
+        ? safeListActiveDiscounts(services.catalogDiscountService)
+        : Promise.resolve([]),
+      pkg.firstPurchasePrice !== undefined &&
+      typeof services.walletService.hasCompletedPaidPurchase === 'function'
+        ? services.walletService.hasCompletedPaidPurchase(telegramId).catch(() => true)
+        : Promise.resolve(true),
+      pkg.priceCurrency === 'USDT' && typeof services.pricingService.getLiveUsdRate === 'function'
+        ? services.pricingService.getLiveUsdRate().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const pricingCtx = {
+      isFirstPurchase: !hasPaidPurchase,
+      isRenewal: false,
+      liveUsdRate,
+      ...(typeof services.pricingService.getCurrencyRoundingStep === 'function'
+        ? { roundingStep: services.pricingService.getCurrencyRoundingStep() }
+        : {}),
+      ...(typeof services.pricingService.getCurrencyRateMaxAgeMs === 'function'
+        ? { maxRateAgeMs: services.pricingService.getCurrencyRateMaxAgeMs() }
+        : {}),
+    };
+    const priced = resolvePackagePolicyPricing(pkg, activeDiscounts, userPolicy, new Date(), pricingCtx);
+    if (priced.currencyUnavailable) {
+      await renderScreen(
+        ctx,
+        buildUserEmptyState('⚠️', t(ctx, 'purchase_review_title'), t(ctx, 'currency_rate_unavailable')),
+        { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'shop') }
+      );
+      return true;
+    }
     liveDiscount = priced.catalogDiscount;
     groupDiscountPercent = priced.groupDiscountPercent;
     groupDiscountAmount = priced.groupDiscountAmount;

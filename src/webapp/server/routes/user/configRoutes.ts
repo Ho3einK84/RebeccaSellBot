@@ -310,11 +310,26 @@ export function registerUserConfigRoutes(
         resolveUserLocale(telegramId, options),
         safeGetEffectiveUserPolicy(options.userGroupService, telegramId),
       ]);
-      const availablePackages = options.pricingService.getPackages(
-        config.panelId,
-        config.serviceId,
-        false
-      );
+      const availablePackages = options.pricingService
+        .getPackages(config.panelId, config.serviceId, false)
+        .filter((pkg) => pkg.forRenewal !== false);
+      const needsUsdRate = availablePackages.some((pkg) => pkg.priceCurrency === 'USDT');
+      const liveUsdRate =
+        needsUsdRate && typeof options.pricingService.getLiveUsdRate === 'function'
+          ? await options.pricingService.getLiveUsdRate().catch(() => null)
+          : null;
+      const resolveAutoRenewPkgPrice = (pkg: (typeof availablePackages)[number]) => {
+        if (typeof options.pricingService!.resolvePackagePrice === 'function') {
+          return options.pricingService!.resolvePackagePrice(pkg, [], new Date(), userPolicy, {
+            isRenewal: true,
+            liveUsdRate,
+          });
+        }
+        return {
+          effectivePrice: applyGroupDiscount(pkg.price, userPolicy.discountPercent).finalAmount,
+          currencyUnavailable: pkg.priceCurrency === 'USDT',
+        };
+      };
 
       let selectedPackage: { id: string; name: string; price: number } | undefined;
       const requestedPackageId =
@@ -375,22 +390,32 @@ export function registerUserConfigRoutes(
             code: 'PACKAGE_NOT_FOUND',
           });
         }
-        const effectivePrice = applyGroupDiscount(
-          match.price,
-          userPolicy.discountPercent
-        ).finalAmount;
+        const priced = resolveAutoRenewPkgPrice(match);
+        if (priced.currencyUnavailable) {
+          return reply.code(503).send({
+            error: 'Live currency exchange rate is currently unavailable',
+            code: 'CURRENCY_RATE_UNAVAILABLE',
+          });
+        }
         selectedPackage = {
           id: match.id,
           name: localizePackageName(match.id, match.name, locale, options.translationService),
-          price: effectivePrice,
+          price: priced.effectivePrice,
         };
       } else if (config.autoRenewPackageId) {
         const match = availablePackages.find((pkg) => pkg.id === config.autoRenewPackageId);
         if (match) {
+          const priced = resolveAutoRenewPkgPrice(match);
+          if (priced.currencyUnavailable) {
+            return reply.code(503).send({
+              error: 'Live currency exchange rate is currently unavailable',
+              code: 'CURRENCY_RATE_UNAVAILABLE',
+            });
+          }
           selectedPackage = {
             id: match.id,
             name: localizePackageName(match.id, match.name, locale, options.translationService),
-            price: applyGroupDiscount(match.price, userPolicy.discountPercent).finalAmount,
+            price: priced.effectivePrice,
           };
         } else if (/^custom_(\d+)gb_(\d+)d$/i.test(config.autoRenewPackageId)) {
           const cvEnabled = options.translationService
@@ -424,11 +449,25 @@ export function registerUserConfigRoutes(
           });
         }
       } else if (availablePackages.length > 0) {
-        const first = availablePackages[0]!;
+        const availableFirst = availablePackages.find(
+          (candidate) => !resolveAutoRenewPkgPrice(candidate).currencyUnavailable
+        );
+        if (!availableFirst) {
+          return reply.code(503).send({
+            error: 'Live currency exchange rate is currently unavailable',
+            code: 'CURRENCY_RATE_UNAVAILABLE',
+          });
+        }
+        const priced = resolveAutoRenewPkgPrice(availableFirst);
         selectedPackage = {
-          id: first.id,
-          name: localizePackageName(first.id, first.name, locale, options.translationService),
-          price: applyGroupDiscount(first.price, userPolicy.discountPercent).finalAmount,
+          id: availableFirst.id,
+          name: localizePackageName(
+            availableFirst.id,
+            availableFirst.name,
+            locale,
+            options.translationService
+          ),
+          price: priced.effectivePrice,
         };
       }
 
@@ -1102,20 +1141,31 @@ export function registerUserConfigRoutes(
               extraDays: { enabled: false, pricePerDay: 2_000, minDays: 1, maxDays: 365 },
             };
       const status = config.panelStatus ?? 'active';
+      const nowSec = Math.floor(Date.now() / 1000);
       const normalizedLimit = normalizeDataLimit(config.panelDataLimit) ?? null;
+      const isEffectivelyExpired =
+        status === 'expired' ||
+        (typeof config.panelExpire === 'number' &&
+          config.panelExpire > 0 &&
+          config.panelExpire <= nowSec);
       const canBuyExtraGb =
         addonCfg.extraGb.enabled &&
         status !== 'disabled' &&
-        status !== 'expired' &&
+        !isEffectivelyExpired &&
         status !== 'deleted' &&
         normalizedLimit !== null &&
         normalizedLimit > 0;
+      const hasFiniteOnHold =
+        status === 'on_hold' &&
+        typeof config.panelOnHoldExpireDuration === 'number' &&
+        config.panelOnHoldExpireDuration > 0;
+      const hasFiniteExpire =
+        status !== 'on_hold' && typeof config.panelExpire === 'number' && config.panelExpire > 0;
       const canBuyExtraDays =
         addonCfg.extraDays.enabled &&
         status !== 'disabled' &&
         status !== 'deleted' &&
-        (status === 'on_hold' ||
-          (typeof config.panelExpire === 'number' && config.panelExpire > 0));
+        (hasFiniteOnHold || hasFiniteExpire);
 
       const effectiveGbUnit = applyGroupDiscount(
         addonCfg.extraGb.pricePerGb,
@@ -1138,7 +1188,7 @@ export function registerUserConfigRoutes(
             ? 'disabled'
             : status === 'disabled'
               ? 'config_disabled'
-              : status === 'expired'
+              : isEffectivelyExpired
                 ? 'config_expired'
                 : normalizedLimit === null || normalizedLimit <= 0
                   ? 'config_unlimited'
@@ -1155,8 +1205,7 @@ export function registerUserConfigRoutes(
             ? 'disabled'
             : status === 'disabled'
               ? 'config_disabled'
-              : status !== 'on_hold' &&
-                  !(typeof config.panelExpire === 'number' && config.panelExpire > 0)
+              : !(hasFiniteOnHold || hasFiniteExpire)
                 ? 'config_never_expires'
                 : null,
           pricePerDay: addonCfg.extraDays.pricePerDay,

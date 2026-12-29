@@ -200,13 +200,15 @@ describe('RefundService', () => {
         [],
         [],
         [],
+        [], // attached purchase gifts
         // acquireRefundIntent() inside transaction
         [recentIntent], // FOR UPDATE
         [{ isBanned: false }], // user isBanned re-check
         [localConfig], // localConfig ownership & disabledReason re-check
-        [], // no renew_config after initial purchase
+        [], // no renew_config/addon after initial purchase
         [], // referralReward
         [], // cashback
+        [], // attached purchase gifts
         // executeDeleteWithRefund pre-delete localConfig lookup
         [localConfig],
       ],
@@ -238,13 +240,15 @@ describe('RefundService', () => {
         [],
         [],
         [{ amount: 10_000 }],
+        [], // attached purchase gifts
         // acquireRefundIntent()
         [recentIntent],
         [{ isBanned: false }],
         [localConfig],
-        [], // no renewal
+        [], // no renewal/addon
         [], // no referralReward
         [{ amount: 10_000 }],
+        [], // attached purchase gifts
         // pre-delete localConfig lookup
         [localConfig],
         // completeRefundIntent()
@@ -334,12 +338,14 @@ describe('RefundService', () => {
         [],
         [],
         [],
+        [], // attached purchase gifts (quote)
         [recentIntent],
         [{ isBanned: false }],
         [localConfig],
         [],
         [],
         [],
+        [], // attached purchase gifts (acquireRefundIntent)
         [localConfig],
       ],
       returningResults: [[{ id: 'ri_defer' }], [{ id: 'ri_defer' }], [{ id: 'ri_defer' }]],

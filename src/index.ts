@@ -926,6 +926,8 @@ async function main() {
     configReconciliationService,
     purchaseCheckoutService,
     inventoryService,
+    purchaseGiftService,
+    pricingService,
     invalidateUserCache: (telegramId) => walletService.invalidateUserCache(telegramId),
   });
   startTrialCleanupCron(panelRegistry, configService);
@@ -1003,6 +1005,8 @@ async function main() {
     },
     walletService,
     pricingService,
+    userGroupService,
+    catalogDiscountService,
     configReconciliationService,
     secret: config.REBECCA_WEBHOOK_SECRET,
   });

@@ -323,11 +323,13 @@ export const purchaseIntents = pgTable(
     // whose result is still unknown after a process/network failure.
     previousDataLimit: bigint('previous_data_limit', { mode: 'number' }),
     previousExpire: bigint('previous_expire', { mode: 'number' }),
+    previousOnHoldExpireDuration: bigint('previous_on_hold_expire_duration', { mode: 'number' }),
     previousStatus: text('previous_status'),
     previousUsedTraffic: bigint('previous_used_traffic', { mode: 'number' }),
     resetDispatchedAt: timestamp('reset_dispatched_at'),
     expectedDataLimit: bigint('expected_data_limit', { mode: 'number' }),
     expectedExpire: bigint('expected_expire', { mode: 'number' }),
+    expectedOnHoldExpireDuration: bigint('expected_on_hold_expire_duration', { mode: 'number' }),
     expectedStatus: text('expected_status'),
     errorMessage: text('error_message'),
     // NULL is a durable retry marker when post-commit referral/cashback
@@ -418,6 +420,14 @@ export const purchaseIntents = pgTable(
     check(
       'purchase_intents_expected_expire_safe',
       sql`${table.expectedExpire} IS NULL OR ${table.expectedExpire} BETWEEN 0 AND 9007199254740991`
+    ),
+    check(
+      'purchase_intents_previous_on_hold_expire_duration_safe',
+      sql`${table.previousOnHoldExpireDuration} IS NULL OR ${table.previousOnHoldExpireDuration} BETWEEN 0 AND 9007199254740991`
+    ),
+    check(
+      'purchase_intents_expected_on_hold_expire_duration_safe',
+      sql`${table.expectedOnHoldExpireDuration} IS NULL OR ${table.expectedOnHoldExpireDuration} BETWEEN 0 AND 9007199254740991`
     ),
     check(
       'purchase_intents_previous_status_supported',

@@ -1093,6 +1093,8 @@ export const EN_TEXTS: Record<string, string> = {
   refund_reason_refund_window_expired: 'The refund window for this purchase has expired.',
   refund_reason_referral_reward_attached:
     'This purchase generated an invite reward and requires admin review.',
+  refund_reason_gift_reward_used:
+    'The gift promo code granted with this purchase has already been redeemed and cannot be auto-refunded.',
   refund_reason_already_refunded: 'This purchase has already been refunded.',
   refund_reason_refund_in_progress: 'This refund request is under review.',
   refund_reason_service_suspended:

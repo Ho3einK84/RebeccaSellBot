@@ -86,6 +86,7 @@ export function computeRolloverPreview(input: {
   enabled: boolean;
   addedGb: number;
   addedDays: number;
+  addedHours?: number;
   dataLimitBytes?: number | null;
   usedTrafficBytes?: number | null;
   expireTimestampSec?: number | null;
@@ -111,22 +112,35 @@ export function computeRolloverPreview(input: {
   }
 
   const nowSec = Math.floor((input.nowMs ?? Date.now()) / 1000);
-  let currentRemainingDays: number | null = null;
+  let currentRemainingSec: number | null = null;
   if (input.status === 'on_hold') {
     const onHoldSec = input.onHoldExpireDurationSec;
     if (typeof onHoldSec === 'number' && Number.isFinite(onHoldSec) && onHoldSec > 0) {
-      currentRemainingDays = Math.max(0, Math.ceil(onHoldSec / 86_400));
+      currentRemainingSec = onHoldSec;
     }
   } else if (
     typeof input.expireTimestampSec === 'number' &&
     Number.isFinite(input.expireTimestampSec)
   ) {
-    const remSec = Math.max(0, input.expireTimestampSec - nowSec);
-    currentRemainingDays = remSec > 0 ? Math.ceil(remSec / 86_400) : 0;
+    currentRemainingSec = Math.max(0, input.expireTimestampSec - nowSec);
   }
 
+  const currentRemainingDays =
+    currentRemainingSec !== null
+      ? currentRemainingSec > 0
+        ? Math.ceil(currentRemainingSec / 86_400)
+        : 0
+      : null;
+
+  const addedSec =
+    typeof input.addedHours === 'number' && Number.isFinite(input.addedHours) && input.addedHours > 0
+      ? input.addedHours * 3_600
+      : Math.max(0, input.addedDays) * 86_400;
+
   const projectedTotalDays =
-    currentRemainingDays !== null ? currentRemainingDays + input.addedDays : null;
+    currentRemainingSec !== null
+      ? Math.max(0, Math.ceil((currentRemainingSec + addedSec) / 86_400))
+      : null;
 
   return {
     enabled: true,

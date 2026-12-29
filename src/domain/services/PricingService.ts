@@ -88,6 +88,9 @@ export function roundTomanByStep(rawToman: number, step: CurrencyRoundingStep = 
   const safeStep = step === 100 || step === 1_000 || step === 10_000 ? step : 1_000;
   if (!Number.isFinite(rawToman) || rawToman <= 0) return safeStep;
   const rounded = Math.round(rawToman / safeStep) * safeStep;
+  if (!Number.isSafeInteger(rounded) || rounded > Number.MAX_SAFE_INTEGER) {
+    return Math.floor(Number.MAX_SAFE_INTEGER / safeStep) * safeStep;
+  }
   return Math.max(safeStep, rounded);
 }
 
@@ -161,8 +164,9 @@ export function resolveDynamicCurrencyTomanPrice(
       currencyPrice: usdtPrice,
     };
   }
-  const rawToman = usdtPrice * liveRate.rateToman;
-  if (!Number.isFinite(rawToman) || rawToman <= 0 || rawToman > Number.MAX_SAFE_INTEGER) {
+  // Compute exact integer Toman from micro-USDT via BigInt to eliminate float drift/overflow.
+  const microUsdt = Math.round(usdtPrice * 1_000_000);
+  if (!Number.isSafeInteger(microUsdt) || microUsdt <= 0) {
     return {
       available: false,
       reason: 'currency_rate_unavailable',
@@ -170,7 +174,30 @@ export function resolveDynamicCurrencyTomanPrice(
       currencyPrice: usdtPrice,
     };
   }
-  const priceToman = roundTomanByStep(rawToman, options?.roundingStep ?? 1_000);
+  const scaled = BigInt(microUsdt) * BigInt(liveRate.rateToman);
+  const exactTomanBig = (scaled + 500_000n) / 1_000_000n;
+  const maxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
+  if (exactTomanBig <= 0n || exactTomanBig > maxSafeBig) {
+    return {
+      available: false,
+      reason: 'currency_rate_unavailable',
+      priceCurrency: 'USDT',
+      currencyPrice: usdtPrice,
+    };
+  }
+  const step = options?.roundingStep ?? 1_000;
+  const safeStepBig = BigInt(step === 100 || step === 1_000 || step === 10_000 ? step : 1_000);
+  const roundedBig = ((exactTomanBig + safeStepBig / 2n) / safeStepBig) * safeStepBig;
+  const finalBig = roundedBig < safeStepBig ? safeStepBig : roundedBig;
+  if (finalBig > maxSafeBig) {
+    return {
+      available: false,
+      reason: 'currency_rate_unavailable',
+      priceCurrency: 'USDT',
+      currencyPrice: usdtPrice,
+    };
+  }
+  const priceToman = Number(finalBig);
   return {
     available: true,
     priceToman,
@@ -652,11 +679,12 @@ export class PricingService {
   async getLiveUsdRate(options?: { forceRefresh?: boolean }): Promise<LiveUsdRateResult | null> {
     if (!this.exchangeRateClient) return null;
     try {
+      const maxAgeMs = this.getCurrencyRateMaxAgeMs();
       const rate = await this.exchangeRateClient.fetchUsdTomanRate({
         forceRefresh: options?.forceRefresh,
+        maxStaleAgeMs: maxAgeMs,
       });
       if (!rate) return null;
-      const maxAgeMs = this.getCurrencyRateMaxAgeMs();
       if (Date.now() - rate.fetchedAt.getTime() > maxAgeMs) {
         return null;
       }
@@ -1022,6 +1050,9 @@ export class PricingService {
       categoryId?: string | null;
       now?: Date;
       userPolicy?: Partial<GroupPricingPolicyInput> | null;
+      isFirstPurchase?: boolean;
+      isRenewal?: boolean;
+      liveUsdRate?: LiveUsdRateResult | null;
     }
   ): Promise<DiscountedPackageOption[]> {
     const now = options?.now ?? new Date();
@@ -1032,11 +1063,19 @@ export class PricingService {
       options?.categoryId
     );
     const allowCatalog = options?.userPolicy?.allowCatalogDiscounts ?? true;
-    const activeDiscounts = allowCatalog
-      ? await safeListActiveDiscounts(catalogDiscountService, now)
-      : [];
+    const needsUsdRate =
+      options?.liveUsdRate === undefined && packages.some((pkg) => pkg.priceCurrency === 'USDT');
+    const [activeDiscounts, liveUsdRate] = await Promise.all([
+      allowCatalog ? safeListActiveDiscounts(catalogDiscountService, now) : Promise.resolve([]),
+      needsUsdRate ? this.getLiveUsdRate() : Promise.resolve(options?.liveUsdRate ?? null),
+    ]);
+    const pricingContext: PackagePricingContext = {
+      isFirstPurchase: options?.isFirstPurchase,
+      isRenewal: options?.isRenewal,
+      liveUsdRate,
+    };
     return packages.map((pkg) =>
-      this.resolvePackagePrice(pkg, activeDiscounts, now, options?.userPolicy)
+      this.resolvePackagePrice(pkg, activeDiscounts, now, options?.userPolicy, pricingContext)
     );
   }
 

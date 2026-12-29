@@ -725,103 +725,190 @@ export class BulkGiftService {
         remaining.push(...entries.map((e) => e.item));
         continue;
       }
-      const userIds = entries.map((e) => e.remoteUserId);
-      try {
-        const actionPayload = isDaysOnly
-          ? { action: 'add_days', user_ids: userIds, days: job.giftDays }
-          : {
-              action: 'add_data_limit',
-              user_ids: userIds,
-              data_limit_delta: job.giftGb * BYTES_PER_GB,
-            };
-        const res = await service.runBulkUserAction(actionPayload, job.serviceId ?? undefined);
-        const affected = res.affected ?? res.updated ?? 0;
-        const failed = res.failed ?? 0;
-        if (affected !== userIds.length || failed > 0) {
-          remaining.push(...entries.map((e) => e.item));
+
+      // Acquire per-config advisory locks in deterministic sorted order for small chunks
+      // (<= 10) so bulk fast-path never races with WalletPurchaseSaga or RefundService.
+      const sortedEntries = [...entries].sort((a, b) =>
+        a.local.configUsername.localeCompare(b.local.configUsername)
+      );
+      const CHUNK_SIZE = 10;
+      const acquireChunkLocks = async <T>(
+        chunk: typeof sortedEntries,
+        index: number,
+        fn: () => Promise<T>
+      ): Promise<T> => {
+        if (index >= chunk.length) return fn();
+        const entry = chunk[index]!;
+        return withConfigLock(panelId, entry.local.configUsername, () =>
+          acquireChunkLocks(chunk, index + 1, fn)
+        );
+      };
+
+      const recordBulkApplied = async (
+        entry: (typeof sortedEntries)[number],
+        now: Date,
+        prevLimit: number | null,
+        newDataLimit: number | null,
+        prevExpire: number | null,
+        newExpire: number | null
+      ): Promise<void> => {
+        entry.item.telegramId = entry.local.telegramId;
+        await db.transaction(async (tx) => {
+          await tx
+            .update(userConfigs)
+            .set({
+              ...(newDataLimit !== null ? { panelDataLimit: newDataLimit } : {}),
+              ...(newExpire !== null ? { panelExpire: newExpire } : {}),
+              lastSyncedAt: now,
+              updatedAt: now,
+            })
+            .where(eq(userConfigs.id, entry.local.id));
+          await tx
+            .update(users)
+            .set({
+              activeSubscriptionCount: activeConfigCountSql(entry.local.telegramId),
+              updatedAt: now,
+            })
+            .where(eq(users.telegramId, entry.local.telegramId));
+          await tx
+            .update(bulkGiftItems)
+            .set({
+              status: 'applied',
+              telegramId: entry.local.telegramId,
+              previousDataLimit: prevLimit,
+              newDataLimit,
+              previousExpire: prevExpire,
+              newExpire,
+              appliedAt: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(bulkGiftItems.jobId, job.id),
+                eq(bulkGiftItems.configId, entry.item.configId)
+              )
+            );
+          await tx
+            .update(bulkGiftJobs)
+            .set({
+              appliedCount: sql`${bulkGiftJobs.appliedCount} + 1`,
+              updatedAt: now,
+            })
+            .where(eq(bulkGiftJobs.id, job.id));
+          await tx.insert(auditLogs).values({
+            id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+            actorTelegramId: job.actorTelegramId,
+            action: 'bulk_gift_applied',
+            entityType: 'user_config',
+            entityId: entry.local.id,
+            targetTelegramId: entry.local.telegramId,
+            metadata: JSON.stringify({
+              jobId: job.id,
+              panelId: entry.local.panelId,
+              configUsername: entry.local.configUsername,
+              giftGb: job.giftGb,
+              giftDays: job.giftDays,
+              viaBulkAction: true,
+            }),
+          });
+        });
+        this.notifyInvalidation(entry.local.telegramId);
+        handled.push({
+          item: entry.item,
+          outcome: {
+            status: 'applied',
+            newDataLimit,
+            newExpire,
+          },
+        });
+      };
+
+      for (let offset = 0; offset < sortedEntries.length; offset += CHUNK_SIZE) {
+        const chunk = sortedEntries.slice(offset, offset + CHUNK_SIZE);
+        if (chunk.length < 2) {
+          remaining.push(...chunk.map((e) => e.item));
           continue;
         }
+        const userIds = chunk.map((e) => e.remoteUserId);
+        try {
+          await acquireChunkLocks(chunk, 0, async () => {
+            const actionPayload = isDaysOnly
+              ? { action: 'add_days', user_ids: userIds, days: job.giftDays }
+              : {
+                  action: 'add_data_limit',
+                  user_ids: userIds,
+                  data_limit_delta: job.giftGb * BYTES_PER_GB,
+                };
+            const res = await service.runBulkUserAction!(actionPayload, job.serviceId ?? undefined);
+            const affected = res.affected ?? res.updated ?? 0;
+            const failed = res.failed ?? 0;
+            const now = new Date();
+            const nowSec = Math.floor(now.getTime() / 1000);
 
-        const now = new Date();
-        const nowSec = Math.floor(now.getTime() / 1000);
-        for (const entry of entries) {
-          entry.item.telegramId = entry.local.telegramId;
-          const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
-          const prevExpire = entry.local.panelExpire ?? null;
-          const newDataLimit =
-            isGbOnly && prevLimit !== null ? prevLimit + job.giftGb * BYTES_PER_GB : prevLimit;
-          const newExpire =
-            isDaysOnly && prevExpire !== null
-              ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
-              : prevExpire;
-          await db.transaction(async (tx) => {
-            await tx
-              .update(userConfigs)
-              .set({
-                ...(newDataLimit !== null ? { panelDataLimit: newDataLimit } : {}),
-                ...(newExpire !== null ? { panelExpire: newExpire } : {}),
-                lastSyncedAt: now,
-                updatedAt: now,
-              })
-              .where(eq(userConfigs.id, entry.local.id));
-            await tx
-              .update(bulkGiftItems)
-              .set({
-                status: 'applied',
-                telegramId: entry.local.telegramId,
-                previousDataLimit: prevLimit,
-                newDataLimit,
-                previousExpire: prevExpire,
-                newExpire,
-                appliedAt: now,
-                updatedAt: now,
-              })
-              .where(
-                and(
-                  eq(bulkGiftItems.jobId, job.id),
-                  eq(bulkGiftItems.configId, entry.item.configId)
-                )
-              );
-            await tx
-              .update(bulkGiftJobs)
-              .set({
-                appliedCount: sql`${bulkGiftJobs.appliedCount} + 1`,
-                updatedAt: now,
-              })
-              .where(eq(bulkGiftJobs.id, job.id));
-            await tx.insert(auditLogs).values({
-              id: `audit_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-              actorTelegramId: job.actorTelegramId,
-              action: 'bulk_gift_applied',
-              entityType: 'user_config',
-              entityId: entry.local.id,
-              targetTelegramId: entry.local.telegramId,
-              metadata: JSON.stringify({
-                jobId: job.id,
-                panelId: entry.local.panelId,
-                configUsername: entry.local.configUsername,
-                giftGb: job.giftGb,
-                giftDays: job.giftDays,
-                viaBulkAction: true,
-              }),
-            });
+            if (affected === userIds.length && failed === 0) {
+              for (const entry of chunk) {
+                const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
+                const prevExpire = entry.local.panelExpire ?? null;
+                const newDataLimit =
+                  isGbOnly && prevLimit !== null
+                    ? Math.min(Number.MAX_SAFE_INTEGER, prevLimit + job.giftGb * BYTES_PER_GB)
+                    : prevLimit;
+                const newExpire =
+                  isDaysOnly && prevExpire !== null
+                    ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
+                    : prevExpire;
+                await recordBulkApplied(entry, now, prevLimit, newDataLimit, prevExpire, newExpire);
+              }
+              return;
+            }
+
+            // Partial application guard: if `affected > 0`, verify each entry's live panel
+            // state so already-updated users are never double-gifted by per-item fallback.
+            if (affected > 0) {
+              for (const entry of chunk) {
+                const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
+                const prevExpire = entry.local.panelExpire ?? null;
+                const expectedLimit =
+                  isGbOnly && prevLimit !== null
+                    ? Math.min(Number.MAX_SAFE_INTEGER, prevLimit + job.giftGb * BYTES_PER_GB)
+                    : prevLimit;
+                const expectedExpire =
+                  isDaysOnly && prevExpire !== null
+                    ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
+                    : prevExpire;
+                try {
+                  const live = await rebeccaGetUser(service, {
+                    username: entry.local.configUsername,
+                    remoteUserId: entry.remoteUserId,
+                  });
+                  const liveLimit = normalizeDataLimit(live.data_limit) ?? null;
+                  const liveExpire = live.expire ?? null;
+                  const alreadyApplied = isGbOnly
+                    ? expectedLimit !== null && liveLimit !== null && liveLimit >= expectedLimit
+                    : expectedExpire !== null &&
+                      liveExpire !== null &&
+                      liveExpire >= expectedExpire - 120;
+                  if (alreadyApplied) {
+                    await recordBulkApplied(entry, now, prevLimit, liveLimit, prevExpire, liveExpire);
+                    continue;
+                  }
+                } catch {
+                  // Cannot prove applied -> keep in remaining for safe per-item handling
+                }
+                remaining.push(entry.item);
+              }
+              return;
+            }
+
+            remaining.push(...chunk.map((e) => e.item));
           });
-          this.notifyInvalidation(entry.local.telegramId);
-          handled.push({
-            item: entry.item,
-            outcome: {
-              status: 'applied',
-              newDataLimit,
-              newExpire,
-            },
-          });
+        } catch (err) {
+          logger.debug(
+            { err, panelId, count: chunk.length },
+            'BulkGiftService: /api/users/actions fast-path unavailable; falling back to per-item updates'
+          );
+          remaining.push(...chunk.map((e) => e.item));
         }
-      } catch (err) {
-        logger.debug(
-          { err, panelId, count: entries.length },
-          'BulkGiftService: /api/users/actions fast-path unavailable; falling back to per-item updates'
-        );
-        remaining.push(...entries.map((e) => e.item));
       }
     }
 
