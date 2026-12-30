@@ -104,7 +104,7 @@ npm run verify:fast  # Cached static checks + changed tests
 
 ## Documentation
 
-> **Last synced with version:** `v1.0.0-rc.1`
+> **Last synced with version:** `v1.0.0-rc.2`
 
 | Document                                                     | Scope                                                                       |
 | :----------------------------------------------------------- | :-------------------------------------------------------------------------- |

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-30
+
+Pre-release update unifying **Telegram Report Group** and **Automated Database Backups** into a single destination-once hub across both Telegram Admin and the WebApp Admin Portal — zero database migrations and 100% seamless upgrade from existing Backup-Only or Report Group setups.
+
 ### Changed
 
 - **Unified Report Group & Auto Backup Hub (`ReportGroupService`, `BackupService`, `reportGroupRoutes.ts`, `adminHome.ts`, `reportGroupAndTutorialRoutes.ts`, `ReportGroupModal.tsx`, `ModulesTab.tsx`):** Merged **Telegram Report Group** and **Automated Backups** into a single destination-once hub across both Telegram Admin and WebApp Admin Portal.
