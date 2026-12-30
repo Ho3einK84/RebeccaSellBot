@@ -255,26 +255,34 @@ describe('v0.9.5 Phase 1 — Stability, Bugfixes & Bottleneck Regression Suite',
             locale: 'en',
           },
         ],
+        [], // no recent renewal in cooldown window
       ],
     });
     hoistedDb.getDb.mockReturnValue(mockDb.db);
     const poolQuery = vi
       .fn()
-      // 1st webhook: L2 SELECT -> not duplicate
-      .mockResolvedValueOnce({ rowCount: 0, rows: [] })
-      // 1st webhook: L2 INSERT -> persisted
-      .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-      // 2nd instance: L2 SELECT -> found duplicate!
-      .mockResolvedValueOnce({ rowCount: 1, rows: [{ dedupe_key: 'k1' }] });
+      // 1st webhook: atomic INSERT ... RETURNING dedupe_key -> claimed
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ dedupe_key: 'k1' }] })
+      // 2nd instance: atomic INSERT ... RETURNING dedupe_key -> conflict (not expired) -> suppressed!
+      .mockResolvedValueOnce({ rowCount: 0, rows: [] });
     hoistedDb.isDatabaseInitialized.mockReturnValue(true);
     hoistedDb.getPool.mockReturnValue({ query: poolQuery });
 
     const executePurchaseSaga = vi.fn(async () => ({ success: true }));
     const sendMessage = vi.fn(async () => ({ message_id: 1 }));
+    const liveLimitedUser = {
+      id: 55,
+      username: 'wh_user',
+      status: 'limited',
+      used_traffic: 20 * 1024 ** 3,
+      data_limit: 20 * 1024 ** 3,
+      expire: 1799999999,
+    };
     const service = new RebeccaWebhookService({
       panels: {
         getService: () => ({
-          getUser: vi.fn(),
+          getUser: vi.fn(async () => liveLimitedUser),
+          getUserById: vi.fn(async () => liveLimitedUser),
         }),
       } as never,
       translationService: new TranslationService(),

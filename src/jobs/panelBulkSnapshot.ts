@@ -1,12 +1,16 @@
 import {
   hasValidRemoteUserId,
+  RebeccaApiError,
   RebeccaOriginDownError,
   rebeccaGetUser,
   type RebeccaService,
   type RebeccaUserDetail,
 } from '../domain/services/RebeccaService.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 
 export interface PanelLookupCandidate {
   panelId: string;
@@ -24,6 +28,28 @@ const BULK_PAGE_LIMIT = 200;
 const BATCH_IDS_LIMIT = 100;
 const MAX_SERVICE_SCOPED_QUERIES = 5;
 
+function upsertBucketUser(bucket: RebeccaUserDetail[], detail: RebeccaUserDetail): void {
+  if (hasValidRemoteUserId(detail.id)) {
+    const existingIdx = bucket.findIndex((entry) => entry.id === detail.id);
+    if (existingIdx !== -1) {
+      bucket[existingIdx] = detail;
+      return;
+    }
+  } else {
+    const existingIdx = bucket.findIndex(
+      (entry) =>
+        !hasValidRemoteUserId(entry.id) &&
+        entry.created_at === detail.created_at &&
+        entry.subscription_url === detail.subscription_url
+    );
+    if (existingIdx !== -1) {
+      bucket[existingIdx] = detail;
+      return;
+    }
+  }
+  bucket.push(detail);
+}
+
 function indexUsersIntoSnapshot(
   users: ReadonlyArray<{ id?: number | null; username: string }>,
   byId: Map<number, RebeccaUserDetail>,
@@ -35,9 +61,16 @@ function indexUsersIntoSnapshot(
       byId.set(user.id, detail);
     }
     const bucket = byUsername.get(user.username) ?? [];
-    bucket.push(detail);
+    upsertBucketUser(bucket, detail);
     byUsername.set(user.username, bucket);
   }
+}
+
+function isUnsupportedEndpointError(err: unknown): boolean {
+  return (
+    err instanceof RebeccaApiError &&
+    (err.status === 404 || err.status === 405 || err.status === 501)
+  );
 }
 
 /**
@@ -56,6 +89,8 @@ function indexUsersIntoSnapshot(
 export class PanelBulkSnapshotLoader {
   private readonly panelWideCache = new Map<string, BulkPanelSnapshot | null>();
   private readonly serviceScopedCache = new Map<string, BulkPanelSnapshot | null>();
+  private readonly byIdsUnsupportedPanels = new Set<string>();
+  private readonly serviceUsersUnsupportedPanels = new Set<string>();
 
   constructor(
     private readonly panels:
@@ -73,7 +108,16 @@ export class PanelBulkSnapshotLoader {
       return null;
     }
 
-    const service = getRebeccaService(this.panels, panelId);
+    let service: RebeccaService;
+    try {
+      service = getRebeccaService(this.panels, panelId);
+    } catch (err) {
+      if (err instanceof RebeccaPanelNotConfiguredError || err instanceof RebeccaOriginDownError) {
+        this.downPanels.add(panelId);
+      }
+      this.panelWideCache.set(panelId, null);
+      return null;
+    }
 
     // Strategy 1: Batch by numeric remoteUserId when every candidate on this page has one.
     const ids = [
@@ -85,25 +129,38 @@ export class PanelBulkSnapshotLoader {
     ];
     if (
       ids.length > 0 &&
+      !this.byIdsUnsupportedPanels.has(panelId) &&
       pageCandidates.every((c) => hasValidRemoteUserId(c.remoteUserId)) &&
       typeof service.getUsersByIds === 'function'
     ) {
       const byId = new Map<number, RebeccaUserDetail>();
       const byUsername = new Map<string, RebeccaUserDetail[]>();
+      let batchValid = true;
       try {
         for (let i = 0; i < ids.length; i += BATCH_IDS_LIMIT) {
           if (signal?.aborted) return null;
           const chunk = ids.slice(i, i + BATCH_IDS_LIMIT);
           const res = await service.getUsersByIds(chunk, false);
-          if (!res || !Array.isArray(res.users)) return null;
+          if (!res || !Array.isArray(res.users)) {
+            batchValid = false;
+            break;
+          }
           indexUsersIntoSnapshot(res.users, byId, byUsername);
         }
-        return { byId, byUsername };
+        if (batchValid) {
+          return { byId, byUsername };
+        }
       } catch (err) {
         if (err instanceof RebeccaOriginDownError) {
           this.downPanels.add(panelId);
+          return null;
         }
-        return null;
+        if (isUnsupportedEndpointError(err)) {
+          this.byIdsUnsupportedPanels.add(panelId);
+          // Fall through cleanly to service-scoped or panel-wide listing instead of N+1.
+        } else {
+          return null;
+        }
       }
     }
 
@@ -130,9 +187,14 @@ export class PanelBulkSnapshotLoader {
           typeof c.serviceId === 'number' && Number.isSafeInteger(c.serviceId) && c.serviceId > 0
       );
 
-    if (allHaveServiceId && typeof service.listServiceUsers === 'function') {
+    if (
+      allHaveServiceId &&
+      !this.serviceUsersUnsupportedPanels.has(panelId) &&
+      typeof service.listServiceUsers === 'function'
+    ) {
       const byId = new Map<number, RebeccaUserDetail>();
       const byUsername = new Map<string, RebeccaUserDetail[]>();
+      let serviceScopedFailed = false;
       try {
         for (const sid of distinctServiceIds) {
           const cacheKey = `${panelId}:${sid}`;
@@ -150,31 +212,46 @@ export class PanelBulkSnapshotLoader {
               });
               if (!page || !Array.isArray(page.users)) {
                 this.serviceScopedCache.set(cacheKey, null);
-                return null;
+                serviceScopedFailed = true;
+                break;
               }
               indexUsersIntoSnapshot(page.users, svcById, svcByUsername);
               offset += page.users.length;
               if (page.users.length === 0 || offset >= page.total) break;
             }
+            if (serviceScopedFailed) break;
             svcSnapshot = { byId: svcById, byUsername: svcByUsername };
             this.serviceScopedCache.set(cacheKey, svcSnapshot);
           }
-          if (svcSnapshot === null) return null;
+          if (svcSnapshot === null) {
+            serviceScopedFailed = true;
+            break;
+          }
           for (const [id, user] of svcSnapshot.byId) {
             byId.set(id, user);
           }
           for (const [username, list] of svcSnapshot.byUsername) {
             const bucket = byUsername.get(username) ?? [];
-            bucket.push(...list);
+            for (const entry of list) {
+              upsertBucketUser(bucket, entry);
+            }
             byUsername.set(username, bucket);
           }
         }
-        return { byId, byUsername };
+        if (!serviceScopedFailed) {
+          return { byId, byUsername };
+        }
       } catch (err) {
         if (err instanceof RebeccaOriginDownError) {
           this.downPanels.add(panelId);
+          return null;
         }
-        return null;
+        if (isUnsupportedEndpointError(err)) {
+          this.serviceUsersUnsupportedPanels.add(panelId);
+          // Fall through cleanly to panel-wide `getUsers` instead of N+1.
+        } else {
+          return null;
+        }
       }
     }
 

@@ -6,6 +6,7 @@ import {
   purchaseGiftGrants,
   purchaseGifts,
   purchaseIntents,
+  refundIntents,
   userConfigs,
   users,
   walletTransactions,
@@ -152,6 +153,9 @@ export function validatePurchaseGiftInput(input: CreatePurchaseGiftInput): Creat
     }
     if (dt === 'discount_percent' && (input.rewardValue < 1 || input.rewardValue > 100)) {
       throw new Error('INVALID_PROMO_PERCENT_VALUE');
+    }
+    if (dt === 'discount_fixed' && input.rewardValue > 2_147_483_647) {
+      throw new Error('INVALID_GIFT_REWARD_VALUE');
     }
     promoDiscountType = dt;
     if (input.promoValidDays !== undefined && input.promoValidDays !== null) {
@@ -543,6 +547,20 @@ export class PurchaseGiftService {
         return false;
       }
 
+      const [activeRefund] = await tx
+        .select({ id: refundIntents.id })
+        .from(refundIntents)
+        .where(
+          and(
+            eq(refundIntents.purchaseIntentId, params.purchaseIntentId),
+            inArray(refundIntents.status, ['pending', 'reconciliation_required', 'completed'])
+          )
+        )
+        .limit(1);
+      if (activeRefund) {
+        return false;
+      }
+
       // Serialize per-user maxUsesPerUser checks under the user row lock.
       await tx
         .select({ telegramId: users.telegramId })
@@ -626,11 +644,15 @@ export class PurchaseGiftService {
 
     if (rewardType === 'promo_code') {
       const code = `GIFT${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const promoId = `promo_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const promoId = crypto.randomUUID();
       const validDays = gift.promoValidDays ?? 30;
       const expiresAt = new Date(now.getTime() + validDays * 86_400_000);
       const promoType =
         gift.promoDiscountType === 'discount_fixed' ? 'discount_fixed' : 'discount_percent';
+      const promoValue =
+        promoType === 'discount_fixed'
+          ? Math.min(gift.rewardValue, 2_147_483_647)
+          : Math.min(gift.rewardValue, 100);
 
       const inserted = await db.transaction(async (tx) => {
         if (!(await assertIntentEligibleAndUsageUnderLimitInTx(tx))) return null;
@@ -656,7 +678,7 @@ export class PurchaseGiftService {
           id: promoId,
           code,
           type: promoType,
-          value: gift.rewardValue,
+          value: promoValue,
           maxUses: 1,
           maxUsesPerUser: 1,
           currentUses: 0,
@@ -871,7 +893,9 @@ export class PurchaseGiftService {
       )
       .groupBy(purchaseGiftGrants.giftId);
     for (const row of rows) {
-      map.set(row.giftId, dbIntegerToSafeNumber(row.used ?? 0, 'purchase_gift_usage_count'));
+      if (row.giftId) {
+        map.set(row.giftId, dbIntegerToSafeNumber(row.used ?? 0, 'purchase_gift_usage_count'));
+      }
     }
     return map;
   }
@@ -910,27 +934,67 @@ export async function clawbackPurchaseGiftsInTx(
 
   for (const grant of grants) {
     if (grant.rewardType === 'wallet_credit' && grant.rewardValue > 0) {
-      const [updatedUser] = await tx
-        .update(users)
-        .set({
-          balance: sql`${users.balance} - ${grant.rewardValue}`,
-          updatedAt: now,
+      // Lock the user row and clamp clawback to unreserved available balance so a
+      // concurrent in-flight purchase reservation (`balance >= reserved_balance`) is
+      // never violated after remote config deletion.
+      const [lockedUser] = await tx
+        .select({
+          balance: users.balance,
+          reservedBalance: users.reservedBalance,
         })
+        .from(users)
         .where(eq(users.telegramId, telegramId))
-        .returning({ balance: users.balance });
+        .for('update')
+        .limit(1);
 
-      if (updatedUser) {
-        await tx.insert(walletTransactions).values({
-          id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-          telegramId,
-          amount: -grant.rewardValue,
-          balanceAfter: updatedUser.balance,
-          type: 'purchase_gift_clawback',
-          referenceId: `pgift_clawback_${grant.id}`,
-          description: `Purchase gift clawback on refund (${purchaseIntentId})`,
-          createdAt: now,
-        });
-        walletCreditReversed += grant.rewardValue;
+      if (lockedUser) {
+        const availableUnreserved = Math.max(
+          0,
+          lockedUser.balance - (lockedUser.reservedBalance ?? 0)
+        );
+        const debitAmount = Math.min(grant.rewardValue, availableUnreserved);
+        if (debitAmount < grant.rewardValue) {
+          logger.warn(
+            {
+              purchaseIntentId,
+              grantId: grant.id,
+              telegramId,
+              requestedClawback: grant.rewardValue,
+              actualClawback: debitAmount,
+              balance: lockedUser.balance,
+              reservedBalance: lockedUser.reservedBalance,
+            },
+            'Clamped purchase gift wallet clawback to preserve reservedBalance invariant'
+          );
+        }
+
+        if (debitAmount > 0) {
+          const [updatedUser] = await tx
+            .update(users)
+            .set({
+              balance: sql`${users.balance} - ${debitAmount}`,
+              updatedAt: now,
+            })
+            .where(
+              sql`${users.telegramId} = ${telegramId}
+                AND ${users.balance} - ${users.reservedBalance} >= ${debitAmount}`
+            )
+            .returning({ balance: users.balance });
+
+          if (updatedUser) {
+            await tx.insert(walletTransactions).values({
+              id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              telegramId,
+              amount: -debitAmount,
+              balanceAfter: updatedUser.balance,
+              type: 'purchase_gift_clawback',
+              referenceId: `pgift_clawback_${grant.id}`,
+              description: `Purchase gift clawback on refund (${purchaseIntentId})`,
+              createdAt: now,
+            });
+            walletCreditReversed += debitAmount;
+          }
+        }
       }
     }
 

@@ -323,6 +323,10 @@ END $$;`,
   `ALTER TABLE "user_configs" ADD COLUMN IF NOT EXISTS "cleanup_hold_until" timestamp;`,
   `CREATE INDEX IF NOT EXISTS "user_configs_first_use_pending_idx" ON "user_configs" USING btree ("created_at") WHERE "user_configs"."first_use_checked_at" IS NULL;`,
   `CREATE INDEX IF NOT EXISTS "user_configs_expired_cleanup_idx" ON "user_configs" USING btree ("panel_status", "panel_expire", "cleanup_hold_until") WHERE "user_configs"."panel_status" = 'expired';`,
+  `ALTER TABLE "notification_deliveries" ADD COLUMN IF NOT EXISTS "condition_active" boolean DEFAULT false NOT NULL;`,
+  `ALTER TABLE "notification_deliveries" ADD COLUMN IF NOT EXISTS "last_sent_at" timestamp;`,
+  `ALTER TABLE "notification_deliveries" ADD COLUMN IF NOT EXISTS "created_at" timestamp DEFAULT now() NOT NULL;`,
+  `ALTER TABLE "notification_deliveries" ADD COLUMN IF NOT EXISTS "updated_at" timestamp DEFAULT now() NOT NULL;`,
   `DO $$
 DECLARE
   r record;

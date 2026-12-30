@@ -634,6 +634,7 @@ export const purchaseCheckouts = pgTable(
     durationDays: integer('duration_days').notNull(),
     durationHours: integer('duration_hours'),
     useNextPlan: boolean('use_next_plan').notNull().default(false),
+    firstPurchaseApplied: boolean('first_purchase_applied').notNull().default(false),
     promoCode: text('promo_code'),
     requestedUsername: text('requested_username'),
     status: text('status').notNull().default('pending'),
@@ -680,6 +681,10 @@ export const purchaseCheckouts = pgTable(
     index('purchase_checkouts_processing_claimed_idx')
       .on(table.claimedAt)
       .where(sql`${table.status} = 'processing'`),
+    index('purchase_checkouts_prune_terminal_idx')
+      .on(table.updatedAt)
+      .where(sql`${table.status} <> 'pending'`),
+    index('purchase_checkouts_expires_at_idx').on(table.expiresAt),
   ]
 );
 
@@ -711,6 +716,9 @@ export const notificationDeliveries = pgTable(
     primaryKey({
       columns: [table.telegramId, table.panelId, table.configUsername, table.notificationType],
     }),
+    index('notification_deliveries_prune_idx')
+      .on(table.updatedAt, table.lastSentAt)
+      .where(sql`${table.conditionActive} = false`),
   ]
 );
 
@@ -1614,6 +1622,9 @@ export const scheduledMessageDeletions = pgTable(
     index('scheduled_message_deletions_due_idx')
       .on(table.deleteAt)
       .where(sql`${table.status} = 'pending'`),
+    index('scheduled_message_deletions_prune_idx')
+      .on(table.updatedAt)
+      .where(sql`${table.status} IN ('deleted', 'failed', 'cancelled')`),
     check('scheduled_message_deletions_chat_id_chk', sql`${table.chatId} <> 0`),
     check('scheduled_message_deletions_message_id_chk', sql`${table.messageId} > 0`),
     check(
@@ -1730,6 +1741,9 @@ export const inventoryReservations = pgTable(
     index('inventory_reservations_pkg_created_idx')
       .on(table.packageId, table.createdAt)
       .where(sql`${table.status} IN ('reserved', 'committed')`),
+    index('inventory_reservations_prune_idx')
+      .on(table.updatedAt)
+      .where(sql`${table.status} IN ('released', 'refunded', 'committed')`),
   ]
 );
 
@@ -2014,9 +2028,7 @@ export const purchaseGiftGrants = pgTable(
   'purchase_gift_grants',
   {
     id: text('id').primaryKey(), // pgg_...
-    giftId: text('gift_id')
-      .notNull()
-      .references(() => purchaseGifts.id, { onDelete: 'cascade' }),
+    giftId: text('gift_id').references(() => purchaseGifts.id, { onDelete: 'set null' }),
     purchaseIntentId: text('purchase_intent_id')
       .notNull()
       .references(() => purchaseIntents.id),

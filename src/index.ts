@@ -329,12 +329,17 @@ async function drainWorkers(): Promise<void> {
   }
 }
 
-async function shutdown(signal: string): Promise<void> {
+async function shutdown(
+  signal: string,
+  options: { exitCode?: number; preserveFailedHealth?: boolean } = {}
+): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  markHealthStopping();
+  if (!options.preserveFailedHealth) {
+    markHealthStopping();
+  }
   logger.info({ signal }, 'Shutting down gracefully...');
-  let exitCode = 0;
+  let exitCode = options.exitCode ?? 0;
   stopScheduledWorkers();
   jobRunner.abortAll();
 
@@ -792,7 +797,9 @@ async function main() {
   );
 
   // Wire centralized operational admin alerts & Prometheus telemetry collectors
-  const adminAlertService = new AdminAlertService();
+  const adminAlertService = new AdminAlertService({
+    cooldownMs: config.ADMIN_ALERT_COOLDOWN_MINUTES * 60_000,
+  });
   adminAlertService.attachDelivery({
     getAdminIds: () => adminService.adminIds,
     getAdminLocale: async (adminId) => {
@@ -1146,7 +1153,10 @@ if (!process.env.VITEST) {
       process.exit(1);
     }, 10_000);
     forceExit.unref();
-    void shutdown('uncaughtException').finally(() => {
+    void shutdown('uncaughtException', {
+      exitCode: 1,
+      preserveFailedHealth: true,
+    }).finally(() => {
       process.exit(1);
     });
   });

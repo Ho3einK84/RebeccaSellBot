@@ -786,6 +786,15 @@ export class RebeccaPanelRegistry {
           )
         );
       await tx
+        .delete(inventoryReservations)
+        .where(
+          and(
+            eq(inventoryReservations.panelId, panelId),
+            eq(inventoryReservations.serviceId, serviceId),
+            inArray(inventoryReservations.status, ['released', 'refunded'])
+          )
+        );
+      await tx
         .delete(rebeccaPanelServices)
         .where(
           and(
@@ -861,6 +870,14 @@ export class RebeccaPanelRegistry {
           and(
             eq(notificationDeliveries.panelId, panelId),
             eq(notificationDeliveries.conditionActive, false)
+          )
+        );
+      await tx
+        .delete(inventoryReservations)
+        .where(
+          and(
+            eq(inventoryReservations.panelId, panelId),
+            inArray(inventoryReservations.status, ['released', 'refunded'])
           )
         );
       const [panel] = await tx

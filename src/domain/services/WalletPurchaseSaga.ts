@@ -1,7 +1,7 @@
 /** Purchase execution saga extracted from WalletService. */
 
 import crypto from 'crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   purchaseIntents,
@@ -181,6 +181,33 @@ export class WalletPurchaseSaga {
           allowPromoCodes = effectivePolicy.allowPromoCodes;
         } else if (foundUser) {
           lockedUser = foundUser;
+        }
+
+        if (params.firstPurchaseApplied) {
+          if (params.type !== 'new_config') {
+            throw new Error('FIRST_PURCHASE_ALREADY_USED');
+          }
+          const [priorPaid] = await tx
+            .select({ id: purchaseIntents.id })
+            .from(purchaseIntents)
+            .where(
+              and(
+                eq(purchaseIntents.telegramId, params.telegramId),
+                inArray(purchaseIntents.status, [
+                  'pending',
+                  'reconciliation_required',
+                  'needs_manual_review',
+                  'completed',
+                ]),
+                isNull(purchaseIntents.refundedAt),
+                inArray(purchaseIntents.type, ['new_config', 'renew_config']),
+                sql`${purchaseIntents.amount} > 0`
+              )
+            )
+            .limit(1);
+          if (priorPaid) {
+            throw new Error('FIRST_PURCHASE_ALREADY_USED');
+          }
         }
 
         // Insert a provisional intent first. Promo reservation can safely add
@@ -927,6 +954,7 @@ export class WalletPurchaseSaga {
             await completeBonuses();
             return {
               success: true,
+              intentId,
               configUsername: params.configUsername,
               subUrl,
               ...(confirmedRemote
@@ -1158,6 +1186,7 @@ export class WalletPurchaseSaga {
             await completeBonuses();
             return {
               success: true,
+              intentId,
               configUsername: params.configUsername,
               subUrl,
               ...(confirmedRemote

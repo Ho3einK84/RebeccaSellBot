@@ -65,7 +65,10 @@ import type { TrialService } from '../domain/services/TrialService.js';
 import type { RefundService } from '../domain/services/RefundService.js';
 import type { ConfigReconciliationService } from '../domain/services/ConfigReconciliationService.js';
 import type { PurchaseCheckoutService } from '../domain/services/PurchaseCheckoutService.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 import type { InventoryService } from '../domain/services/InventoryService.js';
 import type { PurchaseGiftService } from '../domain/services/PurchaseGiftService.js';
 import { computeRemainingDaysBeforeExpiry } from '../domain/services/PurchaseGiftService.js';
@@ -87,6 +90,8 @@ export const MAX_DEFERRED_BONUS_RETRIES = 10;
 export const SUBSCRIPTION_STATUS_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
 const ORPHAN_SCAN_INTERVAL_MS = 15 * 60 * 1000;
+const ORPHAN_SCAN_FAILURE_BASE_BACKOFF_MS = 5 * 60 * 1000;
+const ORPHAN_SCAN_FAILURE_MAX_BACKOFF_MS = 60 * 60 * 1000;
 const RECONCILIATION_LEASE_MS = 12 * 60 * 1000;
 const BASE_RETRY_BACKOFF_MS = 2 * 60 * 1000;
 const MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
@@ -552,7 +557,22 @@ export async function syncSubscriptionStatuses(
     if (bulkRemoteCache.has(panelId)) {
       return bulkRemoteCache.get(panelId)!;
     }
-    const service = getRebeccaService(panels, panelId);
+    let service: RebeccaService;
+    try {
+      service = getRebeccaService(panels, panelId);
+    } catch (err) {
+      if (err instanceof RebeccaPanelNotConfiguredError || err instanceof RebeccaOriginDownError) {
+        downPanels.add(panelId);
+        logger.warn(
+          { panelId },
+          'Subscription status sync: Rebecca panel disabled or not configured, skipping panel'
+        );
+      } else {
+        logger.warn({ panelId, err }, 'Subscription status sync: failed to resolve panel service');
+      }
+      bulkRemoteCache.set(panelId, null);
+      return null;
+    }
     const configuredServiceIds =
       'getPanel' in panels && typeof panels.getPanel === 'function'
         ? (panels.getPanel(panelId)?.services.map((s) => s.serviceId) ?? [])
@@ -575,7 +595,26 @@ export async function syncSubscriptionStatuses(
           byId.set(u.id, detailLike);
         }
         const bucket = byUsername.get(u.username) ?? [];
-        bucket.push(detailLike);
+        if (hasValidRemoteUserId(detailLike.id)) {
+          const existingIdx = bucket.findIndex((entry) => entry.id === detailLike.id);
+          if (existingIdx !== -1) {
+            bucket[existingIdx] = detailLike;
+          } else {
+            bucket.push(detailLike);
+          }
+        } else {
+          const existingIdx = bucket.findIndex(
+            (entry) =>
+              !hasValidRemoteUserId(entry.id) &&
+              entry.created_at === detailLike.created_at &&
+              entry.subscription_url === detailLike.subscription_url
+          );
+          if (existingIdx !== -1) {
+            bucket[existingIdx] = detailLike;
+          } else {
+            bucket.push(detailLike);
+          }
+        }
         byUsername.set(u.username, bucket);
       }
     };
@@ -2063,6 +2102,8 @@ let reconciliationBootTimer: NodeJS.Timeout | null = null;
 let statusSyncTimer: NodeJS.Timeout | null = null;
 let statusSyncBootTimer: NodeJS.Timeout | null = null;
 let lastOrphanScanAt = 0;
+let orphanScanFailureCount = 0;
+let nextOrphanScanAllowedAt = 0;
 
 async function runReconciliationStep(step: string, fn: () => Promise<unknown>): Promise<unknown> {
   try {
@@ -2114,12 +2155,23 @@ export async function runReconciliationCycle(
 
   if (
     services.configReconciliationService &&
-    Date.now() - lastOrphanScanAt >= ORPHAN_SCAN_INTERVAL_MS
+    Date.now() - lastOrphanScanAt >= ORPHAN_SCAN_INTERVAL_MS &&
+    Date.now() >= nextOrphanScanAllowedAt
   ) {
-    await runReconciliationStep('orphan_scan', async () => {
+    const orphanErr = await runReconciliationStep('orphan_scan', async () => {
       await services.configReconciliationService!.scan({ signal });
       lastOrphanScanAt = Date.now();
+      orphanScanFailureCount = 0;
+      nextOrphanScanAllowedAt = 0;
     });
+    if (orphanErr !== undefined) {
+      orphanScanFailureCount += 1;
+      const backoffMs = Math.min(
+        ORPHAN_SCAN_FAILURE_MAX_BACKOFF_MS,
+        ORPHAN_SCAN_FAILURE_BASE_BACKOFF_MS * 2 ** Math.min(orphanScanFailureCount - 1, 4)
+      );
+      nextOrphanScanAllowedAt = Date.now() + backoffMs;
+    }
   }
   if (signal?.aborted) return;
 
@@ -2142,6 +2194,8 @@ export function startReconciliationCron(
 ): void {
   stopReconciliationCron();
   lastOrphanScanAt = 0;
+  orphanScanFailureCount = 0;
+  nextOrphanScanAllowedAt = 0;
   const services =
     typeof servicesOrInterval === 'number' ? ({} as ReconciliationServices) : servicesOrInterval;
   const intervalMs =

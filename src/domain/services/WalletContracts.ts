@@ -45,6 +45,8 @@ export interface PurchaseSagaParams {
   dataLimitResetStrategy?: RebeccaDataLimitResetStrategy;
   /** When true on `renew_config`, queues renewal into Rebecca's native `next_plans` without resetting current traffic. */
   useNextPlan?: boolean;
+  /** When true on `new_config`, enforces single-use first-purchase eligibility atomically inside the saga transaction. */
+  firstPurchaseApplied?: boolean;
 }
 
 export class PendingTopupReceiptError extends Error {

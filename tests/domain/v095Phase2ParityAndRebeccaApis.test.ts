@@ -308,7 +308,9 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
             isBanned: false,
           },
         ],
+        [{ status: 'running' }], // live bulkGiftJobs cancel check
       ],
+      returningResults: [[{ configId: 'uc_1' }], [{ configId: 'uc_2' }]],
     });
     hoistedDb.getDb.mockReturnValue(mockDb.db);
 
@@ -357,7 +359,7 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
     );
   });
 
-  it('5) expiredConfigCleanup batches verified Stage-3 deletes via runBulkUserAction before local cleanup', async () => {
+  it('5) expiredConfigCleanup routes Stage-3 deletes strictly through locked deleteConfigCompletely (no unlocked bulk delete bypass)', async () => {
     const now = new Date('2026-06-01T12:00:00Z');
     const expiredTs = Math.floor(new Date('2026-04-01T00:00:00Z').getTime() / 1000);
     const runBulkUserAction = vi.fn(async () => ({ affected: 2 }));
@@ -440,19 +442,24 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
     );
 
     expect(summary.deleted).toBe(2);
-    expect(runBulkUserAction).toHaveBeenCalledWith({
-      action: 'delete',
-      user_ids: [201, 202],
-    });
+    expect(runBulkUserAction).not.toHaveBeenCalled();
     expect(deleteConfigCompletely).toHaveBeenCalledWith(
       'exp_a',
       'p1',
-      expect.objectContaining({ preDeletedRemoteUserId: 201 })
+      expect.objectContaining({
+        checkActiveIntents: true,
+        abortIfLocal: expect.any(Function),
+        abortIfRemote: expect.any(Function),
+      })
     );
     expect(deleteConfigCompletely).toHaveBeenCalledWith(
       'exp_b',
       'p1',
-      expect.objectContaining({ preDeletedRemoteUserId: 202 })
+      expect.objectContaining({
+        checkActiveIntents: true,
+        abortIfLocal: expect.any(Function),
+        abortIfRemote: expect.any(Function),
+      })
     );
   });
 
@@ -517,7 +524,9 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
             panelExpire: Math.floor(Date.now() / 1000) + 86400,
           },
         ],
+        [{ status: 'running' }], // live bulkGiftJobs cancel check
       ],
+      returningResults: [[{ configId: 'uc_1' }], [{ configId: 'uc_2' }]],
     });
     hoistedDb.getDb.mockReturnValue(syncDb.db);
     await syncSubscriptionStatuses(panels as never);
@@ -828,7 +837,7 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
       });
       expect(actRes.statusCode).toBe(200);
       expect(actRes.json().success).toBe(true);
-      expect(activateNextPlan).toHaveBeenCalledWith('alice_1', 'default');
+      expect(activateNextPlan).toHaveBeenCalledWith('alice_1', 'default', { actor: 'admin' });
     });
 
     it('serves User Portal claim, renewal-options canUseNextPlan, next_plans checkout/confirm, and activate-next-plan', async () => {

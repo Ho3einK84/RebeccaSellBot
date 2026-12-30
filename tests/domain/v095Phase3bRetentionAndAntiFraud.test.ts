@@ -178,12 +178,14 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
         selectResults: [
           [firstPurchaseWalletGift, firstPurchasePromoGift],
           [], // loadUserGiftUsageCounts
-          // Gift 1 (wallet_credit): lock intent -> lock user -> recheck maxUsesPerUser
+          // Gift 1 (wallet_credit): lock intent -> check active refund -> lock user -> recheck maxUsesPerUser
           [{ id: 'pi_first_1', status: 'completed', refundedAt: null }],
+          [], // no active refund
           [{ telegramId: 5001 }],
           [{ used: 0 }],
-          // Gift 2 (promo_code): lock intent -> lock user -> recheck maxUsesPerUser
+          // Gift 2 (promo_code): lock intent -> check active refund -> lock user -> recheck maxUsesPerUser
           [{ id: 'pi_first_1', status: 'completed', refundedAt: null }],
+          [], // no active refund
           [{ telegramId: 5001 }],
           [{ used: 0 }],
         ],
@@ -203,6 +205,12 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
       expect(granted[0]).toMatchObject({ rewardType: 'wallet_credit', rewardValue: 25_000 });
       expect(granted[1]).toMatchObject({ rewardType: 'promo_code', rewardValue: 15 });
       expect(granted[1]!.generatedPromoCode).toMatch(/^GIFT[0-9A-F]{8}$/);
+      const insertedPromo = mockHarness.state.insertCalls
+        .map((c) => c.values as Record<string, unknown>)
+        .find((v) => v.code === granted[1]!.generatedPromoCode);
+      expect(insertedPromo?.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      );
 
       // Early renewal extra_gb gift — must NEVER reset user traffic!
       const earlyGift = {
@@ -218,8 +226,9 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
         selectResults: [
           [earlyGift],
           [], // loadUserGiftUsageCounts
-          // Claim tx: lock intent -> lock user -> recheck maxUsesPerUser
+          // Claim tx: lock intent -> check active refund -> lock user -> recheck maxUsesPerUser
           [{ id: 'pi_renew_1', status: 'completed', refundedAt: null }],
+          [], // no active refund
           [{ telegramId: 5001 }],
           [{ used: 0 }],
         ],
@@ -274,6 +283,7 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
               createdAt: now,
             },
           ],
+          [{ balance: 100_000, reservedBalance: 0 }], // lock user row for safe clawback
         ],
         returningResults: [[{ balance: 80_000 }]],
       });

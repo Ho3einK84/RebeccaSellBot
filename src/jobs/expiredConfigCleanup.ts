@@ -32,7 +32,6 @@ import {
 } from '../domain/services/FeatureSettings.js';
 import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
 import {
-  hasValidRemoteUserId,
   RebeccaApiError,
   RebeccaOriginDownError,
   type RebeccaService,
@@ -903,81 +902,15 @@ export async function runExpiredConfigCleanupCycle(
       }
     }
 
-    // Flush Stage-3 permanent deletions per panel. When 2+ verified due configs on a
-    // panel have valid remoteUserIds and no active intents/holds, batch-delete them on
-    // Rebecca via `POST /api/users/actions` (`action: 'delete'`) first, then finalize
-    // local DB cleanup inside `deleteConfigCompletely` (skipping redundant HTTP calls).
-    for (const [panelId, dueEntries] of dueStage3ByPanel) {
+    // Flush Stage-3 permanent deletions strictly through `deleteConfigCompletely` so
+    // every deletion holds `withConfigLock`, re-checks active intents & holds, verifies
+    // remote incarnation, and aborts if the user renewed mid-sweep.
+    for (const [, dueEntries] of dueStage3ByPanel) {
       if (signal?.aborted) break;
-      const preDeletedIds = new Set<number>();
-
-      if (dueEntries.length >= 2) {
-        const panelService =
-          'getService' in deps.panels && typeof deps.panels.getService === 'function'
-            ? (() => {
-                try {
-                  return deps.panels.getService(panelId);
-                } catch {
-                  return null;
-                }
-              })()
-            : (deps.panels as RebeccaService);
-
-        if (panelService && typeof panelService.runBulkUserAction === 'function') {
-          const bulkEligible: Array<{ entry: DueStage3Entry; remoteId: number }> = [];
-          for (const entry of dueEntries) {
-            const remoteId = entry.remote.id;
-            if (
-              !hasValidRemoteUserId(remoteId) ||
-              !hasValidRemoteUserId(entry.candidate.remoteUserId) ||
-              entry.candidate.remoteUserId !== remoteId
-            ) {
-              continue;
-            }
-            if (
-              entry.candidate.cleanupHoldUntil &&
-              entry.candidate.cleanupHoldUntil.getTime() > nowMs
-            ) {
-              continue;
-            }
-            if (store.hasActiveIntents) {
-              const hasActive = await store.hasActiveIntents(entry.candidate).catch(() => true);
-              if (hasActive) continue;
-            }
-            bulkEligible.push({ entry, remoteId });
-          }
-
-          if (bulkEligible.length >= 2) {
-            const BULK_DELETE_CHUNK = 100;
-            for (let i = 0; i < bulkEligible.length; i += BULK_DELETE_CHUNK) {
-              if (signal?.aborted) break;
-              const chunk = bulkEligible.slice(i, i + BULK_DELETE_CHUNK);
-              const userIds = chunk.map((item) => item.remoteId);
-              try {
-                await panelService.runBulkUserAction({
-                  action: 'delete',
-                  user_ids: userIds,
-                });
-                for (const id of userIds) {
-                  preDeletedIds.add(id);
-                }
-              } catch (bulkErr) {
-                logger.warn(
-                  { err: bulkErr, panelId, count: userIds.length },
-                  'Expired cleanup: bulk remote delete unavailable, falling back to per-config deletion'
-                );
-                break;
-              }
-            }
-          }
-        }
-      }
 
       for (const entry of dueEntries) {
         if (signal?.aborted) break;
-        const { candidate, remote, effectiveExpireSec, locale, labelPrimary } = entry;
-        const preDeletedRemoteUserId =
-          hasValidRemoteUserId(remote.id) && preDeletedIds.has(remote.id) ? remote.id : undefined;
+        const { candidate, effectiveExpireSec, locale, labelPrimary } = entry;
 
         try {
           const deleted = await deps.configService.deleteConfigCompletely(
@@ -985,7 +918,6 @@ export async function runExpiredConfigCleanupCycle(
             candidate.panelId,
             {
               checkActiveIntents: true,
-              ...(preDeletedRemoteUserId ? { preDeletedRemoteUserId } : {}),
               abortIfLocal: (local) =>
                 Boolean(local.cleanupHoldUntil && local.cleanupHoldUntil.getTime() > nowMs),
               abortIfRemote: (live) => {
@@ -1039,7 +971,6 @@ export async function runExpiredConfigCleanupCycle(
               panelId: candidate.panelId,
               configUsername: candidate.configUsername,
               graceDays,
-              viaBulkAction: Boolean(preDeletedRemoteUserId),
             },
             'Expired cleanup: permanently deleted expired config after grace period'
           );

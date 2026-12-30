@@ -320,11 +320,19 @@ export async function processNextBulkGift(
 
     let itemsToApplyIndividually = batch;
     if (typeof bulkGiftService.tryApplyBatchViaBulkAction === 'function') {
-      const bulkResult = await bulkGiftService.tryApplyBatchViaBulkAction(current, batch);
-      itemsToApplyIndividually = bulkResult.remaining;
-      for (const { item, outcome } of bulkResult.handled) {
-        pendingInBatch.delete(item.configId);
-        await notifyAppliedItem(item, outcome);
+      try {
+        const bulkResult = await bulkGiftService.tryApplyBatchViaBulkAction(current, batch);
+        itemsToApplyIndividually = bulkResult.remaining;
+        for (const { item, outcome } of bulkResult.handled) {
+          pendingInBatch.delete(item.configId);
+          await notifyAppliedItem(item, outcome);
+        }
+      } catch (bulkErr) {
+        logger.warn(
+          { err: bulkErr, jobId: current.id, batchSize: batch.length },
+          'Bulk gift batch action failed unexpectedly; falling back to per-item processing'
+        );
+        itemsToApplyIndividually = batch;
       }
     }
 

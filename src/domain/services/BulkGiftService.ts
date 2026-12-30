@@ -21,6 +21,7 @@ import {
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import { ConfigMutationBusyError, withConfigLock } from './ConfigLock.js';
+import { isRemoteOutcomeIndeterminate } from './WalletSupport.js';
 import {
   ConfigIncarnationMismatchError,
   ConfigIncarnationUnverifiedError,
@@ -720,7 +721,17 @@ export class BulkGiftService {
     const handled: Array<{ item: BulkGiftItem; outcome: ApplyBulkGiftItemOutcome }> = [];
 
     for (const [panelId, entries] of eligibleByPanel) {
-      const service = this.panels.getService(panelId);
+      let service: RebeccaService;
+      try {
+        service = this.panels.getService(panelId);
+      } catch (err) {
+        logger.warn(
+          { err, panelId, count: entries.length },
+          'BulkGiftService: panel unavailable for bulk fast-path; deferring items'
+        );
+        remaining.push(...entries.map((e) => e.item));
+        continue;
+      }
       if (entries.length < 2 || typeof service.runBulkUserAction !== 'function') {
         remaining.push(...entries.map((e) => e.item));
         continue;
@@ -751,9 +762,32 @@ export class BulkGiftService {
         newDataLimit: number | null,
         prevExpire: number | null,
         newExpire: number | null
-      ): Promise<void> => {
+      ): Promise<boolean> => {
         entry.item.telegramId = entry.local.telegramId;
-        await db.transaction(async (tx) => {
+        const transitioned = await db.transaction(async (tx) => {
+          const [updatedItem] = await tx
+            .update(bulkGiftItems)
+            .set({
+              status: 'applied',
+              telegramId: entry.local.telegramId,
+              previousDataLimit: prevLimit,
+              newDataLimit,
+              previousExpire: prevExpire,
+              newExpire,
+              appliedAt: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(bulkGiftItems.jobId, job.id),
+                eq(bulkGiftItems.configId, entry.item.configId),
+                eq(bulkGiftItems.status, 'processing')
+              )
+            )
+            .returning({ configId: bulkGiftItems.configId });
+          if (!updatedItem) {
+            return false;
+          }
           await tx
             .update(userConfigs)
             .set({
@@ -770,21 +804,6 @@ export class BulkGiftService {
               updatedAt: now,
             })
             .where(eq(users.telegramId, entry.local.telegramId));
-          await tx
-            .update(bulkGiftItems)
-            .set({
-              status: 'applied',
-              telegramId: entry.local.telegramId,
-              previousDataLimit: prevLimit,
-              newDataLimit,
-              previousExpire: prevExpire,
-              newExpire,
-              appliedAt: now,
-              updatedAt: now,
-            })
-            .where(
-              and(eq(bulkGiftItems.jobId, job.id), eq(bulkGiftItems.configId, entry.item.configId))
-            );
           await tx
             .update(bulkGiftJobs)
             .set({
@@ -808,7 +827,11 @@ export class BulkGiftService {
               viaBulkAction: true,
             }),
           });
+          return true;
         });
+        if (!transitioned) {
+          return false;
+        }
         this.notifyInvalidation(entry.local.telegramId);
         handled.push({
           item: entry.item,
@@ -818,6 +841,119 @@ export class BulkGiftService {
             newExpire,
           },
         });
+        return true;
+      };
+
+      const recordBulkAppliedSafe = async (
+        entry: (typeof sortedEntries)[number],
+        now: Date,
+        prevLimit: number | null,
+        newDataLimit: number | null,
+        prevExpire: number | null,
+        newExpire: number | null
+      ): Promise<void> => {
+        try {
+          await recordBulkApplied(entry, now, prevLimit, newDataLimit, prevExpire, newExpire);
+        } catch (dbErr) {
+          // Remote mutation already succeeded; do NOT push back into `remaining`
+          // for blind re-application. Persist planned targets best-effort so
+          // stale-claim recovery detects ALREADY_APPLIED_ON_PANEL idempotently.
+          logger.error(
+            { err: dbErr, jobId: job.id, configId: entry.item.configId },
+            'BulkGiftService: remote bulk gift succeeded but local DB commit failed'
+          );
+          await db
+            .update(bulkGiftItems)
+            .set({
+              previousDataLimit: prevLimit,
+              newDataLimit,
+              previousExpire: prevExpire,
+              newExpire,
+              lastError: 'DB_COMMIT_FAILED_AFTER_BULK_ACTION',
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(bulkGiftItems.jobId, job.id),
+                eq(bulkGiftItems.configId, entry.item.configId),
+                eq(bulkGiftItems.status, 'processing')
+              )
+            )
+            .catch(() => undefined);
+          handled.push({
+            item: entry.item,
+            outcome: { status: 'failed', reason: 'DB_COMMIT_FAILED_AFTER_BULK_ACTION' },
+          });
+        }
+      };
+
+      const verifyChunkLiveState = async (
+        chunk: typeof sortedEntries,
+        now: Date,
+        nowSec: number
+      ): Promise<void> => {
+        for (const entry of chunk) {
+          const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
+          const prevExpire = entry.local.panelExpire ?? null;
+          const expectedLimit =
+            isGbOnly && prevLimit !== null
+              ? Math.min(Number.MAX_SAFE_INTEGER, prevLimit + job.giftGb * BYTES_PER_GB)
+              : prevLimit;
+          const expectedExpire =
+            isDaysOnly && prevExpire !== null
+              ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
+              : prevExpire;
+          try {
+            const live = await rebeccaGetUser(service, {
+              username: entry.local.configUsername,
+              remoteUserId: entry.remoteUserId,
+            });
+            const liveLimit = normalizeDataLimit(live.data_limit) ?? null;
+            const liveExpire = live.expire ?? null;
+            const alreadyApplied = isGbOnly
+              ? expectedLimit !== null && liveLimit !== null && liveLimit >= expectedLimit
+              : expectedExpire !== null &&
+                liveExpire !== null &&
+                liveExpire >= expectedExpire - 120;
+            if (alreadyApplied) {
+              await recordBulkAppliedSafe(entry, now, prevLimit, liveLimit, prevExpire, liveExpire);
+              continue;
+            }
+            // Live state confirmed the bulk delta was NOT applied -> safe for per-item fallback.
+            remaining.push(entry.item);
+          } catch (probeErr) {
+            // Cannot prove whether remote applied the delta -> persist planned values and
+            // defer to crash-recovery retry (`attempts >= 2`) instead of double-gifting now.
+            logger.warn(
+              { err: probeErr, jobId: job.id, configId: entry.item.configId },
+              'BulkGiftService: indeterminate bulk outcome and live probe failed; deferring for idempotent retry'
+            );
+            await db
+              .update(bulkGiftItems)
+              .set({
+                previousDataLimit: prevLimit,
+                newDataLimit: expectedLimit,
+                previousExpire: prevExpire,
+                newExpire: expectedExpire,
+                status: 'pending',
+                claimedAt: null,
+                lastError: 'BULK_OUTCOME_INDETERMINATE',
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(bulkGiftItems.jobId, job.id),
+                  eq(bulkGiftItems.configId, entry.item.configId),
+                  eq(bulkGiftItems.status, 'processing')
+                )
+              )
+              .catch(() => undefined);
+            handled.push({
+              item: entry.item,
+              outcome: { status: 'skipped', reason: 'BULK_OUTCOME_INDETERMINATE' },
+            });
+          }
+        }
       };
 
       for (let offset = 0; offset < sortedEntries.length; offset += CHUNK_SIZE) {
@@ -829,6 +965,25 @@ export class BulkGiftService {
         const userIds = chunk.map((e) => e.remoteUserId);
         try {
           await acquireChunkLocks(chunk, 0, async () => {
+            // Guard against concurrent cancellation before firing remote bulk action.
+            const [liveJob] = await db
+              .select({ status: bulkGiftJobs.status })
+              .from(bulkGiftJobs)
+              .where(eq(bulkGiftJobs.id, job.id))
+              .limit(1);
+            if (
+              liveJob &&
+              (liveJob.status === 'cancel_requested' || liveJob.status === 'cancelled')
+            ) {
+              for (const entry of chunk) {
+                handled.push({
+                  item: entry.item,
+                  outcome: { status: 'skipped', reason: 'JOB_CANCELLED' },
+                });
+              }
+              return;
+            }
+
             const actionPayload = isDaysOnly
               ? { action: 'add_days', user_ids: userIds, days: job.giftDays }
               : {
@@ -836,7 +991,29 @@ export class BulkGiftService {
                   user_ids: userIds,
                   data_limit_delta: job.giftGb * BYTES_PER_GB,
                 };
-            const res = await service.runBulkUserAction!(actionPayload, job.serviceId ?? undefined);
+
+            let res: Awaited<ReturnType<NonNullable<RebeccaService['runBulkUserAction']>>>;
+            try {
+              res = await service.runBulkUserAction!(actionPayload, job.serviceId ?? undefined);
+            } catch (remoteErr) {
+              const now = new Date();
+              const nowSec = Math.floor(now.getTime() / 1000);
+              if (isRemoteOutcomeIndeterminate(remoteErr)) {
+                logger.warn(
+                  { err: remoteErr, panelId, count: chunk.length },
+                  'BulkGiftService: /api/users/actions outcome indeterminate; verifying live state per entry'
+                );
+                await verifyChunkLiveState(chunk, now, nowSec);
+              } else {
+                logger.debug(
+                  { err: remoteErr, panelId, count: chunk.length },
+                  'BulkGiftService: /api/users/actions definitively rejected; falling back to per-item updates'
+                );
+                remaining.push(...chunk.map((e) => e.item));
+              }
+              return;
+            }
+
             const affected = res.affected ?? res.updated ?? 0;
             const failed = res.failed ?? 0;
             const now = new Date();
@@ -854,7 +1031,14 @@ export class BulkGiftService {
                   isDaysOnly && prevExpire !== null
                     ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
                     : prevExpire;
-                await recordBulkApplied(entry, now, prevLimit, newDataLimit, prevExpire, newExpire);
+                await recordBulkAppliedSafe(
+                  entry,
+                  now,
+                  prevLimit,
+                  newDataLimit,
+                  prevExpire,
+                  newExpire
+                );
               }
               return;
             }
@@ -862,54 +1046,18 @@ export class BulkGiftService {
             // Partial application guard: if `affected > 0`, verify each entry's live panel
             // state so already-updated users are never double-gifted by per-item fallback.
             if (affected > 0) {
-              for (const entry of chunk) {
-                const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
-                const prevExpire = entry.local.panelExpire ?? null;
-                const expectedLimit =
-                  isGbOnly && prevLimit !== null
-                    ? Math.min(Number.MAX_SAFE_INTEGER, prevLimit + job.giftGb * BYTES_PER_GB)
-                    : prevLimit;
-                const expectedExpire =
-                  isDaysOnly && prevExpire !== null
-                    ? Math.max(prevExpire, nowSec) + job.giftDays * SECONDS_PER_DAY
-                    : prevExpire;
-                try {
-                  const live = await rebeccaGetUser(service, {
-                    username: entry.local.configUsername,
-                    remoteUserId: entry.remoteUserId,
-                  });
-                  const liveLimit = normalizeDataLimit(live.data_limit) ?? null;
-                  const liveExpire = live.expire ?? null;
-                  const alreadyApplied = isGbOnly
-                    ? expectedLimit !== null && liveLimit !== null && liveLimit >= expectedLimit
-                    : expectedExpire !== null &&
-                      liveExpire !== null &&
-                      liveExpire >= expectedExpire - 120;
-                  if (alreadyApplied) {
-                    await recordBulkApplied(
-                      entry,
-                      now,
-                      prevLimit,
-                      liveLimit,
-                      prevExpire,
-                      liveExpire
-                    );
-                    continue;
-                  }
-                } catch {
-                  // Cannot prove applied -> keep in remaining for safe per-item handling
-                }
-                remaining.push(entry.item);
-              }
+              await verifyChunkLiveState(chunk, now, nowSec);
               return;
             }
 
             remaining.push(...chunk.map((e) => e.item));
           });
-        } catch (err) {
+        } catch (lockErr) {
+          // Lock acquisition failure occurs strictly BEFORE runBulkUserAction is dispatched,
+          // so falling back to per-item applyGiftToItem (which handles busy-lock requeue) is safe.
           logger.debug(
-            { err, panelId, count: chunk.length },
-            'BulkGiftService: /api/users/actions fast-path unavailable; falling back to per-item updates'
+            { err: lockErr, panelId, count: chunk.length },
+            'BulkGiftService: chunk lock acquisition deferred; falling back to per-item updates'
           );
           remaining.push(...chunk.map((e) => e.item));
         }

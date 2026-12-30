@@ -53,6 +53,7 @@ import {
 } from './RebeccaPanelAccess.js';
 import type { TranslationService } from './TranslationService.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
+import { nextPlansEnabled } from './FeatureSettings.js';
 import {
   backfillRemoteUserIdBestEffort,
   ConfigIncarnationMismatchError,
@@ -2187,10 +2188,30 @@ export class ConfigService {
    * Immediately activate the first queued Rebecca `next_plan` on a subscription
    * under `withConfigLock` and refresh local lifecycle state.
    */
-  async activateNextPlan(configUsername: string, panelId?: string): Promise<RebeccaUserDetail> {
+  async activateNextPlan(
+    configUsername: string,
+    panelId?: string,
+    options?: { actor?: 'user' | 'admin' }
+  ): Promise<RebeccaUserDetail> {
+    const actor = options?.actor ?? 'user';
     const config = await this.resolveLocalConfig(configUsername, panelId);
     return withConfigLock(config.panelId, config.configUsername, async (lease) => {
       const currentConfig = await this.resolveLocalConfig(config.configUsername, config.panelId);
+      if (actor === 'user') {
+        if (this.translationService && !nextPlansEnabled(this.translationService)) {
+          throw new Error('NEXT_PLAN_NOT_SUPPORTED');
+        }
+        if (
+          currentConfig.disabledReason === 'admin' ||
+          currentConfig.disabledReason === 'void_receipt'
+        ) {
+          throw new ConfigSuspendedByAdminError(currentConfig.disabledReason);
+        }
+        if (currentConfig.panelStatus === 'disabled' && currentConfig.disabledReason !== 'user') {
+          throw new ConfigSuspendedByAdminError('admin');
+        }
+        await this.assertUserHasNoUnresolvedDebt(currentConfig);
+      }
       if (
         await this.hasActiveIntentsForConfig(currentConfig.panelId, currentConfig.configUsername)
       ) {
@@ -2198,6 +2219,15 @@ export class ConfigService {
       }
       const remoteBefore = await this.getRemoteConfigDetail(currentConfig);
       await verifyOrEstablishConfigIncarnation(currentConfig, remoteBefore);
+      if (
+        actor === 'user' &&
+        remoteBefore.status === 'disabled' &&
+        currentConfig.disabledReason !== 'user'
+      ) {
+        const reason: ConfigSuspensionReason =
+          currentConfig.disabledReason === 'void_receipt' ? 'void_receipt' : 'admin';
+        throw new ConfigSuspendedByAdminError(reason);
+      }
       if (!Array.isArray(remoteBefore.next_plans) || remoteBefore.next_plans.length === 0) {
         throw new Error('NO_NEXT_PLAN_QUEUED');
       }
@@ -2242,16 +2272,7 @@ export class ConfigService {
     });
   }
 
-  private async assertUserMayEnableConfig(config: ConfigRecord): Promise<void> {
-    // Only configs explicitly paused by the user (`disabledReason === 'user'`) may be self-reenabled.
-    // Configs disabled by admin, voided receipts, or directly on the Rebecca panel (`disabledReason IS NULL`)
-    // remain locked against user self-reenable.
-    if (config.disabledReason !== 'user') {
-      const reason: ConfigSuspensionReason =
-        config.disabledReason === 'void_receipt' ? 'void_receipt' : 'admin';
-      throw new ConfigSuspendedByAdminError(reason);
-    }
-
+  private async assertUserHasNoUnresolvedDebt(config: ConfigRecord): Promise<void> {
     const db = getDb();
     const [owner] = await db
       .select({
@@ -2284,6 +2305,19 @@ export class ConfigService {
     if (owner.balance + effectivePolicy.creditLimit < 0) {
       throw new ConfigSuspendedByAdminError('negative_balance');
     }
+  }
+
+  private async assertUserMayEnableConfig(config: ConfigRecord): Promise<void> {
+    // Only configs explicitly paused by the user (`disabledReason === 'user'`) may be self-reenabled.
+    // Configs disabled by admin, voided receipts, or directly on the Rebecca panel (`disabledReason IS NULL`)
+    // remain locked against user self-reenable.
+    if (config.disabledReason !== 'user') {
+      const reason: ConfigSuspensionReason =
+        config.disabledReason === 'void_receipt' ? 'void_receipt' : 'admin';
+      throw new ConfigSuspendedByAdminError(reason);
+    }
+
+    await this.assertUserHasNoUnresolvedDebt(config);
   }
 
   private async setConfigEnabled(
@@ -2459,12 +2493,6 @@ export class ConfigService {
        * refreshed from `remote` and deletion aborts cleanly (returning `false`).
        */
       abortIfRemote?: (remote: RebeccaUserDetail) => boolean;
-      /**
-       * Set by batch cleanup jobs only after a verified bulk panel delete
-       * (`POST /api/users/actions` with `action: 'delete'`) already removed this
-       * exact `remoteUserId` from the panel. Skips redundant per-user GET/DELETE.
-       */
-      preDeletedRemoteUserId?: number | null;
     }
   ): Promise<boolean> {
     const db = getDb();
@@ -2633,54 +2661,45 @@ export class ConfigService {
 
       let deleteRemote = true;
       let resolvedRemoteUserId: number | null = currentConfig.remoteUserId ?? null;
-      const alreadyDeletedViaBulk =
-        hasValidRemoteUserId(options?.preDeletedRemoteUserId) &&
-        hasValidRemoteUserId(currentConfig.remoteUserId) &&
-        currentConfig.remoteUserId === options?.preDeletedRemoteUserId;
-
-      if (alreadyDeletedViaBulk) {
-        deleteRemote = false;
-      } else {
+      try {
+        const remote = await this.fetchRemoteUserForConfig(currentConfig);
+        if (hasValidRemoteUserId(remote.id)) {
+          resolvedRemoteUserId = remote.id;
+        }
+        let incarnationVerified = false;
         try {
-          const remote = await this.fetchRemoteUserForConfig(currentConfig);
-          if (hasValidRemoteUserId(remote.id)) {
-            resolvedRemoteUserId = remote.id;
-          }
-          let incarnationVerified = false;
-          try {
-            await verifyOrEstablishConfigIncarnation(currentConfig, remote);
-            incarnationVerified = true;
-          } catch (err) {
-            if (
-              err instanceof ConfigIncarnationMismatchError ||
-              err instanceof ConfigIncarnationUnverifiedError
-            ) {
-              logger.warn(
-                {
-                  configUsername: currentConfig.configUsername,
-                  panelId: currentConfig.panelId,
-                  reason: err.message,
-                },
-                'Remote config identity could not be verified during deletion; preserving remote user'
-              );
-              deleteRemote = false;
-            } else {
-              throw err;
-            }
-          }
-          if (incarnationVerified && options?.abortIfRemote?.(remote)) {
-            await db
-              .update(userConfigs)
-              .set(observedConfigLifecycle(remote, new Date(), currentConfig))
-              .where(eq(userConfigs.id, currentConfig.id));
-            return false;
-          }
+          await verifyOrEstablishConfigIncarnation(currentConfig, remote);
+          incarnationVerified = true;
         } catch (err) {
-          if (err instanceof RebeccaApiError && err.status === 404) {
+          if (
+            err instanceof ConfigIncarnationMismatchError ||
+            err instanceof ConfigIncarnationUnverifiedError
+          ) {
+            logger.warn(
+              {
+                configUsername: currentConfig.configUsername,
+                panelId: currentConfig.panelId,
+                reason: err.message,
+              },
+              'Remote config identity could not be verified during deletion; preserving remote user'
+            );
             deleteRemote = false;
           } else {
             throw err;
           }
+        }
+        if (incarnationVerified && options?.abortIfRemote?.(remote)) {
+          await db
+            .update(userConfigs)
+            .set(observedConfigLifecycle(remote, new Date(), currentConfig))
+            .where(eq(userConfigs.id, currentConfig.id));
+          return false;
+        }
+      } catch (err) {
+        if (err instanceof RebeccaApiError && err.status === 404) {
+          deleteRemote = false;
+        } else {
+          throw err;
         }
       }
 

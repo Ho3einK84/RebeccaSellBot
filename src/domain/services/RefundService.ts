@@ -505,9 +505,14 @@ export class RefundService {
       }
 
       const [user] = await tx
-        .select({ isBanned: users.isBanned, reservedBalance: users.reservedBalance })
+        .select({
+          isBanned: users.isBanned,
+          balance: users.balance,
+          reservedBalance: users.reservedBalance,
+        })
         .from(users)
         .where(eq(users.telegramId, telegramId))
+        .for('update')
         .limit(1);
       if (!user || user.isBanned !== false) {
         return { status: 'rejected' as const, reason: 'user_banned' as const };
@@ -580,44 +585,79 @@ export class RefundService {
         .where(eq(walletTransactions.referenceId, `cashback_${quote.purchaseIntentId}`))
         .limit(1);
 
+      // Lock attached purchase gift grants FOR UPDATE so a concurrent gift grant
+      // or promo redemption cannot race between refund acquisition and commit.
       const attachedGifts = await tx
         .select({
+          id: purchaseGiftGrants.id,
           rewardType: purchaseGiftGrants.rewardType,
-          promoCurrentUses: promoCodes.currentUses,
+          rewardValue: purchaseGiftGrants.rewardValue,
+          generatedPromoCode: purchaseGiftGrants.generatedPromoCode,
         })
         .from(purchaseGiftGrants)
-        .leftJoin(promoCodes, eq(purchaseGiftGrants.generatedPromoCode, promoCodes.code))
         .where(
           and(
             eq(purchaseGiftGrants.purchaseIntentId, quote.purchaseIntentId),
             eq(purchaseGiftGrants.status, 'granted')
           )
-        );
-      if (
-        attachedGifts.some(
-          (g) =>
-            g.rewardType === 'promo_code' &&
-            typeof g.promoCurrentUses === 'number' &&
-            g.promoCurrentUses > 0
         )
-      ) {
-        return { status: 'rejected' as const, reason: 'gift_reward_used' as const };
-      }
-      if (
-        typeof user.reservedBalance === 'number' &&
-        user.reservedBalance > 0 &&
-        attachedGifts.some((g) => g.rewardType === 'wallet_credit')
-      ) {
-        return { status: 'rejected' as const, reason: 'refund_in_progress' as const };
+        .for('update');
+
+      const attachedPromoCodes = attachedGifts
+        .filter((g) => g.rewardType === 'promo_code' && typeof g.generatedPromoCode === 'string')
+        .map((g) => g.generatedPromoCode as string);
+      if (attachedPromoCodes.length > 0) {
+        const lockedPromos = await tx
+          .select({ code: promoCodes.code, currentUses: promoCodes.currentUses })
+          .from(promoCodes)
+          .where(inArray(promoCodes.code, attachedPromoCodes))
+          .for('update');
+        if (lockedPromos.some((p) => typeof p.currentUses === 'number' && p.currentUses > 0)) {
+          return { status: 'rejected' as const, reason: 'gift_reward_used' as const };
+        }
+        const [activeRedemption] = await tx
+          .select({ id: codeRedemptions.id })
+          .from(codeRedemptions)
+          .where(inArray(codeRedemptions.code, attachedPromoCodes))
+          .limit(1);
+        if (activeRedemption) {
+          return { status: 'rejected' as const, reason: 'gift_reward_used' as const };
+        }
       }
 
       const cashbackWithheld = Math.max(0, cashback?.amount ?? 0);
       const refundAmount = Math.max(0, lockedPurchase.amount - cashbackWithheld);
+
+      const walletCreditGiftTotal = attachedGifts
+        .filter((g) => g.rewardType === 'wallet_credit' && typeof g.rewardValue === 'number')
+        .reduce((sum, g) => sum + Math.max(0, g.rewardValue), 0);
+      if (walletCreditGiftTotal > 0) {
+        const userBalance = typeof user.balance === 'number' ? user.balance : 0;
+        const userReserved = typeof user.reservedBalance === 'number' ? user.reservedBalance : 0;
+        if (userReserved > 0 && userBalance + refundAmount - walletCreditGiftTotal < userReserved) {
+          return { status: 'rejected' as const, reason: 'refund_in_progress' as const };
+        }
+        if (userBalance + refundAmount < walletCreditGiftTotal) {
+          return { status: 'rejected' as const, reason: 'gift_reward_used' as const };
+        }
+      }
+
       const authoritativeQuote: Extract<RefundQuote, { eligible: true }> = {
         ...quote,
         grossAmount: lockedPurchase.amount,
         cashbackWithheld,
         refundAmount,
+      };
+
+      const suspendGiftPromos = async (): Promise<void> => {
+        if (attachedPromoCodes.length > 0) {
+          await tx
+            .update(promoCodes)
+            .set({ active: false })
+            .where(
+              and(inArray(promoCodes.code, attachedPromoCodes), eq(promoCodes.currentUses, 0))
+            );
+        }
       };
 
       const [inserted] = await tx
@@ -638,6 +678,7 @@ export class RefundService {
         .onConflictDoNothing()
         .returning({ id: refundIntents.id });
       if (inserted?.id) {
+        await suspendGiftPromos();
         return { status: 'acquired' as const, refundId: inserted.id, authoritativeQuote };
       }
 
@@ -663,6 +704,7 @@ export class RefundService {
         )
         .returning({ id: refundIntents.id });
       if (retried?.id) {
+        await suspendGiftPromos();
         return { status: 'acquired' as const, refundId: retried.id, authoritativeQuote };
       }
       return { status: 'rejected' as const, reason: 'refund_in_progress' as const };
@@ -847,20 +889,45 @@ export class RefundService {
   }
 
   private async failIntent(refundId: string, message: string): Promise<void> {
-    await getDb()
-      .update(refundIntents)
-      .set({
-        status: 'failed',
-        errorMessage: message.slice(0, 1_000),
-        leaseExpiresAt: null,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(refundIntents.id, refundId),
-          inArray(refundIntents.status, NON_TERMINAL_REFUND_STATUSES)
+    await getDb().transaction(async (tx) => {
+      const [failed] = await tx
+        .update(refundIntents)
+        .set({
+          status: 'failed',
+          errorMessage: message.slice(0, 1_000),
+          leaseExpiresAt: null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(refundIntents.id, refundId),
+            inArray(refundIntents.status, NON_TERMINAL_REFUND_STATUSES)
+          )
         )
-      );
+        .returning({ purchaseIntentId: refundIntents.purchaseIntentId });
+      if (!failed?.purchaseIntentId) return;
+
+      // Restore any unused gift promo codes suspended during acquireRefundIntent.
+      const promoGrants = await tx
+        .select({ generatedPromoCode: purchaseGiftGrants.generatedPromoCode })
+        .from(purchaseGiftGrants)
+        .where(
+          and(
+            eq(purchaseGiftGrants.purchaseIntentId, failed.purchaseIntentId),
+            eq(purchaseGiftGrants.status, 'granted'),
+            eq(purchaseGiftGrants.rewardType, 'promo_code')
+          )
+        );
+      const codesToRestore = promoGrants
+        .map((g) => g.generatedPromoCode)
+        .filter((c): c is string => typeof c === 'string' && c.length > 0);
+      if (codesToRestore.length > 0) {
+        await tx
+          .update(promoCodes)
+          .set({ active: true })
+          .where(and(inArray(promoCodes.code, codesToRestore), eq(promoCodes.currentUses, 0)));
+      }
+    });
   }
 
   private async markForReconciliation(refundId: string, message: string): Promise<void> {

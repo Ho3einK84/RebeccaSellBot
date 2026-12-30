@@ -205,13 +205,15 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
       const sendMessage = vi.fn(async () => ({ message_id: 99 }));
       svc.attachTransport({ sendMessage });
 
-      // Queue all 15 parallel queries executed by buildDailyReportMetrics
+      // Queue all 17 parallel queries executed by buildDailyReportMetrics
       mockHarness = createMockDb({
         selectResults: [
           [{ total: 400_000 }], // manualReceipts
           [{ total: 200_000 }], // prevManualReceipts
-          [{ total: 300_000 }], // forapp
-          [{ total: 300_000 }], // prevForapp
+          [{ total: 250_000 }], // forapp orders
+          [{ total: 300_000 }], // prevForapp orders
+          [{ total: 50_000 }], // forapp standalone manual_matched deposits
+          [{ total: 0 }], // prevForapp standalone manual_matched deposits
           [{ total: 100_000 }], // nowpayments
           [{ total: 0 }], // prevNowpayments
           [

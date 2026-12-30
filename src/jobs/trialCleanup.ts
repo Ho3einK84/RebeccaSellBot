@@ -30,7 +30,10 @@ import {
   remoteMatchesOwnershipMarker,
   trialOwnershipMarker,
 } from '../domain/services/RebeccaOwnership.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { ConfigService } from '../domain/services/ConfigService.js';
 import { logger } from '../infra/logger.js';
@@ -243,8 +246,8 @@ async function trialExpiryReason(
 ): Promise<'expired' | 'deleted' | null> {
   const { panelId, configUsername, remoteUserId } = target;
   const panelKey = panelId ?? 'legacy';
-  const service = getRebeccaService(panels, panelId);
   try {
+    const service = getRebeccaService(panels, panelId);
     const remote = await rebeccaGetUser(service, {
       username: configUsername,
       remoteUserId,
@@ -259,14 +262,28 @@ async function trialExpiryReason(
       return 'deleted';
     }
     if (err instanceof RebeccaApiError && err.status === 409) {
-      return resolveAmbiguousTrialExpiry(service, target, graceCutoffSeconds);
+      try {
+        const service = getRebeccaService(panels, panelId);
+        return await resolveAmbiguousTrialExpiry(service, target, graceCutoffSeconds);
+      } catch (innerErr) {
+        if (
+          innerErr instanceof RebeccaPanelNotConfiguredError ||
+          innerErr instanceof RebeccaOriginDownError
+        ) {
+          downPanels.add(panelKey);
+          return null;
+        }
+        throw innerErr;
+      }
     }
-    if (err instanceof RebeccaOriginDownError) {
-      // Panel unreachable — skip further remote checks against it in this sweep.
+    if (err instanceof RebeccaPanelNotConfiguredError || err instanceof RebeccaOriginDownError) {
+      // Panel disabled or unreachable — skip further remote checks against it in this sweep.
       downPanels.add(panelKey);
       logger.warn(
         { panelId: panelKey, configUsername },
-        'Trial cleanup deferred: Rebecca panel origin down'
+        err instanceof RebeccaPanelNotConfiguredError
+          ? 'Trial cleanup deferred: Rebecca panel disabled or not configured'
+          : 'Trial cleanup deferred: Rebecca panel origin down'
       );
       return null;
     }

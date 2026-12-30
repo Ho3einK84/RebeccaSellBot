@@ -20,7 +20,10 @@ import {
   selectBulkRemoteCandidate,
 } from '../domain/services/ConfigIncarnation.js';
 import { normalizeDataLimit } from '../domain/services/TrafficLimit.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 import type { RebeccaService } from '../domain/services/RebeccaService.js';
 import { getRebeccaService } from '../domain/services/RebeccaPanelAccess.js';
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
@@ -325,7 +328,22 @@ export async function runNotifierSweep(
     if (panelSnapshots.has(panelId)) {
       return panelSnapshots.get(panelId)!;
     }
-    const service = getRebeccaService(panels, panelId);
+    let service: RebeccaService;
+    try {
+      service = getRebeccaService(panels, panelId);
+    } catch (err) {
+      if (err instanceof RebeccaPanelNotConfiguredError || err instanceof RebeccaOriginDownError) {
+        downPanels.add(panelId);
+        logger.warn(
+          { panelId },
+          'Notifier: Rebecca panel disabled or not configured, skipping configs for panel'
+        );
+      } else {
+        logger.warn({ panelId, err }, 'Notifier: failed to resolve Rebecca panel service');
+      }
+      panelSnapshots.set(panelId, null);
+      return null;
+    }
     if (typeof service.getUsers !== 'function') {
       panelSnapshots.set(panelId, null);
       return null;

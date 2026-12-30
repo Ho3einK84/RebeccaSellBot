@@ -708,9 +708,9 @@ describe('DomainPrimitives', () => {
       });
       getDbMock.mockReturnValue(delSvcMock.db);
       await registry.deleteService('rp_disabled', 2);
-      // Purged terminal purchase_checkouts AND deleted service row inside transaction
+      // Purged terminal purchase_checkouts & inventory_reservations AND deleted service row inside transaction
       expect(delSvcMock.state.transactionCount).toBe(1);
-      expect(delSvcMock.state.deleteCalls).toHaveLength(2);
+      expect(delSvcMock.state.deleteCalls).toHaveLength(3);
 
       // deletePanel succeeds when all active counts are 0 and purges terminal checkouts/issues/notifications in tx
       const delPanelMock = createMockDb({
@@ -766,8 +766,8 @@ describe('DomainPrimitives', () => {
       getDbMock.mockReturnValue(delPanelMock.db);
       await registry.deletePanel('rp_disabled');
       expect(delPanelMock.state.transactionCount).toBe(1);
-      // 3 terminal-row purges (purchaseCheckouts, configReconciliationIssues, notificationDeliveries) + 1 rebeccaPanels delete
-      expect(delPanelMock.state.deleteCalls).toHaveLength(4);
+      // 4 terminal-row purges (purchaseCheckouts, configReconciliationIssues, notificationDeliveries, inventoryReservations) + 1 rebeccaPanels delete
+      expect(delPanelMock.state.deleteCalls).toHaveLength(5);
       expect(registry.getPanel('rp_disabled')).toBeUndefined();
     });
   });
@@ -946,14 +946,23 @@ describe('DomainPrimitives', () => {
       ];
       const client = makeApiClient({
         getUsers: vi.fn(async (offset = 0) =>
-          offset === 0 ? { users: page1, total: 250 } : { users: page2, total: 250 }
+          offset === 0
+            ? { users: page1, total: page1.length + page2.length }
+            : { users: page2, total: page1.length + page2.length }
         ),
       });
       const svc = new RebeccaService(client);
 
       await expect(svc.getHighestCounterForPrefix('my.shop+1')).resolves.toBe(108);
       expect(client.getUsers).toHaveBeenNthCalledWith(1, 0, 200, 'my.shop+1', undefined, false);
-      expect(client.getUsers).toHaveBeenNthCalledWith(2, 200, 200, 'my.shop+1', undefined, false);
+      expect(client.getUsers).toHaveBeenNthCalledWith(
+        2,
+        page1.length,
+        200,
+        'my.shop+1',
+        undefined,
+        false
+      );
 
       await expect(
         svc.getHighestCounters({
