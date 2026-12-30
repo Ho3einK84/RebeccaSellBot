@@ -72,7 +72,7 @@ jobs:
             npm ci --omit=dev --ignore-scripts
             node -e 'import("./dist/infra/appVersion.js").then((m) => console.log("CI ZIP smoke ok:", m.getAppVersionInfo().fullVersion))'
             test -f "dist/index.js"
-            test -f "dist/webapp/public/index.html"
+            test -f "dist/webapp/index.html"
           )
 
       - name: Check deployment scripts

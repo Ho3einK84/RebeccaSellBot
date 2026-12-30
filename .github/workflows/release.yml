@@ -117,7 +117,7 @@ jobs:
             node -e 'import("./dist/infra/appVersion.js").then((m) => { const info = m.getAppVersionInfo(); console.log("Smoke-test loaded version:", info.fullVersion); })'
             test -f "dist/index.js"
             test -f "dist/infra/migrate.js"
-            test -f "dist/webapp/public/index.html"
+            test -f "dist/webapp/index.html"
             test -d "drizzle"
           )
 
