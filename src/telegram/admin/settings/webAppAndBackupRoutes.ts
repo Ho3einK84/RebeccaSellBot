@@ -6,7 +6,7 @@ import {
   normalizeDomainInput,
   verifyDomainSslAndReachability,
 } from '../../../domain/services/domainVerification.js';
-import { localizedDateTime, localizedNumber, t } from '../../locale.js';
+import { t } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   buildAdminPromptScreen,
@@ -25,6 +25,7 @@ import {
   deliverDetachedScreen,
   launchDetachedTelegramTask,
 } from '../../detachedTasks.js';
+import { renderReportGroupScreen, triggerUnifiedManualBackup } from './reportGroupRoutes.js';
 
 async function buildWebAppScreenPayload(
   ctx: ConversationContext,
@@ -129,107 +130,13 @@ export async function renderWebAppScreen(
   await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
 }
 
-// ── 5. Auto Backup (`adm:cfg:bak`) ───────────────────────────────────────────
-
-function buildBackupScreenPayload(
-  ctx: ConversationContext,
-  notice?: AdminScreenNotice
-): { text: string; kb: InlineKeyboard } {
-  const ts = ctx.services!.translationService;
-  const enabled = ts.getSettingBool('backup_enabled', false);
-  const intervalHours = ts.getSettingNum('backup_interval_hours', 24);
-  const targetChatId = ts.getSetting('backup_target_chat_id', '').trim();
-  const includeEnv = ts.getSettingBool('backup_include_env', true);
-  const lastRunRaw = ts.getSetting('backup_last_run_at', '').trim();
-  const lastStatus = ts.getSetting('backup_last_status', '').trim();
-
-  const parsedLastRun = lastRunRaw ? new Date(lastRunRaw) : undefined;
-  const formattedLastRun =
-    parsedLastRun && !Number.isNaN(parsedLastRun.getTime())
-      ? localizedDateTime(parsedLastRun, ctx)
-      : '—';
-
-  const statusDisplay =
-    lastStatus === 'success'
-      ? `✅ ${t(ctx, 'admin_setting_saved_title')}`
-      : lastStatus.startsWith('error:')
-        ? `⚠️ ${escapeTelegramMarkdown(lastStatus.slice(6).trim())}`
-        : lastStatus
-          ? escapeTelegramMarkdown(lastStatus)
-          : '—';
-
-  const text = buildAdminScreen({
-    emoji: '💾',
-    title: t(ctx, 'admin_backup_title'),
-    breadcrumb: buildBreadcrumb(
-      t(ctx, 'admin_home_title'),
-      t(ctx, 'admin_menu_settings'),
-      t(ctx, 'admin_backup_title')
-    ),
-    notice,
-    primary: {
-      emoji: enabled ? '🟢' : '⚪️',
-      label: t(ctx, 'admin_setting_backup_enabled'),
-      value: buildStatusBadge(ctx, enabled ? 'active' : 'inactive'),
-      inline: true,
-    },
-    sections: [
-      {
-        fields: [
-          {
-            label: t(ctx, 'admin_setting_backup_interval_hours'),
-            value: `${localizedNumber(intervalHours, ctx)} ${t(ctx, 'hours_unit')}`,
-          },
-          {
-            label: t(ctx, 'admin_setting_backup_target_chat_id'),
-            value: targetChatId
-              ? `\`${sanitizeTelegramInlineCode(targetChatId)}\``
-              : t(ctx, 'admin_setting_not_configured'),
-          },
-          {
-            label: t(ctx, 'admin_setting_backup_include_env'),
-            value: buildStatusBadge(ctx, includeEnv ? 'active' : 'inactive'),
-          },
-          { label: t(ctx, 'admin_setting_backup_last_run'), value: formattedLastRun },
-          { label: t(ctx, 'admin_setting_backup_last_status'), value: statusDisplay },
-        ],
-      },
-    ],
-  });
-
-  const kb = new InlineKeyboard()
-    .text(
-      `${t(ctx, 'admin_setting_backup_enabled')}: ${enabled ? '🟢' : '⚪'}`,
-      'adm:cfg:tg:backup_enabled:bak'
-    )
-    .row()
-    .text(t(ctx, 'admin_setting_backup_interval_hours'), 'adm:cfg:ed:backup_interval_hours:bak')
-    .text(t(ctx, 'admin_setting_backup_target_chat_id'), 'adm:cfg:ed:backup_target_chat_id:bak')
-    .row()
-    .text(
-      `${t(ctx, 'admin_setting_backup_include_env')}: ${includeEnv ? '🟢' : '⚪'}`,
-      'adm:cfg:tg:backup_include_env:bak'
-    )
-    .row()
-    .text(t(ctx, 'admin_backup_send_now_button'), 'adm:cfg:bak:send')
-    .row();
-  appendAdminFooterNav(kb, ctx, {
-    backCallback: 'adm:cfg',
-    backLabel: t(ctx, 'admin_cfg_back_settings'),
-    showHome: true,
-  });
-
-  return { text, kb };
-}
+// ── 5. Auto Backup (Unified into Report Group & Auto Backup hub `adm:rg:m`) ──
 
 export async function renderBackupScreen(
   ctx: MenuContext,
   notice?: AdminScreenNotice
 ): Promise<void> {
-  if (!ctx.services) return;
-  markAdminContext(ctx);
-  const { text, kb } = buildBackupScreenPayload(ctx, notice);
-  await renderScreen(ctx, text, { parse_mode: 'Markdown', reply_markup: kb });
+  await renderReportGroupScreen(ctx, notice);
 }
 
 // ── 6. Admins & Support (`adm:cfg:adm`) ──────────────────────────────────────
@@ -526,61 +433,9 @@ export function registerWebAppAndBackupRoutes(): void {
     });
   });
 
-  // ── Backup send now (`adm:cfg:bak:send`) ──
+  // ── Legacy Backup send now (`adm:cfg:bak:send`) -> unified handler ──
   registerAdminRoute('adm:cfg:bak:send', async (ctx) => {
-    if (!ctx.services) return;
-    const configuredChatId = ctx.services.translationService
-      .getSetting('backup_target_chat_id', '')
-      .trim();
-    const fallbackTarget = ctx.services.reportGroupService?.getBackupTarget?.() ?? null;
-    const targetChatId = configuredChatId || fallbackTarget?.chatId || '';
-    const messageThreadId = !configuredChatId ? fallbackTarget?.messageThreadId : undefined;
-    if (!targetChatId) {
-      await renderBackupScreen(ctx, {
-        tone: 'warning',
-        text: t(ctx, 'admin_setting_not_configured'),
-      });
-      return;
-    }
-    const services = ctx.services;
-    const api = ctx.api;
-    const snapshot = createDetachedTaskSnapshot(ctx);
-    const { chatId, messageId, locale, expectedRevision, renderCtx } = snapshot;
-    const started = launchDetachedTelegramTask('adm:cfg:bak:send', async () => {
-      const result = await services.backupService.sendBackupToChat(api, targetChatId, {
-        label: 'manual_backup',
-        locale,
-        ...(messageThreadId ? { messageThreadId } : {}),
-      });
-      if (services.reportGroupService?.notifyBackupSummary) {
-        void services.reportGroupService
-          .notifyBackupSummary({
-            success: Boolean(result.success),
-            ...(result.fileName ? { fileName: result.fileName } : {}),
-            ...(result.sizeBytes ? { sizeBytes: result.sizeBytes } : {}),
-            ...(result.error ? { error: result.error } : {}),
-          })
-          .catch(() => {});
-      }
-      const screen = buildBackupScreenPayload(renderCtx, {
-        tone: result.success ? 'success' : 'error',
-        text: result.success
-          ? t(renderCtx, 'admin_backup_send_success')
-          : t(renderCtx, 'admin_backup_send_failed', {
-              error: escapeTelegramMarkdown(result.error ?? 'Unknown error'),
-            }),
-      });
-      await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb, {
-        expectedRevision,
-      });
-    });
-    await ctx
-      .answerCallbackQuery({
-        text: started ? t(ctx, 'admin_backup_sending_notice') : t(ctx, 'operation_in_progress'),
-      })
-      .catch(() => {
-        // ignore already-answered callback
-      });
+    await triggerUnifiedManualBackup(ctx, 'adm:cfg:bak:send');
   });
 
   // ── Bank Cards Stateless Routes (`adm:bc:*`) ──

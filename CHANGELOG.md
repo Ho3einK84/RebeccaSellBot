@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Unified Report Group & Auto Backup Hub (`ReportGroupService`, `BackupService`, `reportGroupRoutes.ts`, `adminHome.ts`, `reportGroupAndTutorialRoutes.ts`, `ReportGroupModal.tsx`, `ModulesTab.tsx`):** Merged **Telegram Report Group** and **Automated Backups** into a single destination-once hub across both Telegram Admin and WebApp Admin Portal.
+  - Configure one shared destination (`chatId`, accepting numeric group/supergroup IDs or `@channel` usernames) that transparently picks up legacy `backup_target_chat_id` configurations on upgrade without accidentally activating live event reporting.
+  - Supports **Backup-Only mode** (`enabled: false`, `backup.enabled: true` — quiet scheduled backups on any regular group or channel with no Forum Topics required), **Full Reports + Backup mode** (`enabled: true`, `backup.enabled: true` — routing scheduled/manual backup archives directly into the `💾 Backups` Forum Topic when configured, without duplicate post-upload summary spam), **Reports-Only**, and **Daily Digest** modes independently.
+  - Promoted Automated Backups from a bot-only deep link to a native WebApp experience inside `ReportGroupModal` with mode choice presets, schedule interval presets (`6h`/`12h`/`24h`/`48h`/`7d`), `.env` inclusion toggle, archive encryption/delivery telemetry, connection test (`POST /api/admin/report-group/test` with `topic: 'connection'`), and one-click manual backup delivery (`POST /api/admin/report-group/send-backup-now`, audited as `admin_send_backup_now`), while keeping legacy `adm:cfg:bak` / `adm_backup` routes seamlessly redirected to the unified hub.
+
 ## [1.0.0-rc.1] - 2026-12-30
 
 Feature-frozen **v1.0.0 release-candidate stabilization** release fixing all 14 `P0` audit blockers, all `P1` domain/API/Telegram/infra defects, and core `P2` database/ops/UI issues, accompanied by an additive PostgreSQL 19 migration (`drizzle/0002_v100_hardening.sql`) and a new live PostgreSQL 19 stabilization integration suite (`tests/integration/v100Stabilization.integration.ts`).

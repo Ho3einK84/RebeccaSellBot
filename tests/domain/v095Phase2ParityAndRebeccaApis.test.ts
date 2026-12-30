@@ -549,16 +549,17 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
       "id: 'trial'",
       "id: 'wheel'",
       "id: 'general-settings'",
-      "id: 'backups'",
       "id: 'admins-support'",
     ]) {
       expect(zone2Block).toContain(id);
     }
-    // Audit Explorer & Bot Texts Editor must live in Zone 1, NEVER in Zone 2
+    // Audit Explorer, Bot Texts Editor & unified Report Group/Backups must live in Zone 1, NEVER in Zone 2
     expect(zone2Block).not.toContain('audit-explorer');
     expect(zone2Block).not.toContain("id: 'bot-texts'");
+    expect(zone2Block).not.toContain("id: 'backups'");
     expect(source.slice(0, zone2Start)).toContain("id: 'audit-explorer'");
     expect(source.slice(0, zone2Start)).toContain("id: 'bot-texts'");
+    expect(source.slice(0, zone2Start)).toContain("id: 'report-group'");
     // No Support/Tickets module anywhere in ModulesTab
     expect(source).not.toMatch(/tickets|support-tickets|supportDesk/iu);
   });

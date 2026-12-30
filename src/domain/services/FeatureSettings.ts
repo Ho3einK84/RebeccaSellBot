@@ -47,9 +47,23 @@ export function backupIntervalHours(settings: SettingReader, fallback = 24): num
 }
 
 /**
+ * Unified Telegram destination shared by Report Group & Auto Backup.
+ * Reads `report_group_chat_id` first and falls back transparently to legacy
+ * `backup_target_chat_id` so existing backup-only installs upgrade seamlessly.
+ */
+export function unifiedOpsChatId(settings: SettingReader): string {
+  const reportGroup = normalizeDigits(settings.getSetting('report_group_chat_id', '')).trim();
+  if (reportGroup) return reportGroup;
+  return normalizeDigits(settings.getSetting('backup_target_chat_id', '')).trim();
+}
+
+/**
  * Target Telegram destination (chat ID, supergroup ID, or @channel).
+ * Shares the unified Report Group / Backup destination when set.
  */
 export function backupTargetChatId(settings: SettingReader): string {
+  const primary = settings.getSetting('report_group_chat_id', '').trim();
+  if (primary) return primary;
   return settings.getSetting('backup_target_chat_id', '').trim();
 }
 

@@ -481,6 +481,9 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
         enabled: true,
         configured: true,
         dailyReportEnabled: true,
+        backupEnabled: false,
+        backupIntervalHours: 24,
+        mode: 'reports_only',
       });
       expect(summary.tutorials).toEqual({ enabled: true, totalCount: 2, enabledCount: 1 });
 
@@ -678,6 +681,180 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
       expect(healed?.installUrl).toBe(
         'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk'
       );
+    });
+
+    it('unifies Report Group & Auto Backup across legacy backup-only upgrades, Full mode topics, and WebApp send-backup-now', async () => {
+      // 1. Legacy backup-only install upgrades cleanly without enabling live event spam
+      const legacyTs = makeTranslationMock({
+        backup_enabled: 'true',
+        backup_interval_hours: '12',
+        backup_target_chat_id: '-1004407534639',
+        backup_include_env: 'true',
+      });
+      const legacySvc = new ReportGroupService(legacyTs);
+      const sendMessage = vi.fn(async () => ({ message_id: 1 }));
+      const createForumTopic = vi.fn(async (_c, name) => ({ message_thread_id: 99, name }));
+      legacySvc.attachTransport({
+        sendMessage,
+        createForumTopic,
+        getChat: vi.fn(async () => ({ is_forum: false, type: 'supergroup' })),
+      });
+
+      const initialCfg = legacySvc.getConfig();
+      expect(initialCfg.chatId).toBe('-1004407534639');
+      expect(initialCfg.enabled).toBe(false);
+      expect(initialCfg.mode).toBe('backup_only');
+      expect(initialCfg.backup.enabled).toBe(true);
+      expect(initialCfg.backup.intervalHours).toBe(12);
+      expect(legacySvc.isConfigured()).toBe(false);
+      expect(legacySvc.getBackupTarget()).toEqual({ chatId: '-1004407534639' });
+
+      // Live purchase notifications stay silenced in Backup-Only mode
+      expect(
+        await legacySvc.notifyPurchase({
+          telegramId: 1001,
+          configUsername: 'u_test',
+          packageName: 'Pro',
+          amount: 100_000,
+          gbAmount: 20,
+          durationDays: 30,
+          source: 'webapp',
+        })
+      ).toBe(false);
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      // Updating backup interval syncs both keys without turning on live event reporting
+      const afterBackupEdit = await legacySvc.updateConfig({ backup: { intervalHours: 6 } });
+      expect(afterBackupEdit.enabled).toBe(false);
+      expect(afterBackupEdit.mode).toBe('backup_only');
+      expect(afterBackupEdit.backup.intervalHours).toBe(6);
+      expect(legacyTs.getSetting('report_group_chat_id')).toBe('-1004407534639');
+
+      // Channel @username destination works in Backup-Only mode
+      const channelCfg = await legacySvc.updateConfig({
+        chatId: '@ops_backup_channel',
+        enabled: false,
+        backup: { enabled: true },
+      });
+      expect(channelCfg.chatId).toBe('@ops_backup_channel');
+      expect(legacySvc.getBackupTarget()).toEqual({ chatId: '@ops_backup_channel' });
+      expect(legacyTs.getSetting('backup_target_chat_id')).toBe('@ops_backup_channel');
+
+      // Invalid interval rejected cleanly
+      await expect(legacySvc.updateConfig({ backup: { intervalHours: 999 } })).rejects.toThrow(
+        'INVALID_BACKUP_INTERVAL'
+      );
+
+      // 2. WebApp unified API: Backup-Only save skips auto-creating forum topics; send-backup-now delivers into backups topic
+      const sendBackupToChat = vi.fn(async () => ({
+        success: true,
+        messageId: 777,
+        fileName: 'manual_backup_main.tar.gz',
+        sizeBytes: 2_048_000,
+      }));
+      const base = createMockUserServices();
+      const recordAdminAction = vi.fn(async () => undefined);
+      Object.assign(base.mockServices, {
+        translationService: legacyTs,
+        reportGroupService: legacySvc,
+        backupService: { sendBackupToChat },
+        botApi: { sendDocument: vi.fn() },
+      });
+      Object.assign(base.mockUserService, { recordAdminAction });
+
+      const { Store } = createResettableRateLimitStore();
+      const app = withWebAppClientHeaders(
+        await createWebAppServer(createTestConfig({ ADMIN_IDS: [12345] }), base.mockServices, {
+          serveStatic: false,
+          rateLimitStore: Store,
+          probeDatabase: async () => undefined,
+        })
+      );
+      const authRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/telegram-validate',
+        payload: { initData: createSignedInitData({ userId: 12345, botToken: TEST_BOT_TOKEN }) },
+      });
+      const token = (authRes.json() as { token: string }).token;
+      const authHeaders = { authorization: `Bearer ${token}` };
+
+      // Saving a new group in Backup-Only mode (enabled: false) must NOT auto-create forum topics
+      const putBackupOnly = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/report-group',
+        headers: authHeaders,
+        payload: {
+          chatId: '-100888999000',
+          enabled: false,
+          topics: { backups: 55 },
+          backup: { enabled: true, intervalHours: 12, includeEnv: true },
+        },
+      });
+      expect(putBackupOnly.statusCode).toBe(200);
+      const putBody = putBackupOnly.json() as {
+        config: { mode: string; backup: { enabled: boolean; intervalHours: number } };
+        autoCreate?: unknown;
+      };
+      expect(putBody.autoCreate).toBeUndefined();
+      expect(putBody.config.mode).toBe('backup_only');
+      expect(putBody.config.backup.enabled).toBe(true);
+      expect(putBody.config.backup.intervalHours).toBe(12);
+      expect(createForumTopic).not.toHaveBeenCalled();
+
+      // Connection test endpoint works in Backup-Only mode
+      const pingRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/report-group/test',
+        headers: authHeaders,
+        payload: { topic: 'connection', locale: 'fa' },
+      });
+      expect(pingRes.statusCode).toBe(200);
+      expect(pingRes.json()).toEqual({ ok: true });
+      expect(sendMessage).toHaveBeenCalledWith(
+        '-100888999000',
+        expect.stringContaining('تست اتصال گروه گزارش و بکاپ'),
+        expect.objectContaining({ message_thread_id: 55 })
+      );
+
+      // POST /api/admin/report-group/send-backup-now delivers to unified target + backups topic & records audit
+      const backupNowRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/report-group/send-backup-now',
+        headers: authHeaders,
+        payload: { locale: 'fa' },
+      });
+      expect(backupNowRes.statusCode).toBe(200);
+      expect(backupNowRes.json()).toMatchObject({
+        success: true,
+        fileName: 'manual_backup_main.tar.gz',
+        sizeBytes: 2_048_000,
+      });
+      expect(sendBackupToChat).toHaveBeenCalledWith(
+        expect.anything(),
+        '-100888999000',
+        expect.objectContaining({ label: 'manual_backup', locale: 'fa', messageThreadId: 55 })
+      );
+      expect(recordAdminAction).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'admin_send_backup_now', entityId: '-100888999000' })
+      );
+
+      // GET /api/admin/modules/summary exposes backup_only mode and interval
+      const summaryRes = await app.inject({
+        method: 'GET',
+        url: '/api/admin/modules/summary',
+        headers: authHeaders,
+      });
+      expect(summaryRes.statusCode).toBe(200);
+      expect((summaryRes.json() as { reportGroup: unknown }).reportGroup).toEqual({
+        enabled: false,
+        configured: true,
+        dailyReportEnabled: false,
+        backupEnabled: true,
+        backupIntervalHours: 12,
+        mode: 'backup_only',
+      });
+
+      await app.close();
     });
   });
 });

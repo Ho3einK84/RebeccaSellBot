@@ -723,8 +723,8 @@ export const AUDIT_ACTION_CATALOG: Readonly<Record<string, AuditActionMeta>> = {
 
   // ── System, Settings, Promos, Gifts, Channels, Broadcast & Cleanup ────
   admin_update_report_group: {
-    fa: 'ویرایش تنظیمات گروه گزارش',
-    en: 'Report Group Updated',
+    fa: 'ویرایش تنظیمات گروه گزارش و بکاپ',
+    en: 'Report Group & Backup Updated',
     emoji: '📣',
     tone: 'brand',
     category: 'system',
@@ -740,6 +740,13 @@ export const AUDIT_ACTION_CATALOG: Readonly<Record<string, AuditActionMeta>> = {
     fa: 'ارسال فوری گزارش روزانه',
     en: 'Daily Report Sent Now',
     emoji: '📊',
+    tone: 'ok',
+    category: 'system',
+  },
+  admin_send_backup_now: {
+    fa: 'ارسال فوری بکاپ دیتابیس',
+    en: 'Manual Backup Sent Now',
+    emoji: '💾',
     tone: 'ok',
     category: 'system',
   },

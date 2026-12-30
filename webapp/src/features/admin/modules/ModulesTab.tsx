@@ -3,7 +3,6 @@ import {
   Radio,
   Ticket,
   CreditCard,
-  HardDrive,
   Compass,
   Settings2,
   Timer,
@@ -487,18 +486,44 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
 
   const reportGroupPills: StatusPill[] = [];
   if (summary?.reportGroup) {
-    const rgActive = summary.reportGroup.configured && summary.reportGroup.enabled !== false;
-    const rgPaused = summary.reportGroup.configured && summary.reportGroup.enabled === false;
+    const rg = summary.reportGroup;
+    const mode =
+      rg.mode ??
+      (!rg.configured
+        ? 'unconfigured'
+        : rg.enabled !== false && rg.backupEnabled
+          ? 'full'
+          : rg.backupEnabled
+            ? 'backup_only'
+            : rg.enabled !== false
+              ? 'reports_only'
+              : rg.dailyReportEnabled
+                ? 'daily_only'
+                : 'paused');
+
+    const modeBadgeMap: Record<typeof mode, { label: string; variant: BadgeVariant }> = {
+      full: { label: t('admin.modules.statusReportGroupActive'), variant: 'success' },
+      backup_only: { label: t('admin.modules.statusReportGroupBackupOnly'), variant: 'info' },
+      reports_only: { label: t('admin.modules.statusReportGroupReportsOnly'), variant: 'success' },
+      daily_only: { label: t('admin.modules.statusReportGroupDailyOnly'), variant: 'info' },
+      paused: { label: t('admin.modules.statusReportGroupPaused'), variant: 'warning' },
+      unconfigured: { label: t('admin.modules.statusReportGroupOff'), variant: 'neutral' },
+    };
+    const primaryPill = modeBadgeMap[mode];
     reportGroupPills.push({
-      label: rgActive
-        ? t('admin.modules.statusReportGroupActive')
-        : rgPaused
-          ? t('admin.modules.statusReportGroupPaused')
-          : t('admin.modules.statusReportGroupOff'),
-      variant: rgActive ? 'success' : rgPaused ? 'warning' : 'neutral',
+      label: primaryPill.label,
+      variant: primaryPill.variant,
       dot: true,
     });
-    if (summary.reportGroup.dailyReportEnabled) {
+    if (rg.configured && rg.backupEnabled && rg.backupIntervalHours) {
+      reportGroupPills.push({
+        label: t('admin.modules.statusBackupEveryHours', {
+          hours: formatNumber(rg.backupIntervalHours),
+        }),
+        variant: 'success',
+      });
+    }
+    if (rg.dailyReportEnabled) {
       reportGroupPills.push({
         label: t('admin.modules.statusDailyReportOn'),
         variant: 'info',
@@ -769,14 +794,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           title: t('admin.modules.generalSettings'),
           desc: t('admin.modules.generalSettingsSub'),
           deepLink: 'adm_settings',
-        },
-        {
-          id: 'backups',
-          icon: HardDrive,
-          tone: 'brand',
-          title: t('admin.modules.backups'),
-          desc: t('admin.modules.backupsSub'),
-          deepLink: 'adm_backup',
         },
         {
           id: 'admins-support',

@@ -1,5 +1,6 @@
 import type { Api } from 'grammy';
 import type { AdminService } from '../../../../domain/services/AdminService.js';
+import type { BackupService } from '../../../../domain/services/BackupService.js';
 import type { CatalogDiscountService } from '../../../../domain/services/CatalogDiscountService.js';
 import type { ConfigService } from '../../../../domain/services/ConfigService.js';
 import type { ConfigTransferService } from '../../../../domain/services/ConfigTransferService.js';
@@ -52,6 +53,7 @@ export interface AdminRoutesServices {
   purchaseGiftService?: PurchaseGiftService;
   referralFraudService?: ReferralFraudService;
   reportGroupService?: ReportGroupService;
+  backupService?: BackupService;
   tutorialService?: TutorialService;
   timezone?: string;
 }

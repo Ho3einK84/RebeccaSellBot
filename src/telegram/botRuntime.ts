@@ -51,7 +51,11 @@ import {
   forcedJoinGlobalMiddleware,
   isStartCommandText,
 } from './middleware/forcedJoin.js';
-import { registrationMode, reportGroupEnabled } from '../domain/services/FeatureSettings.js';
+import {
+  registrationMode,
+  reportGroupEnabled,
+  unifiedOpsChatId,
+} from '../domain/services/FeatureSettings.js';
 import {
   evaluateRegistrationAccess,
   extractStartReferralCode,
@@ -187,7 +191,7 @@ export function configureBotRuntime(
       typeof services.translationService?.getSetting === 'function' &&
       reportGroupEnabled(services.translationService);
     const configuredReportGroupId = isGroupActive
-      ? services.translationService.getSetting('report_group_chat_id', '').trim()
+      ? unifiedOpsChatId(services.translationService)
       : '';
     if (
       cbData &&

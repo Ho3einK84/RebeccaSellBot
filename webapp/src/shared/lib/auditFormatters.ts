@@ -727,8 +727,8 @@ const AUDIT_LABELS: Record<string, AuditActionDef> = {
     category: 'system',
   },
   admin_update_report_group: {
-    fa: 'ویرایش تنظیمات گروه گزارش',
-    en: 'Report Group Updated',
+    fa: 'ویرایش تنظیمات گروه گزارش و بکاپ',
+    en: 'Report Group & Backup Updated',
     tone: 'brand',
     category: 'system',
   },
@@ -741,6 +741,12 @@ const AUDIT_LABELS: Record<string, AuditActionDef> = {
   admin_send_daily_report_now: {
     fa: 'ارسال فوری گزارش روزانه',
     en: 'Daily Report Sent Now',
+    tone: 'ok',
+    category: 'system',
+  },
+  admin_send_backup_now: {
+    fa: 'ارسال فوری بکاپ دیتابیس',
+    en: 'Manual Backup Sent Now',
     tone: 'ok',
     category: 'system',
   },

@@ -88,6 +88,12 @@ export function mapApiErrorToMessage(
         return t('admin.reportGroup.errorMissingPermission');
       case 'REPORT_GROUP_UNREACHABLE':
         return t('admin.reportGroup.errorUnreachable');
+      case 'INVALID_BACKUP_INTERVAL':
+        return t('admin.reportGroup.validationBackupInterval');
+      case 'BACKUP_ALREADY_IN_PROGRESS':
+        return t('admin.reportGroup.backupAlreadyRunning');
+      case 'BACKUP_SERVICE_UNAVAILABLE':
+        return t('admin.reportGroup.backupUnavailable');
       case 'VIP_BANK_CARD_RESTRICTED':
         return t('user.wallet.cardBlockedDesc');
       case 'INVALID_DAILY_REPORT_TIME':

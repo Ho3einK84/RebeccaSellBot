@@ -12,7 +12,15 @@ import {
 } from '../../infra/schema.js';
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
-import { reportGroupEnabled } from './FeatureSettings.js';
+import {
+  backupEnabled,
+  backupIncludeEnv,
+  backupIntervalHours,
+  backupLastRunAt,
+  backupLastStatus,
+  reportGroupEnabled,
+  unifiedOpsChatId,
+} from './FeatureSettings.js';
 import type { TranslationService } from './TranslationService.js';
 
 export type ReportTopicKey =
@@ -38,13 +46,42 @@ export interface AutoCreateTopicsResult {
   failed: Array<{ topic: ReportTopicKey; error: string }>;
 }
 
+export type OpsGroupMode =
+  'unconfigured' | 'full' | 'backup_only' | 'reports_only' | 'daily_only' | 'paused';
+
+export interface ReportGroupBackupConfigDto {
+  enabled: boolean;
+  intervalHours: number;
+  includeEnv: boolean;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  isDue: boolean;
+  encrypted: boolean;
+}
+
 export interface ReportGroupConfigDto {
   enabled: boolean;
   chatId: string;
+  mode: OpsGroupMode;
   topics: Record<ReportTopicKey, number | null>;
   dailyReportEnabled: boolean;
   dailyReportTime: string;
   dailyReportLastSentDate: string | null;
+  backup: ReportGroupBackupConfigDto;
+}
+
+export function resolveOpsGroupMode(state: {
+  chatId: string;
+  enabled: boolean;
+  backupEnabled: boolean;
+  dailyReportEnabled: boolean;
+}): OpsGroupMode {
+  if (!state.chatId) return 'unconfigured';
+  if (state.enabled && state.backupEnabled) return 'full';
+  if (!state.enabled && state.backupEnabled) return 'backup_only';
+  if (state.enabled && !state.backupEnabled) return 'reports_only';
+  if (state.dailyReportEnabled) return 'daily_only';
+  return 'paused';
 }
 
 export type ReportInlineButton =
@@ -177,6 +214,16 @@ function classifyForumTopicError(err: unknown): { code: string; fatal: boolean }
 }
 
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
+const NUMERIC_CHAT_ID_RE = /^-?\d{4,20}$/u;
+const CHANNEL_USERNAME_RE = /^@[a-zA-Z0-9_]{4,32}$/u;
+
+export function normalizeUnifiedGroupChatId(raw: string): string | null {
+  const trimmed = normalizeReportDigits(raw).trim();
+  if (trimmed === '') return '';
+  if (NUMERIC_CHAT_ID_RE.test(trimmed)) return trimmed;
+  if (CHANNEL_USERNAME_RE.test(trimmed)) return trimmed;
+  return null;
+}
 
 function normalizeReportDigits(raw: string): string {
   return raw
@@ -321,10 +368,40 @@ export class ReportGroupService {
   getConfig(): ReportGroupConfigDto {
     const ts = this.translationService;
     const rawTime = normalizeReportDigits(ts.getSetting('daily_report_time', '00:00')).trim();
-    const chatId = normalizeReportDigits(ts.getSetting('report_group_chat_id', '')).trim();
+    const chatId = unifiedOpsChatId(ts);
+    const enabled = reportGroupEnabled(ts);
+    const dailyReportEnabled = ts.getSettingBool('daily_report_enabled', false);
+    const autoBackupEnabled = backupEnabled(ts);
+    const intervalHours = backupIntervalHours(ts, 24);
+    const includeEnv = backupIncludeEnv(ts);
+    const lastRunAt = backupLastRunAt(ts) || null;
+    const lastStatus = backupLastStatus(ts) || null;
+    const encrypted = Boolean(
+      (process.env.BACKUP_ENCRYPTION_PASSPHRASE ?? '').trim() ||
+      ts.getSetting('backup_encryption_passphrase', '').trim()
+    );
+
+    let isDue = false;
+    if (autoBackupEnabled && chatId) {
+      if (!lastRunAt) {
+        isDue = true;
+      } else {
+        const parsed = new Date(lastRunAt);
+        isDue =
+          Number.isNaN(parsed.getTime()) ||
+          Date.now() - parsed.getTime() >= intervalHours * 60 * 60 * 1000;
+      }
+    }
+
     return {
-      enabled: reportGroupEnabled(ts),
+      enabled,
       chatId,
+      mode: resolveOpsGroupMode({
+        chatId,
+        enabled,
+        backupEnabled: autoBackupEnabled,
+        dailyReportEnabled,
+      }),
       topics: {
         purchases: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.purchases, '')),
         renewals: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.renewals, '')),
@@ -333,15 +410,28 @@ export class ReportGroupService {
         backups: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.backups, '')),
         daily_report: parseOptionalThreadId(ts.getSetting(TOPIC_SETTING_KEYS.daily_report, '')),
       },
-      dailyReportEnabled: ts.getSettingBool('daily_report_enabled', false),
+      dailyReportEnabled,
       dailyReportTime: TIME_HHMM_RE.test(rawTime) ? rawTime : '00:00',
       dailyReportLastSentDate: ts.getSetting('daily_report_last_sent_date', '').trim() || null,
+      backup: {
+        enabled: autoBackupEnabled,
+        intervalHours,
+        includeEnv,
+        lastRunAt,
+        lastStatus,
+        isDue,
+        encrypted,
+      },
     };
   }
 
   isConfigured(): boolean {
     const cfg = this.getConfig();
     return cfg.enabled && cfg.chatId.length > 0;
+  }
+
+  hasDestination(): boolean {
+    return this.getConfig().chatId.length > 0;
   }
 
   canAutoCreateTopics(): boolean {
@@ -458,13 +548,41 @@ export class ReportGroupService {
     };
   }
 
+  /**
+   * Resolve the unified Telegram destination for scheduled & manual backups.
+   * Works in both Backup-Only mode (`enabled === false`) and Full Reports + Backup
+   * mode (`enabled === true`), routing into the `backups` Forum Topic when configured.
+   */
   getBackupTarget(): { chatId: string; messageThreadId?: number } | null {
     const cfg = this.getConfig();
-    if (!cfg.enabled || !cfg.chatId) return null;
+    if (!cfg.chatId) return null;
     return {
       chatId: cfg.chatId,
       ...(cfg.topics.backups ? { messageThreadId: cfg.topics.backups } : {}),
     };
+  }
+
+  async inspectDestinationChat(): Promise<{
+    ok: boolean;
+    isForum?: boolean;
+    title?: string;
+    type?: string;
+    error?: string;
+  }> {
+    const cfg = this.getConfig();
+    if (!cfg.chatId) return { ok: false, error: 'REPORT_GROUP_NOT_CONFIGURED' };
+    if (!this.transport?.getChat) return { ok: false, error: 'TRANSPORT_UNAVAILABLE' };
+    try {
+      const chat = await this.transport.getChat(cfg.chatId);
+      return {
+        ok: true,
+        isForum: chat?.is_forum === true,
+        ...(chat?.title ? { title: chat.title } : {}),
+        ...(chat?.type ? { type: chat.type } : {}),
+      };
+    } catch (err) {
+      return { ok: false, error: classifyForumTopicError(err).code };
+    }
   }
 
   async updateConfig(patch: {
@@ -473,7 +591,20 @@ export class ReportGroupService {
     topics?: Partial<Record<ReportTopicKey, number | null>>;
     dailyReportEnabled?: boolean;
     dailyReportTime?: string;
+    backup?: {
+      enabled?: boolean;
+      intervalHours?: number;
+      includeEnv?: boolean;
+    };
   }): Promise<ReportGroupConfigDto> {
+    const ts = this.translationService;
+    const before = this.getConfig();
+    const rawReportChat = ts.getSetting('report_group_chat_id', '').trim();
+    const rawLegacyBackupChat = ts.getSetting('backup_target_chat_id', '').trim();
+    const rawReportEnabled = ts.getSetting('report_group_enabled', '').trim();
+    const hadLegacyBackupOnly =
+      rawReportChat === '' && rawLegacyBackupChat !== '' && rawReportEnabled === '';
+
     const updates: Record<string, string> = {};
 
     if (typeof patch.enabled === 'boolean') {
@@ -481,12 +612,33 @@ export class ReportGroupService {
     }
 
     if (patch.chatId !== undefined) {
-      const cleaned = normalizeReportDigits(patch.chatId ?? '').trim();
-      if (cleaned !== '' && !/^-?\d{5,20}$/u.test(cleaned)) {
+      const cleaned = normalizeUnifiedGroupChatId(patch.chatId ?? '');
+      if (cleaned === null) {
         throw new Error('INVALID_REPORT_GROUP_CHAT_ID');
       }
       updates.report_group_chat_id = cleaned;
-      if (patch.enabled === undefined && cleaned === '') {
+      updates.backup_target_chat_id = cleaned;
+
+      if (cleaned === '') {
+        if (patch.enabled === undefined) {
+          updates.report_group_enabled = 'false';
+        }
+      } else if (patch.enabled === undefined && hadLegacyBackupOnly) {
+        // Preserve legacy backup-only behavior instead of silently activating live event spam.
+        updates.report_group_enabled = 'false';
+      }
+
+      // When switching to a different destination group, drop stale topic IDs from the old group
+      // unless the caller explicitly supplied new topic thread IDs in the same update.
+      if (before.chatId && before.chatId !== cleaned && patch.topics === undefined) {
+        for (const key of REPORT_TOPIC_KEYS) {
+          updates[TOPIC_SETTING_KEYS[key]] = '';
+        }
+      }
+    } else if (hadLegacyBackupOnly && (patch.backup !== undefined || patch.enabled !== undefined)) {
+      // Unify legacy backup_target_chat_id into report_group_chat_id without flipping live reports on unexpectedly.
+      updates.report_group_chat_id = before.chatId;
+      if (patch.enabled === undefined) {
         updates.report_group_enabled = 'false';
       }
     }
@@ -517,8 +669,24 @@ export class ReportGroupService {
       updates.daily_report_time = cleanedTime;
     }
 
+    if (patch.backup) {
+      if (typeof patch.backup.enabled === 'boolean') {
+        updates.backup_enabled = patch.backup.enabled ? 'true' : 'false';
+      }
+      if (patch.backup.intervalHours !== undefined) {
+        const hours = Number(patch.backup.intervalHours);
+        if (!Number.isSafeInteger(hours) || hours < 1 || hours > 720) {
+          throw new Error('INVALID_BACKUP_INTERVAL');
+        }
+        updates.backup_interval_hours = String(hours);
+      }
+      if (typeof patch.backup.includeEnv === 'boolean') {
+        updates.backup_include_env = patch.backup.includeEnv ? 'true' : 'false';
+      }
+    }
+
     if (Object.keys(updates).length > 0) {
-      await this.translationService.updateSettings(updates);
+      await ts.updateSettings(updates);
     }
     return this.getConfig();
   }
@@ -526,11 +694,13 @@ export class ReportGroupService {
   private async sendToTopic(
     topic: ReportTopicKey,
     text: string,
-    buttons?: ReportInlineButton[][]
+    buttons?: ReportInlineButton[][],
+    options?: { allowWhenEventsPaused?: boolean }
   ): Promise<boolean> {
     if (!this.transport) return false;
     const cfg = this.getConfig();
-    if (!cfg.enabled || !cfg.chatId) return false;
+    if (!cfg.chatId) return false;
+    if (!options?.allowWhenEventsPaused && !cfg.enabled) return false;
     const threadId = cfg.topics[topic] ?? undefined;
     const replyMarkup =
       buttons && buttons.length > 0 ? { reply_markup: { inline_keyboard: buttons } } : {};
@@ -566,6 +736,65 @@ export class ReportGroupService {
         'Failed to post to Report Group topic'
       );
       return false;
+    }
+  }
+
+  async testConnection(locale?: 'fa' | 'en'): Promise<{ ok: boolean; error?: string }> {
+    const cfg = this.getConfig();
+    if (!cfg.chatId) {
+      return { ok: false, error: 'REPORT_GROUP_NOT_CONFIGURED' };
+    }
+    if (!this.transport) {
+      return { ok: false, error: 'TRANSPORT_UNAVAILABLE' };
+    }
+    const resolvedLocale: 'fa' | 'en' =
+      locale ??
+      (typeof this.translationService.getDefaultLocale === 'function' &&
+      this.translationService.getDefaultLocale() === 'en'
+        ? 'en'
+        : 'fa');
+    const threadId = cfg.mode === 'backup_only' ? (cfg.topics.backups ?? undefined) : undefined;
+    const modeLabel =
+      resolvedLocale === 'en'
+        ? {
+            full: 'Full (Reports + Backup)',
+            backup_only: 'Backup Only',
+            reports_only: 'Reports Only',
+            daily_only: 'Daily Digest Only',
+            paused: 'Paused',
+            unconfigured: 'Not Configured',
+          }[cfg.mode]
+        : {
+            full: 'کامل (گزارش + بکاپ)',
+            backup_only: 'فقط بکاپ',
+            reports_only: 'فقط گزارش',
+            daily_only: 'فقط گزارش روزانه',
+            paused: 'متوقف',
+            unconfigured: 'تنظیم‌نشده',
+          }[cfg.mode];
+    const message =
+      resolvedLocale === 'en'
+        ? `✅ *Report Group & Backup Connection OK*\n\n• Destination: \`${cfg.chatId}\`\n• Mode: *${modeLabel}*`
+        : `✅ *تست اتصال گروه گزارش و بکاپ موفق بود*\n\n• مقصد: \`${cfg.chatId}\`\n• حالت فعلی: *${modeLabel}*`;
+    try {
+      await this.transport.sendMessage(cfg.chatId, message, {
+        parse_mode: 'Markdown',
+        ...(threadId ? { message_thread_id: threadId } : {}),
+      });
+      return { ok: true };
+    } catch (err) {
+      if (threadId && isTelegramThreadError(err)) {
+        try {
+          await this.transport.sendMessage(cfg.chatId, message, { parse_mode: 'Markdown' });
+          return { ok: true };
+        } catch (fallbackErr) {
+          return {
+            ok: false,
+            error: fallbackErr instanceof Error ? fallbackErr.message : 'SEND_FAILED',
+          };
+        }
+      }
+      return { ok: false, error: err instanceof Error ? err.message : 'SEND_FAILED' };
     }
   }
 
@@ -1078,8 +1307,10 @@ export class ReportGroupService {
     const text = this.formatDailyReportMessage(metrics, locale);
 
     let delivered = false;
-    if (cfg.enabled && cfg.chatId) {
-      delivered = await this.sendToTopic('daily_report', text);
+    if (cfg.chatId) {
+      delivered = await this.sendToTopic('daily_report', text, undefined, {
+        allowWhenEventsPaused: true,
+      });
     } else if (this.transport && options.fallbackAdminIds && options.fallbackAdminIds.length > 0) {
       for (const adminId of options.fallbackAdminIds) {
         try {

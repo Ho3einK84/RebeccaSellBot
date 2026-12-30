@@ -35,14 +35,17 @@ export function registerAdminReportGroupAndTutorialRoutes(
     return null;
   };
 
-  // ── Report Group & Automated Daily Report ─────────────────────────────────
+  // ── Unified Report Group, Daily Report & Auto Backup ──────────────────────
 
   adminScope.get('/api/admin/report-group', async (_request, reply) => {
     const svc = resolveReportGroup();
     if (!svc) {
       return reply.code(503).send({ error: 'Report group service unavailable' });
     }
-    return reply.code(200).send({ config: svc.getConfig() });
+    return reply.code(200).send({
+      config: svc.getConfig(),
+      canSendBackupNow: Boolean(services.backupService && services.botApi),
+    });
   });
 
   adminScope.put<{
@@ -52,6 +55,11 @@ export function registerAdminReportGroupAndTutorialRoutes(
       topics?: Partial<Record<ReportTopicKey, number | null>>;
       dailyReportEnabled?: boolean;
       dailyReportTime?: string;
+      backup?: {
+        enabled?: boolean;
+        intervalHours?: number;
+        includeEnv?: boolean;
+      };
       autoCreateTopics?: boolean;
       locale?: 'fa' | 'en';
     };
@@ -81,10 +89,13 @@ export function registerAdminReportGroupAndTutorialRoutes(
         Object.values(body.topics).some((v) => typeof v === 'number' && v > 0);
       const hasAnyTopicConfigured = Object.values(updated.topics).some((v) => v !== null);
       const chatChangedToNewGroup = Boolean(updated.chatId) && updated.chatId !== before.chatId;
+      // Only auto-create the 6 Forum topics automatically when live event reporting is enabled
+      // (or explicitly requested), so Backup-Only setups on regular groups/channels never fail.
       const shouldAutoCreate =
         Boolean(updated.chatId) &&
         (body.autoCreateTopics === true ||
           (body.autoCreateTopics !== false &&
+            updated.enabled &&
             chatChangedToNewGroup &&
             !hasAnyTopicConfigured &&
             !hasExplicitTopicIds &&
@@ -109,11 +120,16 @@ export function registerAdminReportGroupAndTutorialRoutes(
         entityType: 'report_group',
         entityId: finalConfig.chatId || 'disabled',
         metadata: {
+          mode: finalConfig.mode,
           enabled: finalConfig.enabled,
           configured: Boolean(finalConfig.chatId),
           dailyReportEnabled: finalConfig.dailyReportEnabled,
           dailyReportTime: finalConfig.dailyReportTime,
+          backupEnabled: finalConfig.backup.enabled,
+          backupIntervalHours: finalConfig.backup.intervalHours,
+          backupIncludeEnv: finalConfig.backup.includeEnv,
           ...(autoCreate ? { autoCreatedCount: Object.keys(autoCreate.created).length } : {}),
+          source: 'webapp',
         },
       });
       return reply.code(200).send({
@@ -151,19 +167,27 @@ export function registerAdminReportGroupAndTutorialRoutes(
         skippedCount: res.skipped.length,
         failedCount: res.failed.length,
         ...(res.error ? { error: res.error } : {}),
+        source: 'webapp',
       },
     });
     return reply.code(res.ok ? 200 : 400).send(res);
   });
 
   adminScope.post<{
-    Body: { topic?: string };
+    Body: { topic?: string; locale?: 'fa' | 'en' };
   }>('/api/admin/report-group/test', async (request, reply) => {
     const svc = resolveReportGroup();
     if (!svc) {
       return reply.code(503).send({ error: 'Report group service unavailable' });
     }
-    const topic = (request.body?.topic ?? 'daily_report') as ReportTopicKey;
+    const rawTopic = request.body?.topic;
+    if (rawTopic === 'connection') {
+      const locale =
+        request.body?.locale === 'en' ? 'en' : request.body?.locale === 'fa' ? 'fa' : undefined;
+      const res = await svc.testConnection(locale);
+      return reply.code(res.ok ? 200 : 400).send(res);
+    }
+    const topic = (rawTopic ?? 'daily_report') as ReportTopicKey;
     if (!VALID_TOPICS.has(topic)) {
       return reply.code(400).send({ error: 'Invalid topic key', code: 'INVALID_TOPIC' });
     }
@@ -189,9 +213,63 @@ export function registerAdminReportGroupAndTutorialRoutes(
       action: 'admin_send_daily_report_now',
       entityType: 'report_group',
       entityId: res.metrics?.dateLabel ?? 'skipped',
-      metadata: { sent: res.sent, totalInflows: res.metrics?.inflows.total ?? 0 },
+      metadata: { sent: res.sent, totalInflows: res.metrics?.inflows.total ?? 0, source: 'webapp' },
     });
     return reply.code(200).send(res);
+  });
+
+  adminScope.post<{
+    Body?: { locale?: 'fa' | 'en' };
+  }>('/api/admin/report-group/send-backup-now', async (request, reply) => {
+    const svc = resolveReportGroup();
+    if (!svc || !services.backupService || !services.botApi) {
+      return reply.code(503).send({
+        error: 'Backup service unavailable',
+        code: 'BACKUP_SERVICE_UNAVAILABLE',
+      });
+    }
+    const target = svc.getBackupTarget();
+    if (!target?.chatId) {
+      return reply.code(400).send({
+        error: 'Destination group not configured',
+        code: 'REPORT_GROUP_NOT_CONFIGURED',
+      });
+    }
+    const locale = request.body?.locale === 'en' ? 'en' : 'fa';
+    const result = await services.backupService.sendBackupToChat(services.botApi, target.chatId, {
+      label: 'manual_backup',
+      locale,
+      ...(target.messageThreadId ? { messageThreadId: target.messageThreadId } : {}),
+    });
+    await services.userService
+      .recordAdminAction({
+        actorTelegramId: request.userSession!.telegramId,
+        action: 'admin_send_backup_now',
+        entityType: 'report_group',
+        entityId: target.chatId,
+        metadata: {
+          success: result.success,
+          ...(result.fileName ? { fileName: result.fileName } : {}),
+          ...(result.sizeBytes !== undefined ? { sizeBytes: result.sizeBytes } : {}),
+          ...(result.encrypted ? { encrypted: true } : {}),
+          ...(result.error ? { error: result.error.slice(0, 180) } : {}),
+          source: 'webapp',
+        },
+      })
+      .catch(() => {});
+
+    const updatedConfig = svc.getConfig();
+    if (!result.success && result.error?.includes('BACKUP_ALREADY_IN_PROGRESS')) {
+      return reply.code(409).send({
+        ...result,
+        code: 'BACKUP_ALREADY_IN_PROGRESS',
+        config: updatedConfig,
+      });
+    }
+    return reply.code(200).send({
+      ...result,
+      config: updatedConfig,
+    });
   });
 
   // ── Structured Device Tutorials ───────────────────────────────────────────

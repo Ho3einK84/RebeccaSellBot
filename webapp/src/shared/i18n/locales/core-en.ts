@@ -62,7 +62,8 @@ export const coreEn: DeepPartial<Omit<TranslationSchema, 'admin'>> = {
     paginationNext: 'Next',
     paginationPage: 'Page {page} of {total}',
     invalidAddonBounds: 'Invalid add-on range (minimum cannot exceed maximum).',
-    invalidReportGroupChatId: 'Invalid report group Chat ID (e.g. -1001234567890).',
+    invalidReportGroupChatId:
+      'Invalid destination Chat ID or channel (e.g. -1001234567890 or @backup_channel).',
     invalidDailyReportTime: 'Daily report send time must be in 24-hour HH:MM format (00:00–23:59).',
     invalidTutorials: 'Invalid tutorial data; please check app name and steps.',
   },

@@ -46,7 +46,7 @@ const ADMIN_DEEP_LINK_ROUTES: Readonly<Record<string, string>> = {
   adm_forced_join: 'adm:cfg:fj',
   adm_orphans: 'adm:orp:p:1',
   adm_settings: 'adm:cfg',
-  adm_backup: 'adm:cfg:bak',
+  adm_backup: 'adm:rg:m',
   adm_texts: 'adm:txt:hub',
   adm_admins: 'adm:cfg:adm',
   adm_report_group: 'adm:rg:m',

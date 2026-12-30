@@ -1427,6 +1427,7 @@ export async function createWebAppServer(
         purchaseGiftService: services.purchaseGiftService,
         referralFraudService: services.referralFraudService,
         reportGroupService: services.reportGroupService,
+        backupService: services.backupService,
         tutorialService: services.tutorialService,
         timezone: config.TIMEZONE || process.env.TZ || 'Asia/Tehran',
       });

@@ -209,18 +209,23 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
     const settingsKb = buildAdminSettingsHubKeyboard(ctx);
     const settingsCallbacks = collectCallbackData(settingsKb);
     expect(settingsCallbacks).toContain('adm:rg:m');
+    expect(settingsCallbacks).not.toContain('adm:cfg:bak');
     expect(settingsCallbacks).toContain('adm:tut:m');
     expect(settingsCallbacks).toContain('adm:aud:p:1');
     const rgButton = settingsKb.inline_keyboard
       .flat()
       .find((b) => 'callback_data' in b && b.callback_data === 'adm:rg:m');
-    expect(rgButton?.text).toBe('📣 گروه گزارش');
+    expect(rgButton?.text).toBe('📣 گروه گزارش و بکاپ');
 
     const salesCallbacks = collectCallbackData(buildAdminSalesHubKeyboard(ctx));
     expect(salesCallbacks).toContain('adm:pgft:m');
 
     for (const route of [
       'adm:rg:m',
+      'adm:cfg:bak',
+      'adm:rg:ping',
+      'adm:rg:btg',
+      'adm:rg:benv',
       'adm:rg:auto',
       'adm:rg:tp',
       'adm:tut:m',

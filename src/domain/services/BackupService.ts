@@ -716,8 +716,11 @@ export class BackupService {
       return { ran: false, reason: 'disabled' };
     }
     const explicitTarget = backupTargetChatId(this.translationService);
-    const target = explicitTarget || fallbackTarget?.chatId || '';
-    const messageThreadId = !explicitTarget ? fallbackTarget?.messageThreadId : undefined;
+    const target = fallbackTarget?.chatId || explicitTarget || '';
+    const messageThreadId =
+      fallbackTarget && fallbackTarget.chatId === target
+        ? fallbackTarget.messageThreadId
+        : undefined;
     if (!target) {
       logger.warn('Automated backup is enabled but no destination chat ID is configured');
       return { ran: false, reason: 'missing_target' };

@@ -79,14 +79,17 @@ export async function runBackupSweep(
   now = new Date(),
   reportGroupService?: Pick<ReportGroupService, 'getBackupTarget' | 'notifyBackupSummary'>
 ): Promise<BackupSweepResult> {
-  const fallbackTarget = reportGroupService?.getBackupTarget?.() ?? null;
-  const result = fallbackTarget
-    ? await backupService.performScheduledSweep(telegramApi, now, fallbackTarget)
+  const target = reportGroupService?.getBackupTarget?.() ?? null;
+  const result = target
+    ? await backupService.performScheduledSweep(telegramApi, now, target)
     : await backupService.performScheduledSweep(telegramApi, now);
-  if (result.ran && reportGroupService?.notifyBackupSummary) {
+  // On success, the backup archive + rich caption were already posted directly to the
+  // unified destination (and its `backups` topic when configured); avoid posting a
+  // redundant duplicate text summary right underneath the document.
+  if (result.ran && !result.success && reportGroupService?.notifyBackupSummary) {
     void reportGroupService
       .notifyBackupSummary({
-        success: Boolean(result.success),
+        success: false,
         ...(result.error ? { error: result.error } : {}),
       })
       .catch(() => {});

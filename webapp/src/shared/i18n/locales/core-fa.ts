@@ -61,7 +61,8 @@ export const coreFa = {
     paginationPage: 'صفحه {page} از {total}',
     invalidAddonBounds:
       'بازه حداقل و حداکثر افزودنی نامعتبر است (حداقل نمی‌تواند از حداکثر بیشتر باشد).',
-    invalidReportGroupChatId: 'شناسه عددی گروه گزارش نامعتبر است (مثال: -1001234567890).',
+    invalidReportGroupChatId:
+      'شناسه گروه/کانال نامعتبر است (مثال: -1001234567890 یا @backup_channel).',
     invalidDailyReportTime: 'ساعت ارسال گزارش روزانه باید به فرمت HH:MM (بین 00:00 تا 23:59) باشد.',
     invalidTutorials: 'اطلاعات آموزش اتصال نامعتبر است؛ نام اپلیکیشن و مراحل را بررسی کنید.',
   },

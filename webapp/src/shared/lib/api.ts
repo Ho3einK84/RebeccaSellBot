@@ -130,6 +130,7 @@ import type {
   AdminReportGroupConfigDto,
   AdminReportGroupAutoCreateResult,
   AdminReportTopicKey,
+  AdminSendBackupNowResult,
   UpdateAdminReportGroupPayload,
   DeviceTutorialAppDto,
   AdminTutorialsResponse,
@@ -1982,9 +1983,14 @@ export const api = {
       body: JSON.stringify({ code }),
     }),
 
-  // ── v0.9.5 Telegram Report Group & Device Tutorials ──
-  getAdminReportGroup: (): Promise<{ config: AdminReportGroupConfigDto }> =>
-    request<{ config: AdminReportGroupConfigDto }>('/api/admin/report-group'),
+  // ── Unified Telegram Report Group, Daily Report & Auto Backup ──
+  getAdminReportGroup: (): Promise<{
+    config: AdminReportGroupConfigDto;
+    canSendBackupNow?: boolean;
+  }> =>
+    request<{ config: AdminReportGroupConfigDto; canSendBackupNow?: boolean }>(
+      '/api/admin/report-group'
+    ),
 
   updateAdminReportGroup: (
     payload: UpdateAdminReportGroupPayload
@@ -2010,17 +2016,25 @@ export const api = {
     }),
 
   testAdminReportGroupTopic: (
-    topic: AdminReportTopicKey
+    topic: AdminReportTopicKey | 'connection',
+    locale?: 'fa' | 'en'
   ): Promise<{ ok: boolean; error?: string }> =>
     request<{ ok: boolean; error?: string }>('/api/admin/report-group/test', {
       method: 'POST',
-      body: JSON.stringify({ topic }),
+      body: JSON.stringify({ topic, ...(locale ? { locale } : {}) }),
     }),
 
   sendAdminDailyReportNow: (): Promise<{ sent: boolean; metrics: unknown }> =>
     request<{ sent: boolean; metrics: unknown }>('/api/admin/report-group/send-daily-now', {
       method: 'POST',
       timeoutMs: 45_000,
+    }),
+
+  sendAdminBackupNow: (locale?: 'fa' | 'en'): Promise<AdminSendBackupNowResult> =>
+    request<AdminSendBackupNowResult>('/api/admin/report-group/send-backup-now', {
+      method: 'POST',
+      body: JSON.stringify(locale ? { locale } : {}),
+      timeoutMs: 90_000,
     }),
 
   getAdminTutorials: (): Promise<AdminTutorialsResponse> =>

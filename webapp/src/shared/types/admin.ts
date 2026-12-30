@@ -1679,6 +1679,9 @@ export interface AdminModulesSummaryResponse {
     enabled?: boolean;
     configured: boolean;
     dailyReportEnabled: boolean;
+    backupEnabled?: boolean;
+    backupIntervalHours?: number;
+    mode?: AdminOpsGroupMode;
   };
   tutorials?: {
     enabled?: boolean;
@@ -1938,18 +1941,33 @@ export interface AdminReferralFraudResponse {
   settings: AdminReferralFraudSettingsDto;
 }
 
-// ── v0.9.5 Telegram Report Group & Device Tutorials ──
+// ── Unified Telegram Report Group & Auto Backup + Device Tutorials ──
 
 export type AdminReportTopicKey =
   'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
 
+export type AdminOpsGroupMode =
+  'unconfigured' | 'full' | 'backup_only' | 'reports_only' | 'daily_only' | 'paused';
+
+export interface AdminReportGroupBackupConfigDto {
+  enabled: boolean;
+  intervalHours: number;
+  includeEnv: boolean;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  isDue: boolean;
+  encrypted: boolean;
+}
+
 export interface AdminReportGroupConfigDto {
   enabled: boolean;
   chatId: string;
+  mode: AdminOpsGroupMode;
   topics: Record<AdminReportTopicKey, number | null>;
   dailyReportEnabled: boolean;
   dailyReportTime: string;
   dailyReportLastSentDate: string | null;
+  backup: AdminReportGroupBackupConfigDto;
 }
 
 export interface UpdateAdminReportGroupPayload {
@@ -1958,8 +1976,25 @@ export interface UpdateAdminReportGroupPayload {
   topics?: Partial<Record<AdminReportTopicKey, number | null>>;
   dailyReportEnabled?: boolean;
   dailyReportTime?: string;
+  backup?: {
+    enabled?: boolean;
+    intervalHours?: number;
+    includeEnv?: boolean;
+  };
   autoCreateTopics?: boolean;
   locale?: 'fa' | 'en';
+}
+
+export interface AdminSendBackupNowResult {
+  success: boolean;
+  messageId?: number;
+  fileName?: string;
+  sizeBytes?: number;
+  sizeWarning?: boolean;
+  encrypted?: boolean;
+  error?: string;
+  code?: string;
+  config: AdminReportGroupConfigDto;
 }
 
 export interface AdminReportGroupAutoCreateResult {

@@ -573,11 +573,10 @@ export function buildAdminSettingsHubKeyboard(ctx: MenuContext): InlineKeyboard 
     .text(t(ctx, 'admin_cfg_service_button'), 'adm:cfg:svc')
     .text(t(ctx, 'admin_menu_texts'), 'adm:txt:hub')
     .row()
-    .text(isFa ? '📣 گروه گزارش' : '📣 Report Group', 'adm:rg:m')
-    .text(isFa ? '📖 آموزش اتصال دستگاه‌ها' : '📖 Device Tutorials', 'adm:tut:m')
+    .text(isFa ? '📣 گروه گزارش و بکاپ' : '📣 Report Group & Backup', 'adm:rg:m')
     .row()
+    .text(isFa ? '📖 آموزش اتصال دستگاه‌ها' : '📖 Device Tutorials', 'adm:tut:m')
     .text(t(ctx, 'admin_menu_webapp_settings'), 'adm:cfg:web')
-    .text(t(ctx, 'admin_menu_backup'), 'adm:cfg:bak')
     .row()
     .text(t(ctx, 'admin_fj_menu_button'), 'adm:cfg:fj')
     .text(t(ctx, 'admin_cfg_admins_support_button'), 'adm:cfg:adm')
@@ -600,10 +599,42 @@ export async function renderAdminSettingsHub(
   const ts = ctx.services?.translationService;
   const isFa = resolveContextLocale(ctx) === 'fa';
   const botEnabled = ts?.getSettingBool?.('bot_enabled', true) ?? true;
-  const backupOn = ts?.getSettingBool?.('backup_enabled', false) ?? false;
   const webAppActive = Boolean(ctx.services?.webAppUrl);
   const fjScope = ctx.services?.forcedJoinService?.getScope?.() ?? 'off';
-  const reportGroupConfigured = ctx.services?.reportGroupService?.isConfigured?.() ?? false;
+  const rgCfg = ctx.services?.reportGroupService?.getConfig?.();
+  const backupOn = rgCfg?.backup.enabled ?? ts?.getSettingBool?.('backup_enabled', false) ?? false;
+  const backupHours =
+    rgCfg?.backup.intervalHours ?? ts?.getSettingNum?.('backup_interval_hours', 24) ?? 24;
+  const reportsOn = rgCfg ? rgCfg.enabled && Boolean(rgCfg.chatId) : false;
+  const hasGroup = Boolean(
+    rgCfg?.chatId ||
+    ts?.getSetting?.('report_group_chat_id', '').trim() ||
+    ts?.getSetting?.('backup_target_chat_id', '').trim()
+  );
+
+  const opsGroupStatus = !hasGroup
+    ? buildStatusBadge(ctx, 'inactive')
+    : reportsOn && backupOn
+      ? buildStatusBadge(
+          ctx,
+          'active',
+          isFa
+            ? `کامل · بکاپ هر ${localizedNumber(backupHours, ctx)} ساعت`
+            : `Full · Backup / ${backupHours}h`
+        )
+      : backupOn
+        ? buildStatusBadge(
+            ctx,
+            'active',
+            isFa
+              ? `فقط بکاپ · هر ${localizedNumber(backupHours, ctx)} ساعت`
+              : `Backup Only · ${backupHours}h`
+          )
+        : reportsOn
+          ? buildStatusBadge(ctx, 'active', isFa ? 'فقط گزارش' : 'Reports Only')
+          : rgCfg?.dailyReportEnabled
+            ? buildStatusBadge(ctx, 'active', isFa ? 'فقط گزارش روزانه' : 'Daily Digest Only')
+            : buildStatusBadge(ctx, 'warning', isFa ? 'متصل (متوقف)' : 'Linked (Paused)');
 
   const text = buildAdminScreen({
     emoji: '⚙️',
@@ -618,8 +649,8 @@ export async function renderAdminSettingsHub(
             value: buildStatusBadge(ctx, botEnabled ? 'active' : 'inactive'),
           },
           {
-            label: isFa ? 'گروه گزارش' : 'Report Group',
-            value: buildStatusBadge(ctx, reportGroupConfigured ? 'active' : 'inactive'),
+            label: isFa ? 'گروه گزارش و بکاپ' : 'Report Group & Backup',
+            value: opsGroupStatus,
           },
           {
             label: t(ctx, 'admin_fj_title'),
@@ -628,10 +659,6 @@ export async function renderAdminSettingsHub(
           {
             label: t(ctx, 'admin_menu_webapp_settings'),
             value: buildStatusBadge(ctx, webAppActive ? 'active' : 'inactive'),
-          },
-          {
-            label: t(ctx, 'admin_menu_backup'),
-            value: buildStatusBadge(ctx, backupOn ? 'active' : 'inactive'),
           },
         ],
       },

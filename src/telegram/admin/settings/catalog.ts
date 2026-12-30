@@ -620,6 +620,17 @@ export async function applyAdminSettingUpdate(
   const prevRaw = translationService.getSetting(key, 'false').trim().toLowerCase();
   const wasEnabled = prevRaw === 'true' || prevRaw === '1';
   await translationService.updateSetting(key, value);
+  if (key === 'backup_target_chat_id') {
+    const rawReportEnabled = translationService.getSetting('report_group_enabled', '').trim();
+    const prevReportChat = translationService.getSetting('report_group_chat_id', '').trim();
+    await translationService.updateSetting('report_group_chat_id', value);
+    if (value === '') {
+      await translationService.updateSetting('report_group_enabled', 'false');
+    } else if (prevReportChat === '' && rawReportEnabled === '') {
+      // Legacy backup-only target edits must never silently activate live event reporting.
+      await translationService.updateSetting('report_group_enabled', 'false');
+    }
+  }
   if (key === 'expired_cleanup_enabled' && !wasEnabled && value === 'true') {
     await translationService.updateSetting('expired_cleanup_enabled_at', now.toISOString());
   }

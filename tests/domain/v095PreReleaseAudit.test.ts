@@ -355,15 +355,21 @@ describe('v0.9.5 Pre-Release Audit Regressions', () => {
       expect(sendMessage.mock.calls[0]?.[2]).toMatchObject({ message_thread_id: 42 });
       expect(sendMessage.mock.calls[1]?.[2]?.message_thread_id).toBeUndefined();
 
-      // Pausing keeps chatId/topics but disables routing & backup fallback
-      await svc.updateConfig({ enabled: false });
+      // Pausing live event reports keeps chatId/topics & Backup-Only target active, while stopping live events
+      await svc.updateConfig({ enabled: false, backup: { enabled: true } });
       expect(svc.getConfig().chatId).toBe('-1001234567890');
       expect(svc.getConfig().enabled).toBe(false);
+      expect(svc.getConfig().mode).toBe('backup_only');
       expect(svc.isConfigured()).toBe(false);
+      expect(svc.getBackupTarget()).toEqual({ chatId: '-1001234567890' });
+
+      // Disconnecting the shared destination disables both reporting and backup target
+      await svc.updateConfig({ chatId: '' });
       expect(svc.getBackupTarget()).toBeNull();
 
-      // Daily report short-circuits before DB queries when already sent today
+      // Reconnect and verify daily report short-circuits before DB queries when already sent today
       await svc.updateConfig({
+        chatId: '-1001234567890',
         enabled: true,
         dailyReportEnabled: true,
         dailyReportTime: '00:00',

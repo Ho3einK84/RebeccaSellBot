@@ -492,7 +492,7 @@ export function registerGeneralAndSecurityRoutes(): void {
       if (!ctx.services) return;
       const key = match![1] as SettingKey;
       const section = match![2]!;
-      await ctx.services.translationService.updateSetting(key, '');
+      await applyAdminSettingUpdate(ctx.services.translationService, key, '');
       const notice: AdminScreenNotice = {
         tone: 'success',
         text: t(ctx, 'admin_setting_saved_title'),

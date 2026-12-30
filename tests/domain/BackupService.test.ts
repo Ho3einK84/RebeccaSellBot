@@ -275,6 +275,21 @@ describe('BackupService', () => {
         success: true,
         messageId: 999,
       });
+
+      // Unified Report Group + Auto Backup target preserves the `backups` Forum Topic thread ID
+      // even when `backup_target_chat_id` is synced to the exact same supergroup Chat ID.
+      mockTs.store.set('backup_last_run_at', new Date('2026-08-22T10:00:00Z').toISOString());
+      await expect(
+        backupService.performScheduledSweep(client, now, {
+          chatId: '-1001234567890',
+          messageThreadId: 15,
+        })
+      ).resolves.toMatchObject({ ran: true, success: true, messageId: 999 });
+      expect(client.sendDocument).toHaveBeenLastCalledWith(
+        '-1001234567890',
+        expect.anything(),
+        expect.objectContaining({ message_thread_id: 15 })
+      );
     });
   });
 

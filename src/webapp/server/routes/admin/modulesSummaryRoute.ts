@@ -269,6 +269,9 @@ export function registerAdminModulesSummaryRoute(
         enabled: Boolean(rgCfg?.enabled),
         configured: Boolean(rgCfg?.chatId),
         dailyReportEnabled: Boolean(rgCfg?.dailyReportEnabled),
+        backupEnabled: Boolean(rgCfg?.backup.enabled),
+        backupIntervalHours: rgCfg?.backup.intervalHours ?? 24,
+        mode: rgCfg?.mode ?? 'unconfigured',
       };
 
       const resolvedTutorials = options.tutorialService ?? (ts ? new TutorialService(ts) : null);

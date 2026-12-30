@@ -2049,6 +2049,8 @@ function getAuditActionEmoji(action: string): string {
     case 'admin_update_report_group':
     case 'admin_send_daily_report_now':
       return '📣';
+    case 'admin_send_backup_now':
+      return '💾';
     case 'admin_auto_create_report_topics':
       return '✨';
     case 'admin_update_tutorials':
@@ -2298,8 +2300,8 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
         : 'User Card Policy Updated';
     case 'admin_update_report_group':
       return resolveContextLocale(ctx) === 'fa'
-        ? 'ویرایش تنظیمات گروه گزارش'
-        : 'Report Group Updated';
+        ? 'ویرایش تنظیمات گروه گزارش و بکاپ'
+        : 'Report Group & Backup Updated';
     case 'admin_auto_create_report_topics':
       return resolveContextLocale(ctx) === 'fa'
         ? 'ساخت خودکار تاپیک‌های گزارش'
@@ -2308,6 +2310,10 @@ function formatAuditAction(ctx: MenuContext, action: string): string {
       return resolveContextLocale(ctx) === 'fa'
         ? 'ارسال فوری گزارش روزانه'
         : 'Daily Report Sent Now';
+    case 'admin_send_backup_now':
+      return resolveContextLocale(ctx) === 'fa'
+        ? 'ارسال فوری بکاپ دیتابیس'
+        : 'Manual Backup Sent Now';
     case 'admin_update_tutorials':
       return resolveContextLocale(ctx) === 'fa'
         ? 'ویرایش آموزش‌های اتصال'
