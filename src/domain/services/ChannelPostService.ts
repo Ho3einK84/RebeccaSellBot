@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, lte, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import { logger } from '../../infra/logger.js';
 import {
@@ -347,15 +347,17 @@ export class ChannelPostService {
     try {
       const db = getDb();
       const claimTime = new Date();
+      const stalePublishingCutoff = new Date(claimTime.getTime() - 5 * 60 * 1000);
       // Atomically claim the post row as 'publishing' in PostgreSQL so concurrent
       // workers or double-clicks can never dispatch duplicate channel messages.
+      // Also reclaim stale 'publishing' rows older than 5 minutes left behind by a crash.
       const [claimed] = await db
         .update(channelPosts)
         .set({ status: 'publishing', updatedAt: claimTime })
         .where(
           and(
             eq(channelPosts.id, id),
-            inArray(channelPosts.status, ['draft', 'scheduled', 'failed'])
+            sql`(${channelPosts.status} IN ('draft', 'scheduled', 'failed') OR (${channelPosts.status} = 'publishing' AND ${channelPosts.updatedAt} < ${stalePublishingCutoff}))`
           )
         )
         .returning();
@@ -552,6 +554,25 @@ export class ChannelPostService {
     signal?: AbortSignal
   ): Promise<number> {
     const now = new Date();
+    const stalePublishingCutoff = new Date(now.getTime() - 5 * 60 * 1000);
+    // Recover any posts stranded in 'publishing' after an abrupt worker crash.
+    await getDb()
+      .update(channelPosts)
+      .set({
+        status: 'failed',
+        lastError: 'Publish timed out (recovered stale publishing state)',
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(channelPosts.status, 'publishing'),
+          lte(channelPosts.updatedAt, stalePublishingCutoff)
+        )
+      )
+      .catch((err) => {
+        logger.warn({ err }, 'ChannelPostService: failed to recover stale publishing posts');
+      });
+
     const due = await getDb()
       .select()
       .from(channelPosts)

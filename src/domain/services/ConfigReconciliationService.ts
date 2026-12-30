@@ -1328,11 +1328,19 @@ export class ConfigReconciliationService {
       });
     }
 
+    // Only resolve `remote_unbound` issues for usernames that have ZERO remaining
+    // unbound remote records on this panel; otherwise duplicate-username users where
+    // one record is bound and another is ignored would be flipped to `resolved` and
+    // immediately reopened on every scan.
+    const unboundUsernameSet = new Set(unboundIssuesToUpsert.map((item) => item.configUsername));
+    const strictlyResolvedUsernames = resolvedRemoteUsernames.filter(
+      (username) => !unboundUsernameSet.has(username)
+    );
     const resolvedCandidates = existingIssueMap
-      ? resolvedRemoteUsernames.filter((username) =>
+      ? strictlyResolvedUsernames.filter((username) =>
           existingIssueMap.has(`remote_unbound\0${username}`)
         )
-      : resolvedRemoteUsernames;
+      : strictlyResolvedUsernames;
     for (let i = 0; i < resolvedCandidates.length; i += UPSERT_BATCH_SIZE) {
       const chunk = resolvedCandidates.slice(i, i + UPSERT_BATCH_SIZE);
       await db
@@ -1476,9 +1484,39 @@ export class ConfigReconciliationService {
     // Deduplicate by the unique conflict key `(panelId, kind, configUsername)`
     // so duplicate-username remote users on a Rebecca panel never cause PG 21000
     // (`ON CONFLICT DO UPDATE command cannot affect row a second time`).
+    // When an existing ignored/open issue matches one of the incoming fingerprints
+    // (or otherwise deterministically by lowest remoteUserId/fingerprint), keep that
+    // entry so API ordering jitter never flips an ignored duplicate-username issue back to open.
     const dedupedMap = new Map<string, UpsertIssueInput>();
     for (const item of items) {
-      dedupedMap.set(`${item.panelId}\0${item.kind}\0${item.configUsername}`, item);
+      const key = `${item.panelId}\0${item.kind}\0${item.configUsername}`;
+      const existing = existingIssueMap?.get(`${item.kind}\0${item.configUsername}`);
+      const prev = dedupedMap.get(key);
+      if (!prev) {
+        dedupedMap.set(key, item);
+        continue;
+      }
+      if (existing && (existing.status === 'ignored' || existing.status === 'open')) {
+        const prevMatchesExisting =
+          (existing.remoteCreatedAt ?? null) === (prev.remoteCreatedAt ?? null);
+        const itemMatchesExisting =
+          (existing.remoteCreatedAt ?? null) === (item.remoteCreatedAt ?? null);
+        if (prevMatchesExisting && !itemMatchesExisting) {
+          continue;
+        }
+        if (itemMatchesExisting && !prevMatchesExisting) {
+          dedupedMap.set(key, item);
+          continue;
+        }
+      }
+      const prevId = prev.remoteUserId ?? Number.MAX_SAFE_INTEGER;
+      const itemId = item.remoteUserId ?? Number.MAX_SAFE_INTEGER;
+      if (
+        itemId < prevId ||
+        (itemId === prevId && (item.remoteCreatedAt ?? '') < (prev.remoteCreatedAt ?? ''))
+      ) {
+        dedupedMap.set(key, item);
+      }
     }
     const dedupedItems = Array.from(dedupedMap.values());
     const results: Array<'open' | 'ignored' | 'resolved'> = new Array(dedupedItems.length);

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   auditLogs,
@@ -12,7 +12,7 @@ import {
 } from '../../infra/schema.js';
 import { activeConfigCountSql, observedConfigLifecycle } from './ConfigLifecycle.js';
 import type { RebeccaPanelRegistry } from './RebeccaPanelRegistry.js';
-import type { RebeccaService } from './RebeccaService.js';
+import { rebeccaGetUser, type RebeccaService } from './RebeccaService.js';
 import {
   normalizeRebeccaPanelAccess,
   type NormalizedRebeccaPanelAccess,
@@ -90,9 +90,10 @@ export class ConfigTransferService {
       }
 
       // Never move a stale/deleted local shell. The panel remains the authority.
-      const remote = await this.panels
-        .getService(currentConfig.panelId)
-        .getUser(currentConfig.configUsername);
+      const remote = await rebeccaGetUser(this.panels.getService(currentConfig.panelId), {
+        username: currentConfig.configUsername,
+        remoteUserId: currentConfig.remoteUserId,
+      });
       if (remote.status === 'deleted') throw new Error('CONFIG_REMOTE_DELETED');
       await verifyOrEstablishConfigIncarnation(currentConfig, remote);
 
@@ -122,7 +123,10 @@ export class ConfigTransferService {
         const recipientRow = participantRows.find((u) => u.telegramId === params.toTelegramId);
         if (!recipientRow) throw new Error('TRANSFER_TARGET_NOT_FOUND');
         if (recipientRow.isBanned) throw new Error('TRANSFER_TARGET_BANNED');
-        if (!senderRow || senderRow.isBanned) throw new Error('TRANSFER_SENDER_BANNED');
+        if (!senderRow) throw new Error('TRANSFER_SENDER_NOT_FOUND');
+        if (!params.allowAdminOverride && senderRow.isBanned) {
+          throw new Error('TRANSFER_SENDER_BANNED');
+        }
 
         // Block transfer while active financial operations reference this config.
         const [activePurchase] = await tx
@@ -161,7 +165,13 @@ export class ConfigTransferService {
           .where(
             and(
               eq(purchaseCheckouts.configId, currentConfig.id),
-              inArray(purchaseCheckouts.status, ['pending', 'processing'])
+              or(
+                eq(purchaseCheckouts.status, 'processing'),
+                and(
+                  eq(purchaseCheckouts.status, 'pending'),
+                  gt(purchaseCheckouts.expiresAt, observedAt)
+                )
+              )
             )
           )
           .limit(1);
@@ -188,12 +198,16 @@ export class ConfigTransferService {
           .returning({ configUsername: userConfigs.configUsername });
         if (!moved) throw new Error('TRANSFER_CONFLICT');
 
+        const escapedUsername = moved.configUsername.replace(/[\\%_]/gu, '\\$&');
         await tx
           .delete(notificationDeliveries)
           .where(
             and(
               eq(notificationDeliveries.panelId, currentConfig.panelId),
-              eq(notificationDeliveries.configUsername, moved.configUsername)
+              or(
+                eq(notificationDeliveries.configUsername, moved.configUsername),
+                sql`${notificationDeliveries.configUsername} LIKE ${`${escapedUsername}#%`} ESCAPE '\\'`
+              )
             )
           );
 

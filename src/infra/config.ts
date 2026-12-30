@@ -150,6 +150,11 @@ const configSchema = z
     HEALTH_CHECK_PORT: portRange('HEALTH_CHECK_PORT'),
     DEFAULT_LOCALE: z.enum(['fa', 'en']).default('fa'),
     TIMEZONE: optionalSecretSchema,
+    LOG_LEVEL: z
+      .string()
+      .optional()
+      .transform((value) => value?.trim().toLowerCase() || undefined)
+      .pipe(z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional()),
     INSTANCE_NAME: optionalStringWithDefault('main'),
     SUPPORT_URL: z
       .string()
@@ -302,6 +307,45 @@ const configSchema = z
         .number()
         .min(7, 'PRUNE_NOTIFICATION_DELIVERIES_DAYS is out of range')
         .max(3650, 'PRUNE_NOTIFICATION_DELIVERIES_DAYS is out of range')
+    ),
+    PRUNE_INVENTORY_RESERVATIONS_DAYS: positiveIntegerSchema(
+      'PRUNE_INVENTORY_RESERVATIONS_DAYS',
+      30
+    ).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_INVENTORY_RESERVATIONS_DAYS is out of range')
+        .max(3650, 'PRUNE_INVENTORY_RESERVATIONS_DAYS is out of range')
+    ),
+    PRUNE_PENDING_USERNAME_GRANTS_DAYS: positiveIntegerSchema(
+      'PRUNE_PENDING_USERNAME_GRANTS_DAYS',
+      60
+    ).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_PENDING_USERNAME_GRANTS_DAYS is out of range')
+        .max(3650, 'PRUNE_PENDING_USERNAME_GRANTS_DAYS is out of range')
+    ),
+    PRUNE_CHANNEL_POSTS_DAYS: positiveIntegerSchema('PRUNE_CHANNEL_POSTS_DAYS', 90).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_CHANNEL_POSTS_DAYS is out of range')
+        .max(3650, 'PRUNE_CHANNEL_POSTS_DAYS is out of range')
+    ),
+    PRUNE_RECONCILIATION_ISSUES_DAYS: positiveIntegerSchema(
+      'PRUNE_RECONCILIATION_ISSUES_DAYS',
+      30
+    ).pipe(
+      z
+        .number()
+        .min(7, 'PRUNE_RECONCILIATION_ISSUES_DAYS is out of range')
+        .max(3650, 'PRUNE_RECONCILIATION_ISSUES_DAYS is out of range')
+    ),
+    PRUNE_ANALYTICS_DAYS: positiveIntegerSchema('PRUNE_ANALYTICS_DAYS', 730).pipe(
+      z
+        .number()
+        .min(30, 'PRUNE_ANALYTICS_DAYS is out of range')
+        .max(3650, 'PRUNE_ANALYTICS_DAYS is out of range')
     ),
     REGISTRY_DIR: optionalSecretSchema,
     WEBAPP_TARGET_URL: z

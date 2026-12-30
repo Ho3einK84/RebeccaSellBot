@@ -508,7 +508,21 @@ export class NowPaymentsProcessor {
     order: PaymentOrderRow,
     overridePaymentId?: string
   ): Promise<NowPaymentsIpnProcessResult | null> {
-    const targetPaymentId = order.externalPaymentId?.trim() || overridePaymentId?.trim() || '';
+    const cleanOverride = overridePaymentId?.trim() || '';
+    const existingPaymentId = order.externalPaymentId?.trim() || '';
+    const existingProviderStatus = order.providerStatus?.trim().toLowerCase() ?? '';
+    const canSwitchFromUnfunded =
+      Boolean(cleanOverride) &&
+      cleanOverride !== existingPaymentId &&
+      (order.status === 'pending' || order.status === 'expired') &&
+      (!existingProviderStatus ||
+        existingProviderStatus === 'waiting' ||
+        existingProviderStatus === 'expired' ||
+        existingProviderStatus === 'failed' ||
+        existingProviderStatus === 'refunded');
+    const targetPaymentId = canSwitchFromUnfunded
+      ? cleanOverride
+      : existingPaymentId || cleanOverride;
     if (order.provider !== 'nowpayments' || !targetPaymentId) {
       return null;
     }
@@ -625,20 +639,45 @@ export class NowPaymentsProcessor {
         }
 
         if (order.externalPaymentId && order.externalPaymentId !== verified.paymentId) {
-          logger.warn(
+          const prevProviderStatus = order.providerStatus?.trim().toLowerCase() ?? '';
+          const isUnfundedCoinSwitch =
+            (order.status === 'pending' || order.status === 'expired') &&
+            (!prevProviderStatus ||
+              prevProviderStatus === 'waiting' ||
+              prevProviderStatus === 'expired' ||
+              prevProviderStatus === 'failed' ||
+              prevProviderStatus === 'refunded') &&
+            doesVerifiedPaymentMatchOrder(order, verified);
+
+          if (!isUnfundedCoinSwitch) {
+            logger.warn(
+              {
+                orderId: order.id,
+                existingPaymentId: order.externalPaymentId,
+                existingStatus: order.status,
+                existingProviderStatus: order.providerStatus,
+                incomingPaymentId: verified.paymentId,
+              },
+              'Rejected NOWPayments settlement: order is already bound to a different payment_id'
+            );
+            return {
+              statusCode: 409,
+              outcome: 'payment_id_conflict',
+              order,
+              paymentDetail: verified,
+            };
+          }
+
+          logger.info(
             {
               orderId: order.id,
-              existingPaymentId: order.externalPaymentId,
+              previousPaymentId: order.externalPaymentId,
+              previousProviderStatus: order.providerStatus,
               incomingPaymentId: verified.paymentId,
+              incomingStatus: normalizedStatus,
             },
-            'Rejected NOWPayments settlement: order is already bound to a different payment_id'
+            'Rebinding NOWPayments payment_id on unfunded coin-switch for same invoice'
           );
-          return {
-            statusCode: 409,
-            outcome: 'payment_id_conflict',
-            order,
-            paymentDetail: verified,
-          };
         }
 
         if (order.status === 'completed') {

@@ -1769,7 +1769,14 @@ export class WalletService {
     const typeGroups: Record<string, string[]> = {
       topup: ['topup', 'topup_void', 'admin_credit', 'admin_debit', 'admin_adjustment'],
       purchase: ['purchase', 'refund'],
-      rewards: ['lucky_wheel', 'referral_bonus', 'cashback', 'promo'],
+      rewards: [
+        'lucky_wheel',
+        'referral_bonus',
+        'cashback',
+        'promo',
+        'purchase_gift',
+        'purchase_gift_clawback',
+      ],
       transfer: ['transfer_sent', 'transfer_received'],
     };
     const allowedTypes = filter && filter !== 'all' ? typeGroups[filter] : undefined;

@@ -5,6 +5,7 @@ import {
   auditLogs,
   purchaseIntents,
   referralFraudFlags,
+  refundIntents,
   users,
   walletTransactions,
   type ReferralFraudFlagRow,
@@ -14,6 +15,12 @@ import {
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
 import {
+  REFERRAL_BURST_MAX_SIGNUPS_MAX,
+  REFERRAL_BURST_MAX_SIGNUPS_MIN,
+  REFERRAL_BURST_WINDOW_MINUTES_MAX,
+  REFERRAL_BURST_WINDOW_MINUTES_MIN,
+  REFERRAL_IDLE_MIN_INVITED_MAX,
+  REFERRAL_IDLE_MIN_INVITED_MIN,
   referralAntiFraudEnabled,
   referralBurstMaxSignups,
   referralBurstWindowMinutes,
@@ -96,8 +103,8 @@ export class ReferralFraudService {
     if (patch.burstMaxSignups !== undefined) {
       if (
         !Number.isSafeInteger(patch.burstMaxSignups) ||
-        patch.burstMaxSignups < 2 ||
-        patch.burstMaxSignups > 500
+        patch.burstMaxSignups < REFERRAL_BURST_MAX_SIGNUPS_MIN ||
+        patch.burstMaxSignups > REFERRAL_BURST_MAX_SIGNUPS_MAX
       ) {
         throw new Error('INVALID_BURST_MAX_SIGNUPS');
       }
@@ -106,8 +113,8 @@ export class ReferralFraudService {
     if (patch.burstWindowMinutes !== undefined) {
       if (
         !Number.isSafeInteger(patch.burstWindowMinutes) ||
-        patch.burstWindowMinutes < 1 ||
-        patch.burstWindowMinutes > 1440
+        patch.burstWindowMinutes < REFERRAL_BURST_WINDOW_MINUTES_MIN ||
+        patch.burstWindowMinutes > REFERRAL_BURST_WINDOW_MINUTES_MAX
       ) {
         throw new Error('INVALID_BURST_WINDOW_MINUTES');
       }
@@ -116,8 +123,8 @@ export class ReferralFraudService {
     if (patch.idleMinInvited !== undefined) {
       if (
         !Number.isSafeInteger(patch.idleMinInvited) ||
-        patch.idleMinInvited < 2 ||
-        patch.idleMinInvited > 1000
+        patch.idleMinInvited < REFERRAL_IDLE_MIN_INVITED_MIN ||
+        patch.idleMinInvited > REFERRAL_IDLE_MIN_INVITED_MAX
       ) {
         throw new Error('INVALID_IDLE_MIN_INVITED');
       }
@@ -463,12 +470,36 @@ export class ReferralFraudService {
         return { approved: false, creditedAmount: 0, flag };
       }
 
+      // Check whether an active or completed refund exists for the held purchase
+      // intent so an admin cannot approve a referral payout while a refund is in flight.
+      let activeRefundStatus: string | null = null;
+      if (flag.heldIntentId && flag.heldAmount > 0) {
+        const [refundRow] = await tx
+          .select({ status: refundIntents.status })
+          .from(refundIntents)
+          .where(
+            and(
+              eq(refundIntents.purchaseIntentId, flag.heldIntentId),
+              inArray(refundIntents.status, ['pending', 'reconciliation_required', 'completed'])
+            )
+          )
+          .limit(1);
+        activeRefundStatus = refundRow?.status ?? null;
+      }
+
+      if (activeRefundStatus === 'pending' || activeRefundStatus === 'reconciliation_required') {
+        // Leave the flag open while the refund is still resolving so if the refund
+        // completes it voids the flag, and if it fails the admin may retry approval.
+        return { approved: false, creditedAmount: 0, flag };
+      }
+
       // If the underlying purchase intent was refunded or is not completed,
       // forfeit the held payout instead of crediting a bonus for a refunded order.
       const heldIntentInvalid =
         Boolean(flag.heldIntentId) &&
         flag.heldAmount > 0 &&
-        (!heldIntentRow ||
+        (activeRefundStatus === 'completed' ||
+          !heldIntentRow ||
           heldIntentRow.status !== 'completed' ||
           heldIntentRow.refundedAt !== null);
       if (heldIntentInvalid) {

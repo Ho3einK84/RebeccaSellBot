@@ -1,4 +1,5 @@
 import { and, count, desc, eq, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { getDb } from '../../../infra/db.js';
 import {
   auditLogs,
@@ -580,6 +581,75 @@ export async function queryTopupsPage(
     };
   }
 
+  // SQL-level UNION ALL key pagination: fetches only the exact `safePageSize` keys
+  // for this page (O(pageSize) instead of O(page * pageSize) in-memory merge).
+  const manualKeysQuery = db
+    .select({
+      id: sql<string>`${topupReceipts.id}`.as('sort_id'),
+      source: sql<string>`'manual'`.as('sort_source'),
+      createdAt: sql<Date>`${topupReceipts.createdAt}`.as('sort_created_at'),
+    })
+    .from(topupReceipts)
+    .leftJoin(users, eq(topupReceipts.telegramId, users.telegramId))
+    .where(manualWhere);
+
+  const forAppKeysQuery = db
+    .select({
+      id: sql<string>`${forappDeposits.id}`.as('sort_id'),
+      source: sql<string>`'forapp'`.as('sort_source'),
+      createdAt: sql<Date>`${forappDeposits.createdAt}`.as('sort_created_at'),
+    })
+    .from(forappDeposits)
+    .leftJoin(users, eq(forappDeposits.matchedTelegramId, users.telegramId))
+    .leftJoin(paymentOrders, eq(forappDeposits.matchedOrderId, paymentOrders.id))
+    .where(forAppWhere);
+
+  if (
+    typeof (manualKeysQuery as { getSelectedFields?: unknown }).getSelectedFields === 'function' &&
+    typeof (forAppKeysQuery as { getSelectedFields?: unknown }).getSelectedFields === 'function'
+  ) {
+    const pageKeys = await unionAll(manualKeysQuery, forAppKeysQuery)
+      .orderBy(desc(sql`sort_created_at`), desc(sql`sort_id`))
+      .limit(safePageSize)
+      .offset(pageStart);
+
+    const manualIds = pageKeys.filter((k) => k.source === 'manual').map((k) => k.id);
+    const forAppIds = pageKeys.filter((k) => k.source === 'forapp').map((k) => k.id);
+
+    const [manualRows, forAppRows] = await Promise.all([
+      manualIds.length > 0
+        ? selectManualRows(inArray(topupReceipts.id, manualIds), manualIds.length, 0)
+        : Promise.resolve([]),
+      forAppIds.length > 0
+        ? selectForAppRows(inArray(forappDeposits.id, forAppIds), forAppIds.length, 0)
+        : Promise.resolve([]),
+    ]);
+
+    const rejectReasons = await loadRejectReasons(manualRows);
+    const byKey = new Map<string, TopupsPageItem>();
+    for (const r of manualRows) {
+      byKey.set(`manual:${r.id}`, mapManualRow(r, rejectReasons));
+    }
+    for (const r of forAppRows) {
+      byKey.set(`forapp:${r.id}`, mapForAppRow(r));
+    }
+
+    const orderedItems: TopupsPageItem[] = [];
+    for (const key of pageKeys) {
+      const item = byKey.get(`${key.source}:${key.id}`);
+      if (item) orderedItems.push(item);
+    }
+
+    return {
+      items: orderedItems,
+      total,
+      page: effectivePage,
+      totalPages,
+      pendingCount,
+    };
+  }
+
+  // Fallback for mock-DB unit tests where Drizzle query objects are stubbed.
   const windowLimit = effectivePage * safePageSize;
   const [manualRows, forAppRows] = await Promise.all([
     selectManualRows(manualWhere, Math.min(windowLimit, manualTotal), 0),

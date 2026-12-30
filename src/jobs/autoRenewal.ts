@@ -505,11 +505,30 @@ export async function runAutoRenewalSweep(
           }
         }
 
-        const userPolicy = await safeGetEffectiveUserPolicy(
-          policyDeps?.userGroupService,
-          config.telegramId,
-          now
-        );
+        let userPolicy: Awaited<ReturnType<typeof safeGetEffectiveUserPolicy>>;
+        if (policyDeps?.userGroupService) {
+          try {
+            userPolicy = await policyDeps.userGroupService.getEffectiveUserPolicy(
+              config.telegramId,
+              now
+            );
+          } catch (policyErr) {
+            // Fail closed on transient DB error instead of falling back to 0% discount
+            // and permanently disabling VIP auto-renewal due to a false ceiling mismatch.
+            logger.warn(
+              {
+                err: policyErr,
+                telegramId: config.telegramId,
+                configUsername: config.configUsername,
+              },
+              'Auto-renewal deferred: failed to load user group policy'
+            );
+            summary.skipped += 1;
+            continue;
+          }
+        } else {
+          userPolicy = await safeGetEffectiveUserPolicy(undefined, config.telegramId, now);
+        }
 
         let effectivePrice = selectedPackage?.price ?? 0;
         if (selectedPackage) {

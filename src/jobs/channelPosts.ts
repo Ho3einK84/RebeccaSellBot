@@ -3,7 +3,8 @@ import type {
   ChannelPostService,
   ChannelTelegramTransport,
 } from '../domain/services/ChannelPostService.js';
-import { convertLegacyMarkdownToHtml } from '../telegram/richHtml.js';
+import { convertLegacyMarkdownToHtml, stripTelegramHtmlTags } from '../telegram/richHtml.js';
+import { isEntityParseError } from '../telegram/rendering.js';
 import { buildBroadcastInlineKeyboard, deliverRichTelegramMessage } from './broadcast.js';
 import { logger } from '../infra/logger.js';
 import { jobRunner } from './workerRuntime.js';
@@ -98,21 +99,38 @@ export function createChannelTelegramTransport(
         text = convertLegacyMarkdownToHtml(params.text);
         parseMode = 'HTML';
       }
-      if (params.mediaType === 'photo' || params.mediaType === 'video') {
-        await api.editMessageCaption(params.chatId, params.messageId, {
-          caption: text,
-          ...(parseMode ? { parse_mode: parseMode } : {}),
-          ...(replyMarkup
-            ? { reply_markup: replyMarkup }
-            : { reply_markup: { inline_keyboard: [] } }),
-        });
-      } else {
-        await api.editMessageText(params.chatId, params.messageId, text, {
-          ...(parseMode ? { parse_mode: parseMode } : {}),
-          ...(replyMarkup
-            ? { reply_markup: replyMarkup }
-            : { reply_markup: { inline_keyboard: [] } }),
-        });
+      const sendEdit = async (payloadText: string, mode?: 'HTML') => {
+        if (params.mediaType === 'photo' || params.mediaType === 'video') {
+          await api.editMessageCaption(params.chatId, params.messageId, {
+            caption: payloadText,
+            ...(mode ? { parse_mode: mode } : {}),
+            ...(replyMarkup
+              ? { reply_markup: replyMarkup }
+              : { reply_markup: { inline_keyboard: [] } }),
+          });
+        } else {
+          await api.editMessageText(params.chatId, params.messageId, payloadText, {
+            ...(mode ? { parse_mode: mode } : {}),
+            ...(replyMarkup
+              ? { reply_markup: replyMarkup }
+              : { reply_markup: { inline_keyboard: [] } }),
+          });
+        }
+      };
+
+      try {
+        await sendEdit(text, parseMode);
+      } catch (err) {
+        if (parseMode && isEntityParseError(err)) {
+          const plainFallback = parseMode === 'HTML' ? stripTelegramHtmlTags(text) : params.text;
+          logger.warn(
+            { chatId: params.chatId, messageId: params.messageId, err },
+            'Channel post edit entity parse failed; retrying safely as plain text'
+          );
+          await sendEdit(plainFallback, undefined);
+        } else {
+          throw err;
+        }
       }
     },
 

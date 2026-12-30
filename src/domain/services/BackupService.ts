@@ -225,6 +225,17 @@ export async function decryptBackupArchive(
   }
 }
 
+function safeDecodeUrlComponent(value: string): string {
+  if (!value) return '';
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    // Passwords or usernames containing literal unencoded `%` characters must
+    // be preserved verbatim instead of throwing URIError and losing credentials.
+    return value;
+  }
+}
+
 /**
  * Parse a PostgreSQL connection URL into safe CLI flags + separate PGPASSWORD
  * environment variable so database credentials never appear in `pg_dump` argv.
@@ -236,9 +247,9 @@ export function buildPgDumpCommand(
   const parsed = new URL(databaseUrl);
   const host = parsed.hostname || 'localhost';
   const port = parsed.port || '5432';
-  const user = decodeURIComponent(parsed.username || '');
-  const password = decodeURIComponent(parsed.password || '');
-  const database = decodeURIComponent(parsed.pathname.replace(/^\//u, ''));
+  const user = safeDecodeUrlComponent(parsed.username || '');
+  const password = safeDecodeUrlComponent(parsed.password || '');
+  const database = safeDecodeUrlComponent(parsed.pathname.replace(/^\//u, ''));
   const sslMode = parsed.searchParams.get('sslmode');
 
   const args = ['-h', host, '-p', port];
@@ -660,10 +671,14 @@ export class BackupService {
       this.consecutiveFailures += 1;
       this.lastFailedAttemptAtMs = attemptNow.getTime();
       const errorMessage = err instanceof Error ? err.message : String(err);
-      await this.translationService.updateSetting(
-        'backup_last_status',
-        `error: ${errorMessage.slice(0, 200)}`
-      );
+      await this.translationService
+        .updateSetting('backup_last_status', `error: ${errorMessage.slice(0, 200)}`)
+        .catch((statusErr) => {
+          logger.warn(
+            { err: statusErr, targetChatId },
+            'Failed to persist backup_last_status after backup error'
+          );
+        });
       logger.error(
         {
           err,
@@ -795,11 +810,19 @@ export class BackupService {
     if ((!dbUser || !dbPassword || !dbName) && this.databaseUrl) {
       try {
         const parsed = new URL(this.databaseUrl);
-        dbUser = dbUser || decodeURIComponent(parsed.username || '');
-        dbPassword = dbPassword || decodeURIComponent(parsed.password || '');
-        dbName = dbName || decodeURIComponent(parsed.pathname.replace(/^\//u, '') || '');
+        dbUser = dbUser || safeDecodeUrlComponent(parsed.username || '');
+        dbPassword = dbPassword || safeDecodeUrlComponent(parsed.password || '');
+        dbName = dbName || safeDecodeUrlComponent(parsed.pathname.replace(/^\//u, '') || '');
       } catch {
-        // ignore url parse failure
+        // Fallback parser for DATABASE_URL strings containing unencoded special characters (e.g. `%` or `#`).
+        const fallbackMatch = /^postgres(?:ql)?:\/\/([^:/@]+):([^@]+)@[^/]+\/([^?]+)/iu.exec(
+          this.databaseUrl
+        );
+        if (fallbackMatch) {
+          dbUser = dbUser || safeDecodeUrlComponent(fallbackMatch[1] ?? '');
+          dbPassword = dbPassword || safeDecodeUrlComponent(fallbackMatch[2] ?? '');
+          dbName = dbName || safeDecodeUrlComponent(fallbackMatch[3] ?? '');
+        }
       }
     }
 
@@ -846,6 +869,8 @@ export class BackupService {
       lines.push(`BACKUP_ENCRYPTION_PASSPHRASE=${process.env.BACKUP_ENCRYPTION_PASSPHRASE}`);
     }
     const optionalRuntimeKeys = [
+      'TIMEZONE',
+      'LOG_LEVEL',
       'EXTERNAL_APP_MODE',
       'APP_BASE_PATH',
       'WEBHOOK_AUTO_REGISTER',
@@ -862,6 +887,11 @@ export class BackupService {
       'PRUNE_SCHEDULED_DELETIONS_DAYS',
       'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS',
       'PRUNE_NOTIFICATION_DELIVERIES_DAYS',
+      'PRUNE_INVENTORY_RESERVATIONS_DAYS',
+      'PRUNE_PENDING_USERNAME_GRANTS_DAYS',
+      'PRUNE_CHANNEL_POSTS_DAYS',
+      'PRUNE_RECONCILIATION_ISSUES_DAYS',
+      'PRUNE_ANALYTICS_DAYS',
     ] as const;
     for (const key of optionalRuntimeKeys) {
       if (process.env[key]) {
@@ -921,6 +951,12 @@ export class BackupService {
       REBECCA_ADMIN_PASSWORD: \${REBECCA_ADMIN_PASSWORD-}
       REBECCA_SERVICE_ID: \${REBECCA_SERVICE_ID:-1}
       DEFAULT_LOCALE: \${DEFAULT_LOCALE:-fa}
+      TIMEZONE: \${TIMEZONE-}
+      LOG_LEVEL: \${LOG_LEVEL-}
+      EXTERNAL_APP_MODE: \${EXTERNAL_APP_MODE-}
+      APP_BASE_PATH: \${APP_BASE_PATH-}
+      WEBHOOK_AUTO_REGISTER: \${WEBHOOK_AUTO_REGISTER-}
+      ALLOW_LOCAL_REBECCA_API: \${ALLOW_LOCAL_REBECCA_API-}
       SUPPORT_URL: \${SUPPORT_URL-}
       INSTANCE_NAME: \${INSTANCE_NAME:-main}
       HEALTH_CHECK_PORT: \${HEALTH_CHECK_PORT:-3001}
@@ -930,12 +966,14 @@ export class BackupService {
       WEBHOOK_PORT: \${WEBHOOK_PORT:-3000}
       WEBHOOK_PATH: \${WEBHOOK_PATH-}
       WEBHOOK_HOST: \${WEBHOOK_HOST:-0.0.0.0}
+      WEBHOOK_BIND_HOST: \${WEBHOOK_BIND_HOST:-127.0.0.1}
       WEBHOOK_HOST_PORT: \${WEBHOOK_HOST_PORT:-3000}
       REBECCA_WEBHOOK_SECRET: \${REBECCA_WEBHOOK_SECRET-}
       REBECCA_WEBHOOK_PATH: \${REBECCA_WEBHOOK_PATH:-/api/rebecca-webhook}
       WEBAPP_URL: \${WEBAPP_URL-}
       WEBAPP_PORT: \${WEBAPP_PORT:-3002}
       WEBAPP_HOST: \${WEBAPP_HOST:-0.0.0.0}
+      WEBAPP_BIND_HOST: \${WEBAPP_BIND_HOST:-127.0.0.1}
       WEBAPP_HOST_PORT: \${WEBAPP_HOST_PORT:-3002}
       ADMIN_SESSION_SECRET: \${ADMIN_SESSION_SECRET-}
       BACKUP_ENCRYPTION_PASSPHRASE: \${BACKUP_ENCRYPTION_PASSPHRASE-}
@@ -951,6 +989,11 @@ export class BackupService {
       PRUNE_SCHEDULED_DELETIONS_DAYS: \${PRUNE_SCHEDULED_DELETIONS_DAYS-}
       PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS: \${PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS-}
       PRUNE_NOTIFICATION_DELIVERIES_DAYS: \${PRUNE_NOTIFICATION_DELIVERIES_DAYS-}
+      PRUNE_INVENTORY_RESERVATIONS_DAYS: \${PRUNE_INVENTORY_RESERVATIONS_DAYS-}
+      PRUNE_PENDING_USERNAME_GRANTS_DAYS: \${PRUNE_PENDING_USERNAME_GRANTS_DAYS-}
+      PRUNE_CHANNEL_POSTS_DAYS: \${PRUNE_CHANNEL_POSTS_DAYS-}
+      PRUNE_RECONCILIATION_ISSUES_DAYS: \${PRUNE_RECONCILIATION_ISSUES_DAYS-}
+      PRUNE_ANALYTICS_DAYS: \${PRUNE_ANALYTICS_DAYS-}
     ports:
       - '\${WEBHOOK_BIND_HOST:-127.0.0.1}:\${WEBHOOK_HOST_PORT:-3000}:\${WEBHOOK_PORT:-3000}'
       - '\${WEBAPP_BIND_HOST:-127.0.0.1}:\${WEBAPP_HOST_PORT:-3002}:\${WEBAPP_PORT:-3002}'

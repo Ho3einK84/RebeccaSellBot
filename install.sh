@@ -365,9 +365,28 @@ decrypt_backup_archive() {
   if command -v node >/dev/null 2>&1; then
     RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
       die "Failed to decrypt '$input_file'. Verify BACKUP_ENCRYPTION_PASSPHRASE."
-  elif command -v docker >/dev/null 2>&1; then
-    RSBOT_CRYPTO_PASSPHRASE="$passphrase" docker run --rm -i -e RSBOT_CRYPTO_PASSPHRASE node:26.15.0-alpine node -e "$node_stdio_script" < "$input_file" > "$output_file" ||
+  elif [[ ${#DOCKER[@]} -gt 0 ]] && "${DOCKER[@]}" info >/dev/null 2>&1; then
+    local crypto_work env_tmp
+    crypto_work="$(mktemp -d)"
+    chmod 700 "$crypto_work"
+    env_tmp="$crypto_work/pass.env"
+    printf 'RSBOT_CRYPTO_PASSPHRASE=%s\n' "$passphrase" > "$env_tmp"
+    chmod 600 "$env_tmp"
+    cp "$input_file" "$crypto_work/input.enc"
+    chmod 600 "$crypto_work/input.enc"
+    if ! "${DOCKER[@]}" image inspect node:26.15.0-alpine >/dev/null 2>&1; then
+      "${DOCKER[@]}" pull node:26.15.0-alpine >&2 || {
+        rm -rf -- "$crypto_work"
+        die "Failed to pull node:26.15.0-alpine image for backup decryption."
+      }
+    fi
+    if ! "${DOCKER[@]}" run --rm --env-file "$env_tmp" -v "$crypto_work:/work" node:26.15.0-alpine \
+      node -e "$node_file_script" /work/input.enc /work/output.tar.gz; then
+      rm -rf -- "$crypto_work"
       die "Failed to decrypt '$input_file' via Docker node container. Verify BACKUP_ENCRYPTION_PASSPHRASE."
+    fi
+    mv -f -- "$crypto_work/output.tar.gz" "$output_file"
+    rm -rf -- "$crypto_work"
   else
     die "Node.js (or Docker) is required to decrypt RSBOTENC1 backup archives."
   fi
@@ -481,6 +500,29 @@ validate_database_dump() {
   return 1
 }
 
+filter_pg_restore_sql() {
+  awk '
+    !in_copy && /^COPY[[:space:]].*[[:space:]]FROM[[:space:]]+stdin;[[:space:]]*$/ {
+      in_copy = 1
+      print
+      next
+    }
+    in_copy {
+      print
+      if ($0 == "\\.") {
+        in_copy = 0
+      }
+      next
+    }
+    /^SET (transaction_timeout|idle_session_timeout) =/ {
+      next
+    }
+    {
+      print
+    }
+  '
+}
+
 restore_database_dump() {
   local dump_file="$1" db_user="$2" db_name="$3"
   terminate_db_backends "$db_user" "$db_name"
@@ -503,7 +545,7 @@ restore_database_dump() {
     --if-exists \
     --no-owner \
     --no-privileges < "$dump_file" 2>/dev/null | \
-    sed -E '/^SET (transaction_timeout|idle_session_timeout) =/d' | \
+    filter_pg_restore_sql | \
     dc exec -T db psql -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 --single-transaction >/dev/null 2>&1; then
     return 0
   fi
@@ -548,7 +590,7 @@ load_config_file() {
         export INSTANCE_NAME
         [[ -n "${INSTANCE_INPUT:-}" ]] || INSTANCE_INPUT="$value"
         ;;
-      BOT_TOKEN|ADMIN_IDS|PANEL_CREDENTIALS_KEY|REBECCA_API_URL|REBECCA_API_KEY|REBECCA_ADMIN_USERNAME|REBECCA_ADMIN_PASSWORD|REBECCA_SERVICE_ID|DB_USER|DB_PASSWORD|DB_NAME|DATABASE_URL|DATABASE_POOL_SIZE|DEFAULT_LOCALE|SUPPORT_URL|GITHUB_PAT|RSBOT_ACCESS_METHOD|RSBOT_REPOSITORY_URL|RSBOT_SSH_KEY_PATH|BOT_DELIVERY_MODE|WEBHOOK_URL|WEBHOOK_SECRET_TOKEN|WEBHOOK_PORT|WEBHOOK_PATH|WEBHOOK_HOST|WEBHOOK_HOST_PORT|WEBHOOK_BIND_HOST|PORT|HEALTH_CHECK_PORT|REBECCA_WEBHOOK_SECRET|REBECCA_WEBHOOK_PATH|WEBAPP_URL|WEBAPP_PORT|WEBAPP_HOST|WEBAPP_HOST_PORT|WEBAPP_BIND_HOST|ADMIN_SESSION_SECRET|NODE_ENV|REGISTRY_DIR|WEBAPP_TARGET_URL|BACKUP_ENCRYPTION_PASSPHRASE|TRUST_PROXY|CORS_ALLOW_ALL|ADMIN_ALERT_COOLDOWN_MINUTES|PRUNE_AUDIT_LOGS_DAYS|PRUNE_SESSIONS_DAYS|PRUNE_CHECKOUTS_DAYS|PRUNE_FORAPP_DEPOSITS_DAYS|PRUNE_BROADCASTS_DAYS|PRUNE_BULK_GIFTS_DAYS|PRUNE_SCHEDULED_DELETIONS_DAYS|PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS|PRUNE_NOTIFICATION_DELIVERIES_DAYS)
+      BOT_TOKEN|ADMIN_IDS|PANEL_CREDENTIALS_KEY|REBECCA_API_URL|REBECCA_API_KEY|REBECCA_ADMIN_USERNAME|REBECCA_ADMIN_PASSWORD|REBECCA_SERVICE_ID|DB_USER|DB_PASSWORD|DB_NAME|DATABASE_URL|DATABASE_POOL_SIZE|DEFAULT_LOCALE|TIMEZONE|LOG_LEVEL|EXTERNAL_APP_MODE|APP_BASE_PATH|WEBHOOK_AUTO_REGISTER|ALLOW_LOCAL_REBECCA_API|SUPPORT_URL|GITHUB_PAT|RSBOT_ACCESS_METHOD|RSBOT_REPOSITORY_URL|RSBOT_SSH_KEY_PATH|BOT_DELIVERY_MODE|WEBHOOK_URL|WEBHOOK_SECRET_TOKEN|WEBHOOK_PORT|WEBHOOK_PATH|WEBHOOK_HOST|WEBHOOK_HOST_PORT|WEBHOOK_BIND_HOST|PORT|HEALTH_CHECK_PORT|REBECCA_WEBHOOK_SECRET|REBECCA_WEBHOOK_PATH|WEBAPP_URL|WEBAPP_PORT|WEBAPP_HOST|WEBAPP_HOST_PORT|WEBAPP_BIND_HOST|ADMIN_SESSION_SECRET|NODE_ENV|REGISTRY_DIR|WEBAPP_TARGET_URL|BACKUP_ENCRYPTION_PASSPHRASE|TRUST_PROXY|CORS_ALLOW_ALL|ADMIN_ALERT_COOLDOWN_MINUTES|PRUNE_AUDIT_LOGS_DAYS|PRUNE_SESSIONS_DAYS|PRUNE_CHECKOUTS_DAYS|PRUNE_FORAPP_DEPOSITS_DAYS|PRUNE_BROADCASTS_DAYS|PRUNE_BULK_GIFTS_DAYS|PRUNE_SCHEDULED_DELETIONS_DAYS|PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS|PRUNE_NOTIFICATION_DELIVERIES_DAYS|PRUNE_INVENTORY_RESERVATIONS_DAYS|PRUNE_PENDING_USERNAME_GRANTS_DAYS|PRUNE_CHANNEL_POSTS_DAYS|PRUNE_RECONCILIATION_ISSUES_DAYS|PRUNE_ANALYTICS_DAYS)
         # Skip template placeholder values from .env.example
         if [[ "$value" == "123456:replace_me" || "$value" == "replace_with_"* ]]; then
           continue
@@ -578,14 +620,18 @@ load_config_file() {
 if [[ -n "$BACKUP_INPUT" ]]; then
   [[ -f "$BACKUP_INPUT" && -r "$BACKUP_INPUT" ]] || die "Backup file not found or not readable: $BACKUP_INPUT"
   BACKUP_INPUT="$(realpath "$BACKUP_INPUT")"
+fi
+
+prepare_backup_workspace() {
+  [[ -n "$BACKUP_INPUT" ]] || return 0
   BACKUP_WORKSPACE="$(mktemp -d)"
   chmod 700 "$BACKUP_WORKSPACE"
 
-  effective_backup_input="$BACKUP_INPUT"
+  local effective_backup_input="$BACKUP_INPUT"
   if is_encrypted_backup_archive "$BACKUP_INPUT" || [[ "$BACKUP_INPUT" == *.enc ]]; then
     is_encrypted_backup_archive "$BACKUP_INPUT" ||
       die "The backup file '$BACKUP_INPUT' does not contain a valid RSBOTENC1 encrypted header."
-    decrypt_passphrase="${BACKUP_PASSPHRASE_INPUT:-${BACKUP_ENCRYPTION_PASSPHRASE:-}}"
+    local decrypt_passphrase="${BACKUP_PASSPHRASE_INPUT:-${BACKUP_ENCRYPTION_PASSPHRASE:-}}"
     if [[ -z "$decrypt_passphrase" && -n "$CONFIG_SOURCE_FILE" && -r "$CONFIG_SOURCE_FILE" ]]; then
       decrypt_passphrase="$(env_value_from_file "$CONFIG_SOURCE_FILE" BACKUP_ENCRYPTION_PASSPHRASE 2>/dev/null || true)"
     fi
@@ -601,7 +647,7 @@ if [[ -n "$BACKUP_INPUT" ]]; then
     [[ -n "$decrypt_passphrase" ]] ||
       die "Encrypted backup '$BACKUP_INPUT' requires BACKUP_ENCRYPTION_PASSPHRASE or --backup-passphrase."
     info "Decrypting RSBOTENC1 backup archive..."
-    decrypted_archive="$BACKUP_WORKSPACE/decrypted_backup.tar.gz"
+    local decrypted_archive="$BACKUP_WORKSPACE/decrypted_backup.tar.gz"
     decrypt_backup_archive "$BACKUP_INPUT" "$decrypted_archive" "$decrypt_passphrase"
     effective_backup_input="$decrypted_archive"
   fi
@@ -610,6 +656,7 @@ if [[ -n "$BACKUP_INPUT" ]]; then
     die "The backup file '$BACKUP_INPUT' is not a valid RebeccaSellBot backup bundle."
   rm -f -- "$BACKUP_WORKSPACE/decrypted_backup.tar.gz"
 
+  local format_version
   format_version="$(sed -n 's/^format_version=//p' "$BACKUP_WORKSPACE/manifest.txt" | head -n 1)"
   [[ "$format_version" == "1" ]] ||
     die "Unsupported backup format version: ${format_version:-missing}."
@@ -617,7 +664,8 @@ if [[ -n "$BACKUP_INPUT" ]]; then
   MANIFEST_INSTANCE="$(sed -n 's/^instance=//p' "$BACKUP_WORKSPACE/manifest.txt" | head -n 1)"
 
   if [[ -f "$BACKUP_WORKSPACE/.env" ]]; then
-    for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET BACKUP_ENCRYPTION_PASSPHRASE TRUST_PROXY CORS_ALLOW_ALL ADMIN_ALERT_COOLDOWN_MINUTES PRUNE_AUDIT_LOGS_DAYS PRUNE_SESSIONS_DAYS PRUNE_CHECKOUTS_DAYS PRUNE_FORAPP_DEPOSITS_DAYS PRUNE_BROADCASTS_DAYS PRUNE_BULK_GIFTS_DAYS PRUNE_SCHEDULED_DELETIONS_DAYS PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS PRUNE_NOTIFICATION_DELIVERIES_DAYS; do
+    local k val
+    for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE TIMEZONE LOG_LEVEL EXTERNAL_APP_MODE APP_BASE_PATH WEBHOOK_AUTO_REGISTER ALLOW_LOCAL_REBECCA_API SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET BACKUP_ENCRYPTION_PASSPHRASE TRUST_PROXY CORS_ALLOW_ALL ADMIN_ALERT_COOLDOWN_MINUTES PRUNE_AUDIT_LOGS_DAYS PRUNE_SESSIONS_DAYS PRUNE_CHECKOUTS_DAYS PRUNE_FORAPP_DEPOSITS_DAYS PRUNE_BROADCASTS_DAYS PRUNE_BULK_GIFTS_DAYS PRUNE_SCHEDULED_DELETIONS_DAYS PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS PRUNE_NOTIFICATION_DELIVERIES_DAYS PRUNE_INVENTORY_RESERVATIONS_DAYS PRUNE_PENDING_USERNAME_GRANTS_DAYS PRUNE_CHANNEL_POSTS_DAYS PRUNE_RECONCILIATION_ISSUES_DAYS PRUNE_ANALYTICS_DAYS; do
       val="$(env_value_from_file "$BACKUP_WORKSPACE/.env" "$k" 2>/dev/null || true)"
       if [[ -n "$val" && -z "${!k:-}" ]]; then
         printf -v "$k" '%s' "$val"
@@ -625,7 +673,7 @@ if [[ -n "$BACKUP_INPUT" ]]; then
       fi
     done
   fi
-fi
+}
 
 if [[ -n "$CONFIG_SOURCE_FILE" ]]; then
   load_config_file "$CONFIG_SOURCE_FILE"
@@ -753,7 +801,12 @@ dc() {
   if [[ -f "$INSTALL_DIR/docker-compose.override.yml" ]]; then
     compose_args+=(-f "$INSTALL_DIR/docker-compose.override.yml")
   fi
-  "${DOCKER[@]}" compose "${compose_args[@]}" "$@"
+  if [[ "${DOCKER[0]:-}" == "sudo" ]]; then
+    sudo --preserve-env=APP_GIT_BRANCH,APP_GIT_SHA,APP_GIT_TAG,APP_GIT_COMMITS_AHEAD,APP_GIT_DIRTY,APP_BUILD_TIME \
+      docker compose "${compose_args[@]}" "$@"
+  else
+    "${DOCKER[@]}" compose "${compose_args[@]}" "$@"
+  fi
 }
 
 install_docker_engine() {
@@ -995,7 +1048,7 @@ configure_environment() {
     WEBAPP_URL="$(prompt_default "Mini App HTTPS URL (optional, Enter to skip or set later in /admin)" "$WEBAPP_URL")"
     WEBAPP_URL="${WEBAPP_URL%/}"
     if [[ -n "$WEBAPP_URL" ]]; then
-      validate_https_url "$WEBAPP_URL" || die "WEBAPP_URL must be a valid HTTPS origin (e.g. https://shop.example.com)."
+      validate_https_url_with_path "$WEBAPP_URL" || die "WEBAPP_URL must be a valid HTTPS URL (e.g. https://shop.example.com or https://shop.example.com/bot123)."
     fi
 
     local default_mode_idx="1"
@@ -1029,7 +1082,7 @@ configure_environment() {
   else
     WEBAPP_URL="${WEBAPP_URL%/}"
     if [[ -n "$WEBAPP_URL" ]]; then
-      validate_https_url "$WEBAPP_URL" || die "WEBAPP_URL must be a valid HTTPS origin."
+      validate_https_url_with_path "$WEBAPP_URL" || die "WEBAPP_URL must be a valid HTTPS URL."
     fi
     if [[ "$BOT_DELIVERY_MODE" == "webhook" ]]; then
       [[ -n "$WEBHOOK_URL" ]] || die "WEBHOOK_URL is required when BOT_DELIVERY_MODE=webhook in non-interactive mode."
@@ -1060,7 +1113,7 @@ load_existing_env_defaults() {
   local file="$1"
   [[ -f "$file" ]] || return 0
   local k val
-  for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET BACKUP_ENCRYPTION_PASSPHRASE TRUST_PROXY CORS_ALLOW_ALL ADMIN_ALERT_COOLDOWN_MINUTES PRUNE_AUDIT_LOGS_DAYS PRUNE_SESSIONS_DAYS PRUNE_CHECKOUTS_DAYS PRUNE_FORAPP_DEPOSITS_DAYS PRUNE_BROADCASTS_DAYS PRUNE_BULK_GIFTS_DAYS PRUNE_SCHEDULED_DELETIONS_DAYS PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS PRUNE_NOTIFICATION_DELIVERIES_DAYS; do
+  for k in BOT_TOKEN ADMIN_IDS PANEL_CREDENTIALS_KEY DB_USER DB_PASSWORD DB_NAME DATABASE_POOL_SIZE REBECCA_API_URL REBECCA_API_KEY REBECCA_ADMIN_USERNAME REBECCA_ADMIN_PASSWORD REBECCA_SERVICE_ID DEFAULT_LOCALE TIMEZONE LOG_LEVEL EXTERNAL_APP_MODE APP_BASE_PATH WEBHOOK_AUTO_REGISTER ALLOW_LOCAL_REBECCA_API SUPPORT_URL BOT_DELIVERY_MODE WEBHOOK_URL WEBHOOK_SECRET_TOKEN WEBHOOK_PORT WEBHOOK_PATH WEBHOOK_HOST WEBHOOK_HOST_PORT WEBHOOK_BIND_HOST PORT HEALTH_CHECK_PORT REBECCA_WEBHOOK_SECRET REBECCA_WEBHOOK_PATH WEBAPP_URL WEBAPP_PORT WEBAPP_HOST WEBAPP_HOST_PORT WEBAPP_BIND_HOST ADMIN_SESSION_SECRET BACKUP_ENCRYPTION_PASSPHRASE TRUST_PROXY CORS_ALLOW_ALL ADMIN_ALERT_COOLDOWN_MINUTES PRUNE_AUDIT_LOGS_DAYS PRUNE_SESSIONS_DAYS PRUNE_CHECKOUTS_DAYS PRUNE_FORAPP_DEPOSITS_DAYS PRUNE_BROADCASTS_DAYS PRUNE_BULK_GIFTS_DAYS PRUNE_SCHEDULED_DELETIONS_DAYS PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS PRUNE_NOTIFICATION_DELIVERIES_DAYS PRUNE_INVENTORY_RESERVATIONS_DAYS PRUNE_PENDING_USERNAME_GRANTS_DAYS PRUNE_CHANNEL_POSTS_DAYS PRUNE_RECONCILIATION_ISSUES_DAYS PRUNE_ANALYTICS_DAYS; do
     val="$(env_value_from_file "$file" "$k" 2>/dev/null || true)"
     if [[ -n "$val" && -z "${!k:-}" ]]; then
       printf -v "$k" '%s' "$val"
@@ -1119,6 +1172,12 @@ write_env_file() {
     printf 'REBECCA_ADMIN_PASSWORD=%s\n' "${REBECCA_ADMIN_PASSWORD:-}"
     printf 'REBECCA_SERVICE_ID=%s\n' "${REBECCA_SERVICE_ID:-1}"
     printf 'DEFAULT_LOCALE=%s\n' "$DEFAULT_LOCALE"
+    [[ -n "${TIMEZONE:-}" ]] && printf 'TIMEZONE=%s\n' "$TIMEZONE"
+    [[ -n "${LOG_LEVEL:-}" ]] && printf 'LOG_LEVEL=%s\n' "$LOG_LEVEL"
+    [[ -n "${EXTERNAL_APP_MODE:-}" ]] && printf 'EXTERNAL_APP_MODE=%s\n' "$EXTERNAL_APP_MODE"
+    [[ -n "${APP_BASE_PATH:-}" ]] && printf 'APP_BASE_PATH=%s\n' "$APP_BASE_PATH"
+    [[ -n "${WEBHOOK_AUTO_REGISTER:-}" ]] && printf 'WEBHOOK_AUTO_REGISTER=%s\n' "$WEBHOOK_AUTO_REGISTER"
+    [[ -n "${ALLOW_LOCAL_REBECCA_API:-}" ]] && printf 'ALLOW_LOCAL_REBECCA_API=%s\n' "$ALLOW_LOCAL_REBECCA_API"
     printf 'SUPPORT_URL=%s\n' "${SUPPORT_URL:-}"
     printf 'HEALTH_CHECK_PORT=%s\n' "${HEALTH_CHECK_PORT:-3001}"
     printf 'BOT_DELIVERY_MODE=%s\n' "$BOT_DELIVERY_MODE"
@@ -1150,6 +1209,11 @@ write_env_file() {
     [[ -n "${PRUNE_SCHEDULED_DELETIONS_DAYS:-}" ]] && printf 'PRUNE_SCHEDULED_DELETIONS_DAYS=%s\n' "$PRUNE_SCHEDULED_DELETIONS_DAYS"
     [[ -n "${PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS:-}" ]] && printf 'PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS=%s\n' "$PRUNE_TERMINAL_PAYMENT_ORDERS_DAYS"
     [[ -n "${PRUNE_NOTIFICATION_DELIVERIES_DAYS:-}" ]] && printf 'PRUNE_NOTIFICATION_DELIVERIES_DAYS=%s\n' "$PRUNE_NOTIFICATION_DELIVERIES_DAYS"
+    [[ -n "${PRUNE_INVENTORY_RESERVATIONS_DAYS:-}" ]] && printf 'PRUNE_INVENTORY_RESERVATIONS_DAYS=%s\n' "$PRUNE_INVENTORY_RESERVATIONS_DAYS"
+    [[ -n "${PRUNE_PENDING_USERNAME_GRANTS_DAYS:-}" ]] && printf 'PRUNE_PENDING_USERNAME_GRANTS_DAYS=%s\n' "$PRUNE_PENDING_USERNAME_GRANTS_DAYS"
+    [[ -n "${PRUNE_CHANNEL_POSTS_DAYS:-}" ]] && printf 'PRUNE_CHANNEL_POSTS_DAYS=%s\n' "$PRUNE_CHANNEL_POSTS_DAYS"
+    [[ -n "${PRUNE_RECONCILIATION_ISSUES_DAYS:-}" ]] && printf 'PRUNE_RECONCILIATION_ISSUES_DAYS=%s\n' "$PRUNE_RECONCILIATION_ISSUES_DAYS"
+    [[ -n "${PRUNE_ANALYTICS_DAYS:-}" ]] && printf 'PRUNE_ANALYTICS_DAYS=%s\n' "$PRUNE_ANALYTICS_DAYS"
   } > "$ENV_FILE"
   "${SUDO[@]}" chown "$INSTALL_OWNER:$(id -gn "$INSTALL_OWNER")" "$ENV_FILE"
   "${SUDO[@]}" chmod 600 "$ENV_FILE"
@@ -1203,6 +1267,9 @@ if [[ "$INSTALL_OWNER" != "root" ]]; then
   fi
 fi
 success "Docker & Compose are ready"
+
+# Decrypt & extract --from-backup now that SUDO/DOCKER and Docker Engine are ready
+prepare_backup_workspace
 
 INSTANCE_NAME="$(resolve_instance_name)"
 readonly INSTANCE_NAME
@@ -1270,8 +1337,8 @@ success "Installed /usr/local/bin/rsbot"
 step "5/5" "Building containers & launching stack"
 "${DOCKER[@]}" network inspect rsbot_mesh >/dev/null 2>&1 || "${DOCKER[@]}" network create rsbot_mesh >/dev/null 2>&1 || true
 "${DOCKER[@]}" volume inspect rsbot_registry >/dev/null 2>&1 || "${DOCKER[@]}" volume create rsbot_registry >/dev/null 2>&1 || true
-if [[ -n "$("${DOCKER[@]}" ps -q -f name=nodexia-caddy-1 2>/dev/null || true)" ]]; then
-  "${DOCKER[@]}" network connect rsbot_mesh nodexia-caddy-1 >/dev/null 2>&1 || true
+if [[ -n "${RSBOT_PROXY_CONTAINER:-}" && -n "$("${DOCKER[@]}" ps -q -f "name=${RSBOT_PROXY_CONTAINER}" 2>/dev/null || true)" ]]; then
+  "${DOCKER[@]}" network connect rsbot_mesh "$RSBOT_PROXY_CONTAINER" >/dev/null 2>&1 || true
 fi
 
 info "Building application image..."

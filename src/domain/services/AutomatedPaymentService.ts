@@ -406,12 +406,26 @@ export class AutomatedPaymentService {
 
     // Allow live NOWPayments verification even when locally marked `expired` so
     // late blockchain confirmations or missed IPNs (via `?NP_id=`) can settle cleanly.
-    const inquiryPaymentId = existing.externalPaymentId?.trim() || params.npPaymentId?.trim() || '';
+    // Also honor an explicit `?NP_id=` when switching coins on an unfunded waiting invoice.
+    const explicitNpId = params.npPaymentId?.trim() || '';
+    const existingProviderStatus = existing.providerStatus?.trim().toLowerCase() ?? '';
+    const canSwitchCoinOnInquiry =
+      Boolean(explicitNpId) &&
+      explicitNpId !== existing.externalPaymentId?.trim() &&
+      (existing.status === 'pending' || existing.status === 'expired') &&
+      (!existingProviderStatus ||
+        existingProviderStatus === 'waiting' ||
+        existingProviderStatus === 'expired' ||
+        existingProviderStatus === 'failed' ||
+        existingProviderStatus === 'refunded');
+    const inquiryPaymentId = canSwitchCoinOnInquiry
+      ? explicitNpId
+      : existing.externalPaymentId?.trim() || explicitNpId;
     if (existing.provider === 'nowpayments' && inquiryPaymentId) {
       try {
         const settled = await this.nowPayments.inquireAndSettleOrder(
           existing,
-          existing.externalPaymentId ? undefined : inquiryPaymentId
+          canSwitchCoinOnInquiry || !existing.externalPaymentId ? inquiryPaymentId : undefined
         );
         if (settled?.order) {
           return {

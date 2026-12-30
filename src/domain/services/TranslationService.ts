@@ -7,6 +7,7 @@
  * overrides; hardcoded defaults stay separate so a missing, deleted, or
  * temporarily unreadable row can never make a bot handler fail.
  */
+import crypto from 'node:crypto';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
   createPostgresNotificationListener,
@@ -39,11 +40,15 @@ export class TranslationService {
   /** Only committed DB overrides live here; defaults are never mutable cache state. */
   private cache = new Map<string, string>();
   private readonly defaultLocale: SupportedLocale;
+  private readonly instanceId = crypto.randomBytes(6).toString('hex');
   private reloadInFlight: Promise<boolean> | null = null;
   private refreshTimer: NodeJS.Timeout | null = null;
   private listenHandle: PostgresNotificationListenerHandle | null = null;
   private notifyDebounceTimer: NodeJS.Timeout | null = null;
   private lastLoadedAtMs: number | null = null;
+  /** Monotonic counter incremented on every local write so in-flight DB reloads never clobber fresher local edits. */
+  private mutationEpoch = 0;
+  private readonly keyMutationEpoch = new Map<string, number>();
 
   constructor(options: TranslationServiceOptions = {}) {
     this.defaultLocale = normalizeLocale(options.defaultLocale, DEFAULT_LOCALE);
@@ -62,17 +67,54 @@ export class TranslationService {
    * so brief database blips never silently reset runtime settings/packages/copy
    * back to stock defaults.
    */
-  async reloadCache(): Promise<boolean> {
+  async reloadCache(options: { silent?: boolean } = {}): Promise<boolean> {
     if (this.reloadInFlight) {
       return this.reloadInFlight;
     }
+    const isInitialLoad = this.lastLoadedAtMs === null;
+    const startEpoch = this.mutationEpoch;
     let run: Promise<boolean> | null = null;
     run = (async (): Promise<boolean> => {
       try {
         const rows = await getDb().select().from(settings);
-        this.cache = new Map(rows.map((row) => [row.key, row.value]));
+        const nextCache = new Map(rows.map((row) => [row.key, row.value]));
+
+        // Preserve any local writes committed while this SELECT was in flight.
+        if (this.mutationEpoch !== startEpoch) {
+          for (const [key, ep] of this.keyMutationEpoch) {
+            if (ep > startEpoch) {
+              if (this.cache.has(key)) {
+                nextCache.set(key, this.cache.get(key)!);
+              } else {
+                nextCache.delete(key);
+              }
+            }
+          }
+        }
+        // Prune mutation markers already captured by or older than this snapshot.
+        for (const [key, ep] of this.keyMutationEpoch) {
+          if (ep <= startEpoch) {
+            this.keyMutationEpoch.delete(key);
+          }
+        }
+
+        let changed = nextCache.size !== this.cache.size;
+        if (!changed) {
+          for (const [key, value] of nextCache) {
+            if (this.cache.get(key) !== value) {
+              changed = true;
+              break;
+            }
+          }
+        }
+
+        this.cache = nextCache;
         this.lastLoadedAtMs = Date.now();
-        logger.info({ overrides: this.cache.size }, 'Translation and settings cache loaded');
+        if (isInitialLoad || changed) {
+          logger.info({ overrides: this.cache.size }, 'Translation and settings cache loaded');
+        } else if (!options.silent) {
+          logger.debug({ overrides: this.cache.size }, 'Translation and settings cache unchanged');
+        }
         return true;
       } catch (err) {
         logger.error(
@@ -107,7 +149,7 @@ export class TranslationService {
       Math.trunc(options.intervalMs ?? DEFAULT_SETTINGS_REFRESH_INTERVAL_MS)
     );
     this.refreshTimer = setInterval(() => {
-      void this.reloadCache();
+      void this.reloadCache({ silent: true });
     }, intervalMs);
     this.refreshTimer.unref?.();
 
@@ -115,14 +157,22 @@ export class TranslationService {
       options.enableListenNotify !== false &&
       typeof createPostgresNotificationListener === 'function'
     ) {
-      this.listenHandle = await createPostgresNotificationListener(SETTINGS_NOTIFY_CHANNEL, () => {
-        if (this.notifyDebounceTimer) return;
-        this.notifyDebounceTimer = setTimeout(() => {
-          this.notifyDebounceTimer = null;
-          void this.reloadCache();
-        }, 150);
-        this.notifyDebounceTimer.unref?.();
-      }).catch(() => null);
+      const selfPrefix = `${this.instanceId}|`;
+      this.listenHandle = await createPostgresNotificationListener(
+        SETTINGS_NOTIFY_CHANNEL,
+        (payload) => {
+          // Ignore notifications emitted by this own process: local cache was already updated atomically.
+          if (typeof payload === 'string' && payload.startsWith(selfPrefix)) {
+            return;
+          }
+          if (this.notifyDebounceTimer) return;
+          this.notifyDebounceTimer = setTimeout(() => {
+            this.notifyDebounceTimer = null;
+            void this.reloadCache({ silent: true });
+          }, 150);
+          this.notifyDebounceTimer.unref?.();
+        }
+      ).catch(() => null);
     }
   }
 
@@ -146,8 +196,9 @@ export class TranslationService {
     try {
       const db = getDb();
       if (typeof (db as { execute?: unknown }).execute === 'function') {
+        const taggedPayload = `${this.instanceId}|${payload}`.slice(0, 120);
         void (db as { execute: (query: unknown) => Promise<unknown> })
-          .execute(sql`SELECT pg_notify(${SETTINGS_NOTIFY_CHANNEL}, ${payload.slice(0, 120)})`)
+          .execute(sql`SELECT pg_notify(${SETTINGS_NOTIFY_CHANNEL}, ${taggedPayload})`)
           .catch(() => undefined);
       }
     } catch {
@@ -354,6 +405,8 @@ export class TranslationService {
 
     const nextCache = new Map(this.cache);
     nextCache.set(key, value);
+    this.mutationEpoch += 1;
+    this.keyMutationEpoch.set(key, this.mutationEpoch);
     this.cache = nextCache;
     this.emitSettingsUpdatedNotification(key);
     logger.info({ key }, 'Setting persisted and local cache updated');
@@ -381,7 +434,11 @@ export class TranslationService {
     });
 
     const nextCache = new Map(this.cache);
-    for (const [key, value] of entries) nextCache.set(key, value);
+    this.mutationEpoch += 1;
+    for (const [key, value] of entries) {
+      nextCache.set(key, value);
+      this.keyMutationEpoch.set(key, this.mutationEpoch);
+    }
     this.cache = nextCache;
     this.emitSettingsUpdatedNotification(`bulk:${entries.length}`);
     logger.info({ count: entries.length }, 'Settings persisted and local cache updated');
@@ -392,6 +449,8 @@ export class TranslationService {
     await getDb().delete(settings).where(eq(settings.key, key));
     const nextCache = new Map(this.cache);
     nextCache.delete(key);
+    this.mutationEpoch += 1;
+    this.keyMutationEpoch.set(key, this.mutationEpoch);
     this.cache = nextCache;
     this.emitSettingsUpdatedNotification(`del:${key}`);
     logger.info({ key }, 'Setting override deleted and local cache updated');

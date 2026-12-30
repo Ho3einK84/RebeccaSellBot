@@ -1,8 +1,26 @@
 import esbuild from 'esbuild';
-import { readdir, writeFile } from 'node:fs/promises';
+import { readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { collectBuildVersionInfo } from './version-info.mjs';
+
+const PRESERVED_DIST_ENTRIES = new Set(['webapp', 'release']);
+
+async function cleanStaleBackendDist(distDir) {
+  try {
+    const entries = await readdir(distDir, { withFileTypes: true });
+    await Promise.all(
+      entries
+        .filter((entry) => !PRESERVED_DIST_ENTRIES.has(entry.name))
+        .map((entry) => rm(path.join(distDir, entry.name), { recursive: true, force: true }))
+    );
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      return;
+    }
+    throw err;
+  }
+}
 
 async function listTypeScriptFiles(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -16,6 +34,7 @@ async function listTypeScriptFiles(directory) {
   return files.flat();
 }
 
+await cleanStaleBackendDist('dist');
 const entryPoints = await listTypeScriptFiles('src');
 
 const enableSourcemap =

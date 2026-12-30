@@ -326,7 +326,27 @@ dc() {
   if [[ -f "$INSTANCE_DIR/docker-compose.override.yml" ]]; then
     compose_args+=(-f "$INSTANCE_DIR/docker-compose.override.yml")
   fi
-  "${DOCKER[@]}" compose "${compose_args[@]}" "$@"
+  if [[ "${DOCKER[0]:-}" == "sudo" ]]; then
+    sudo --preserve-env=APP_GIT_BRANCH,APP_GIT_SHA,APP_GIT_TAG,APP_GIT_COMMITS_AHEAD,APP_GIT_DIRTY,APP_BUILD_TIME \
+      docker compose "${compose_args[@]}" "$@"
+  else
+    "${DOCKER[@]}" compose "${compose_args[@]}" "$@"
+  fi
+}
+
+# Execute a command inside a container with PGPASSWORD delivered via a 0600 temp
+# env-file so `sudo env_reset` never strips credentials and passwords never enter argv.
+docker_exec_with_pgpassword() {
+  local db_password="$1"
+  shift
+  local pw_env rc=0
+  umask 077
+  pw_env="$(mktemp)"
+  chmod 600 "$pw_env"
+  printf 'PGPASSWORD=%s\n' "$db_password" > "$pw_env"
+  "${DOCKER[@]}" exec --env-file "$pw_env" "$@" || rc=$?
+  rm -f -- "$pw_env"
+  return "$rc"
 }
 
 show_failure_diagnostics() {
@@ -339,8 +359,8 @@ show_failure_diagnostics() {
 ensure_mesh_resources() {
   "${DOCKER[@]}" network inspect rsbot_mesh >/dev/null 2>&1 || "${DOCKER[@]}" network create rsbot_mesh >/dev/null 2>&1 || true
   "${DOCKER[@]}" volume inspect rsbot_registry >/dev/null 2>&1 || "${DOCKER[@]}" volume create rsbot_registry >/dev/null 2>&1 || true
-  if [[ -n "$("${DOCKER[@]}" ps -q -f name=nodexia-caddy-1 2>/dev/null || true)" ]]; then
-    "${DOCKER[@]}" network connect rsbot_mesh nodexia-caddy-1 >/dev/null 2>&1 || true
+  if [[ -n "${RSBOT_PROXY_CONTAINER:-}" && -n "$("${DOCKER[@]}" ps -q -f "name=${RSBOT_PROXY_CONTAINER}" 2>/dev/null || true)" ]]; then
+    "${DOCKER[@]}" network connect rsbot_mesh "$RSBOT_PROXY_CONTAINER" >/dev/null 2>&1 || true
   fi
 }
 
@@ -623,10 +643,22 @@ encrypt_backup_archive() {
   if command -v node >/dev/null 2>&1; then
     RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
       die "Failed to encrypt backup archive '$input_file'."
-  elif RSBOT_CRYPTO_PASSPHRASE="$passphrase" dc run --rm --no-deps -T -e RSBOT_CRYPTO_PASSPHRASE bot node -e "$node_stdio_script" < "$input_file" > "$output_file"; then
-    :
   else
-    die "Node.js is required on the host or bot container to encrypt RSBOTENC1 backup archives."
+    local crypto_work env_tmp
+    crypto_work="$(mktemp -d)"
+    chmod 700 "$crypto_work"
+    env_tmp="$crypto_work/pass.env"
+    printf 'RSBOT_CRYPTO_PASSPHRASE=%s\n' "$passphrase" > "$env_tmp"
+    chmod 600 "$env_tmp"
+    cp "$input_file" "$crypto_work/input.tar.gz"
+    chmod 600 "$crypto_work/input.tar.gz"
+    if ! dc run --rm --no-deps -T --env-file "$env_tmp" -v "$crypto_work:/work" bot \
+      node -e "$node_file_script" /work/input.tar.gz /work/output.enc; then
+      rm -rf -- "$crypto_work"
+      die "Node.js is required on the host or bot container to encrypt RSBOTENC1 backup archives."
+    fi
+    mv -f -- "$crypto_work/output.enc" "$output_file"
+    rm -rf -- "$crypto_work"
   fi
   chmod 0600 "$output_file"
 }
@@ -727,10 +759,22 @@ decrypt_backup_archive() {
   if command -v node >/dev/null 2>&1; then
     RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
       die "Failed to decrypt '$input_file'. Verify BACKUP_ENCRYPTION_PASSPHRASE."
-  elif RSBOT_CRYPTO_PASSPHRASE="$passphrase" dc run --rm --no-deps -T -e RSBOT_CRYPTO_PASSPHRASE bot node -e "$node_stdio_script" < "$input_file" > "$output_file"; then
-    :
   else
-    die "Node.js is required on the host or bot container to decrypt RSBOTENC1 backup archives."
+    local crypto_work env_tmp
+    crypto_work="$(mktemp -d)"
+    chmod 700 "$crypto_work"
+    env_tmp="$crypto_work/pass.env"
+    printf 'RSBOT_CRYPTO_PASSPHRASE=%s\n' "$passphrase" > "$env_tmp"
+    chmod 600 "$env_tmp"
+    cp "$input_file" "$crypto_work/input.enc"
+    chmod 600 "$crypto_work/input.enc"
+    if ! dc run --rm --no-deps -T --env-file "$env_tmp" -v "$crypto_work:/work" bot \
+      node -e "$node_file_script" /work/input.enc /work/output.tar.gz; then
+      rm -rf -- "$crypto_work"
+      die "Node.js is required on the host or bot container to decrypt RSBOTENC1 backup archives."
+    fi
+    mv -f -- "$crypto_work/output.tar.gz" "$output_file"
+    rm -rf -- "$crypto_work"
   fi
   chmod 0600 "$output_file"
 }
@@ -928,8 +972,18 @@ prune_old_backups() {
   [[ -d "$BACKUP_DIR" ]] || return 0
 
   shopt -s nullglob
-  local files=("$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.tar.gz.enc "$BACKUP_DIR"/*.dump)
+  local raw_files=("$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.tar.gz.enc "$BACKUP_DIR"/*.dump)
   shopt -u nullglob
+  # Never prune permanent safety backups taken before PostgreSQL major upgrades or restores.
+  local files=()
+  local candidate base_name
+  for candidate in "${raw_files[@]}"; do
+    base_name="$(basename "$candidate")"
+    case "$base_name" in
+      pre_pg*|pre_restore_*) continue ;;
+      *) files+=("$candidate") ;;
+    esac
+  done
   local total="${#files[@]}"
   if (( total <= keep )); then
     return 0
@@ -1279,7 +1333,7 @@ wait_for_postgres_container_ready() {
   local container="$1" db_user="$2" db_password="$3" db_name="$4" max_wait="${5:-60}"
   local i ready_val=""
   for (( i=0; i<max_wait; i++ )); do
-    ready_val="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT 1;" 2>/dev/null || true)"
+    ready_val="$(docker_exec_with_pgpassword "$db_password" "$container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT 1;" 2>/dev/null || true)"
     if [[ "$ready_val" == "1" ]]; then
       return 0
     fi
@@ -1429,7 +1483,7 @@ ensure_postgres_major_upgrade() {
 
   local running_old=false running_ver_num=""
   if [[ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$db_container" 2>/dev/null || true)" == "true" ]]; then
-    running_ver_num="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SHOW server_version_num;" 2>/dev/null || true)"
+    running_ver_num="$(docker_exec_with_pgpassword "$db_password" "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SHOW server_version_num;" 2>/dev/null || true)"
     if [[ "$running_ver_num" =~ ^[0-9]+$ ]] && (( running_ver_num / 10000 == old_major )); then
       running_old=true
     fi
@@ -1437,9 +1491,9 @@ ensure_postgres_major_upgrade() {
 
   if [[ "$running_old" == true ]]; then
     printf "Exporting PostgreSQL v%s database from running container '%s'...\n" "$old_major" "$db_container"
-    pre_table_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
-    pre_migration_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
-    PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" pg_dump -Fc --no-owner --no-privileges -h 127.0.0.1 -U "$db_user" "$db_name" > "$upgrade_work/upgrade.dump"
+    pre_table_count="$(docker_exec_with_pgpassword "$db_password" "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+    pre_migration_count="$(docker_exec_with_pgpassword "$db_password" "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
+    docker_exec_with_pgpassword "$db_password" "$db_container" pg_dump -Fc --no-owner --no-privileges -h 127.0.0.1 -U "$db_user" "$db_name" > "$upgrade_work/upgrade.dump"
     "${DOCKER[@]}" exec -i "$db_container" pg_restore --list < "$upgrade_work/upgrade.dump" >/dev/null
   else
     printf "Starting temporary PostgreSQL v%s exporter for volume '%s'...\n" "$old_major" "$pg_volume"
@@ -1455,17 +1509,24 @@ ensure_postgres_major_upgrade() {
       mount_args=(-v "${pg_volume}:/var/lib/postgresql" -e "PGDATA=/var/lib/postgresql/${old_subdir}/docker")
     fi
     temp_old_db="${INSTANCE}_pg${old_major}_upgrade_$$"
-    POSTGRES_PASSWORD="$db_password" "${DOCKER[@]}" run -d --name "$temp_old_db" --network none \
-      -e "POSTGRES_USER=$db_user" \
-      -e POSTGRES_PASSWORD \
-      -e "POSTGRES_DB=$db_name" \
+    local temp_pg_env="$upgrade_work/temp_pg.env"
+    umask 077
+    {
+      printf 'POSTGRES_USER=%s\n' "$db_user"
+      printf 'POSTGRES_PASSWORD=%s\n' "$db_password"
+      printf 'POSTGRES_DB=%s\n' "$db_name"
+    } > "$temp_pg_env"
+    chmod 600 "$temp_pg_env"
+    "${DOCKER[@]}" run -d --name "$temp_old_db" --network none \
+      --env-file "$temp_pg_env" \
       "${mount_args[@]}" \
       "$old_image" >/dev/null
+    rm -f -- "$temp_pg_env"
     wait_for_postgres_container_ready "$temp_old_db" "$db_user" "$db_password" "$db_name" 60 ||
       fail_pg_upgrade "Temporary PostgreSQL v${old_major} container did not become ready for export."
-    pre_table_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$temp_old_db" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
-    pre_migration_count="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$temp_old_db" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
-    PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$temp_old_db" pg_dump -Fc --no-owner --no-privileges -h 127.0.0.1 -U "$db_user" "$db_name" > "$upgrade_work/upgrade.dump"
+    pre_table_count="$(docker_exec_with_pgpassword "$db_password" "$temp_old_db" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+    pre_migration_count="$(docker_exec_with_pgpassword "$db_password" "$temp_old_db" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SELECT count(*) FROM drizzle.__drizzle_migrations;" 2>/dev/null || printf '0')"
+    docker_exec_with_pgpassword "$db_password" "$temp_old_db" pg_dump -Fc --no-owner --no-privileges -h 127.0.0.1 -U "$db_user" "$db_name" > "$upgrade_work/upgrade.dump"
     "${DOCKER[@]}" exec -i "$temp_old_db" pg_restore --list < "$upgrade_work/upgrade.dump" >/dev/null
     "${DOCKER[@]}" stop "$temp_old_db" >/dev/null 2>&1 || true
     "${DOCKER[@]}" rm -f "$temp_old_db" >/dev/null 2>&1 || true
@@ -1506,7 +1567,7 @@ ensure_postgres_major_upgrade() {
     fail_pg_upgrade "New PostgreSQL v${target_major} container did not become ready."
 
   local new_ver_num=""
-  new_ver_num="$(PGPASSWORD="$db_password" "${DOCKER[@]}" exec -e PGPASSWORD "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SHOW server_version_num;")"
+  new_ver_num="$(docker_exec_with_pgpassword "$db_password" "$db_container" psql -h 127.0.0.1 -U "$db_user" -d "$db_name" -t -A -c "SHOW server_version_num;")"
   if [[ ! "$new_ver_num" =~ ^[0-9]+$ ]] || (( new_ver_num / 10000 != target_major )); then
     fail_pg_upgrade "Expected PostgreSQL v${target_major} after startup, got server_version_num='${new_ver_num:-unknown}'."
   fi

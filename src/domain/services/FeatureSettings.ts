@@ -529,16 +529,41 @@ export function referralAntiFraudEnabled(settings: SettingReader): boolean {
   return value !== 'false' && value !== '0';
 }
 
+export const REFERRAL_BURST_MAX_SIGNUPS_MIN = 2;
+export const REFERRAL_BURST_MAX_SIGNUPS_MAX = 500;
+export const REFERRAL_BURST_WINDOW_MINUTES_MIN = 1;
+export const REFERRAL_BURST_WINDOW_MINUTES_MAX = 1_440;
+export const REFERRAL_IDLE_MIN_INVITED_MIN = 2;
+export const REFERRAL_IDLE_MIN_INVITED_MAX = 1_000;
+
 export function referralBurstMaxSignups(settings: SettingReader, fallback = 5): number {
-  return parseBoundedIntSetting(settings, 'referral_burst_max_signups', fallback, 2, 100);
+  return parseBoundedIntSetting(
+    settings,
+    'referral_burst_max_signups',
+    fallback,
+    REFERRAL_BURST_MAX_SIGNUPS_MIN,
+    REFERRAL_BURST_MAX_SIGNUPS_MAX
+  );
 }
 
 export function referralBurstWindowMinutes(settings: SettingReader, fallback = 60): number {
-  return parseBoundedIntSetting(settings, 'referral_burst_window_minutes', fallback, 5, 1_440);
+  return parseBoundedIntSetting(
+    settings,
+    'referral_burst_window_minutes',
+    fallback,
+    REFERRAL_BURST_WINDOW_MINUTES_MIN,
+    REFERRAL_BURST_WINDOW_MINUTES_MAX
+  );
 }
 
 export function referralIdleMinInvited(settings: SettingReader, fallback = 10): number {
-  return parseBoundedIntSetting(settings, 'referral_idle_min_invited', fallback, 3, 1_000);
+  return parseBoundedIntSetting(
+    settings,
+    'referral_idle_min_invited',
+    fallback,
+    REFERRAL_IDLE_MIN_INVITED_MIN,
+    REFERRAL_IDLE_MIN_INVITED_MAX
+  );
 }
 
 // ── v0.9.5 Automated Daily Report, Report Group, Tutorials & Next Plans ──────

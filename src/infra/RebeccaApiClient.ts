@@ -1082,13 +1082,10 @@ export class RebeccaApiClient {
   }
 
   private invalidateToken(failedToken?: string): void {
-    // Compare tokens before invalidating so concurrent 401 handlers never wipe a
-    // freshly refreshed token obtained by another request.
-    if (
-      failedToken !== undefined &&
-      this.accessToken !== null &&
-      this.accessToken !== failedToken
-    ) {
+    // Compare tokens before invalidating so concurrent 401 handlers neither wipe
+    // a freshly refreshed token nor cancel an in-flight refresh (when `accessToken`
+    // is already null) and trigger a parallel /api/admin/token login storm.
+    if (failedToken !== undefined && this.accessToken !== failedToken) {
       return;
     }
     this.accessToken = null;

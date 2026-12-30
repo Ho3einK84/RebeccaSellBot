@@ -56,8 +56,24 @@ jobs:
       - name: Verify Drizzle schema & migration journal
         run: npm run db:check
 
-      - name: Verify runtime ZIP packaging & manifest
-        run: npm run package:runtime
+      - name: Verify runtime ZIP packaging, manifest & extract smoke-test
+        env:
+          REQUIRE_RELEASE_SIGNATURE: '0'
+        run: |
+          set -euo pipefail
+          npm run package:runtime
+          zip_path="$(ls dist/release/rebeccasellbot-*.zip | head -n 1)"
+          test -f "$zip_path"
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          unzip -q "$zip_path" -d "$smoke_dir"
+          (
+            cd "$smoke_dir"
+            npm ci --omit=dev --ignore-scripts
+            node -e 'import("./dist/infra/appVersion.js").then((m) => console.log("CI ZIP smoke ok:", m.getAppVersionInfo().fullVersion))'
+            test -f "dist/index.js"
+            test -f "dist/webapp/public/index.html"
+          )
 
       - name: Check deployment scripts
         run: bash -n install.sh scripts/rsbot

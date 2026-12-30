@@ -804,11 +804,30 @@ export class ReportGroupService {
       return dbIntegerToSafeNumber(row?.total ?? 0, `daily_${provider}`);
     };
 
+    const sumStandaloneForAppDeposits = async (from: Date, to: Date): Promise<number> => {
+      const [row] = await db
+        .select({
+          total: sql<number>`coalesce(sum(coalesce(${forappDeposits.amountToman}, floor(${forappDeposits.amountRial} / 10))), 0)`,
+        })
+        .from(forappDeposits)
+        .where(
+          and(
+            eq(forappDeposits.status, 'manual_matched'),
+            isNull(forappDeposits.matchedOrderId),
+            gte(forappDeposits.updatedAt, from),
+            lt(forappDeposits.updatedAt, to)
+          )
+        );
+      return dbIntegerToSafeNumber(row?.total ?? 0, 'daily_forapp_standalone');
+    };
+
     const [
       manualReceipts,
       prevManualReceipts,
-      forapp,
-      prevForapp,
+      forappOrders,
+      prevForappOrders,
+      forappStandalone,
+      prevForappStandalone,
       nowpayments,
       prevNowpayments,
       intentRows,
@@ -825,6 +844,8 @@ export class ReportGroupService {
       sumReceipts(prevStart, prevEnd),
       sumOrdersByProvider('forapp_card', windowStart, windowEnd),
       sumOrdersByProvider('forapp_card', prevStart, prevEnd),
+      sumStandaloneForAppDeposits(windowStart, windowEnd),
+      sumStandaloneForAppDeposits(prevStart, prevEnd),
       sumOrdersByProvider('nowpayments', windowStart, windowEnd),
       sumOrdersByProvider('nowpayments', prevStart, prevEnd),
       db
@@ -891,6 +912,8 @@ export class ReportGroupService {
         .where(eq(referralFraudFlags.status, 'open')),
     ]);
 
+    const forapp = forappOrders + forappStandalone;
+    const prevForapp = prevForappOrders + prevForappStandalone;
     const total = manualReceipts + forapp + nowpayments;
     const prevTotal = prevManualReceipts + prevForapp + prevNowpayments;
 

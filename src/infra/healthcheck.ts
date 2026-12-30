@@ -187,7 +187,8 @@ async function handleHealthRequest(
     );
 
     if (pathname === '/health' || pathname === '/healthz') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const statusCode = snapshot.state === 'failed' ? 503 : 200;
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
       res.end(body);
       return;
     }

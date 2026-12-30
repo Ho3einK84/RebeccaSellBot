@@ -309,12 +309,20 @@ function main() {
   fs.writeFileSync(manifestPath, manifestBytes);
 
   const rawSigningKey = process.env.RELEASE_SIGNING_PRIVATE_KEY?.trim();
+  const isPrerelease = version.includes('-');
+  const requireSignature =
+    process.env.REQUIRE_RELEASE_SIGNATURE === '1' ||
+    (process.env.CI === 'true' && !isPrerelease && process.env.REQUIRE_RELEASE_SIGNATURE !== '0');
   let signed = false;
   if (rawSigningKey) {
     const privateKey = parseEd25519PrivateKey(rawSigningKey);
     const signature = crypto.sign(null, manifestBytes, privateKey).toString('base64');
     fs.writeFileSync(path.join(releaseDir, 'manifest.json.sig'), `${signature}\n`, 'utf8');
     signed = true;
+  } else if (requireSignature) {
+    throw new Error(
+      `RELEASE_SIGNING_PRIVATE_KEY is required to sign stable release v${version} (set REQUIRE_RELEASE_SIGNATURE=0 only for local unsigned dry-runs).`
+    );
   }
 
   const sizeKiB = (zipBuffer.length / 1024).toFixed(1);

@@ -94,6 +94,8 @@ function daysAgo(now: Date, days: number): Date {
 
 interface PruneRule {
   table: string;
+  /** Optional per-table cap (e.g. parent tables with ON DELETE CASCADE). */
+  maxBatchSize?: number;
   deleteBatch: (batchSize: number) => Promise<number>;
 }
 
@@ -209,9 +211,9 @@ export async function runDataPruningSweep(
       // Deleting terminal broadcast_jobs cascades cleanly to broadcast_recipients;
       // cap parent batch size tightly so ON DELETE CASCADE stays well within statement_timeout.
       table: 'broadcast_jobs',
+      maxBatchSize: 25,
       deleteBatch: async (limit) => {
         const cutoff = daysAgo(now, cfg.broadcastsDays);
-        const cascadeLimit = Math.min(limit, 25);
         return extractDeletedRowCount(
           await db.execute(sql`
             DELETE FROM "broadcast_jobs"
@@ -219,7 +221,7 @@ export async function runDataPruningSweep(
               SELECT ctid FROM "broadcast_jobs"
               WHERE "status" IN ('completed', 'failed', 'cancelled')
                 AND "updated_at" < ${cutoff}
-              LIMIT ${cascadeLimit}
+              LIMIT ${limit}
             )
           `)
         );
@@ -229,9 +231,9 @@ export async function runDataPruningSweep(
       // Deleting terminal bulk_gift_jobs cascades cleanly to bulk_gift_items;
       // cap parent batch size tightly so ON DELETE CASCADE stays well within statement_timeout.
       table: 'bulk_gift_jobs',
+      maxBatchSize: 25,
       deleteBatch: async (limit) => {
         const cutoff = daysAgo(now, cfg.bulkGiftsDays);
-        const cascadeLimit = Math.min(limit, 25);
         return extractDeletedRowCount(
           await db.execute(sql`
             DELETE FROM "bulk_gift_jobs"
@@ -239,7 +241,7 @@ export async function runDataPruningSweep(
               SELECT ctid FROM "bulk_gift_jobs"
               WHERE "status" IN ('completed', 'failed', 'cancelled')
                 AND "updated_at" < ${cutoff}
-              LIMIT ${cascadeLimit}
+              LIMIT ${limit}
             )
           `)
         );
@@ -452,15 +454,19 @@ export async function runDataPruningSweep(
     attemptedTables += 1;
     let tableDeleted = 0;
     try {
+      const effectiveBatchSize =
+        rule.maxBatchSize !== undefined
+          ? Math.min(cfg.batchSize, rule.maxBatchSize)
+          : cfg.batchSize;
       for (let batch = 0; batch < cfg.maxBatchesPerTable; batch += 1) {
         if (signal?.aborted) {
           aborted = true;
           break;
         }
-        const deleted = await rule.deleteBatch(cfg.batchSize);
+        const deleted = await rule.deleteBatch(effectiveBatchSize);
         tableDeleted += deleted;
         totalDeleted += deleted;
-        if (deleted < cfg.batchSize) {
+        if (deleted < effectiveBatchSize) {
           break;
         }
       }

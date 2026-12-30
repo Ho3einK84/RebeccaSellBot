@@ -21,6 +21,8 @@ export function initDatabase(connectionString: string, maxPoolSize = 20) {
     max: maxPoolSize,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     statement_timeout: DEFAULT_STATEMENT_TIMEOUT_MS,
     idle_in_transaction_session_timeout: DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS,
     options: '-c TimeZone=UTC',
@@ -111,6 +113,8 @@ export async function createPostgresNotificationListener(
     const client = new Client({
       connectionString: connStr,
       connectionTimeoutMillis: 5_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
       options: '-c TimeZone=UTC',
     });
 
@@ -160,9 +164,11 @@ export async function createPostgresNotificationListener(
   try {
     await connectAndListen();
   } catch (err) {
-    closed = true;
-    logger.warn({ err, channel }, 'Failed to start PostgreSQL LISTEN client');
-    return null;
+    logger.warn(
+      { err, channel },
+      'Failed to start PostgreSQL LISTEN client on initial attempt; scheduling reconnect'
+    );
+    scheduleReconnect();
   }
 
   return {

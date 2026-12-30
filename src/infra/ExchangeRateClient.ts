@@ -112,8 +112,12 @@ export class ExchangeRateClient {
       return Date.now() - result.fetchedAt.getTime() <= maxStaleAgeMs ? result : null;
     }
 
+    // Only use cached rate as circuit-breaker baseline while it is still within
+    // the valid stale window; an expired cache must never permanently lock out
+    // pricing after a real >35% market move or prolonged downtime.
+    const validBaselineCache = this.getValidStaleCache(now, maxStaleAgeMs);
     const baselineRate =
-      this.cached?.value.rateToman ??
+      validBaselineCache?.rateToman ??
       (options.anchorRateToman !== undefined && isSaneTomanRate(options.anchorRateToman)
         ? options.anchorRateToman
         : this.anchorRateToman);
@@ -136,6 +140,7 @@ export class ExchangeRateClient {
       { name: 'wallex', run: () => this.fetchWallexUsdtToman() },
       { name: 'tgju', run: () => this.fetchTgjuUsdtToman() },
     ];
+    const deviationRejected: Array<{ name: string; rate: number }> = [];
 
     for (const provider of providers) {
       try {
@@ -144,6 +149,7 @@ export class ExchangeRateClient {
           if (baselineRate !== null) {
             const deviation = Math.abs(rate - baselineRate) / baselineRate;
             if (deviation > this.maxDeviationRatio) {
+              deviationRejected.push({ name: provider.name, rate });
               logger.warn(
                 {
                   provider: provider.name,
@@ -173,6 +179,40 @@ export class ExchangeRateClient {
           { provider: provider.name, err: err instanceof Error ? err.message : String(err) },
           'Exchange rate provider fetch failed; trying next source'
         );
+      }
+    }
+
+    // Cross-provider consensus override: if >=2 independent exchanges agree within
+    // 10% on a new market rate outside the old ±35% baseline, accept the consensus
+    // so genuine macro currency swings never deadlock USD pricing.
+    if (deviationRejected.length >= 2) {
+      for (let i = 0; i < deviationRejected.length; i++) {
+        for (let j = i + 1; j < deviationRejected.length; j++) {
+          const a = deviationRejected[i]!;
+          const b = deviationRejected[j]!;
+          const spread = Math.abs(a.rate - b.rate) / Math.min(a.rate, b.rate);
+          if (spread <= 0.1) {
+            const completedAtMs = Date.now();
+            const consensusRate = Math.round((a.rate + b.rate) / 2);
+            const result: LiveUsdRateResult = {
+              rateToman: consensusRate,
+              provider: `${a.name}+${b.name}`,
+              fetchedAt: new Date(completedAtMs),
+            };
+            logger.warn(
+              {
+                providers: [a.name, b.name],
+                rates: [a.rate, b.rate],
+                consensusRate,
+                previousBaseline: baselineRate,
+              },
+              'Exchange rate accepted via multi-provider consensus after >35% market move'
+            );
+            this.cached = { value: result, expiresAtMs: completedAtMs + this.cacheTtlMs };
+            this.failureBackoffUntilMs = 0;
+            return result;
+          }
+        }
       }
     }
 

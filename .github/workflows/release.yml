@@ -11,9 +11,23 @@ permissions:
 
 jobs:
   release:
-    name: Publish GitHub Release
+    name: Verify, Smoke-Test & Publish GitHub Release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: rsbot_test
+          POSTGRES_PASSWORD: rsbot_test
+          POSTGRES_DB: rsbot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rsbot_test -d rsbot_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -24,6 +38,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 26.15.0
+          cache: npm
 
       - name: Validate tag matches package.json version
         env:
@@ -41,11 +56,23 @@ jobs:
             console.log(`Validated release tag ${tag} matches package.json (${pkg.version}).`);
           '
 
-      - name: Validate architecture and documentation version sync
-        run: node scripts/check-architecture.mjs
-
       - name: Install dependencies
         run: npm ci
+
+      - name: Run full verification suite (typecheck, lint, format, unit tests, architecture)
+        run: npm run verify
+
+      - name: Verify Drizzle schema & migration journal
+        run: npm run db:check
+
+      - name: Validate deployment shell scripts
+        run: bash -n install.sh scripts/rsbot
+
+      - name: Run PostgreSQL 19 integration tests
+        env:
+          TEST_DATABASE_URL: postgres://rsbot_test:rsbot_test@127.0.0.1:5432/rsbot_test
+          REQUIRE_INTEGRATION_DB: '1'
+        run: npm run test:integration
 
       - name: Build production runtime
         env:
@@ -55,7 +82,44 @@ jobs:
       - name: Package runtime ZIP and release manifest
         env:
           RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
-        run: npm run package:runtime
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG_NAME" != *-* ]]; then
+            export REQUIRE_RELEASE_SIGNATURE=1
+          fi
+          npm run package:runtime
+
+      - name: Smoke-test packaged runtime ZIP (extract + npm ci --omit=dev + module load)
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          zip_path="dist/release/rebeccasellbot-${version}.zip"
+          manifest_path="dist/release/manifest.json"
+          test -f "$zip_path"
+          test -f "$manifest_path"
+          if [[ "$TAG_NAME" != *-* ]]; then
+            test -s "dist/release/manifest.json.sig"
+          fi
+          expected_sha="$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).sha256);' "$manifest_path")"
+          actual_sha="$(sha256sum "$zip_path" | awk '{print $1}')"
+          if [[ "$expected_sha" != "$actual_sha" ]]; then
+            echo "Manifest SHA-256 mismatch: expected $expected_sha got $actual_sha" >&2
+            exit 1
+          fi
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          unzip -q "$zip_path" -d "$smoke_dir"
+          (
+            cd "$smoke_dir"
+            npm ci --omit=dev --ignore-scripts
+            node -e 'import("./dist/infra/appVersion.js").then((m) => { const info = m.getAppVersionInfo(); console.log("Smoke-test loaded version:", info.fullVersion); })'
+            test -f "dist/index.js"
+            test -f "dist/infra/migrate.js"
+            test -f "dist/webapp/public/index.html"
+            test -d "drizzle"
+          )
 
       - name: Extract release notes from CHANGELOG.md
         env:
@@ -104,7 +168,13 @@ jobs:
             "dist/release/rebeccasellbot-${version}.zip"
             "dist/release/manifest.json"
           )
-          if [[ -f "dist/release/manifest.json.sig" ]]; then
+          if [[ "$TAG_NAME" != *-* ]]; then
+            if [[ ! -s "dist/release/manifest.json.sig" ]]; then
+              echo "Refusing to publish unsigned stable release $TAG_NAME: dist/release/manifest.json.sig is missing." >&2
+              exit 1
+            fi
+            assets+=("dist/release/manifest.json.sig")
+          elif [[ -f "dist/release/manifest.json.sig" ]]; then
             assets+=("dist/release/manifest.json.sig")
           fi
 

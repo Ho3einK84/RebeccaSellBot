@@ -1110,8 +1110,8 @@ export class RebeccaService {
           if (parsed !== null && parsed > highest) highest = parsed;
         }
       }
-      offset += limit;
-      if (offset >= res.total) break;
+      offset += res.users.length;
+      if (res.users.length === 0 || offset >= res.total) break;
     }
 
     return highest;
@@ -1141,8 +1141,8 @@ export class RebeccaService {
           }
         }
       }
-      offset += limit;
-      if (offset >= res.total) return highest;
+      offset += res.users.length;
+      if (res.users.length === 0 || offset >= res.total) return highest;
     }
   }
 

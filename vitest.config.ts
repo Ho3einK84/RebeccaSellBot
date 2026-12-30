@@ -55,11 +55,11 @@ export default defineConfig({
         'webapp/src/shared/components/liquid-glass/**',
       ],
       thresholds: {
-        // Whole-repository floor. Calibrated in Phase 3 verification; never lower silently.
-        statements: 34,
-        branches: 31,
-        functions: 37,
-        lines: 36,
+        // Whole-repository floor calibrated for v1.0.0 stabilization; never lower silently.
+        statements: 50,
+        branches: 42,
+        functions: 41,
+        lines: 52,
       },
     },
   },
