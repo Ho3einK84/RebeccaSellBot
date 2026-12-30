@@ -46,6 +46,8 @@ export const EN_TEXTS: Record<string, string> = {
   tx_type_transfer_sent: 'Transfer Sent',
   tx_type_transfer_received: 'Transfer Received',
   tx_type_lucky_wheel: 'Lucky Wheel Prize',
+  tx_type_purchase_gift: 'Purchase Gift',
+  tx_type_purchase_gift_clawback: 'Purchase Gift Clawback',
   shop_title: 'Service Shop',
   shop_subtitle: 'Choose the plan that fits your needs',
   shop_category_subtitle: 'Available plans in this category',

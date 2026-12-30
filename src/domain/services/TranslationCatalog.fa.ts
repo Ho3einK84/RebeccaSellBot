@@ -45,6 +45,8 @@ export const FA_TEXTS: Record<string, string> = {
   tx_type_transfer_sent: 'انتقال به کاربر دیگر',
   tx_type_transfer_received: 'دریافت از کاربر دیگر',
   tx_type_lucky_wheel: 'جایزه گردونه شانس',
+  tx_type_purchase_gift: 'هدیه خرید',
+  tx_type_purchase_gift_clawback: 'بازپس‌گیری هدیه خرید',
   shop_title: 'فروشگاه سرویس',
   shop_subtitle: 'بستهٔ مناسب خود را انتخاب کنید',
   shop_category_subtitle: 'بسته‌های فعال این دسته‌بندی',

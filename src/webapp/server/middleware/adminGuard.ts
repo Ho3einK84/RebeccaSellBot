@@ -25,18 +25,24 @@ function extractBearerToken(authorization: string | undefined): string | undefin
 }
 
 /**
- * Verifies the session cookie first, falling back to `Authorization: Bearer` if
- * the cookie is absent, expired, or pre-rotation. Query-string `?token=` is
- * intentionally unsupported to prevent token leaks in logs/Referrer.
+ * Verifies an explicit `Authorization: Bearer` header first, falling back to
+ * the `session` cookie if Bearer is absent, expired, or pre-rotation. This ensures
+ * a stale cookie can never shadow a fresh explicit Bearer token on either
+ * `authGuard` or `adminGuardWithCheck`. Query-string `?token=` is intentionally
+ * unsupported to prevent token leaks in logs/Referrer.
  */
 async function verifyCandidateSessions(request: FastifyRequest): Promise<WebAppSession[]> {
   const candidates: string[] = [];
-  if (typeof request.cookies?.session === 'string' && request.cookies.session.length > 0) {
-    candidates.push(request.cookies.session);
-  }
   const bearer = extractBearerToken(request.headers.authorization);
-  if (bearer && bearer !== candidates[0]) {
+  if (bearer) {
     candidates.push(bearer);
+  }
+  if (
+    typeof request.cookies?.session === 'string' &&
+    request.cookies.session.length > 0 &&
+    request.cookies.session !== bearer
+  ) {
+    candidates.push(request.cookies.session);
   }
 
   const valid: WebAppSession[] = [];

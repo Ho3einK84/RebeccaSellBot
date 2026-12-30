@@ -246,6 +246,25 @@ export function registerAdminReceiptManagementRoutes(
         await ts.updateSetting('receipt_notify_admins', val);
       }
 
+      const updatedKeys: string[] = [];
+      if (typeof enabled === 'boolean') updatedKeys.push('receipt_notify_enabled');
+      if (mode === 'full' || mode === 'simple') updatedKeys.push('receipt_notify_mode');
+      if (duplicatePolicy === 'warn' || duplicatePolicy === 'block') {
+        updatedKeys.push('receipt_duplicate_policy');
+      }
+      if (Array.isArray(admins)) updatedKeys.push('receipt_notify_admins');
+      if (updatedKeys.length > 0 && typeof services.userService.recordAdminAction === 'function') {
+        await services.userService
+          .recordAdminAction({
+            actorTelegramId: request.userSession!.telegramId,
+            action: 'admin_update_receipt_settings',
+            entityType: 'setting',
+            entityId: 'receipt_settings',
+            metadata: { keys: updatedKeys },
+          })
+          .catch(() => undefined);
+      }
+
       return reply.code(200).send({ success: true });
     }
   );

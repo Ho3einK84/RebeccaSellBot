@@ -2891,6 +2891,9 @@ function createEngine(): GlassEngine | null {
     wake()
   }
 
+  const listenerController = new AbortController()
+  const listenerSignal = listenerController.signal
+
   window.addEventListener(
     'pointermove',
     (e) => {
@@ -2901,13 +2904,17 @@ function createEngine(): GlassEngine | null {
       pointer.moved = true
       wake()
     },
-    { passive: true },
+    { passive: true, signal: listenerSignal },
   )
-  document.documentElement.addEventListener('pointerleave', () => {
-    pointer.active = false
-    pointer.moved = true
-    wake()
-  })
+  document.documentElement.addEventListener(
+    'pointerleave',
+    () => {
+      pointer.active = false
+      pointer.moved = true
+      wake()
+    },
+    { signal: listenerSignal },
+  )
   // Pull (PULL): a press holds the innermost glass under it that asks to be pulled, and it is
   // followed over the whole window until it lets go.
   window.addEventListener(
@@ -2938,7 +2945,7 @@ function createEngine(): GlassEngine | null {
       held.held = true
       wake()
     },
-    { passive: true, capture: true },
+    { passive: true, capture: true, signal: listenerSignal },
   )
   window.addEventListener(
     'pointermove',
@@ -2950,7 +2957,7 @@ function createEngine(): GlassEngine | null {
         wake()
       }
     },
-    { passive: true, capture: true },
+    { passive: true, capture: true, signal: listenerSignal },
   )
   const unhold = (e: PointerEvent) => {
     for (const [v, p] of pulls) {
@@ -2959,8 +2966,8 @@ function createEngine(): GlassEngine | null {
       wake()
     }
   }
-  window.addEventListener('pointerup', unhold, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unhold, { passive: true, capture: true })
+  window.addEventListener('pointerup', unhold, { passive: true, capture: true, signal: listenerSignal })
+  window.addEventListener('pointercancel', unhold, { passive: true, capture: true, signal: listenerSignal })
   // Pointer light (LIGHT): where the lighting pointer is, what it is over and whether it is held.
   // Which glass that lights is decided when each glass is drawn, so every change asks for a frame.
   const lightMoved = () => {
@@ -2977,7 +2984,7 @@ function createEngine(): GlassEngine | null {
       beam.over = e.target
       lightMoved()
     },
-    { passive: true, capture: true },
+    { passive: true, capture: true, signal: listenerSignal },
   )
   window.addEventListener(
     'pointerdown',
@@ -2989,7 +2996,7 @@ function createEngine(): GlassEngine | null {
       beam.id = e.pointerId
       lightMoved()
     },
-    { passive: true, capture: true },
+    { passive: true, capture: true, signal: listenerSignal },
   )
   const lift = (e: PointerEvent) => {
     if (e.pointerId !== beam.id) return
@@ -2997,8 +3004,8 @@ function createEngine(): GlassEngine | null {
     for (const s of lights.values()) s.press = false
     lightMoved()
   }
-  window.addEventListener('pointerup', lift, { passive: true, capture: true })
-  window.addEventListener('pointercancel', lift, { passive: true, capture: true })
+  window.addEventListener('pointerup', lift, { passive: true, capture: true, signal: listenerSignal })
+  window.addEventListener('pointercancel', lift, { passive: true, capture: true, signal: listenerSignal })
   // A button's flash (GLOW): a press lights the innermost button under it where it lands, and
   // holds it until that pointer lets go; Space or Enter lights the focused button's centre.
   window.addEventListener(
@@ -3022,7 +3029,7 @@ function createEngine(): GlassEngine | null {
       const f = hit && flash(hit, e.clientX, e.clientY, hit.button === true ? undefined : (chosen ?? undefined))
       if (f) f.by = e.pointerId
     },
-    { passive: true, capture: true },
+    { passive: true, capture: true, signal: listenerSignal },
   )
   const unflash = (e: PointerEvent) => {
     for (const f of flashes.values()) {
@@ -3031,8 +3038,8 @@ function createEngine(): GlassEngine | null {
       wake()
     }
   }
-  window.addEventListener('pointerup', unflash, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unflash, { passive: true, capture: true })
+  window.addEventListener('pointerup', unflash, { passive: true, capture: true, signal: listenerSignal })
+  window.addEventListener('pointercancel', unflash, { passive: true, capture: true, signal: listenerSignal })
   const flashKey = (e: KeyboardEvent) => {
     if (e.key !== ' ' && e.key !== 'Enter') return
     const down = e.type === 'keydown'
@@ -3067,15 +3074,15 @@ function createEngine(): GlassEngine | null {
     }
     wake()
   }
-  window.addEventListener('keydown', flashKey, true)
-  window.addEventListener('keyup', flashKey, true)
+  window.addEventListener('keydown', flashKey, { capture: true, signal: listenerSignal })
+  window.addEventListener('keyup', flashKey, { capture: true, signal: listenerSignal })
   window.addEventListener(
     'focusout',
     () => {
       for (const f of flashes.values()) f.key = false
       wake()
     },
-    true,
+    { capture: true, signal: listenerSignal },
   )
   // Space or Enter on the focused control lights the middle of its glass while the key is down.
   const key = (e: KeyboardEvent) => {
@@ -3093,15 +3100,15 @@ function createEngine(): GlassEngine | null {
     }
     wake()
   }
-  window.addEventListener('keydown', key, true)
-  window.addEventListener('keyup', key, true)
+  window.addEventListener('keydown', key, { capture: true, signal: listenerSignal })
+  window.addEventListener('keyup', key, { capture: true, signal: listenerSignal })
   window.addEventListener(
     'focusout',
     () => {
       for (const s of lights.values()) s.key = false
       wake()
     },
-    true,
+    { capture: true, signal: listenerSignal },
   )
   // Theme switches (class="dark", data-theme, color-scheme) re-read every colour.
   const htmlThemeObserver = new MutationObserver(invalidateAll)
@@ -3112,30 +3119,37 @@ function createEngine(): GlassEngine | null {
   const bodyThemeObserver = new MutationObserver(invalidateAll)
   bodyThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
   const darkMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-  darkMediaQuery.addEventListener('change', invalidateAll)
+  darkMediaQuery.addEventListener('change', invalidateAll, { signal: listenerSignal })
   // A radial bend scales with the viewport.
-  window.addEventListener('resize', invalidateAll, { passive: true })
-  glCanvas.addEventListener('webglcontextlost', () => {
-    dead = true
-    htmlThemeObserver.disconnect()
-    bodyThemeObserver.disconnect()
-    darkMediaQuery.removeEventListener('change', invalidateAll)
-    window.removeEventListener('resize', invalidateAll)
-    for (const v of views) {
-      v.lost()
-      v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
-    }
-    // No frame comes after this: the hosts get back what the engine wrote on them.
-    for (const [v, p] of pulls) {
-      const host = hostOf(v)
-      v.held = false
-      if (host && p.moved) host.style.translate = ''
-      if (host && p.scaled) host.style.scale = ''
-    }
-    pulls.clear()
-    startCoast()
-    engine = undefined
-  })
+  window.addEventListener('resize', invalidateAll, { passive: true, signal: listenerSignal })
+  glCanvas.addEventListener(
+    'webglcontextlost',
+    () => {
+      dead = true
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+      listenerController.abort()
+      htmlThemeObserver.disconnect()
+      bodyThemeObserver.disconnect()
+      for (const v of views) {
+        v.lost()
+        v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
+      }
+      // No frame comes after this: the hosts get back what the engine wrote on them.
+      for (const [v, p] of pulls) {
+        const host = hostOf(v)
+        v.held = false
+        if (host && p.moved) host.style.translate = ''
+        if (host && p.scaled) host.style.scale = ''
+      }
+      pulls.clear()
+      startCoast()
+      engine = undefined
+    },
+    { once: true },
+  )
 
   return {
     add: (v) => {

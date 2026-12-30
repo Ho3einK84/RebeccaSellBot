@@ -199,7 +199,10 @@ function loadGlassRuntime(): Promise<GlassRuntimeModule | null> {
         cachedRuntimeModule = mod;
         return mod;
       })
-      .catch(() => null);
+      .catch(() => {
+        runtimeLoadPromise = null;
+        return null;
+      });
   }
   return runtimeLoadPromise;
 }

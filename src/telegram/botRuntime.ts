@@ -1,13 +1,24 @@
 /** Middleware, session and conversation composition for the Telegram bot. */
 
-import { InlineKeyboard, session, type Bot, type StorageAdapter } from 'grammy';
+import { GrammyError, InlineKeyboard, session, type Bot, type StorageAdapter } from 'grammy';
 import { autoRetry } from '@grammyjs/auto-retry';
-import { conversations, createConversation } from '@grammyjs/conversations';
+import {
+  conversations,
+  createConversation,
+  type ConversationData,
+  type VersionedState,
+} from '@grammyjs/conversations';
 import { sequentialize } from '@grammyjs/runner';
 import { apiThrottler } from '@grammyjs/transformer-throttler';
 import { PostgresSessionAdapter, runWithSessionContext } from '../infra/sessionAdapter.js';
 import { metrics } from '../infra/metrics.js';
-import type { BotServices, ConversationContext, MenuContext, SessionData } from './types.js';
+import type {
+  BotServices,
+  ConversationContext,
+  MenuContext,
+  MyConversation,
+  SessionData,
+} from './types.js';
 import {
   autoRenewCustomConversation,
   buyPackageCustomNameConversation,
@@ -442,30 +453,64 @@ export function configureBotRuntime(
 
   // Conversation plugin
   // Conversation contexts are created from scratch by the plugin and do not
-  // inherit properties installed by the outer middleware tree. Reinject the
-  // service container and durable locale so conversation-backed menu buttons
-  // can execute and reply in the selected language.
+  // inherit properties or API transformers installed on the outer bot. Reinject
+  // services, locale, and route live API calls through `bot.api` via
+  // `conversation.external(...)` so safe Markdown->HTML formatting, 429 retry,
+  // throttling, and message tracking apply without re-running during replays.
+  const CONVERSATION_MAX_WAIT_MS = 30 * 60 * 1000; // 30 minutes
+  const conversationAdapter: StorageAdapter<VersionedState<ConversationData>> =
+    options?.sessionStorage
+      ? createBoundedInMemoryConversationAdapter(2_000)
+      : new PostgresSessionAdapter<VersionedState<ConversationData>>({
+          maxCapacity: 2_000,
+          ttlMs: 5 * 60 * 1000,
+        });
+
   bot.use(
     conversations<MenuContext, ConversationContext>({
-      plugins: [conversationContextMiddleware(services)],
+      storage: {
+        type: 'key',
+        version: 'v1',
+        adapter: conversationAdapter,
+        getStorageKey: (ctx) =>
+          ctx.chat && ctx.from ? `conv:${ctx.chat.id}:${ctx.from.id}` : undefined,
+      },
+      plugins: (conversation) => [
+        conversationContextMiddleware(services, {
+          upgradeMarkdownToHtml: true,
+          conversation,
+        }),
+      ],
     })
   );
-  bot.use(createConversation(buyPackageCustomNameConversation, 'buyPackageCustomNameConversation'));
-  bot.use(createConversation(customAmountConversation, 'customAmountConversation'));
-  bot.use(createConversation(renewConfigConversation, 'renewConfigConversation'));
-  bot.use(createConversation(autoRenewCustomConversation, 'autoRenewCustomConversation'));
-  bot.use(createConversation(promoConversation, 'promoConversation'));
-  bot.use(createConversation(transferConfigConversation, 'transferConfigConversation'));
-  bot.use(createConversation(editConfigLabelConversation, 'editConfigLabelConversation'));
-  bot.use(createConversation(transferBalanceConversation, 'transferBalanceConversation'));
-  bot.use(createConversation(topupConversation, 'topupConversation'));
-  bot.use(createConversation(adminCreatePromoConversation, 'adminCreatePromoConversation'));
-  bot.use(createConversation(adminBulkPromoConversation, 'adminBulkPromoConversation'));
-  bot.use(createConversation(adminEditPromoConversation, 'adminEditPromoConversation'));
-  bot.use(createConversation(adminSearchPromoConversation, 'adminSearchPromoConversation'));
-  bot.use(createConversation(adminBroadcastConversation, 'adminBroadcastConversation'));
-  bot.use(createConversation(adminDirectMessageConversation, 'adminDirectMessageConversation'));
-  bot.use(createConversation(adminPanelConversation, 'adminPanelConversation'));
+  const convOpts = (id: string) => ({ id, maxMillisecondsToWait: CONVERSATION_MAX_WAIT_MS });
+  bot.use(
+    createConversation(
+      buyPackageCustomNameConversation,
+      convOpts('buyPackageCustomNameConversation')
+    )
+  );
+  bot.use(createConversation(customAmountConversation, convOpts('customAmountConversation')));
+  bot.use(createConversation(renewConfigConversation, convOpts('renewConfigConversation')));
+  bot.use(createConversation(autoRenewCustomConversation, convOpts('autoRenewCustomConversation')));
+  bot.use(createConversation(promoConversation, convOpts('promoConversation')));
+  bot.use(createConversation(transferConfigConversation, convOpts('transferConfigConversation')));
+  bot.use(createConversation(editConfigLabelConversation, convOpts('editConfigLabelConversation')));
+  bot.use(createConversation(transferBalanceConversation, convOpts('transferBalanceConversation')));
+  bot.use(createConversation(topupConversation, convOpts('topupConversation')));
+  bot.use(
+    createConversation(adminCreatePromoConversation, convOpts('adminCreatePromoConversation'))
+  );
+  bot.use(createConversation(adminBulkPromoConversation, convOpts('adminBulkPromoConversation')));
+  bot.use(createConversation(adminEditPromoConversation, convOpts('adminEditPromoConversation')));
+  bot.use(
+    createConversation(adminSearchPromoConversation, convOpts('adminSearchPromoConversation'))
+  );
+  bot.use(createConversation(adminBroadcastConversation, convOpts('adminBroadcastConversation')));
+  bot.use(
+    createConversation(adminDirectMessageConversation, convOpts('adminDirectMessageConversation'))
+  );
+  bot.use(createConversation(adminPanelConversation, convOpts('adminPanelConversation')));
 
   // Conversations must see replies before the light plain-text limiter; a
   // global limiter before this point left admin conversations waiting forever.
@@ -480,14 +525,12 @@ export function configureBotRuntime(
  */
 export function isReportGroupSafeCallbackData(data: string): boolean {
   return (
-    /^(?:receipt:quick_approve|rcpt:qa|adm:rcpt:ok):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(data) ||
-    /^(?:receipt:(?:approve|reject)_prompt|rcpt:(?:ap|rp)|adm:rcpt:(?:ap|rp)):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(
-      data
-    ) ||
-    /^(?:receipt:reject_confirm|rcpt:rej|adm:rcpt:rej):[a-zA-Z0-9_-]+:\d+:[a-z_]+$/u.test(data) ||
-    /^(?:receipt:(?:approve|reject)_confirm|rcpt:(?:ac|rc)|adm:rcpt:(?:ac|rc)):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(
-      data
-    ) ||
+    /^(?:receipt:quick_approve|rcpt:qa):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(data) ||
+    /^(?:receipt:(?:approve|reject)_prompt|rcpt:(?:ap|rp)):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(data) ||
+    /^(?:receipt:reject_confirm|rcpt:rej):[a-zA-Z0-9_-]+:\d+:[a-z_]+$/u.test(data) ||
+    /^(?:receipt:(?:approve|reject)_confirm|rcpt:(?:ac|rc)):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(data) ||
+    /^adm:rcpt:(?:ok|rp):[a-zA-Z0-9_-]+(?::\d+)?$/u.test(data) ||
+    /^adm:rcpt:rej:[a-zA-Z0-9_-]+:\d+:[a-z_]+$/u.test(data) ||
     /^adm:rff:(?:ok|rej):[A-Za-z0-9_-]{8,36}$/u.test(data)
   );
 }
@@ -532,9 +575,98 @@ export function isAdminCallbackData(data: string): boolean {
   );
 }
 
-export function conversationContextMiddleware(services: BotServices) {
+const ZERO_PAYLOAD_API_METHODS = new Set([
+  'getMe',
+  'getWebhookInfo',
+  'getForumTopicIconStickers',
+  'getAvailableGifts',
+  'logOut',
+  'close',
+  'getMyStarBalance',
+  'removeMyProfilePhoto',
+  'getChatShareThemeBackdrops',
+]);
+
+function createBoundedInMemoryConversationAdapter<T>(maxCapacity: number): StorageAdapter<T> {
+  const store = new Map<string, T>();
+  return {
+    read(key: string): T | undefined {
+      const value = store.get(key);
+      if (value !== undefined) {
+        store.delete(key);
+        store.set(key, value);
+      }
+      return value;
+    },
+    write(key: string, value: T): void {
+      store.delete(key);
+      store.set(key, value);
+      while (store.size > maxCapacity) {
+        const oldest = store.keys().next().value;
+        if (oldest === undefined) break;
+        store.delete(oldest);
+      }
+    },
+    delete(key: string): void {
+      store.delete(key);
+    },
+  };
+}
+
+export interface ConversationContextMiddlewareOptions {
+  upgradeMarkdownToHtml?: boolean;
+  conversation?: MyConversation;
+}
+
+export function conversationContextMiddleware(
+  services: BotServices,
+  options?: ConversationContextMiddlewareOptions
+) {
+  const upgradeMarkdownToHtml = options?.upgradeMarkdownToHtml === true;
+  const conversation = options?.conversation;
   return async (ctx: ConversationContext, next: () => Promise<void>): Promise<void> => {
     ctx.services = services;
+    if (typeof ctx.api?.config?.use === 'function') {
+      // Always install deterministic safe formatting (HTML upgrade + plain-text fallback)
+      // on the hydrated conversation Api so even direct or inside-external calls never crash
+      // with `400: can't parse entities` or leak escaped `\<`/`\>` characters.
+      ctx.api.config.use(safeFormattingTransformer({ upgradeMarkdownToHtml }));
+
+      if (conversation) {
+        // Bridge live conversation API calls through `outsideCtx.api` (`bot.api`) inside
+        // `conversation.external(...)` so 429 auto-retry, global API throttling, HTML
+        // upgrade, and Clean-Chat UI tracking execute strictly outside replay cycles.
+        ctx.api.config.use(async (prev, method, payload, signal) => {
+          if ((conversation as unknown as { insideExternal?: boolean }).insideExternal) {
+            return prev(method, payload, signal);
+          }
+          return (await conversation.external(async (outsideCtx) => {
+            const rawApi = outsideCtx?.api?.raw as
+              Record<string, (...args: unknown[]) => Promise<unknown>> | undefined;
+            const fn = rawApi?.[method];
+            if (typeof fn !== 'function') {
+              return prev(method, payload, signal);
+            }
+            try {
+              const result = ZERO_PAYLOAD_API_METHODS.has(method)
+                ? await fn(signal)
+                : await fn(payload, signal);
+              return { ok: true as const, result };
+            } catch (err) {
+              if (err instanceof GrammyError) {
+                return {
+                  ok: false as const,
+                  error_code: err.error_code,
+                  description: err.description,
+                  ...(err.parameters ? { parameters: err.parameters } : {}),
+                };
+              }
+              throw err;
+            }
+          })) as ReturnType<typeof prev>;
+        });
+      }
+    }
     const defaultLocale =
       typeof services.translationService?.getDefaultLocale === 'function'
         ? services.translationService.getDefaultLocale()

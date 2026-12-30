@@ -400,6 +400,17 @@ export function registerAdminOverviewRoutes(
       }
 
       await ps.updateBankCards(reordered);
+      if (typeof services.userService.recordAdminAction === 'function') {
+        await services.userService
+          .recordAdminAction({
+            actorTelegramId: request.userSession!.telegramId,
+            action: 'admin_reorder_bank_cards',
+            entityType: 'bank_card',
+            entityId: 'bank_cards_json',
+            metadata: { orderedIds: reordered.map((c) => c.id) },
+          })
+          .catch(() => undefined);
+      }
       return reply.code(200).send(await buildBankCardsPayload(ps));
     }
   );
@@ -494,6 +505,17 @@ export function registerAdminOverviewRoutes(
       }
       if (Object.keys(updates).length > 0) {
         await ts.updateSettings(updates);
+        if (typeof services.userService.recordAdminAction === 'function') {
+          await services.userService
+            .recordAdminAction({
+              actorTelegramId: request.userSession!.telegramId,
+              action: 'admin_update_bank_card_settings',
+              entityType: 'setting',
+              entityId: 'bank_cards_settings',
+              metadata: { keys: Object.keys(updates) },
+            })
+            .catch(() => undefined);
+        }
       }
 
       return reply.code(200).send(await buildBankCardsPayload(ps));

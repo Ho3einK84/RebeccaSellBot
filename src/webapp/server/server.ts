@@ -1372,10 +1372,23 @@ export async function createWebAppServer(
             })
           : undefined);
 
+      const resolvedPaymentService =
+        services.paymentService ??
+        (hasTranslationService
+          ? new PaymentService(services.translationService, services.walletService)
+          : undefined);
+      const automatedPaymentBaseService =
+        services.paymentService && typeof services.paymentService.registerProvider === 'function'
+          ? services.paymentService
+          : hasTranslationService
+            ? new PaymentService(services.translationService, services.walletService)
+            : undefined;
+
       registerAuthRoutes(scoped, {
         botToken: config.BOT_TOKEN,
         botUsername: services.botUsername,
         adminService: services.adminService,
+        adminIds: services.adminIds,
         userService: services.userService,
         walletService: services.walletService,
         referralService: services.referralService,
@@ -1386,6 +1399,7 @@ export async function createWebAppServer(
         // broke session login on local dev. Only require Secure in production.
         secureCookies: config.NODE_ENV === 'production',
         cookiePath: getCookiePath(basePath),
+        basePath,
       });
 
       registerAdminRoutes(scoped, {
@@ -1394,7 +1408,7 @@ export async function createWebAppServer(
         configService: services.configService,
         configTransferService: services.configTransferService,
         pricingService: services.pricingService,
-        paymentService: services.paymentService,
+        paymentService: resolvedPaymentService ?? services.paymentService,
         panelRegistry: services.panelRegistry,
         inventoryService: services.inventoryService,
         catalogDiscountService: services.catalogDiscountService ?? new CatalogDiscountService(),
@@ -1451,19 +1465,12 @@ export async function createWebAppServer(
           botToken: config.BOT_TOKEN,
         });
 
-      const resolvedPaymentService =
-        services.paymentService && typeof services.paymentService.registerProvider === 'function'
-          ? services.paymentService
-          : hasTranslationService
-            ? new PaymentService(services.translationService, services.walletService)
-            : undefined;
-
       const resolvedAutomatedPaymentService =
         services.automatedPaymentService ??
-        (hasTranslationService && resolvedPaymentService
+        (hasTranslationService && automatedPaymentBaseService
           ? new AutomatedPaymentService({
               translationService: services.translationService,
-              paymentService: resolvedPaymentService,
+              paymentService: automatedPaymentBaseService,
               walletService: services.walletService,
               userGroupService: services.userGroupService,
               credentialSecret: config.PANEL_CREDENTIALS_KEY ?? config.BOT_TOKEN,
@@ -1604,7 +1611,7 @@ export async function createWebAppServer(
         pricingService: resolvedPricingService,
         packageCategoryService: resolvedCategoryService,
         promoService: services.promoService,
-        paymentService: services.paymentService,
+        paymentService: resolvedPaymentService ?? services.paymentService,
         automatedPaymentService: resolvedAutomatedPaymentService,
         translationService: services.translationService,
         botUsername: services.botUsername,

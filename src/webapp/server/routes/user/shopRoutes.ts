@@ -767,7 +767,7 @@ export function registerUserShopRoutes(
       let discountExpiresAt: Date | null;
       let firstPurchaseApplied = false;
       let appliedUsdtRate: number | undefined;
-      let hasCustom = false;
+      let isCustomPackage = false;
 
       if (isAddonKind) {
         const rawQty = Number(body.addon?.quantity);
@@ -839,8 +839,10 @@ export function registerUserShopRoutes(
         discountExpiresAt = null;
       } else {
         const hasPackageId = typeof body.packageId === 'string' && body.packageId.trim().length > 0;
-        hasCustom =
+        const hasCustom =
           body.custom !== undefined && typeof body.custom === 'object' && body.custom !== null;
+        isCustomPackage =
+          hasCustom || (hasPackageId && /^custom_(\d+)gb_(\d+)d$/i.test(body.packageId!.trim()));
 
         if ((!hasPackageId && !hasCustom) || (hasPackageId && hasCustom)) {
           return reply
@@ -901,7 +903,7 @@ export function registerUserShopRoutes(
 
       if (
         renewConfig &&
-        !hasCustom &&
+        !isCustomPackage &&
         ((pkg.panelId !== undefined && pkg.panelId !== renewConfig.panelId) ||
           (pkg.serviceId !== undefined && pkg.serviceId !== renewConfig.serviceId))
       ) {
@@ -1053,7 +1055,12 @@ export function registerUserShopRoutes(
       }
 
       const resolvedTarget = renewConfig
-        ? { panelId: renewConfig.panelId, serviceId: pkg.serviceId ?? renewConfig.serviceId }
+        ? {
+            panelId: renewConfig.panelId,
+            serviceId: isCustomPackage
+              ? renewConfig.serviceId
+              : (pkg.serviceId ?? renewConfig.serviceId),
+          }
         : target;
 
       const requestedUseNextPlan = body.useNextPlan === true;
@@ -1101,6 +1108,7 @@ export function registerUserShopRoutes(
           ...(appliedPromo ? { promoCode: appliedPromo.code } : {}),
           ...(requestedUsername ? { requestedUsername } : {}),
           ...(requestedUseNextPlan ? { useNextPlan: true } : {}),
+          ...(firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
           ...(pkg.durationHours !== undefined ? { durationHours: pkg.durationHours } : {}),
           quotedAmount,
         });
@@ -1435,6 +1443,9 @@ export function registerUserShopRoutes(
             ? { dataLimitResetStrategy: resolvedPkg.dataLimitResetStrategy }
             : {}),
           ...(isRenewal && checkout.useNextPlan ? { useNextPlan: true } : {}),
+          ...(!isExistingConfigOp && checkout.firstPurchaseApplied
+            ? { firstPurchaseApplied: true }
+            : {}),
         });
 
         await safeRecordCheckoutCompleted(options.purchaseCheckoutService, checkout.id);
@@ -1644,13 +1655,91 @@ export function registerUserShopRoutes(
 
         if (
           err instanceof Error &&
+          (err.message === 'FIRST_PURCHASE_ALREADY_USED' ||
+            (err as { code?: unknown }).code === 'FIRST_PURCHASE_ALREADY_USED')
+        ) {
+          return reply.code(409).send({
+            error: 'First-purchase discount has already been used',
+            code: 'FIRST_PURCHASE_ALREADY_USED',
+          });
+        }
+
+        if (err instanceof PromoValidationError) {
+          return reply.code(400).send({
+            error: err.messageKey,
+            code:
+              err.messageKey === 'promo_not_purchase_code'
+                ? 'PROMO_GIFT_CREDIT_ONLY'
+                : err.messageKey === 'promo_not_allowed_for_group'
+                  ? 'PROMO_NOT_ALLOWED'
+                  : 'PROMO_INVALID',
+            messageKey: err.messageKey,
+          });
+        }
+
+        if (
+          err instanceof Error &&
           (err.message === 'NEXT_PLAN_NOT_ELIGIBLE' ||
+            err.message === 'NEXT_PLAN_REQUIRES_ACTIVE_CONFIG' ||
             (err as { code?: unknown }).code === 'NEXT_PLAN_NOT_ELIGIBLE')
         ) {
           return reply.code(409).send({
             error: 'Service is not eligible for next-plan reservation',
             code: 'NEXT_PLAN_NOT_ELIGIBLE',
           });
+        }
+
+        if (err instanceof Error) {
+          const msg = err.message;
+          if (msg === 'USER_BANNED') {
+            return reply.code(403).send({ error: 'User is banned', code: 'USER_BANNED' });
+          }
+          if (msg === 'CONFIG_NOT_FOUND') {
+            return reply.code(404).send({ error: 'Service not found', code: 'CONFIG_NOT_FOUND' });
+          }
+          if (msg === 'CONFIG_NOT_OWNED') {
+            return reply.code(403).send({ error: 'Forbidden', code: 'OWNER_MISMATCH' });
+          }
+          if (msg === 'CONFIG_DISABLED_CANNOT_RENEW' || msg === 'CONFIG_DISABLED_CANNOT_ADDON') {
+            return reply.code(403).send({ error: msg, code: msg });
+          }
+          if (
+            msg === 'CONFIG_EXPIRED_CANNOT_ADD_GB' ||
+            msg === 'CONFIG_UNLIMITED_CANNOT_ADD_GB' ||
+            msg === 'CONFIG_NEVER_EXPIRES_CANNOT_ADD_DAYS' ||
+            msg === 'INVALID_DURATION_DAYS' ||
+            msg === 'INVALID_CUSTOM_SERVICE_NAME'
+          ) {
+            return reply.code(400).send({ error: msg, code: msg });
+          }
+          if (
+            msg === 'CUSTOM_SERVICE_NAME_UNAVAILABLE' ||
+            msg === 'GENERATED_CONFIG_NAME_UNAVAILABLE' ||
+            msg === 'CONFIG_COUNTER_EXHAUSTED' ||
+            msg === 'CONFIG_BINDING_CONFLICT' ||
+            msg === 'CONFIG_OWNERSHIP_LOST' ||
+            err.name === 'PurchaseIntentAlreadySettledError'
+          ) {
+            return reply.code(409).send({
+              error: msg,
+              code:
+                err.name === 'PurchaseIntentAlreadySettledError' ? 'PURCHASE_ALREADY_SETTLED' : msg,
+            });
+          }
+          if (/^Cannot (?:add traffic|add days|renew configuration) in /u.test(msg)) {
+            return reply.code(409).send({ error: msg, code: 'CONFIG_STATE_INVALID' });
+          }
+          if (
+            err.name === 'ConfigIncarnationUnverifiedError' ||
+            err.name === 'RebeccaPanelNotConfiguredError' ||
+            msg === 'PANEL_PURCHASE_RESULT_MISSING' ||
+            msg.startsWith('CONFIG_COUNTER_SYNC_FAILED:')
+          ) {
+            return reply.code(503).send({
+              error: 'Panel is temporarily unavailable',
+              code: 'PANEL_DOWN',
+            });
+          }
         }
 
         return reply.code(500).send({

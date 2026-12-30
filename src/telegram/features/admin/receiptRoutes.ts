@@ -165,14 +165,14 @@ export function registerReceiptAdminRoutes(bot: Bot<MenuContext>): void {
   );
 
   registerAdminRoute(
-    new RegExp(`^adm:rcpt:ok:${RECEIPT_ID_CAPTURE}:(\\d+)$`, 'u'),
+    new RegExp(`^adm:rcpt:ok:${RECEIPT_ID_CAPTURE}(?::(\\d+))?$`, 'u'),
     async (ctx, match) => {
       await executeQuickApprove(ctx, match![1]!, Number(match![2]) || 1);
     }
   );
 
   registerAdminRoute(
-    new RegExp(`^adm:rcpt:rp:${RECEIPT_ID_CAPTURE}:(\\d+)$`, 'u'),
+    new RegExp(`^adm:rcpt:rp:${RECEIPT_ID_CAPTURE}(?::(\\d+))?$`, 'u'),
     async (ctx, match) => {
       await promptReceiptReview(ctx, 'reject', match![1]!, Number(match![2]) || 1, false);
     }

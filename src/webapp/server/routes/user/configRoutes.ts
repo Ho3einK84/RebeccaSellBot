@@ -877,6 +877,13 @@ export function registerUserConfigRoutes(
           .send({ error: 'Next plan activation unavailable', code: 'SERVICE_UNAVAILABLE' });
       }
 
+      if (options.translationService && !nextPlansEnabled(options.translationService)) {
+        return reply.code(400).send({
+          error: 'Next plan activation is currently disabled',
+          code: 'NEXT_PLAN_NOT_SUPPORTED',
+        });
+      }
+
       const config = await options.configService.getOwnedConfigById(telegramId, request.params.id);
       if (!config) {
         const anyConfig = await options.configService.getConfigById?.(request.params.id);
@@ -889,7 +896,8 @@ export function registerUserConfigRoutes(
       try {
         const updated = await options.configService.activateNextPlan(
           config.configUsername,
-          config.panelId
+          config.panelId,
+          { actor: 'user' }
         );
         const nextPlans = Array.isArray(updated.next_plans)
           ? updated.next_plans.map((plan) => ({
@@ -913,13 +921,55 @@ export function registerUserConfigRoutes(
           },
         });
       } catch (err) {
+        if (
+          err instanceof ConfigSuspendedByAdminError ||
+          (err instanceof Error && err.name === 'ConfigSuspendedByAdminError')
+        ) {
+          const reason = (err as Partial<ConfigSuspendedByAdminError>).reason ?? 'admin';
+          const locale = await resolveUserLocale(telegramId, options);
+          const localizedError =
+            reason === 'negative_balance'
+              ? locale === 'en'
+                ? 'This service cannot be activated while your wallet balance is negative. Please top up your wallet first.'
+                : 'تا زمانی که موجودی کیف پول شما منفی است، امکان فعال‌سازی این سرویس وجود ندارد. لطفاً ابتدا کیف پول خود را شارژ کنید.'
+              : reason === 'void_receipt'
+                ? locale === 'en'
+                  ? 'This service was suspended after a voided payment receipt. Please contact support.'
+                  : 'این سرویس به‌دلیل ابطال رسید پرداخت تعلیق شده است. لطفاً با پشتیبانی تماس بگیرید.'
+                : locale === 'en'
+                  ? 'This service has been suspended by an administrator and cannot be activated.'
+                  : 'این سرویس توسط مدیریت تعلیق شده است و امکان فعال‌سازی آن وجود ندارد.';
+          return reply.code(403).send({
+            error: localizedError,
+            code: 'CONFIG_SUSPENDED_BY_ADMIN',
+            reason,
+          });
+        }
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
+        if (err instanceof Error && err.message === 'NEXT_PLAN_NOT_SUPPORTED') {
+          return reply.code(400).send({
+            error: 'Next plan activation is currently disabled',
+            code: 'NEXT_PLAN_NOT_SUPPORTED',
+          });
         }
         if (err instanceof Error && err.message === 'NO_NEXT_PLAN_QUEUED') {
           return reply.code(409).send({
             error: 'No next plan queued for this service',
             code: 'NO_NEXT_PLAN_QUEUED',
+          });
+        }
+        if (err instanceof Error && err.message === 'CONFIG_HAS_ACTIVE_INTENTS') {
+          return reply.code(409).send({
+            error: 'Another operation is currently in progress for this service',
+            code: 'CONFIG_HAS_ACTIVE_INTENTS',
+          });
+        }
+        if (err instanceof Error && err.name === 'ConfigMutationBusyError') {
+          return reply.code(409).send({
+            error: 'Service is temporarily busy, please try again',
+            code: 'CONFIG_BUSY',
           });
         }
         throw err;
@@ -1523,6 +1573,9 @@ export function registerUserConfigRoutes(
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
         }
+        if (err instanceof Error && err.name === 'RebeccaPanelNotConfiguredError') {
+          return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
+        }
         const msg = err instanceof Error ? err.message : '';
         if (msg === 'TRANSFER_TO_SELF') {
           return reply
@@ -1534,10 +1587,20 @@ export function registerUserConfigRoutes(
             .code(404)
             .send({ error: 'Recipient user not found', code: 'TRANSFER_TARGET_NOT_FOUND' });
         }
+        if (msg === 'TRANSFER_SENDER_NOT_FOUND') {
+          return reply
+            .code(404)
+            .send({ error: 'Sender user not found', code: 'TRANSFER_SENDER_NOT_FOUND' });
+        }
         if (msg === 'TRANSFER_TARGET_BANNED') {
           return reply
             .code(403)
             .send({ error: 'Recipient account is banned', code: 'TRANSFER_TARGET_BANNED' });
+        }
+        if (msg === 'TRANSFER_SENDER_BANNED') {
+          return reply
+            .code(403)
+            .send({ error: 'Sender account is banned', code: 'TRANSFER_SENDER_BANNED' });
         }
         if (msg === 'CONFIG_NOT_FOUND') {
           return reply.code(404).send({ error: 'Config not found', code: 'CONFIG_NOT_FOUND' });
@@ -1550,8 +1613,13 @@ export function registerUserConfigRoutes(
             .code(410)
             .send({ error: 'Service no longer exists on panel', code: 'CONFIG_REMOTE_DELETED' });
         }
-        if (msg === 'TRANSFER_CONFLICT') {
-          return reply.code(409).send({ error: 'Transfer conflict', code: 'TRANSFER_CONFLICT' });
+        if (
+          msg === 'CONFIG_EXPIRED_CANNOT_TRANSFER' ||
+          msg === 'CONFIG_SUSPENDED_CANNOT_TRANSFER' ||
+          msg === 'CONFIG_TRANSFER_ACTIVE_OPERATION' ||
+          msg === 'TRANSFER_CONFLICT'
+        ) {
+          return reply.code(409).send({ error: msg, code: msg });
         }
         throw err;
       }

@@ -216,6 +216,10 @@ export async function renewConfigConversation(
       ? renewalRolloverEnabled(outsideCtx.services.translationService)
       : true
   );
+  const rolloverNowMs =
+    typeof conversation.now === 'function'
+      ? await conversation.now()
+      : await conversation.external(() => Date.now());
   const rolloverPreview = computeRolloverPreview({
     enabled: rolloverActive,
     addedGb: gbAmount,
@@ -225,6 +229,7 @@ export async function renewConfigConversation(
     expireTimestampSec: config.panelExpire,
     status: config.panelStatus,
     onHoldExpireDurationSec: config.panelOnHoldExpireDuration ?? null,
+    nowMs: rolloverNowMs,
   });
 
   await promptInConversation(

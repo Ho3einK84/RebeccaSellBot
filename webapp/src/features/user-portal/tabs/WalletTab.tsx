@@ -306,15 +306,44 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     return () => clearInterval(timer);
   }, [activeOrder, isActive]);
 
+  // Keep latest callbacks in a ref so parent re-renders never cancel an in-flight
+  // ?NP_id=... recovery request or discard a settled payment confirmation.
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  const npRecoveryCallbacksRef = useRef({
+    currency,
+    formatToman,
+    onClearDeficit,
+    onNotify,
+    t,
+    triggerHaptic,
+  });
+  npRecoveryCallbacksRef.current = {
+    currency,
+    formatToman,
+    onClearDeficit,
+    onNotify,
+    t,
+    triggerHaptic,
+  };
+
   // Recover missed NOWPayments IPNs when returning from gateway with ?NP_id=...
+  const activeOrderId = activeOrder?.id ?? null;
+  const activeOrderProvider = activeOrder?.provider ?? null;
+  const activeOrderStatus = activeOrder?.status ?? null;
   useEffect(() => {
     if (
       typeof window === 'undefined' ||
-      !activeOrder ||
-      activeOrder.provider !== 'nowpayments' ||
-      (activeOrder.status !== 'pending' &&
-        activeOrder.status !== 'confirming' &&
-        activeOrder.status !== 'partially_paid')
+      !activeOrderId ||
+      activeOrderProvider !== 'nowpayments' ||
+      (activeOrderStatus !== 'pending' &&
+        activeOrderStatus !== 'confirming' &&
+        activeOrderStatus !== 'partially_paid')
     ) {
       return;
     }
@@ -325,36 +354,42 @@ export const WalletTab: React.FC<WalletTabProps> = ({
     }
     handledNpReturnIdRef.current = npPaymentId;
 
-    // Clean NP_id from URL immediately so refreshes don't re-trigger
-    try {
-      params.delete('NP_id');
-      const nextQuery = params.toString();
-      const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', nextUrl);
-    } catch {
-      // Ignore history API restrictions in embedded WebViews
-    }
-
-    let cancelled = false;
     void (async () => {
       try {
-        const res = await api.checkUserPaymentOrderStatus(activeOrder.id, { npPaymentId });
-        if (cancelled) return;
+        const res = await api.checkUserPaymentOrderStatus(activeOrderId, { npPaymentId });
+        // Clean NP_id from URL only once the server responded cleanly
+        try {
+          const cleanParams = new URLSearchParams(window.location.search);
+          if (cleanParams.get('NP_id')?.trim() === npPaymentId) {
+            cleanParams.delete('NP_id');
+            const nextQuery = cleanParams.toString();
+            const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+            window.history.replaceState({}, '', nextUrl);
+          }
+        } catch {
+          // Ignore history API restrictions in embedded WebViews
+        }
+        if (!isMountedRef.current) return;
+        const cbs = npRecoveryCallbacksRef.current;
         if (res.order.status === 'completed') {
           setActiveOrder(null);
           setShowManualFallbackOnOrder(false);
           setAmountInput('');
-          onClearDeficit?.();
+          cbs.onClearDeficit?.();
           queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
             prev ? { ...prev, activePaymentOrder: null } : prev
           );
           await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
-          triggerHaptic('success');
-          onNotify(
-            t('user.wallet.orderCompletedToast')
-              .replace('{amount}', formatToman(res.order.creditedAmount ?? res.order.payableAmount))
-              .replace('{currency}', currency),
+          cbs.triggerHaptic('success');
+          cbs.onNotify(
+            cbs
+              .t('user.wallet.orderCompletedToast')
+              .replace(
+                '{amount}',
+                cbs.formatToman(res.order.creditedAmount ?? res.order.payableAmount)
+              )
+              .replace('{currency}', cbs.currency),
             'success'
           );
         } else {
@@ -370,14 +405,13 @@ export const WalletTab: React.FC<WalletTabProps> = ({
           );
         }
       } catch {
-        // Silent recovery fallback — manual status check remains available
+        // Allow retry if a transient network glitch happened before the server responded
+        if (handledNpReturnIdRef.current === npPaymentId) {
+          handledNpReturnIdRef.current = null;
+        }
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeOrder, currency, formatToman, onClearDeficit, onNotify, queryClient, t, triggerHaptic]);
+  }, [activeOrderId, activeOrderProvider, activeOrderStatus, queryClient]);
 
   // Background auto-poll every 10s while automated order is pending/confirming.
   // Pauses automatically while the tab/WebView is hidden or WalletTab is inactive.

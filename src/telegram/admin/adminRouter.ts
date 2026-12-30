@@ -59,7 +59,7 @@ export async function dispatchAdminRoute(
   route: string,
   notice?: AdminScreenNotice
 ): Promise<boolean> {
-  if (ctx.session) {
+  if (ctx.session && (!ctx.chat || ctx.chat.type === 'private')) {
     markAdminContext(ctx);
     // Clear any stale panel secret-input state on every `adm:*` route transition
     // so subsequent admin text can never overwrite a panel API key accidentally.
@@ -69,7 +69,7 @@ export async function dispatchAdminRoute(
     delete ctx.session.adminPanelDraft;
   }
   const target = route === 'adm:back' ? popAdminNav(ctx.session, 'adm:home') : route;
-  if (ctx.session && isAdminRootRoute(target)) {
+  if (ctx.session && (!ctx.chat || ctx.chat.type === 'private') && isAdminRootRoute(target)) {
     resetAdminNav(ctx.session);
   }
 
@@ -100,7 +100,15 @@ export function attachAdminRouter(bot: Bot<MenuContext>): void {
     if (!(await requireAdminCallback(ctx))) return;
     const data = ctx.callbackQuery.data;
 
+    const isPrivateChat = !ctx.chat || ctx.chat.type === 'private';
+
     if (data === 'adm:in:cancel') {
+      if (!isPrivateChat) {
+        await ctx
+          .answerCallbackQuery({ text: t(ctx, 'private_chat_only'), show_alert: true })
+          .catch(() => {});
+        return;
+      }
       const returnRoute = ctx.session?.adminInput?.returnRoute ?? 'adm:home';
       clearAdminInput(ctx.session);
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_cancelled') }).catch(() => {});
@@ -115,8 +123,10 @@ export function attachAdminRouter(bot: Bot<MenuContext>): void {
     }
 
     // Any normal admin navigation automatically cancels a pending non-blocking text prompt.
-    clearAdminInput(ctx.session);
-    markAdminContext(ctx);
+    if (isPrivateChat) {
+      clearAdminInput(ctx.session);
+      markAdminContext(ctx);
+    }
 
     const handled = await dispatchAdminRoute(ctx, data);
     if (handled) {
@@ -128,6 +138,10 @@ export function attachAdminRouter(bot: Bot<MenuContext>): void {
     await ctx
       .answerCallbackQuery({ text: t(ctx, 'button_expired'), show_alert: true })
       .catch(() => {});
+    // Never render admin home dashboards, stats, or management keyboards into a group chat!
+    if (!isPrivateChat) {
+      return;
+    }
     const recovered = await dispatchAdminRoute(ctx, 'adm:home', {
       tone: 'warning',
       text: t(ctx, 'button_expired'),

@@ -135,7 +135,12 @@ export function registerConfigRoutes(bot: Bot<MenuContext>, services: BotService
             value: `\`${sanitizeTelegramInlineCode(configUsername)}\``,
             inline: true,
           },
-          footer: tm(ctx, 'config_delete_warning', { username: configUsername }),
+          footer: tm(
+            ctx,
+            'config_delete_warning',
+            { username: sanitizeTelegramInlineCode(configUsername) },
+            ['username']
+          ),
         }),
         confirmMenu
       );
@@ -187,12 +192,22 @@ export function registerConfigRoutes(bot: Bot<MenuContext>, services: BotService
                 value: `\`${sanitizeTelegramInlineCode(configUsername)}\``,
                 inline: true,
               },
-              footer: tm(ctx, 'config_deleted', { username: configUsername }),
+              footer: tm(
+                ctx,
+                'config_deleted',
+                { username: sanitizeTelegramInlineCode(configUsername) },
+                ['username']
+              ),
             })
           : buildUserEmptyState(
               '⚠️',
               t(ctx, 'config_delete_button'),
-              tm(ctx, 'config_delete_not_found', { username: configUsername })
+              tm(
+                ctx,
+                'config_delete_not_found',
+                { username: sanitizeTelegramInlineCode(configUsername) },
+                ['username']
+              )
             ),
         backKeyboard(ctx)
       );

@@ -64,6 +64,8 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
   let liveDiscount: ReturnType<typeof resolvePackagePolicyPricing>['catalogDiscount'];
   let groupDiscountPercent: number;
   let groupDiscountAmount: number;
+  let firstPurchaseApplied = false;
+  let originalPriceOverride: number | undefined;
   if (customMatch) {
     const gb = Number(customMatch[1]);
     const days = Number(customMatch[2]);
@@ -138,6 +140,8 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
     liveDiscount = priced.catalogDiscount;
     groupDiscountPercent = priced.groupDiscountPercent;
     groupDiscountAmount = priced.groupDiscountAmount;
+    firstPurchaseApplied = Boolean(priced.firstPurchaseApplied);
+    originalPriceOverride = priced.originalPrice;
   }
   const effectivePkg: PackageOption =
     liveDiscount.effectivePrice !== pkg.price
@@ -203,6 +207,7 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
       kind: 'new_config',
       pkg: effectivePkg,
       promoCode: pendingPromo.promoCode,
+      ...(firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
       ...(context.requestedUsername ? { requestedUsername: context.requestedUsername } : {}),
       quotedAmount: displayedPrice,
     });
@@ -252,6 +257,8 @@ async function renderResumedCheckout(ctx: MenuContext, services: BotServices): P
         groupLabel: formatUserGroupDisplayLabel(userPolicy),
         groupDiscountPercent,
         groupDiscountAmount,
+        ...(firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
+        ...(originalPriceOverride !== undefined ? { originalPriceOverride } : {}),
       }
     ),
     { parse_mode: 'Markdown', reply_markup: confirmKeyboard }
@@ -393,6 +400,7 @@ export function registerPurchaseRoutes(bot: Bot<MenuContext>, services: BotServi
         packageId: checkout.packageId,
         packageName: checkout.packageName,
         checkoutId: checkout.id,
+        ...(checkout.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
         ...(resolvedPkg?.startOnFirstUse !== undefined
           ? { startOnFirstUse: resolvedPkg.startOnFirstUse }

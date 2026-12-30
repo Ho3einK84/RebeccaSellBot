@@ -5,6 +5,7 @@ import {
   normalizeCardNumber,
   parseBankCardsJson,
 } from '../../../../domain/services/PaymentService.js';
+import { safeGetEffectiveUserPolicy } from '../../../../domain/services/UserGroupService.js';
 import {
   uniqueTopupAmountEnabled,
   walletTransferEnabled,
@@ -266,7 +267,12 @@ export function registerUserWalletRoutes(
                 telegramId,
               })
             : typeof options.paymentService.selectCardForTopup === 'function'
-              ? options.paymentService.selectCardForTopup({ amountToman: requestedAmount })
+              ? options.paymentService.selectCardForTopup({
+                  amountToman: requestedAmount,
+                  userGroupId:
+                    (await safeGetEffectiveUserPolicy(options.userGroupService, telegramId))
+                      .groupId ?? null,
+                })
               : null;
 
         if (!selected) {
@@ -291,9 +297,22 @@ export function registerUserWalletRoutes(
         cardHolder = selected.cardHolder || ts?.getSetting('card_holder', '').trim() || '';
         bankName = selected.bankName || detectIranianBankName(cardNumber, locale) || '';
       } else if (ts) {
-        const configured = parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter(
+        const userPolicy = await safeGetEffectiveUserPolicy(options.userGroupService, telegramId);
+        const gid = userPolicy.groupId?.trim() || null;
+        const allEnabled = parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter(
           (c) => c.enabled
         );
+        const vipScoped = gid
+          ? allEnabled.filter(
+              (c) => Array.isArray(c.allowedGroupIds) && c.allowedGroupIds.includes(gid)
+            )
+          : [];
+        const configured =
+          vipScoped.length > 0
+            ? vipScoped
+            : allEnabled.filter(
+                (c) => !Array.isArray(c.allowedGroupIds) || c.allowedGroupIds.length === 0
+              );
         if (configured.length > 0) {
           const picked = configured[0]!;
           cardId = picked.id;
@@ -673,6 +692,27 @@ export function registerUserWalletRoutes(
             error: 'This receipt image has already been submitted',
             code: 'DUPLICATE_RECEIPT',
           });
+        }
+        if (err instanceof Error) {
+          if (err.message === 'CARD_PAYMENT_BLOCKED') {
+            return reply.code(403).send({
+              error: 'Card-to-card payment is restricted for this account',
+              code: 'CARD_PAYMENT_BLOCKED',
+            });
+          }
+          if (err.message === 'CARD_PAYMENT_ACCOUNT_TOO_NEW') {
+            return reply.code(403).send({
+              error:
+                'Your account age does not yet meet the minimum required days for card-to-card payments',
+              code: 'CARD_PAYMENT_ACCOUNT_TOO_NEW',
+            });
+          }
+          if (err.message === 'USER_NOT_FOUND') {
+            return reply.code(404).send({
+              error: 'User not found',
+              code: 'USER_NOT_FOUND',
+            });
+          }
         }
         throw err;
       }

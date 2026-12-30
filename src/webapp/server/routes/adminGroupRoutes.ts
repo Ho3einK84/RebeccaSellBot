@@ -214,18 +214,31 @@ export function registerAdminGroupRoutes(
       const groupId = request.body?.groupId ?? null;
       let expiresAt: Date | null = null;
       if (groupId !== null) {
-        if (typeof request.body?.durationDays === 'number' && request.body.durationDays > 0) {
+        const rawDuration = request.body?.durationDays;
+        const rawExpiresAt = request.body?.expiresAt;
+        if (rawDuration !== undefined && rawDuration !== null) {
           if (
-            !Number.isSafeInteger(request.body.durationDays) ||
-            request.body.durationDays > 3650
+            typeof rawDuration !== 'number' ||
+            !Number.isSafeInteger(rawDuration) ||
+            rawDuration <= 0 ||
+            rawDuration > 3650
           ) {
-            return reply.code(400).send({ error: 'Invalid durationDays' });
+            return reply
+              .code(400)
+              .send({ error: 'Invalid durationDays', code: 'INVALID_DURATION_DAYS' });
           }
-          expiresAt = new Date(Date.now() + request.body.durationDays * 86_400_000);
-        } else if (typeof request.body?.expiresAt === 'string' && request.body.expiresAt.trim()) {
-          const parsed = new Date(request.body.expiresAt);
+          expiresAt = new Date(Date.now() + rawDuration * 86_400_000);
+        } else if (rawExpiresAt !== undefined && rawExpiresAt !== null && rawExpiresAt !== '') {
+          if (typeof rawExpiresAt !== 'string' || !rawExpiresAt.trim()) {
+            return reply
+              .code(400)
+              .send({ error: 'Invalid expiresAt timestamp', code: 'INVALID_EXPIRES_AT' });
+          }
+          const parsed = new Date(rawExpiresAt);
           if (Number.isNaN(parsed.getTime())) {
-            return reply.code(400).send({ error: 'Invalid expiresAt timestamp' });
+            return reply
+              .code(400)
+              .send({ error: 'Invalid expiresAt timestamp', code: 'INVALID_EXPIRES_AT' });
           }
           expiresAt = parsed;
         }

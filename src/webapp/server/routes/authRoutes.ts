@@ -70,6 +70,7 @@ export function registerAuthRoutes(
     botToken: string;
     botUsername?: string;
     adminService: AdminService;
+    adminIds?: number[];
     userService: UserService;
     walletService?: WalletService;
     referralService?: ReferrerLookup;
@@ -79,6 +80,8 @@ export function registerAuthRoutes(
     secureCookies?: boolean;
     /** Cookie `Path` attribute (`/` at root or `/<basePath>/` under a subpath). */
     cookiePath?: string;
+    /** Optional subpath prefix (e.g. `/bot<12hex>`) so guard exemptions work under subpaths. */
+    basePath?: string;
   }
 ): void {
   const cookiePath = options.cookiePath?.trim() || '/';
@@ -87,7 +90,9 @@ export function registerAuthRoutes(
     translationService: options.translationService,
     forcedJoinService: options.forcedJoinService,
     adminService: options.adminService,
+    adminIds: options.adminIds,
     supportUrl: options.supportUrl,
+    basePath: options.basePath,
   });
   // Expose the bot username for the non-Telegram guard screen CTA.
   // Outside Telegram there is no initDataUnsafe, so the WebApp cannot derive
@@ -142,6 +147,9 @@ export function registerAuthRoutes(
               type: 'string',
               minLength: 1,
               maxLength: MAX_TELEGRAM_INIT_DATA_LENGTH,
+            },
+            silentRefresh: {
+              type: 'boolean',
             },
           },
         },

@@ -510,7 +510,7 @@ export async function adminDirectMessageConversation(
     // exact plaintext; wrapping or forcing a parse mode would change their meaning.
     await conversation.external(async (outsideCtx) => {
       const sent = await withUiMessageRole('notification', () =>
-        ctx.api.sendMessage(telegramId, directMessage)
+        outsideCtx.api.sendMessage(telegramId, directMessage)
       );
       registerDurablePushMessage(telegramId, sent?.message_id);
       await outsideCtx.services!.userService.recordAdminAction({

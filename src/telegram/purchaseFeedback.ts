@@ -60,6 +60,12 @@ export function purchaseFailureMessage(
   if (err instanceof Error && err.message === 'INSUFFICIENT_BALANCE') {
     return translationService.get('insufficient_balance', locale);
   }
+  if (
+    err instanceof Error &&
+    (err.message === 'FIRST_PURCHASE_ALREADY_USED' || err.message === 'PURCHASE_QUOTE_CHANGED')
+  ) {
+    return translationService.get('purchase_price_changed_retry', locale);
+  }
   if (err instanceof RebeccaOriginDownError) {
     return translationService.get('purchase_failed_panel_down', locale);
   }

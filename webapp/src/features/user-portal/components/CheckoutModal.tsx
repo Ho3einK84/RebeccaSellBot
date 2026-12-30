@@ -1601,7 +1601,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 confirmLabel={t('user.shop.confirmOrder')}
                 pendingLabel={t('user.shop.paymentProcessing')}
                 successLabel={t('user.shop.paymentConfirmed')}
-                disabled={isProcessing || isCustomNameInvalid}
+                disabled={isCustomNameInvalid}
                 loading={isProcessing}
                 hapticOnSuccess={false}
                 onConfirm={() => handleConfirmCheckout()}

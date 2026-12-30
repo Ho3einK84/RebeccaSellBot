@@ -61,6 +61,9 @@ export function sanitizeConfigUserLabel(
   if (!cleaned) {
     return { valid: true, value: null };
   }
+  if (/[<>]/u.test(cleaned)) {
+    return { valid: false, reason: 'invalid' };
+  }
   if ([...cleaned].length > MAX_CONFIG_USER_LABEL_LENGTH) {
     return { valid: false, reason: 'too_long' };
   }

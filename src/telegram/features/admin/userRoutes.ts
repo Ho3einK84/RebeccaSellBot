@@ -576,6 +576,10 @@ async function renderDirectMessagePreview(
   targetId: number,
   messageText: string
 ): Promise<void> {
+  const maxPreviewChars = 1_200;
+  const characters = [...messageText];
+  const truncated = characters.length > maxPreviewChars;
+  const visible = truncated ? `${characters.slice(0, maxPreviewChars).join('')}…` : messageText;
   const text = buildAdminScreen({
     emoji: '✉️',
     title: t(ctx, 'admin_direct_title'),
@@ -592,9 +596,10 @@ async function renderDirectMessagePreview(
     sections: [
       {
         bullet: '',
-        fields: [{ value: escapeTelegramMarkdown(messageText) }],
+        fields: [{ value: escapeTelegramMarkdown(visible) }],
       },
     ],
+    footer: truncated ? t(ctx, 'admin_message_preview_truncated') : undefined,
   });
 
   const kb = new InlineKeyboard()
@@ -1110,11 +1115,11 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
     }
   );
 
-  adminCallback(/^adm:rff:(ok|rej):([A-Za-z0-9_-]{8,36})$/u, async (ctx) => {
-    const action = ctx.match[1]!;
-    const flagId = ctx.match[2]!;
+  registerAdminRoute(/^adm:rff:(ok|rej):([A-Za-z0-9_-]{8,36})$/u, async (ctx, match) => {
+    const action = match![1]!;
+    const flagId = match![2]!;
     const rff = ctx.services?.referralFraudService;
-    if (!rff) {
+    if (!rff || !ctx.from) {
       await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
       return;
     }
@@ -1129,7 +1134,7 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
           : undefined;
       if (existingText) {
         try {
-          await ctx.editMessageText(`${existingText}\n\n${line}`, {
+          await ctx.editMessageText(`${escapeTelegramMarkdown(existingText)}\n\n${line}`, {
             parse_mode: 'Markdown',
             reply_markup: undefined,
           });
@@ -1173,9 +1178,10 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
     }
   });
 
-  adminCallback(/^adm:usr:cp:(\d+)$/u, async (ctx) => {
-    const targetId = Number(ctx.match[1]);
-    if (!ctx.services || !Number.isSafeInteger(targetId) || targetId <= 0) return;
+  registerAdminRoute(/^adm:usr:cp:(\d+)$/u, async (ctx, match) => {
+    if (ctx.chat?.type !== 'private') return;
+    const targetId = Number(match![1]);
+    if (!ctx.services || !ctx.from || !Number.isSafeInteger(targetId) || targetId <= 0) return;
     const profile = await ctx.services.userService.findProfile(String(targetId));
     if (!profile) {
       await ctx.answerCallbackQuery({ text: t(ctx, 'admin_user_not_found'), show_alert: true });
@@ -1967,6 +1973,8 @@ const TRANSACTION_TYPE_MAP: Record<string, string> = {
   transfer_sent: 'tx_type_transfer_sent',
   transfer_received: 'tx_type_transfer_received',
   lucky_wheel: 'tx_type_lucky_wheel',
+  purchase_gift: 'tx_type_purchase_gift',
+  purchase_gift_clawback: 'tx_type_purchase_gift_clawback',
 };
 
 function transactionIcon(type: string, amount: number): string {
@@ -1992,7 +2000,10 @@ function transactionIcon(type: string, amount: number): string {
     case 'lucky_wheel':
       return '🎡';
     case 'trial':
+    case 'purchase_gift':
       return '🎁';
+    case 'purchase_gift_clawback':
+      return '↩️';
     default:
       return amount >= 0 ? '➕' : '➖';
   }

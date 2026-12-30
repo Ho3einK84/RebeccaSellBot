@@ -1088,6 +1088,7 @@ function renderPackageButtons(
               kind: 'new_config',
               pkg: effectivePkg,
               promoCode: pendingPromo.promoCode,
+              ...(livePriced.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
               quotedAmount: displayedPrice,
             });
             trackFunnelEvent('checkout_start');
@@ -1447,7 +1448,10 @@ export async function renderWalletStatementScreen(
       case 'lucky_wheel':
         return '🎡';
       case 'trial':
+      case 'purchase_gift':
         return '🎁';
+      case 'purchase_gift_clawback':
+        return '↩️';
       default:
         return amount >= 0 ? '➕' : '➖';
     }
@@ -1466,6 +1470,8 @@ export async function renderWalletStatementScreen(
     transfer_sent: 'tx_type_transfer_sent',
     transfer_received: 'tx_type_transfer_received',
     lucky_wheel: 'tx_type_lucky_wheel',
+    purchase_gift: 'tx_type_purchase_gift',
+    purchase_gift_clawback: 'tx_type_purchase_gift_clawback',
   };
 
   const isFa = resolveContextLocale(ctx) === 'fa';

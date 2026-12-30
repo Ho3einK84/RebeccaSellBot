@@ -1,6 +1,6 @@
 import type { MenuContext } from '../types.js';
 import { localizedNumber, t, tm } from '../locale.js';
-import { escapeTelegramMarkdown } from '../rendering.js';
+import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../rendering.js';
 import { buildStatusBadge, buildUserScreen } from '../ui.js';
 import {
   formatUserGroupDisplayLabel,
@@ -80,10 +80,11 @@ export async function renderHomeDashboard(ctx: MenuContext): Promise<string> {
         ctx,
         'home_near_expiry_detail',
         {
-          username: nearExpiryInfo.username,
+          username: sanitizeTelegramInlineCode(nearExpiryInfo.username),
           days: localizedNumber(nearExpiryInfo.daysLeft, ctx),
           days_unit: t(ctx, 'days_unit'),
-        }
+        },
+        ['username']
       )}${labelSuffix}`
     );
   }

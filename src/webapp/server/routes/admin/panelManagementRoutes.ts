@@ -8,6 +8,7 @@ import {
 } from '../../../../domain/services/RebeccaService.js';
 import { evaluatePanelCompatibilityWarnings } from '../../../../domain/services/PanelLimitsDiagnostics.js';
 import { validateRebeccaBaseUrl } from '../../../../infra/rebeccaBaseUrl.js';
+import { logger } from '../../../../infra/logger.js';
 import { withTimeout, type AdminRoutesServices } from './shared.js';
 
 export function registerAdminPanelManagementRoutes(
@@ -834,7 +835,7 @@ export function registerAdminPanelManagementRoutes(
         if (err instanceof RebeccaOriginDownError) {
           return reply.code(503).send({ error: 'Panel unavailable', code: 'PANEL_DOWN' });
         }
-        request.log.warn({ err, panelId: panel.id }, 'Failed to load panel role limits');
+        logger.warn({ err, panelId: panel.id }, 'Failed to load panel role limits');
         return reply
           .code(502)
           .send({ error: 'Failed to load panel limits', code: 'PANEL_LIMITS_FAILED' });
@@ -877,7 +878,7 @@ export function registerAdminPanelManagementRoutes(
             code: err.code,
           });
         }
-        request.log.warn({ err, panelId: panel.id }, 'Failed to load remote Rebecca services');
+        logger.warn({ err, panelId: panel.id }, 'Failed to load remote Rebecca services');
         return reply.code(502).send({
           error: 'Failed to load remote services',
           code: 'REMOTE_SERVICES_FAILED',
@@ -959,7 +960,7 @@ export function registerAdminPanelManagementRoutes(
             code: err.code,
           });
         }
-        request.log.warn({ err, panelId: panel.id }, 'Failed to load Rebecca panel telemetry');
+        logger.warn({ err, panelId: panel.id }, 'Failed to load Rebecca panel telemetry');
         return reply.code(502).send({
           error: 'Failed to load panel telemetry',
           code: 'PANEL_TELEMETRY_FAILED',

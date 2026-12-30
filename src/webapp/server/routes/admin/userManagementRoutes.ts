@@ -1626,6 +1626,8 @@ export function registerAdminUserManagementRoutes(
         gbAmount,
         durationDays,
         balanceAfter,
+        queuedAsNextPlan: Boolean(result.queuedAsNextPlan),
+        nextPlansCount: result.nextPlansCount ?? null,
       });
     } catch (err: unknown) {
       const code =
@@ -1676,7 +1678,7 @@ export function registerAdminUserManagementRoutes(
         .code(503)
         .send({ error: 'Config service unavailable', code: 'SERVICE_UNAVAILABLE' });
     }
-    const configUsername = decodeURIComponent(request.params.configUsername || '').trim();
+    const configUsername = (request.params.configUsername || '').trim();
     const panelId = request.query?.panelId?.trim() || undefined;
     const config = await services.configService.getOwnedConfigByUsername(
       telegramId,
@@ -1743,6 +1745,8 @@ export function registerAdminUserManagementRoutes(
         panelId: config.panelId,
         onlineAt: detailRes?.online_at ?? null,
         isOnline,
+        subUpdatedAt: detailRes?.sub_updated_at ?? null,
+        subLastUserAgent: detailRes?.sub_last_user_agent ?? null,
         ipLimit: detailRes?.ip_limit ?? 0,
         speedLimitKbps: detailRes?.speed_limit_kbps ?? 0,
         dataLimitResetStrategy: detailRes?.data_limit_reset_strategy ?? 'no_reset',
@@ -1809,7 +1813,7 @@ export function registerAdminUserManagementRoutes(
         .code(400)
         .send({ error: 'Cannot transfer to the same user', code: 'TRANSFER_TO_SELF' });
     }
-    const configUsername = decodeURIComponent(request.params.configUsername || '').trim();
+    const configUsername = (request.params.configUsername || '').trim();
     const panelId = request.body?.panelId?.trim() || undefined;
     const config = await services.configService.getOwnedConfigByUsername(
       fromTelegramId,
@@ -1830,7 +1834,9 @@ export function registerAdminUserManagementRoutes(
       });
       return reply.code(200).send({
         success: true,
+        configId: config.id,
         configUsername: result.configUsername,
+        panelId: config.panelId,
         fromTelegramId: result.fromTelegramId,
         toTelegramId: result.toTelegramId,
       });
@@ -1865,7 +1871,7 @@ export function registerAdminUserManagementRoutes(
         .code(503)
         .send({ error: 'Next plan activation unavailable', code: 'SERVICE_UNAVAILABLE' });
     }
-    const configUsername = decodeURIComponent(request.params.configUsername || '').trim();
+    const configUsername = (request.params.configUsername || '').trim();
     const panelId = request.body?.panelId?.trim() || undefined;
     const config = await services.configService.getOwnedConfigByUsername(
       telegramId,
@@ -1878,7 +1884,8 @@ export function registerAdminUserManagementRoutes(
     try {
       const updated = await services.configService.activateNextPlan(
         config.configUsername,
-        config.panelId
+        config.panelId,
+        { actor: 'admin' }
       );
       if (typeof services.userService.recordAdminAction === 'function') {
         await services.userService
@@ -1892,13 +1899,32 @@ export function registerAdminUserManagementRoutes(
           })
           .catch(() => undefined);
       }
+      const normalizedDataLimit = normalizeDataLimit(updated.data_limit) ?? null;
+      const mappedNextPlans = Array.isArray(updated.next_plans)
+        ? updated.next_plans.map((plan) => ({
+            id: plan.id ?? null,
+            dataLimit: normalizeDataLimit(plan.data_limit) ?? null,
+            expire: plan.expire ?? null,
+            onHoldExpireDuration: plan.on_hold_expire_duration ?? null,
+            duration: plan.duration ?? null,
+            addRemainingTraffic: Boolean(plan.add_remaining_traffic),
+            addRemainingTime: Boolean(plan.add_remaining_time),
+          }))
+        : [];
       return reply.code(200).send({
         success: true,
         configUsername: updated.username,
         status: updated.status,
         expire: updated.expire ?? null,
-        dataLimit: normalizeDataLimit(updated.data_limit) ?? null,
-        nextPlansCount: Array.isArray(updated.next_plans) ? updated.next_plans.length : 0,
+        dataLimit: normalizedDataLimit,
+        nextPlansCount: mappedNextPlans.length,
+        config: {
+          panelStatus: updated.status ?? null,
+          panelDataLimit: normalizedDataLimit,
+          panelUsedTraffic: Number(updated.used_traffic ?? 0),
+          panelExpire: updated.expire ?? null,
+          nextPlans: mappedNextPlans,
+        },
       });
     } catch (err: unknown) {
       if (err instanceof RebeccaOriginDownError) {
@@ -2102,7 +2128,7 @@ export function registerAdminUserManagementRoutes(
       if (rawCode === 'INVALID_TELEGRAM_USERNAME' || rawCode === 'INVALID_INITIAL_BALANCE') {
         return reply.code(400).send({ error: rawCode, code: rawCode });
       }
-      request.log.warn({ err, actorId }, 'Failed to upsert pending username grant');
+      logger.warn({ err, actorId }, 'Failed to upsert pending username grant');
       return reply
         .code(400)
         .send({ error: 'Failed to save pending grant', code: 'PENDING_GRANT_FAILED' });

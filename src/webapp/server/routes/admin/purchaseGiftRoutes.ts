@@ -12,12 +12,17 @@ import type {
 } from '../../../../infra/schema.js';
 import { clampPositiveInt, type AdminRoutesServices } from './shared.js';
 
-function parseOptionalDate(raw: unknown): Date | null | undefined {
+function parseOptionalDate(raw: unknown, field: 'startsAt' | 'expiresAt'): Date | null | undefined {
   if (raw === undefined) return undefined;
   if (raw === null || raw === '') return null;
-  if (typeof raw !== 'string') return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error(field === 'startsAt' ? 'INVALID_STARTS_AT' : 'INVALID_EXPIRES_AT');
+  }
   const d = new Date(raw);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+  if (Number.isNaN(d.getTime())) {
+    throw new Error(field === 'startsAt' ? 'INVALID_STARTS_AT' : 'INVALID_EXPIRES_AT');
+  }
+  return d;
 }
 
 export function registerAdminPurchaseGiftAndFraudRoutes(
@@ -91,8 +96,8 @@ export function registerAdminPurchaseGiftAndFraudRoutes(
         promoDiscountType: b.promoDiscountType ?? null,
         promoValidDays: b.promoValidDays ?? null,
         maxUsesPerUser: b.maxUsesPerUser ?? null,
-        startsAt: parseOptionalDate(b.startsAt) ?? null,
-        expiresAt: parseOptionalDate(b.expiresAt) ?? null,
+        startsAt: parseOptionalDate(b.startsAt, 'startsAt') ?? null,
+        expiresAt: parseOptionalDate(b.expiresAt, 'expiresAt') ?? null,
         active: b.active ?? true,
       };
       const created = await svc.createGift(payload);
@@ -153,8 +158,12 @@ export function registerAdminPurchaseGiftAndFraudRoutes(
         ...(b.promoDiscountType !== undefined ? { promoDiscountType: b.promoDiscountType } : {}),
         ...(b.promoValidDays !== undefined ? { promoValidDays: b.promoValidDays } : {}),
         ...(b.maxUsesPerUser !== undefined ? { maxUsesPerUser: b.maxUsesPerUser } : {}),
-        ...(b.startsAt !== undefined ? { startsAt: parseOptionalDate(b.startsAt) ?? null } : {}),
-        ...(b.expiresAt !== undefined ? { expiresAt: parseOptionalDate(b.expiresAt) ?? null } : {}),
+        ...(b.startsAt !== undefined
+          ? { startsAt: parseOptionalDate(b.startsAt, 'startsAt') ?? null }
+          : {}),
+        ...(b.expiresAt !== undefined
+          ? { expiresAt: parseOptionalDate(b.expiresAt, 'expiresAt') ?? null }
+          : {}),
         ...(b.active !== undefined ? { active: Boolean(b.active) } : {}),
       };
       const updated = await svc.updateGift(request.params.id, patch);

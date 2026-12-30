@@ -5,7 +5,10 @@
 
 /** Escape untrusted values interpolated into Telegram legacy Markdown text. */
 export function escapeTelegramMarkdown(value: string | number): string {
-  return String(value).replace(/([\\_*[\x60])/gu, '\\$1');
+  // Escape `<` and `>` as well so untrusted values (e.g. service labels) can
+  // never smuggle raw Telegram HTML tags (`<a href=...>`, `<blockquote>`) past
+  // the Markdown-to-HTML upgrader.
+  return String(value).replace(/([\\_*[\x60<>])/gu, '\\$1');
 }
 
 /** Strip backticks and trailing backslashes from values embedded inside Telegram Markdown inline-code spans. */

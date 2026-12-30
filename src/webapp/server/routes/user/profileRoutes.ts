@@ -155,9 +155,13 @@ async function buildUserProfilePayload(
       }
       const selectedCard =
         typeof options.paymentService.selectCardForTopupWithDailyCaps === 'function'
-          ? await options.paymentService.selectCardForTopupWithDailyCaps()
+          ? await options.paymentService.selectCardForTopupWithDailyCaps({ telegramId })
           : typeof options.paymentService.selectCardForTopup === 'function'
-            ? options.paymentService.selectCardForTopup()
+            ? options.paymentService.selectCardForTopup({
+                userGroupId:
+                  (await safeGetEffectiveUserPolicy(options.userGroupService, telegramId))
+                    .groupId ?? null,
+              })
             : null;
       return { kind: 'selected' as const, selectedCard };
     })(),

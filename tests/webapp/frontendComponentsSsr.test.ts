@@ -60,7 +60,6 @@ import { FreeTrialBanner } from '../../webapp/src/features/user-portal/component
 import { SmartConnectButtons } from '../../webapp/src/features/user-portal/components/SmartConnectButtons.js';
 import { GlassButton } from '../../webapp/src/shared/components/liquid-glass/glass-button.js';
 import { GlassActionButton } from '../../webapp/src/shared/components/liquid-glass/glass-action-button.js';
-import { GlassTabs } from '../../webapp/src/shared/components/liquid-glass/glass-tabs.js';
 import { GlassSlideToConfirm } from '../../webapp/src/shared/components/liquid-glass/glass-slide-to-confirm.js';
 import {
   GlassButtonGroup,
@@ -693,15 +692,6 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
           { material: 'tinted', onAction: () => Promise.resolve() },
           React.createElement('span', { dir: 'rtl' }, 'دریافت تست')
         ),
-        React.createElement(GlassTabs<'a' | 'b'>, {
-          'aria-label': 'Demo tabs',
-          value: 'a',
-          onValueChange: () => undefined,
-          options: [
-            { value: 'a', label: 'A' },
-            { value: 'b', label: 'B' },
-          ],
-        }),
         React.createElement(
           GlassButtonGroup,
           { 'aria-label': 'Toolbar' },

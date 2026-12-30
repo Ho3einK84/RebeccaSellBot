@@ -155,7 +155,6 @@ async function executePurchaseFlow(
       };
     }
   );
-  const pricePerGb = customQuote.pricePerGb;
   const totalCost = catalogDiscount.effectivePrice;
 
   const pendingPromo = userPolicy.allowPromoCodes
@@ -221,6 +220,12 @@ async function executePurchaseFlow(
   let liveTotalCost = totalCost;
   let liveDisplayedCost = displayedCost;
   let livePromoCode = pendingPromo.promoCode;
+  let livePromoQuote = pendingPromo.quote;
+  let livePromoDiscountAmount = promoDiscountAmount;
+  let liveBonusGb = bonusGb;
+  let liveCustomQuote = customQuote;
+  let liveCatalogDiscount = catalogDiscount;
+  let liveUserPolicy = userPolicy;
   if (askCustomName) {
     const rechecked = await conversation.external(async (outsideCtx) => {
       const services = outsideCtx?.services ?? ctx.services!;
@@ -246,7 +251,14 @@ async function executePurchaseFlow(
             categoryId: null,
             originalPrice: freshQuote.totalPrice,
           })
-        : { effectivePrice: freshQuote.totalPrice };
+        : {
+            originalPrice: freshQuote.totalPrice,
+            effectivePrice: freshQuote.totalPrice,
+            discountAmount: 0,
+            activeDiscountId: null,
+            activeDiscountTitle: null,
+            discountExpiresAt: null,
+          };
       const freshPromo = freshPolicy.allowPromoCodes
         ? await getPendingPromoPricing(
             outsideCtx,
@@ -264,6 +276,10 @@ async function executePurchaseFlow(
         totalCost: freshCatalog.effectivePrice,
         displayedCost: freshDisplayed,
         promoCode: freshPromo.promoCode,
+        promoQuote: freshPromo.quote,
+        customQuote: freshQuote,
+        catalogDiscount: freshCatalog,
+        userPolicy: freshPolicy,
       };
     });
     if (!rechecked.ok || rechecked.displayedCost > displayedCost) {
@@ -287,6 +303,14 @@ async function executePurchaseFlow(
     liveTotalCost = rechecked.totalCost;
     liveDisplayedCost = rechecked.displayedCost;
     livePromoCode = rechecked.promoCode;
+    livePromoQuote = rechecked.promoQuote;
+    livePromoDiscountAmount = livePromoQuote
+      ? Math.max(0, liveTotalCost - livePromoQuote.finalAmount)
+      : 0;
+    liveBonusGb = livePromoQuote ? Math.max(0, livePromoQuote.finalGbAmount - gbAmount) : 0;
+    liveCustomQuote = rechecked.customQuote;
+    liveCatalogDiscount = rechecked.catalogDiscount;
+    liveUserPolicy = rechecked.userPolicy;
   }
 
   const packageNameStr = customPackageName(ctx, gbAmount, durationDays);
@@ -335,24 +359,24 @@ async function executePurchaseFlow(
       requestedUsername,
       gbAmount,
       durationDays,
-      amount: displayedCost,
-      pricePerGb,
+      amount: liveDisplayedCost,
+      pricePerGb: liveCustomQuote.pricePerGb,
       walletAvailableBalance: balance,
-      creditLimit: userPolicy.creditLimit,
-      groupLabel: formatUserGroupDisplayLabel(userPolicy),
-      groupDiscountPercent: customQuote.groupDiscountPercent,
-      groupDiscountAmount: customQuote.groupDiscountAmount,
-      originalPrice: customQuote.originalPrice ?? catalogDiscount.originalPrice,
+      creditLimit: liveUserPolicy.creditLimit,
+      groupLabel: formatUserGroupDisplayLabel(liveUserPolicy),
+      groupDiscountPercent: liveCustomQuote.groupDiscountPercent,
+      groupDiscountAmount: liveCustomQuote.groupDiscountAmount,
+      originalPrice: liveCustomQuote.originalPrice ?? liveCatalogDiscount.originalPrice,
       startOnFirstUse,
-      promo: pendingPromo.quote?.code
+      promo: livePromoQuote?.code
         ? {
-            code: pendingPromo.quote.code,
-            type: pendingPromo.quote.type,
-            discountAmount: promoDiscountAmount,
-            bonusGb,
+            code: livePromoQuote.code,
+            type: livePromoQuote.type,
+            discountAmount: livePromoDiscountAmount,
+            bonusGb: liveBonusGb,
           }
         : undefined,
-      catalogDiscount,
+      catalogDiscount: liveCatalogDiscount,
     }),
     {
       parse_mode: 'Markdown',
@@ -440,6 +464,7 @@ async function executePurchaseFlow(
         packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
+        ...(checkout.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
       })
     );
   } catch (err: unknown) {
@@ -743,7 +768,7 @@ export async function buyPackageCustomNameConversation(
     );
     return;
   }
-  const { userPolicy, groupDisc, catalogDiscount, effectivePkg, startOnFirstUse } = initialPricing;
+  const { userPolicy, effectivePkg, startOnFirstUse } = initialPricing;
 
   const pendingPromo = userPolicy.allowPromoCodes
     ? await conversation.external((outsideCtx) =>
@@ -760,8 +785,6 @@ export async function buyPackageCustomNameConversation(
     return;
   }
   const displayedPrice = pendingPromo.quote?.finalAmount ?? effectivePkg.price;
-  const bonusGb = Math.max(0, (pendingPromo.quote?.finalGbAmount ?? pkg.gbAmount) - pkg.gbAmount);
-  const promoDiscountAmount = Math.max(0, effectivePkg.price - displayedPrice);
 
   const balance = await conversation.external((outsideCtx) =>
     outsideCtx.services!.walletService.getAvailableBalance(telegramId)
@@ -861,8 +884,13 @@ export async function buyPackageCustomNameConversation(
       effectivePkg: freshEffectivePkg,
       displayedPrice: freshDisplayed,
       promoCode: freshPromo.promoCode,
+      promoQuote: freshPromo.quote,
       originalPrice: priced.originalPrice,
       firstPurchaseApplied: priced.firstPurchaseApplied,
+      groupDiscountPercent: priced.groupDiscountPercent,
+      groupDiscountAmount: priced.groupDiscountAmount,
+      catalogDiscount: priced.catalogDiscount,
+      userPolicy: freshPolicy,
     };
   });
 
@@ -893,6 +921,7 @@ export async function buyPackageCustomNameConversation(
         kind: 'new_config',
         pkg: livePricing.effectivePkg,
         promoCode: livePricing.promoCode,
+        ...(livePricing.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
         ...(requestedUsername ? { requestedUsername } : {}),
         quotedAmount: livePricing.displayedPrice,
       })
@@ -919,11 +948,18 @@ export async function buyPackageCustomNameConversation(
     return;
   }
 
+  const livePromoDiscount = livePricing.promoQuote
+    ? Math.max(0, livePricing.effectivePkg.price - livePricing.promoQuote.finalAmount)
+    : 0;
+  const livePromoBonusGb = livePricing.promoQuote
+    ? Math.max(0, livePricing.promoQuote.finalGbAmount - pkg.gbAmount)
+    : 0;
+
   const confirmKeyboard = new InlineKeyboard()
     .text(t(ctx, 'buy_confirm_button'), `buy:confirm:${checkout.id}`)
     .row();
-  if (userPolicy.allowPromoCodes) {
-    if (pendingPromo.quote?.code) {
+  if (livePricing.userPolicy.allowPromoCodes) {
+    if (livePricing.promoQuote?.code) {
       confirmKeyboard
         .text(t(ctx, 'shop_change_promo_button'), `checkout:promo:${checkout.id}`)
         .text(t(ctx, 'shop_clear_promo_button'), `checkout:clear_promo:${checkout.id}`)
@@ -948,23 +984,23 @@ export async function buyPackageCustomNameConversation(
       ? { checkoutNote: livePricing.effectivePkg.checkoutNote }
       : {}),
     ...(livePricing.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
-    finalAmount: displayedPrice,
+    finalAmount: livePricing.displayedPrice,
     originalPrice: livePricing.originalPrice,
     effectivePrice: livePricing.effectivePkg.price,
     walletAvailableBalance: balance,
-    creditLimit: userPolicy.creditLimit,
-    groupLabel: formatUserGroupDisplayLabel(userPolicy),
-    groupDiscountPercent: groupDisc.discountPercent,
-    groupDiscountAmount: groupDisc.discountAmount,
+    creditLimit: livePricing.userPolicy.creditLimit,
+    groupLabel: formatUserGroupDisplayLabel(livePricing.userPolicy),
+    groupDiscountPercent: livePricing.groupDiscountPercent,
+    groupDiscountAmount: livePricing.groupDiscountAmount,
     requestedUsername,
     startOnFirstUse,
-    catalogDiscount,
-    promo: pendingPromo.quote?.code
+    catalogDiscount: livePricing.catalogDiscount,
+    promo: livePricing.promoQuote?.code
       ? {
-          code: pendingPromo.quote.code,
-          type: pendingPromo.quote.type,
-          discountAmount: promoDiscountAmount,
-          bonusGb,
+          code: livePricing.promoQuote.code,
+          type: livePricing.promoQuote.type,
+          discountAmount: livePromoDiscount,
+          bonusGb: livePromoBonusGb,
         }
       : undefined,
   });

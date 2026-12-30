@@ -1,5 +1,5 @@
 import '../registerAdminLocale.js';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ticket,
   Search,
@@ -89,7 +89,20 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
   const [activeTab, setActiveTab] = useState<ModalTab>('list');
   const [chipFilter, setChipFilter] = useState<ChipFilter>('all');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   // Sub-views inside modal
   const [editingPromo, setEditingPromo] = useState<AdminPromoDto | null>(null);
@@ -135,9 +148,9 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
       limit: 12,
       status,
       type,
-      search: search.trim() || undefined,
+      search: debouncedSearch || undefined,
     };
-  }, [chipFilter, page, search]);
+  }, [chipFilter, page, debouncedSearch]);
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: queryKeys.promos(queryParams),

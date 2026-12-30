@@ -775,9 +775,21 @@ async function promptPromoExpiry(
     const raw = input.trim().toLowerCase();
     const value = normalizeInputDigits(raw);
     if (['0', 'never', 'none', 'بدون'].includes(value)) return null;
-    if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
-      const date = new Date(`${value}T23:59:59.999Z`);
-      if (!Number.isNaN(date.getTime()) && date.getTime() > Date.now()) return date;
+    const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+    if (dateMatch) {
+      const year = Number(dateMatch[1]);
+      const month = Number(dateMatch[2]);
+      const day = Number(dateMatch[3]);
+      const date = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+      const isValidCalendarDate =
+        date.getUTCFullYear() === year &&
+        date.getUTCMonth() === month - 1 &&
+        date.getUTCDate() === day;
+      const nowMs =
+        typeof conversation.now === 'function'
+          ? await conversation.now()
+          : await conversation.external(() => Date.now());
+      if (isValidCalendarDate && date.getTime() > nowMs) return date;
     }
     errorText = t(ctx, 'admin_invalid_promo_expiry');
   }

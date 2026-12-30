@@ -136,6 +136,17 @@ export function registerAddonSalesRoutes(): void {
     if (!ctx.services) return;
     const next = !addonExtraGbEnabled(ctx.services.translationService);
     await ctx.services.translationService.updateSetting('addon_extra_gb_enabled', String(next));
+    if (ctx.from?.id && typeof ctx.services.userService.recordAdminAction === 'function') {
+      await ctx.services.userService
+        .recordAdminAction({
+          actorTelegramId: ctx.from.id,
+          action: 'admin_update_setting',
+          entityType: 'setting',
+          entityId: 'addon_extra_gb_enabled',
+          metadata: { key: 'addon_extra_gb_enabled', value: String(next), source: 'telegram' },
+        })
+        .catch(() => undefined);
+    }
     await renderAddonsScreen(ctx, { tone: 'success', text: t(ctx, 'admin_setting_saved_title') });
   });
 
@@ -143,6 +154,17 @@ export function registerAddonSalesRoutes(): void {
     if (!ctx.services) return;
     const next = !addonExtraDaysEnabled(ctx.services.translationService);
     await ctx.services.translationService.updateSetting('addon_extra_days_enabled', String(next));
+    if (ctx.from?.id && typeof ctx.services.userService.recordAdminAction === 'function') {
+      await ctx.services.userService
+        .recordAdminAction({
+          actorTelegramId: ctx.from.id,
+          action: 'admin_update_setting',
+          entityType: 'setting',
+          entityId: 'addon_extra_days_enabled',
+          metadata: { key: 'addon_extra_days_enabled', value: String(next), source: 'telegram' },
+        })
+        .catch(() => undefined);
+    }
     await renderAddonsScreen(ctx, { tone: 'success', text: t(ctx, 'admin_setting_saved_title') });
   });
 

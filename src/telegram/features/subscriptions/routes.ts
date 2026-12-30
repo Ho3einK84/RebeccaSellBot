@@ -1817,7 +1817,12 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
             : buildUserEmptyState(
                 '⚠️',
                 t(ctx, 'config_delete_review_title'),
-                tm(ctx, 'config_delete_not_found', { username: config.configUsername })
+                tm(
+                  ctx,
+                  'config_delete_not_found',
+                  { username: sanitizeTelegramInlineCode(config.configUsername) },
+                  ['username']
+                )
               ),
           deleteBackMarkup
         );
@@ -1867,17 +1872,30 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
       return;
     }
     try {
-      await ctx.services!.configService.activateNextPlan(config.configUsername, config.panelId);
+      await ctx.services!.configService.activateNextPlan(config.configUsername, config.panelId, {
+        actor: 'user',
+      });
       await ctx.answerCallbackQuery({ text: t(ctx, 'subscription_activate_next_plan_success') });
       const card = await buildSubscriptionCard(ctx, config, true);
       await renderSubscriptionScreen(ctx, card.text, card.keyboard);
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message === 'NO_NEXT_PLAN_QUEUED'
-          ? t(ctx, 'subscription_no_next_plan_queued')
-          : err instanceof RebeccaOriginDownError
-            ? t(ctx, 'config_action_panel_down')
-            : t(ctx, 'config_action_failed');
+      let msg: string;
+      if (err instanceof ConfigSuspendedByAdminError) {
+        msg =
+          err.reason === 'void_receipt'
+            ? t(ctx, 'config_enable_suspended_void_receipt')
+            : err.reason === 'negative_balance'
+              ? t(ctx, 'config_enable_suspended_negative_balance')
+              : t(ctx, 'config_enable_suspended_by_admin');
+      } else if (err instanceof Error && err.message === 'NO_NEXT_PLAN_QUEUED') {
+        msg = t(ctx, 'subscription_no_next_plan_queued');
+      } else if (err instanceof Error && err.message === 'CONFIG_HAS_ACTIVE_INTENTS') {
+        msg = t(ctx, 'operation_in_progress');
+      } else if (err instanceof RebeccaOriginDownError) {
+        msg = t(ctx, 'config_action_panel_down');
+      } else {
+        msg = t(ctx, 'config_action_failed');
+      }
       await ctx.answerCallbackQuery({ text: msg, show_alert: true }).catch(() => undefined);
     }
   });
@@ -2109,7 +2127,11 @@ export function registerSubscriptionRoutes(bot: Bot<MenuContext>): void {
         ? await ctx.services.configService.getConfigById(checkout.configId)
         : await ctx.services.configService.getOwnedConfigById(ctx.from.id, checkout.configId)
       : undefined;
-    if (!config || config.panelId !== checkout.panelId) {
+    if (
+      !config ||
+      config.panelId !== checkout.panelId ||
+      config.telegramId !== checkout.telegramId
+    ) {
       await recordCheckoutFailed(ctx.services.purchaseCheckoutService, checkout.id);
       await ctx.answerCallbackQuery({ text: t(ctx, 'config_not_owned'), show_alert: true });
       return;
@@ -2664,7 +2686,12 @@ async function buildSubscriptionCard(
   return {
     text: buildUserScreen({
       emoji: '📱',
-      title: tm(ctx, 'subscription_detail_heading', { username: config.configUsername }),
+      title: tm(
+        ctx,
+        'subscription_detail_heading',
+        { username: sanitizeTelegramInlineCode(config.configUsername) },
+        ['username']
+      ),
       subtitle: t(
         ctx,
         snapshot.remoteAvailable
