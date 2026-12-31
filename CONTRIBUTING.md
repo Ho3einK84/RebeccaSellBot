@@ -1,6 +1,6 @@
 # Contributing to RebeccaSellBot
 
-> **Last synced with version:** `v1.0.0-rc.2`
+> **Last synced with version:** `v1.0.0`
 
 Keep changes focused, tested, and aligned with the project's layered architecture.
 

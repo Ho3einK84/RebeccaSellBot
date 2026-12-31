@@ -1,6 +1,6 @@
 # RebeccaSellBot — Deployment & Operations Guide
 
-> **Last synced with version:** `v1.0.0-rc.2`
+> **Last synced with version:** `v1.0.0`
 
 Production setup, single/multi-instance lifecycle management via `rsbot`, reverse proxy integration, and disaster recovery.
 
@@ -76,7 +76,7 @@ Manages `/opt/RebeccaSellBot/<instance>`. Omit `[name]` to target `main` (or the
 
 ### Release Channels & Health Probes
 
-- **`main` (`stable`)** renders clean SemVer (`v1.0.0`); **`dev`** includes commits ahead (`v1.0.0-rc.1-dev.N+<sha>`).
+- **`main` (`stable`)** renders clean SemVer (`v1.0.0`); **`dev`** includes commits ahead (`v1.0.0-dev.N+<sha>`).
 - **Internal probes:** `http://127.0.0.1:3001/healthz` (`503` on `failed` state), `/readyz`, and `/metrics` (also loopback/mesh-only on Fastify `:3002/metrics`, blocked publicly in Caddy). Fastify also mounts `POST /api/rebecca-webhook`.
 - **Public probe:** `GET /api/health` (5s cached DB ping → `200 ok` or `503 degraded`).
 

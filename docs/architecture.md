@@ -1,6 +1,6 @@
 # RebeccaSellBot — System Architecture
 
-> **Last synced with version:** `v1.0.0-rc.2`
+> **Last synced with version:** `v1.0.0`
 
 Multi-panel Telegram commerce and subscription platform for **Rebecca Panel**. Combines a clean-chat Telegram bot (`grammY`), unified User/Admin Mini App (`Fastify 5` + `React 19`), 3-phase financial & inventory saga engine, and 14 background workers on **PostgreSQL 19** (`Drizzle ORM`).
 
@@ -117,7 +117,7 @@ In `EXTERNAL_APP_MODE=rebecca`, Caddy mesh registration/proxying is disabled and
 
 ## 6. Database Schema (`src/infra/schema.ts`)
 
-42-table PostgreSQL 19 schema managed by Drizzle ORM via the baseline (`drizzle/0000_initial_schema.sql`) and additive `v0.9.5` upgrade (`drizzle/0001_v095_upgrade.sql`), advisory-locked startup migrations (`src/infra/migrate.ts`), and an isolated pre-`v0.7.0` upgrader (`src/infra/legacySchemaUpgrade.ts`):
+42-table PostgreSQL 19 schema managed by Drizzle ORM via the baseline (`drizzle/0000_initial_schema.sql`), additive `v0.9.5` upgrade (`drizzle/0001_v095_upgrade.sql`), and additive `v1.0.0` hardening migration (`drizzle/0002_v100_hardening.sql`), advisory-locked startup migrations (`src/infra/migrate.ts`), and an isolated pre-`v0.7.0` upgrader (`src/infra/legacySchemaUpgrade.ts`):
 
 | Category                    | Tables                                                                                                                                                                                                                         |
 | :-------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

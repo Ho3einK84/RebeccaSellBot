@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Delivery Layer & UI Architecture
 
-> **Last synced with version:** `v1.0.0-rc.2`
+> **Last synced with version:** `v1.0.0`
 
 Telegram is strictly an ephemeral delivery and UI layer. Modules under [`src/telegram/`](../src/telegram/) never query PostgreSQL or instantiate panel HTTP clients directly; all business logic flows through `ctx.services`.
 
@@ -45,7 +45,7 @@ Every outbound message carries one of four roles via `AsyncLocalStorage`:
 - **Clean-Chat Discipline:** `ui:dismiss` works even mid-input; QR popovers replace prior QR messages via `session.activeQrPopoverMessageId`; per-update `UiTurnState` prevents stranded `"⏳ Processing..."` screens; replacement artifacts clear superseded prompts; custom phone `ReplyKeyboard`s dismiss cleanly without leaving orphan messages.
 - **Normalization & Canonical Badges:** `normalizeInputDigits` converts Persian (`۰–۹`) / Arabic (`٠–٩`) digits to ASCII; status formatters emit exactly one canonical emoji per state.
 - **Detached Tasks & Push Safety:** `launchDetachedTelegramTask` detaches `AsyncLocalStorage` and guards late edits with `screenRevision`; untracked post-restart push messages are never overwritten in place; `PostgresSessionAdapter` refreshes `updated_at` every 12h during write-elision.
-- **White-Label Surface:** Regular users see zero version/brand strings; admins see concise SemVer tags (`🏷️ v0.9.5` or `🧪 v0.9.5-dev.N · <sha>`) on Admin Home, Settings, Stats, and `/version`.
+- **White-Label Surface:** Regular users see zero version/brand strings; admins see concise SemVer tags (`🏷️ v1.0.0` or `🧪 v1.0.0-dev.N · <sha>`) on Admin Home, Settings, Stats, and `/version`.
 
 ---
 
