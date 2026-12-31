@@ -511,14 +511,21 @@ export function applyPendingPromoPrice(
  * Format the remaining duration of a flash sale / catalog discount in `fa` or `en`.
  */
 export function formatRemainingDiscountDuration(
-  expiresAt: Date | null | undefined,
+  expiresAt: Date | string | null | undefined,
   locale: 'fa' | 'en' = 'fa',
-  now = new Date()
+  now: Date | string = new Date()
 ): string {
   if (!expiresAt) {
     return locale === 'fa' ? 'محدود' : 'Limited time';
   }
-  const diffMs = expiresAt.getTime() - now.getTime();
+  const expiresDate = expiresAt instanceof Date ? expiresAt : new Date(expiresAt);
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const expiresMs = expiresDate.getTime();
+  const nowMs = nowDate.getTime();
+  if (!Number.isFinite(expiresMs) || !Number.isFinite(nowMs)) {
+    return locale === 'fa' ? 'محدود' : 'Limited time';
+  }
+  const diffMs = expiresMs - nowMs;
   if (!Number.isFinite(diffMs) || diffMs <= 0) {
     return locale === 'fa' ? 'پایان یافته' : 'Ended';
   }

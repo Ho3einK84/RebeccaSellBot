@@ -352,6 +352,10 @@ describe('autoRenewal — eligible statuses, price ceiling fail-closed, uncondit
       serviceId: 1,
       packageId: 'pkg_1',
       packageName: '40 GB - 30d',
+      autoRenewGuard: {
+        minCooldownMs: 12 * 60 * 60 * 1000,
+        requireExpiredOrExhausted: false,
+      },
     });
   });
 

@@ -2,7 +2,7 @@ import { InlineKeyboard } from 'grammy';
 import type { ConversationContext, MyConversation } from '../../types.js';
 import { clearPendingPromo, getPendingPromoPricing } from '../../promoSelection.js';
 import { purchaseFailureMessage } from '../../purchaseFeedback.js';
-import { localizedNumber, resolveContextLocale, t } from '../../locale.js';
+import { localizedNumber, resolveContextLocale, t, tForLocale } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
   computeRemainingDaysBeforeExpiry,
@@ -56,8 +56,11 @@ export async function renewConfigConversation(
   if (!actorTelegramId || !ctx.services) return;
   if (!(await requireCustomVolume(conversation, ctx, true))) return;
 
-  const isAdmin = Boolean(
-    ctx.from && typeof ctx.services?.isAdmin === 'function' && ctx.services.isAdmin(ctx.from.id)
+  const isAdmin = await conversation.external((outsideCtx) =>
+    Boolean(
+      typeof (outsideCtx?.services ?? ctx.services)?.isAdmin === 'function' &&
+      (outsideCtx?.services ?? ctx.services)!.isAdmin(actorTelegramId)
+    )
   );
 
   const configId = await conversation.external((outsideCtx) => {
@@ -182,10 +185,9 @@ export async function renewConfigConversation(
     .text(t(ctx, 'menu_cancel'), 'conversation:cancel');
 
   let checkout: PurchaseCheckout;
-  let res: { configUsername: string; subUrl?: string; intentId?: string };
-  try {
-    checkout = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.purchaseCheckoutService.create({
+  const createOutcome = await conversation.external(async (outsideCtx) => {
+    try {
+      const created = await outsideCtx.services!.purchaseCheckoutService.create({
         telegramId: targetTelegramId,
         kind: 'renew_config',
         configId: config.id,
@@ -200,16 +202,23 @@ export async function renewConfigConversation(
         serviceId: config.serviceId,
         promoCode: pendingPromo.promoCode,
         quotedAmount: displayedCost,
-      })
-    );
-  } catch (err) {
-    const msg =
-      err instanceof InventoryUnavailableError
-        ? purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
-        : t(ctx, 'custom_volume_unavailable');
-    await replyInConversation(conversation, ctx, msg);
+      });
+      return { ok: true as const, checkout: created };
+    } catch (err) {
+      const ts = outsideCtx.services?.translationService ?? ctx.services!.translationService;
+      const locale = resolveContextLocale(outsideCtx ?? ctx);
+      const message =
+        err instanceof InventoryUnavailableError
+          ? purchaseFailureMessage(ts, err, locale)
+          : tForLocale(ts, locale, 'custom_volume_unavailable');
+      return { ok: false as const, message };
+    }
+  });
+  if (!createOutcome.ok) {
+    await replyInConversation(conversation, ctx, createOutcome.message);
     return;
   }
+  checkout = createOutcome.checkout;
 
   const rolloverActive = await conversation.external((outsideCtx) =>
     typeof outsideCtx.services?.translationService?.getSetting === 'function'
@@ -268,23 +277,33 @@ export async function renewConfigConversation(
   // Close stale conversations if the switch changed while awaiting confirmation.
   if (!(await requireCustomVolume(conversation, ctx, true))) return;
 
-  try {
-    checkout = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.purchaseCheckoutService.claim(checkout.id, actorTelegramId, isAdmin)
-    );
-  } catch (error) {
-    await replyInConversation(
-      conversation,
-      ctx,
-      t(
-        ctx,
+  const claimOutcome = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx.services ?? ctx.services!;
+    const liveIsAdmin = typeof services.isAdmin === 'function' && services.isAdmin(actorTelegramId);
+    if (targetTelegramId !== actorTelegramId && !liveIsAdmin) {
+      return { ok: false as const, messageKey: 'access_denied' as const };
+    }
+    try {
+      const claimed = await services.purchaseCheckoutService.claim(
+        checkout.id,
+        actorTelegramId,
+        liveIsAdmin
+      );
+      return { ok: true as const, checkout: claimed, liveIsAdmin };
+    } catch (error) {
+      const messageKey =
         error instanceof PurchaseCheckoutUnavailableError
-          ? 'purchase_confirmation_expired'
-          : 'operation_failed'
-      )
-    );
+          ? ('purchase_confirmation_expired' as const)
+          : ('operation_failed' as const);
+      return { ok: false as const, messageKey };
+    }
+  });
+  if (!claimOutcome.ok) {
+    await replyInConversation(conversation, ctx, t(ctx, claimOutcome.messageKey));
     return;
   }
+  checkout = claimOutcome.checkout;
+  const liveIsAdminAtClaim = claimOutcome.liveIsAdmin;
 
   const progressMessage = await replyInConversation(
     conversation,
@@ -315,17 +334,34 @@ export async function renewConfigConversation(
     config.panelStatus
   );
 
-  try {
-    // This is the authoritative last check: no awaited work may occur between
-    // it and entering the purchase saga.
-    if (!(await requireCustomVolume(conversation, ctx, true))) {
-      await conversation.external((outsideCtx) =>
-        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
-      );
-      return;
+  const sagaOutcome = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx.services ?? ctx.services!;
+    const liveIsAdmin = typeof services.isAdmin === 'function' && services.isAdmin(actorTelegramId);
+    if (targetTelegramId !== actorTelegramId && !liveIsAdmin) {
+      await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
+      return {
+        ok: false as const,
+        disabled: false as const,
+        isOutcomePending: false,
+        failureMessage: tForLocale(
+          services.translationService,
+          resolveContextLocale(outsideCtx ?? ctx),
+          'access_denied'
+        ),
+      };
     }
-    res = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.walletService.executePurchaseSaga({
+    const cvEnabled =
+      typeof services.translationService?.getSetting !== 'function' ||
+      services.translationService
+        .getSetting('custom_volume_enabled', 'true')
+        .trim()
+        .toLowerCase() !== 'false';
+    if (!cvEnabled) {
+      await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
+      return { ok: false as const, disabled: true as const };
+    }
+    try {
+      const sagaRes = await services.walletService.executePurchaseSaga({
         telegramId: targetTelegramId,
         amount: checkout.amount,
         maxAmount: checkout.quotedAmount,
@@ -339,23 +375,36 @@ export async function renewConfigConversation(
         packageName: checkout.packageName,
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
-        allowAdminOverride: isAdmin,
-      })
-    );
-  } catch (err: unknown) {
-    const isOutcomePending =
-      err instanceof Error &&
-      (err.name === 'PurchaseOutcomePendingError' ||
-        (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
-    if (!isOutcomePending) {
-      await conversation.external((outsideCtx) =>
-        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+        allowAdminOverride: liveIsAdminAtClaim && liveIsAdmin,
+      });
+      return { ok: true as const, res: sagaRes };
+    } catch (err: unknown) {
+      const isOutcomePending =
+        err instanceof Error &&
+        (err.name === 'PurchaseOutcomePendingError' ||
+          (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+      if (!isOutcomePending) {
+        await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
+      }
+      const failureMessage = purchaseFailureMessage(
+        services.translationService,
+        err,
+        resolveContextLocale(outsideCtx ?? ctx)
       );
+      return { ok: false as const, disabled: false as const, isOutcomePending, failureMessage };
+    }
+  });
+  if (!sagaOutcome.ok) {
+    if (sagaOutcome.disabled) {
+      await replyInConversation(conversation, ctx, t(ctx, 'custom_volume_unavailable'), {
+        parse_mode: 'Markdown',
+      });
+      return;
     }
     const failureText = buildUserEmptyState(
-      isOutcomePending ? '⏳' : '⚠️',
+      sagaOutcome.isOutcomePending ? '⏳' : '⚠️',
       t(ctx, 'renewal_failed_title'),
-      purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+      sagaOutcome.failureMessage
     );
     const failureMarkup = new InlineKeyboard().text(t(ctx, 'menu_back'), resolvedBack);
     try {
@@ -385,6 +434,7 @@ export async function renewConfigConversation(
     }
     return;
   }
+  const res = sagaOutcome.res;
 
   await conversation.external((outsideCtx) =>
     recordCheckoutCompleted(outsideCtx.services!.purchaseCheckoutService, checkout.id)
@@ -595,8 +645,11 @@ export async function autoRenewCustomConversation(
   if (!actorTelegramId || !ctx.services) return;
   if (!(await requireCustomVolume(conversation, ctx, true))) return;
 
-  const isAdmin = Boolean(
-    ctx.from && typeof ctx.services?.isAdmin === 'function' && ctx.services.isAdmin(ctx.from.id)
+  const isAdmin = await conversation.external((outsideCtx) =>
+    Boolean(
+      typeof (outsideCtx?.services ?? ctx.services)?.isAdmin === 'function' &&
+      (outsideCtx?.services ?? ctx.services)!.isAdmin(actorTelegramId)
+    )
   );
 
   const configId = await conversation.external((outsideCtx) => {

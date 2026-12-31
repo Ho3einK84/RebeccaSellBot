@@ -193,10 +193,16 @@ export function configureBotRuntime(
     const configuredReportGroupId = isGroupActive
       ? unifiedOpsChatId(services.translationService)
       : '';
+    const chatMatchesConfiguredReportGroup =
+      Boolean(configuredReportGroupId) &&
+      (String(ctx.chat.id) === configuredReportGroupId ||
+        (configuredReportGroupId.startsWith('@') &&
+          'username' in ctx.chat &&
+          typeof ctx.chat.username === 'string' &&
+          `@${ctx.chat.username}`.toLowerCase() === configuredReportGroupId.toLowerCase()));
     if (
       cbData &&
-      configuredReportGroupId &&
-      String(ctx.chat.id) === configuredReportGroupId &&
+      chatMatchesConfiguredReportGroup &&
       ctx.from?.id &&
       services.isAdmin(ctx.from.id) &&
       isReportGroupSafeCallbackData(cbData)
@@ -483,6 +489,7 @@ export function configureBotRuntime(
         conversationContextMiddleware(services, {
           upgradeMarkdownToHtml: true,
           conversation,
+          liveApi: bot.api,
         }),
       ],
     })
@@ -620,6 +627,7 @@ function createBoundedInMemoryConversationAdapter<T>(maxCapacity: number): Stora
 export interface ConversationContextMiddlewareOptions {
   upgradeMarkdownToHtml?: boolean;
   conversation?: MyConversation;
+  liveApi?: Pick<Bot<MenuContext>['api'], 'raw'>;
 }
 
 export function conversationContextMiddleware(
@@ -628,6 +636,7 @@ export function conversationContextMiddleware(
 ) {
   const upgradeMarkdownToHtml = options?.upgradeMarkdownToHtml === true;
   const conversation = options?.conversation;
+  const liveApi = options?.liveApi;
   return async (ctx: ConversationContext, next: () => Promise<void>): Promise<void> => {
     ctx.services = services;
     if (typeof ctx.api?.config?.use === 'function') {
@@ -637,37 +646,67 @@ export function conversationContextMiddleware(
       ctx.api.config.use(safeFormattingTransformer({ upgradeMarkdownToHtml }));
 
       if (conversation) {
+        type ApiPrev = Parameters<Parameters<typeof ctx.api.config.use>[0]>[0];
+        type ApiMethod = Parameters<ApiPrev>[0];
+        type ApiSignal = Parameters<ApiPrev>[2];
+        const callRawApi = async (
+          rawApi: Record<string, (...args: unknown[]) => Promise<unknown>> | undefined,
+          prev: ApiPrev,
+          method: ApiMethod,
+          payload: unknown,
+          signal: ApiSignal
+        ) => {
+          const fn = rawApi?.[method];
+          if (typeof fn !== 'function') {
+            return prev(method, payload as never, signal);
+          }
+          try {
+            const result = ZERO_PAYLOAD_API_METHODS.has(method)
+              ? await fn(signal)
+              : await fn(payload, signal);
+            return { ok: true as const, result };
+          } catch (err) {
+            if (err instanceof GrammyError) {
+              return {
+                ok: false as const,
+                error_code: err.error_code,
+                description: err.description,
+                ...(err.parameters ? { parameters: err.parameters } : {}),
+              };
+            }
+            throw err;
+          }
+        };
+
         // Bridge live conversation API calls through `outsideCtx.api` (`bot.api`) inside
         // `conversation.external(...)` so 429 auto-retry, global API throttling, HTML
         // upgrade, and Clean-Chat UI tracking execute strictly outside replay cycles.
         ctx.api.config.use(async (prev, method, payload, signal) => {
           if ((conversation as unknown as { insideExternal?: boolean }).insideExternal) {
+            // Never delegate into `@grammyjs/conversations`'s replay transformer `prev`
+            // while already inside an `external` op (which would log a nested action and
+            // desync replay); invoke `liveApi.raw` directly when available.
+            if (liveApi?.raw) {
+              return (await callRawApi(
+                liveApi.raw as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>,
+                prev,
+                method,
+                payload,
+                signal
+              )) as ReturnType<typeof prev>;
+            }
             return prev(method, payload, signal);
           }
-          return (await conversation.external(async (outsideCtx) => {
-            const rawApi = outsideCtx?.api?.raw as
-              Record<string, (...args: unknown[]) => Promise<unknown>> | undefined;
-            const fn = rawApi?.[method];
-            if (typeof fn !== 'function') {
-              return prev(method, payload, signal);
-            }
-            try {
-              const result = ZERO_PAYLOAD_API_METHODS.has(method)
-                ? await fn(signal)
-                : await fn(payload, signal);
-              return { ok: true as const, result };
-            } catch (err) {
-              if (err instanceof GrammyError) {
-                return {
-                  ok: false as const,
-                  error_code: err.error_code,
-                  description: err.description,
-                  ...(err.parameters ? { parameters: err.parameters } : {}),
-                };
-              }
-              throw err;
-            }
-          })) as ReturnType<typeof prev>;
+          return (await conversation.external(async (outsideCtx) =>
+            callRawApi(
+              outsideCtx?.api?.raw as
+                Record<string, (...args: unknown[]) => Promise<unknown>> | undefined,
+              prev,
+              method,
+              payload,
+              signal
+            )
+          )) as ReturnType<typeof prev>;
         });
       }
     }

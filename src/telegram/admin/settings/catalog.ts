@@ -612,6 +612,7 @@ export async function applyAdminSettingUpdate(
   translationService: {
     getSetting(key: string, fallback?: string): string;
     updateSetting(key: string, value: string): Promise<void>;
+    updateSettings?: (entries: Record<string, string>) => Promise<void>;
   },
   key: SettingKey,
   value: string,
@@ -619,20 +620,42 @@ export async function applyAdminSettingUpdate(
 ): Promise<void> {
   const prevRaw = translationService.getSetting(key, 'false').trim().toLowerCase();
   const wasEnabled = prevRaw === 'true' || prevRaw === '1';
-  await translationService.updateSetting(key, value);
+  const batch: Record<string, string> = { [key]: value };
   if (key === 'backup_target_chat_id') {
     const rawReportEnabled = translationService.getSetting('report_group_enabled', '').trim();
     const prevReportChat = translationService.getSetting('report_group_chat_id', '').trim();
-    await translationService.updateSetting('report_group_chat_id', value);
+    const prevBackupChat = translationService.getSetting('backup_target_chat_id', '').trim();
+    const prevUnifiedChat = prevReportChat || prevBackupChat;
+    batch.report_group_chat_id = value;
     if (value === '') {
-      await translationService.updateSetting('report_group_enabled', 'false');
+      batch.report_group_enabled = 'false';
+      batch.backup_enabled = 'false';
     } else if (prevReportChat === '' && rawReportEnabled === '') {
       // Legacy backup-only target edits must never silently activate live event reporting.
-      await translationService.updateSetting('report_group_enabled', 'false');
+      batch.report_group_enabled = 'false';
+    }
+    if (prevUnifiedChat !== value) {
+      for (const topicKey of [
+        'report_topic_purchases',
+        'report_topic_renewals',
+        'report_topic_receipts',
+        'report_topic_errors',
+        'report_topic_backups',
+        'report_topic_daily_report',
+      ]) {
+        batch[topicKey] = '';
+      }
     }
   }
   if (key === 'expired_cleanup_enabled' && !wasEnabled && value === 'true') {
-    await translationService.updateSetting('expired_cleanup_enabled_at', now.toISOString());
+    batch.expired_cleanup_enabled_at = now.toISOString();
+  }
+  if (typeof translationService.updateSettings === 'function') {
+    await translationService.updateSettings(batch);
+  } else {
+    for (const [k, v] of Object.entries(batch)) {
+      await translationService.updateSetting(k, v);
+    }
   }
 }
 

@@ -2034,7 +2034,7 @@ export const api = {
     request<AdminSendBackupNowResult>('/api/admin/report-group/send-backup-now', {
       method: 'POST',
       body: JSON.stringify(locale ? { locale } : {}),
-      timeoutMs: 90_000,
+      timeoutMs: 150_000,
     }),
 
   getAdminTutorials: (): Promise<AdminTutorialsResponse> =>

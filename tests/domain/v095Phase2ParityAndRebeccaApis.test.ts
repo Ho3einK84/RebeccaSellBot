@@ -309,6 +309,34 @@ describe('v0.9.5 Phase 2 — Parity, Audit Explorer & Rebecca API Capabilities',
           },
         ],
         [{ status: 'running' }], // live bulkGiftJobs cancel check
+        [
+          {
+            config: {
+              id: 'uc_1',
+              telegramId: 1001,
+              panelId: 'p1',
+              configUsername: 'u1',
+              remoteUserId: 11,
+              panelStatus: 'active',
+              panelDataLimit: 10 * 1024 ** 3,
+              panelExpire: expireTs,
+            },
+            isBanned: false,
+          },
+          {
+            config: {
+              id: 'uc_2',
+              telegramId: 1002,
+              panelId: 'p1',
+              configUsername: 'u2',
+              remoteUserId: 12,
+              panelStatus: 'active',
+              panelDataLimit: 20 * 1024 ** 3,
+              panelExpire: expireTs,
+            },
+            isBanned: false,
+          },
+        ], // lock-time re-read under config locks
       ],
       returningResults: [[{ configId: 'uc_1' }], [{ configId: 'uc_2' }]],
     });

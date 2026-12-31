@@ -10,9 +10,8 @@ import type { PricingService } from './PricingService.js';
 import { resolvePackagePolicyPricing } from './PricingService.js';
 import type { ConfigReconciliationService } from './ConfigReconciliationService.js';
 import type { UserGroupService } from './UserGroupService.js';
-import { safeGetEffectiveUserPolicy } from './UserGroupService.js';
+import { NEUTRAL_USER_GROUP_POLICY } from './UserGroupService.js';
 import type { CatalogDiscountService } from './CatalogDiscountService.js';
-import { safeListActiveDiscounts } from './CatalogDiscountService.js';
 import { hasValidRemoteUserId, rebeccaGetUser } from './RebeccaService.js';
 import { remoteFingerprint } from './RebeccaOwnership.js';
 import { formatTelegramConfigRef, formatWebhookAlertScreen } from './TelegramFormatting.js';
@@ -263,7 +262,7 @@ export class RebeccaWebhookService {
       eventTimeMs: now,
       hasExplicitTimestamp: false,
     }
-  ): Promise<string | null> {
+  ): Promise<'synced' | 'stale' | 'error'> {
     const mappedStatus =
       action === 'user_limited'
         ? 'limited'
@@ -274,7 +273,7 @@ export class RebeccaWebhookService {
             : action === 'user_enabled'
               ? 'active'
               : null;
-    if (!mappedStatus) return null;
+    if (!mappedStatus) return 'error';
 
     // Guard 1: reject explicitly older webhook events so delayed deliveries never
     // clobber a fresher local sync (e.g., from a manual renewal or status sweep).
@@ -292,7 +291,7 @@ export class RebeccaWebhookService {
         },
         'Ignoring stale Rebecca webhook status older than lastSyncedAt'
       );
-      return null;
+      return 'stale';
     }
 
     // Guard 2: reject stale pre-renewal user_limited/user_expired payloads whose
@@ -327,7 +326,7 @@ export class RebeccaWebhookService {
           { configId: cfg.configId, action, payloadExpire, localExpire: cfg.panelExpire },
           'Ignoring stale Rebecca webhook payload predating local renewal'
         );
-        return null;
+        return 'stale';
       }
     }
 
@@ -376,14 +375,29 @@ export class RebeccaWebhookService {
             or(isNull(userConfigs.lastSyncedAt), lte(userConfigs.lastSyncedAt, observedAt))
           )
         : eq(userConfigs.id, cfg.configId);
-      await getDb().update(userConfigs).set(updateFields).where(whereClause);
-      return mappedStatus;
+      if (eventTime.hasExplicitTimestamp) {
+        const updatedRows = await getDb()
+          .update(userConfigs)
+          .set(updateFields)
+          .where(whereClause)
+          .returning({ id: userConfigs.id });
+        if (Array.isArray(updatedRows) && updatedRows.length === 0) {
+          logger.debug(
+            { configId: cfg.configId, action, observedAt },
+            'Ignoring stale Rebecca webhook after concurrent fresher sync'
+          );
+          return 'stale';
+        }
+      } else {
+        await getDb().update(userConfigs).set(updateFields).where(whereClause);
+      }
+      return 'synced';
     } catch (err) {
       logger.warn(
         { err, configId: cfg.configId, mappedStatus },
         'Failed to sync local panelStatus on Rebecca webhook'
       );
-      return null;
+      return 'error';
     }
   }
 
@@ -462,7 +476,11 @@ export class RebeccaWebhookService {
             eq(purchaseIntents.configUsername, cfg.configUsername),
             eq(purchaseIntents.type, 'renew_config'),
             or(
-              inArray(purchaseIntents.status, ['pending', 'reconciliation_required']),
+              inArray(purchaseIntents.status, [
+                'pending',
+                'reconciliation_required',
+                'needs_manual_review',
+              ]),
               and(
                 eq(purchaseIntents.status, 'completed'),
                 gte(purchaseIntents.createdAt, cooldownSince)
@@ -556,10 +574,30 @@ export class RebeccaWebhookService {
       return 'deferred';
     }
 
-    const userPolicy = await safeGetEffectiveUserPolicy(this.userGroupService, cfg.telegramId, now);
-    const activeDiscounts = userPolicy.allowCatalogDiscounts
-      ? await safeListActiveDiscounts(this.catalogDiscountService, now)
-      : [];
+    let userPolicy = NEUTRAL_USER_GROUP_POLICY;
+    if (this.userGroupService) {
+      try {
+        userPolicy = await this.userGroupService.getEffectiveUserPolicy(cfg.telegramId, now);
+      } catch (err) {
+        logger.warn(
+          { err, configId: cfg.configId, telegramId: cfg.telegramId },
+          'Webhook auto-renewal deferred: failed to load user group policy'
+        );
+        return 'deferred';
+      }
+    }
+    let activeDiscounts: Awaited<ReturnType<CatalogDiscountService['listActiveDiscounts']>> = [];
+    if (userPolicy.allowCatalogDiscounts && this.catalogDiscountService) {
+      try {
+        activeDiscounts = await this.catalogDiscountService.listActiveDiscounts(now);
+      } catch (err) {
+        logger.warn(
+          { err, configId: cfg.configId, telegramId: cfg.telegramId },
+          'Webhook auto-renewal deferred: failed to load active catalog discounts'
+        );
+        return 'deferred';
+      }
+    }
     const liveUsdRate =
       selectedPackage.priceCurrency === 'USDT' &&
       typeof this.pricingService.getLiveUsdRate === 'function'
@@ -644,6 +682,10 @@ export class RebeccaWebhookService {
         ...(selectedPackage.dataLimitResetStrategy !== undefined
           ? { dataLimitResetStrategy: selectedPackage.dataLimitResetStrategy }
           : {}),
+        autoRenewGuard: {
+          minCooldownMs: effectiveCooldownMs,
+          requireExpiredOrExhausted: true,
+        },
       });
 
       const screen = formatWebhookAlertScreen({
@@ -920,7 +962,16 @@ export class RebeccaWebhookService {
         action === 'user_disabled' ||
         action === 'user_enabled'
       ) {
-        await this.syncLocalPanelStatus(cfg, action, payload.user, now, eventTime);
+        const syncOutcome = await this.syncLocalPanelStatus(
+          cfg,
+          action,
+          payload.user,
+          now,
+          eventTime
+        );
+        if (syncOutcome === 'stale') {
+          continue;
+        }
       }
 
       if (action === 'user_limited' || action === 'user_expired') {

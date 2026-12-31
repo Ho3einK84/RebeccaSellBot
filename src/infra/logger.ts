@@ -1,8 +1,15 @@
 import pino from 'pino';
 
+const VALID_LOG_LEVELS = new Set(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']);
+
+function resolveSafeLogLevel(raw: string | undefined): string {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  return VALID_LOG_LEVELS.has(normalized) ? normalized : 'info';
+}
+
 export function createLogger(destination?: pino.DestinationStream) {
   const options: pino.LoggerOptions = {
-    level: process.env.LOG_LEVEL || 'info',
+    level: resolveSafeLogLevel(process.env.LOG_LEVEL),
     redact: {
       paths: [
         'BOT_TOKEN',

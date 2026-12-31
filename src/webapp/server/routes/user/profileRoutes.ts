@@ -196,17 +196,17 @@ async function buildUserProfilePayload(
   if (!cardEligibility.allowed) {
     // Card-to-card / ForApp restricted for this account; crypto & rest of portal remain available.
   } else if (cardUsageOrSelected.kind === 'usage') {
-    const capEligible = cardUsageOrSelected.activeCards.filter((card) =>
+    const scopedActive = pickScopedCards(cardUsageOrSelected.activeCards);
+    const eligible = scopedActive.filter((card) =>
       options.paymentService!.canCardAcceptAmount!(card, 0, cardUsageOrSelected.usageMap)
     );
-    const eligible = pickScopedCards(capEligible);
     if (eligible.length > 0) {
       const picked = eligible[0]!;
       cardId = picked.id;
       cardNumber = picked.cardNumber;
       cardHolder = picked.cardHolder;
       bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
-    } else {
+    } else if (scopedActive.length > 0) {
       allCardsCapReached = true;
     }
   } else if (cardUsageOrSelected.kind === 'active') {
@@ -226,16 +226,17 @@ async function buildUserProfilePayload(
       bankName = selectedCard.bankName || detectIranianBankName(cardNumber, locale) || '';
     }
   } else if (ts) {
-    const configuredEnabled = pickScopedCards(
-      parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter((card) => card.enabled)
+    const allEnabled = parseBankCardsJson(ts.getSetting('bank_cards_json', '[]')).filter(
+      (card) => card.enabled
     );
+    const configuredEnabled = pickScopedCards(allEnabled);
     if (configuredEnabled.length > 0) {
       const picked = configuredEnabled[0]!;
       cardId = picked.id;
       cardNumber = picked.cardNumber;
       cardHolder = picked.cardHolder;
       bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
-    } else {
+    } else if (allEnabled.length === 0) {
       cardNumber = normalizeCardNumber(ts.getSetting('card_number', ''));
       cardHolder = ts.getSetting('card_holder', '').trim();
       bankName = cardNumber ? (detectIranianBankName(cardNumber, locale) ?? '') : '';

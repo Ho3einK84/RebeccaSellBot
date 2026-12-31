@@ -27,7 +27,10 @@ export function escapeTelegramMarkdown(value: string | number): string {
  */
 export function sanitizeTelegramInlineCode(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
-  return String(value).replace(/`/gu, '');
+  return String(value)
+    .replace(/`/gu, '')
+    .replace(/[\r\n]+/gu, ' ')
+    .replace(/\\+$/gu, '');
 }
 
 export const sanitizeInlineCode = sanitizeTelegramInlineCode;

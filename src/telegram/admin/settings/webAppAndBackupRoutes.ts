@@ -435,7 +435,7 @@ export function registerWebAppAndBackupRoutes(): void {
 
   // ── Legacy Backup send now (`adm:cfg:bak:send`) -> unified handler ──
   registerAdminRoute('adm:cfg:bak:send', async (ctx) => {
-    await triggerUnifiedManualBackup(ctx, 'adm:cfg:bak:send');
+    await triggerUnifiedManualBackup(ctx, 'adm:rg:bnow');
   });
 
   // ── Bank Cards Stateless Routes (`adm:bc:*`) ──

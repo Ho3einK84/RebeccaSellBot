@@ -396,28 +396,31 @@ export class AutomatedPaymentService {
     const existing = await this.getOrderByIdForUser(params.orderId, params.telegramId);
     if (!existing) return null;
 
-    if (
-      existing.status === 'completed' ||
-      existing.status === 'cancelled' ||
-      existing.status === 'failed'
-    ) {
-      return { order: existing, newlyCompleted: false };
-    }
-
-    // Allow live NOWPayments verification even when locally marked `expired` so
-    // late blockchain confirmations or missed IPNs (via `?NP_id=`) can settle cleanly.
-    // Also honor an explicit `?NP_id=` when switching coins on an unfunded waiting invoice.
     const explicitNpId = params.npPaymentId?.trim() || '';
     const existingProviderStatus = existing.providerStatus?.trim().toLowerCase() ?? '';
     const canSwitchCoinOnInquiry =
       Boolean(explicitNpId) &&
       explicitNpId !== existing.externalPaymentId?.trim() &&
-      (existing.status === 'pending' || existing.status === 'expired') &&
+      (existing.status === 'pending' ||
+        existing.status === 'expired' ||
+        existing.status === 'failed') &&
       (!existingProviderStatus ||
         existingProviderStatus === 'waiting' ||
         existingProviderStatus === 'expired' ||
         existingProviderStatus === 'failed' ||
         existingProviderStatus === 'refunded');
+
+    if (
+      existing.status === 'completed' ||
+      existing.status === 'cancelled' ||
+      (existing.status === 'failed' && !canSwitchCoinOnInquiry)
+    ) {
+      return { order: existing, newlyCompleted: false };
+    }
+
+    // Allow live NOWPayments verification even when locally marked `expired` (or
+    // coin-switched from `failed`) so late confirmations or missed IPNs (`?NP_id=`)
+    // can settle cleanly.
     const inquiryPaymentId = canSwitchCoinOnInquiry
       ? explicitNpId
       : existing.externalPaymentId?.trim() || explicitNpId;

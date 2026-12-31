@@ -498,7 +498,7 @@ async function runPromoEditor(
           inline: true,
         },
         footer: t(ctx, existing ? 'admin_promo_updated' : 'admin_promo_created', {
-          code: escapeTelegramMarkdown(code),
+          code: sanitizeTelegramInlineCode(code),
         }),
       }),
       {

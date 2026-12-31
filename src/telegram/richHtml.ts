@@ -235,12 +235,11 @@ export function convertLegacyMarkdownToHtml(input: string): string {
   // 1b-2. Protect backslash-escaped angle brackets (`\<`, `\>`) emitted by
   // `escapeTelegramMarkdown` BEFORE Step 1c so untrusted user values can never
   // smuggle balanced HTML tags (`<a href=...>`, `<blockquote>`) into raw HTML.
-  working = working.replace(
-    /(^|[^\\])((?:\\\\)*)\\([<>])/gu,
-    (_m, prefix: string, slashes: string, ch: string) => {
-      return `${prefix}${slashes}${hold(escapeTelegramHtml(ch))}`;
-    }
-  );
+  // Use negative lookbehind so immediately adjacent escaped brackets (`\>\<`)
+  // are all matched without consuming the preceding character.
+  working = working.replace(/(?<!\\)((?:\\\\)*)\\([<>])/gu, (_m, slashes: string, ch: string) => {
+    return `${slashes}${hold(escapeTelegramHtml(ch))}`;
+  });
 
   // 1c. Preserve valid existing Telegram HTML tags ONLY if the full tag sequence is balanced
   const preservedTagCandidates: Array<{ start: number; end: number; tag: string }> = [];
@@ -277,18 +276,20 @@ export function convertLegacyMarkdownToHtml(input: string): string {
     working = working.replace(/&(?:amp|lt|gt|quot);/gu, (entity) => hold(entity));
   }
 
-  // 1d. Markdown links [label](url) — handle escaped chars in label/url safely
+  // 1d. Markdown links [label](url) — only match unescaped `[` (even backslash count)
+  // so `escapeTelegramMarkdown("[Click](https://evil.example)")` (`\[...](...)`) can
+  // never smuggle clickable phishing links into rendered Telegram HTML.
   working = working.replace(
-    /\[((?:\\.|[^\]\n])+)\]\(((?:\\.|[^)\s])+)\)/gu,
-    (_m, rawLabel: string, rawUrl: string) => {
+    /(?<!\\)((?:\\\\)*)\[((?:\\.|[^\]\n])+)\]\(((?:\\.|[^)\s])+)\)/gu,
+    (_m, slashes: string, rawLabel: string, rawUrl: string) => {
       const cleanUrl = rawUrl.replace(/\\([\\()])/gu, '$1');
       if (!SAFE_URL_RE.test(cleanUrl)) {
-        return hold(escapeTelegramHtml(`${rawLabel} (${cleanUrl})`));
+        return `${slashes}${hold(escapeTelegramHtml(`${rawLabel} (${cleanUrl})`))}`;
       }
       const cleanLabel = rawLabel.replace(/\\([\\_*[\]`()])/gu, '$1');
-      return hold(
+      return `${slashes}${hold(
         `<a href="${escapeTelegramHtmlAttr(cleanUrl)}">${escapeTelegramHtml(cleanLabel)}</a>`
-      );
+      )}`;
     }
   );
 

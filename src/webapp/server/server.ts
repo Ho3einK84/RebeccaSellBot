@@ -257,17 +257,21 @@ export function extractClientIdentity(req: FastifyRequest): string {
   }
 
   const candidates: string[] = [];
-  if (typeof req.cookies?.session === 'string' && req.cookies.session.length > 0) {
-    candidates.push(req.cookies.session);
-  }
   if (typeof req.headers?.authorization === 'string') {
     const spaceIdx = req.headers.authorization.indexOf(' ');
     if (spaceIdx > 0 && req.headers.authorization.slice(0, spaceIdx).toLowerCase() === 'bearer') {
       const candidate = req.headers.authorization.slice(spaceIdx + 1).trim();
-      if (candidate && candidate !== candidates[0]) {
+      if (candidate) {
         candidates.push(candidate);
       }
     }
+  }
+  if (
+    typeof req.cookies?.session === 'string' &&
+    req.cookies.session.length > 0 &&
+    req.cookies.session !== candidates[0]
+  ) {
+    candidates.push(req.cookies.session);
   }
 
   if (candidates.length > 0 && req.server.jwt) {
@@ -1090,8 +1094,8 @@ export async function createWebAppServer(
 
     for (const healthPath of ['/health', '/healthz']) {
       app.get(healthPath, { config: { rateLimit: false } }, async (req, reply) => {
-        const { body } = buildUnifiedHealthPayload(req);
-        return reply.code(200).send(body);
+        const { snapshot, body } = buildUnifiedHealthPayload(req);
+        return reply.code(snapshot.state === 'failed' ? 503 : 200).send(body);
       });
     }
 

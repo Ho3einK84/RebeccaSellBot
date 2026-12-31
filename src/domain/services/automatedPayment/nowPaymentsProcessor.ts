@@ -638,10 +638,39 @@ export class NowPaymentsProcessor {
           return { statusCode: 404, outcome: 'order_not_found', paymentDetail: verified };
         }
 
+        let reboundOnCoinSwitch = false;
         if (order.externalPaymentId && order.externalPaymentId !== verified.paymentId) {
           const prevProviderStatus = order.providerStatus?.trim().toLowerCase() ?? '';
+          const incomingIsTerminalUnfunded =
+            normalizedStatus === 'expired' ||
+            normalizedStatus === 'failed' ||
+            normalizedStatus === 'refunded';
+
+          // Never let a delayed `expired`/`failed`/`refunded` IPN from a previously
+          // abandoned coin overwrite an active payment on a different `externalPaymentId`.
+          if (incomingIsTerminalUnfunded && order.status === 'pending') {
+            logger.info(
+              {
+                orderId: order.id,
+                existingPaymentId: order.externalPaymentId,
+                abandonedPaymentId: verified.paymentId,
+                abandonedStatus: normalizedStatus,
+              },
+              'Ignored stale terminal IPN from abandoned NOWPayments coin selection'
+            );
+            return {
+              statusCode: 200,
+              outcome: 'in_progress',
+              order,
+              paymentDetail: verified,
+            };
+          }
+
           const isUnfundedCoinSwitch =
-            (order.status === 'pending' || order.status === 'expired') &&
+            !incomingIsTerminalUnfunded &&
+            (order.status === 'pending' ||
+              order.status === 'expired' ||
+              order.status === 'failed') &&
             (!prevProviderStatus ||
               prevProviderStatus === 'waiting' ||
               prevProviderStatus === 'expired' ||
@@ -668,6 +697,7 @@ export class NowPaymentsProcessor {
             };
           }
 
+          reboundOnCoinSwitch = true;
           logger.info(
             {
               orderId: order.id,
@@ -885,10 +915,12 @@ export class NowPaymentsProcessor {
                   ? 'pending'
                   : 'confirming';
 
-        const allowedNextStatus = resolveForwardNowPaymentsStatus(order.status, proposedStatus, {
-          previousActuallyPaid: order.actuallyPaid,
-          nextActuallyPaid: verified.actuallyPaid,
-        });
+        const allowedNextStatus = reboundOnCoinSwitch
+          ? proposedStatus
+          : resolveForwardNowPaymentsStatus(order.status, proposedStatus, {
+              previousActuallyPaid: order.actuallyPaid,
+              nextActuallyPaid: verified.actuallyPaid,
+            });
         if (!allowedNextStatus) {
           logger.debug(
             {

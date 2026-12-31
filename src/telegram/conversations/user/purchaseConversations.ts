@@ -7,6 +7,7 @@ import {
   localizedPackageName,
   resolveContextLocale,
   t,
+  tForLocale,
 } from '../../locale.js';
 import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from '../../rendering.js';
 import {
@@ -318,10 +319,9 @@ async function executePurchaseFlow(
     outsideCtx.services!.pricingService.getCustomVolumeTarget()
   );
   let checkout: PurchaseCheckout;
-  let res: { configUsername: string; subUrl?: string; intentId?: string };
-  try {
-    checkout = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.purchaseCheckoutService.create({
+  const createOutcome = await conversation.external(async (outsideCtx) => {
+    try {
+      const created = await outsideCtx.services!.purchaseCheckoutService.create({
         telegramId,
         kind: 'new_config',
         pkg: {
@@ -335,16 +335,23 @@ async function executePurchaseFlow(
         promoCode: livePromoCode,
         ...(requestedUsername ? { requestedUsername } : {}),
         quotedAmount: liveDisplayedCost,
-      })
-    );
-  } catch (err) {
-    const msg =
-      err instanceof InventoryUnavailableError
-        ? purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
-        : t(ctx, 'custom_volume_unavailable');
-    await replyInConversation(conversation, ctx, msg);
+      });
+      return { ok: true as const, checkout: created };
+    } catch (err) {
+      const ts = outsideCtx.services?.translationService ?? ctx.services!.translationService;
+      const locale = resolveContextLocale(outsideCtx ?? ctx);
+      const message =
+        err instanceof InventoryUnavailableError
+          ? purchaseFailureMessage(ts, err, locale)
+          : tForLocale(ts, locale, 'custom_volume_unavailable');
+      return { ok: false as const, message };
+    }
+  });
+  if (!createOutcome.ok) {
+    await replyInConversation(conversation, ctx, createOutcome.message);
     return;
   }
+  checkout = createOutcome.checkout;
 
   const confirmKeyboard = new InlineKeyboard()
     .text(t(ctx, 'buy_confirm_button'), 'buy_confirm')
@@ -390,23 +397,26 @@ async function executePurchaseFlow(
   // conversation is waiting. Never reach the purchase saga in that case.
   if (!(await requireCustomVolume(conversation, ctx))) return;
 
-  try {
-    checkout = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.purchaseCheckoutService.claim(checkout.id, telegramId)
-    );
-  } catch (error) {
-    await replyInConversation(
-      conversation,
-      ctx,
-      t(
-        ctx,
+  const claimOutcome = await conversation.external(async (outsideCtx) => {
+    try {
+      const claimed = await outsideCtx.services!.purchaseCheckoutService.claim(
+        checkout.id,
+        telegramId
+      );
+      return { ok: true as const, checkout: claimed };
+    } catch (error) {
+      const messageKey =
         error instanceof PurchaseCheckoutUnavailableError
-          ? 'purchase_confirmation_expired'
-          : 'operation_failed'
-      )
-    );
+          ? ('purchase_confirmation_expired' as const)
+          : ('operation_failed' as const);
+      return { ok: false as const, messageKey };
+    }
+  });
+  if (!claimOutcome.ok) {
+    await replyInConversation(conversation, ctx, t(ctx, claimOutcome.messageKey));
     return;
   }
+  checkout = claimOutcome.checkout;
   const progressMessage = await replyInConversation(
     conversation,
     ctx,
@@ -432,25 +442,26 @@ async function executePurchaseFlow(
     return ws.hasCompletedPaidPurchase(telegramId).catch(() => true);
   });
 
-  try {
-    const configName = await conversation.external((outsideCtx) =>
-      checkout.requestedUsername
-        ? outsideCtx.services!.configService.resolveCustomConfigName(
+  const sagaOutcome = await conversation.external(async (outsideCtx) => {
+    const services = outsideCtx.services ?? ctx.services!;
+    try {
+      const configName = checkout.requestedUsername
+        ? await services.configService.resolveCustomConfigName(
             checkout.requestedUsername,
             checkout.panelId
           )
-        : outsideCtx.services!.configService.generateConfigName(telegramId, checkout.panelId)
-    );
-    // This is the authoritative last check: no awaited work may occur between
-    // it and entering the purchase saga.
-    if (!(await requireCustomVolume(conversation, ctx))) {
-      await conversation.external((outsideCtx) =>
-        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
-      );
-      return;
-    }
-    res = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.walletService.executePurchaseSaga({
+        : await services.configService.generateConfigName(telegramId, checkout.panelId);
+      const cvEnabled =
+        typeof services.translationService?.getSetting !== 'function' ||
+        services.translationService
+          .getSetting('custom_volume_enabled', 'true')
+          .trim()
+          .toLowerCase() !== 'false';
+      if (!cvEnabled) {
+        await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
+        return { ok: false as const, disabled: true as const };
+      }
+      const sagaRes = await services.walletService.executePurchaseSaga({
         telegramId,
         amount: checkout.amount,
         maxAmount: checkout.quotedAmount,
@@ -465,22 +476,35 @@ async function executePurchaseFlow(
         checkoutId: checkout.id,
         ...(checkout.promoCode ? { promoCode: checkout.promoCode } : {}),
         ...(checkout.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
-      })
-    );
-  } catch (err: unknown) {
-    const isOutcomePending =
-      err instanceof Error &&
-      (err.name === 'PurchaseOutcomePendingError' ||
-        (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
-    if (!isOutcomePending) {
-      await conversation.external((outsideCtx) =>
-        recordCheckoutFailed(outsideCtx.services!.purchaseCheckoutService, checkout.id)
+      });
+      return { ok: true as const, res: sagaRes };
+    } catch (err: unknown) {
+      const isOutcomePending =
+        err instanceof Error &&
+        (err.name === 'PurchaseOutcomePendingError' ||
+          (err as { code?: unknown }).code === 'PURCHASE_OUTCOME_PENDING');
+      if (!isOutcomePending) {
+        await recordCheckoutFailed(services.purchaseCheckoutService, checkout.id);
+      }
+      const failureMessage = purchaseFailureMessage(
+        services.translationService,
+        err,
+        resolveContextLocale(outsideCtx ?? ctx)
       );
+      return { ok: false as const, disabled: false as const, isOutcomePending, failureMessage };
+    }
+  });
+  if (!sagaOutcome.ok) {
+    if (sagaOutcome.disabled) {
+      await replyInConversation(conversation, ctx, t(ctx, 'custom_volume_unavailable'), {
+        parse_mode: 'Markdown',
+      });
+      return;
     }
     const failureText = buildUserEmptyState(
-      isOutcomePending ? '⏳' : '⚠️',
+      sagaOutcome.isOutcomePending ? '⏳' : '⚠️',
       t(ctx, 'purchase_failed_title'),
-      purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
+      sagaOutcome.failureMessage
     );
     const failureMarkup = new InlineKeyboard().text(t(ctx, 'menu_back_main'), 'nav:main');
     try {
@@ -510,6 +534,7 @@ async function executePurchaseFlow(
     }
     return;
   }
+  const res = sagaOutcome.res;
 
   await conversation.external((outsideCtx) =>
     recordCheckoutCompleted(outsideCtx.services!.purchaseCheckoutService, checkout.id)
@@ -913,10 +938,9 @@ export async function buyPackageCustomNameConversation(
     return;
   }
 
-  let checkout: PurchaseCheckout;
-  try {
-    checkout = await conversation.external((outsideCtx) =>
-      outsideCtx.services!.purchaseCheckoutService.create({
+  const customPkgCreateOutcome = await conversation.external(async (outsideCtx) => {
+    try {
+      const created = await outsideCtx.services!.purchaseCheckoutService.create({
         telegramId,
         kind: 'new_config',
         pkg: livePricing.effectivePkg,
@@ -924,29 +948,34 @@ export async function buyPackageCustomNameConversation(
         ...(livePricing.firstPurchaseApplied ? { firstPurchaseApplied: true } : {}),
         ...(requestedUsername ? { requestedUsername } : {}),
         quotedAmount: livePricing.displayedPrice,
-      })
-    );
-    await conversation.external((outsideCtx) => {
+      });
       outsideCtx.session.promoCheckoutContext = {
         kind: 'new_config',
         packageId: pkg.id,
         ...(requestedUsername ? { requestedUsername } : {}),
       };
-    });
-    trackFunnelEvent('checkout_start');
-  } catch (err) {
-    const reasonText =
-      err instanceof InventoryUnavailableError
-        ? purchaseFailureMessage(ctx.services.translationService, err, resolveContextLocale(ctx))
-        : t(ctx, 'purchase_target_unavailable');
+      return { ok: true as const, checkout: created };
+    } catch (err) {
+      const ts = outsideCtx.services?.translationService ?? ctx.services!.translationService;
+      const locale = resolveContextLocale(outsideCtx ?? ctx);
+      const reasonText =
+        err instanceof InventoryUnavailableError
+          ? purchaseFailureMessage(ts, err, locale)
+          : tForLocale(ts, locale, 'purchase_target_unavailable');
+      return { ok: false as const, reasonText };
+    }
+  });
+  if (!customPkgCreateOutcome.ok) {
     await replyInConversation(
       conversation,
       ctx,
-      buildUserEmptyState('⚠️', t(ctx, 'purchase_review_title'), reasonText),
+      buildUserEmptyState('⚠️', t(ctx, 'purchase_review_title'), customPkgCreateOutcome.reasonText),
       { parse_mode: 'Markdown', reply_markup: backKeyboard(ctx, 'main') }
     );
     return;
   }
+  const checkout = customPkgCreateOutcome.checkout;
+  trackFunnelEvent('checkout_start');
 
   const livePromoDiscount = livePricing.promoQuote
     ? Math.max(0, livePricing.effectivePkg.price - livePricing.promoQuote.finalAmount)

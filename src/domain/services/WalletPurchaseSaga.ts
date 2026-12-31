@@ -1,7 +1,7 @@
 /** Purchase execution saga extracted from WalletService. */
 
 import crypto from 'crypto';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   purchaseIntents,
@@ -53,6 +53,7 @@ import {
   type ConfigLockLease,
 } from './ConfigLock.js';
 import {
+  AutoRenewalAlreadySatisfiedError,
   PARTIAL_RENEWAL_REVIEW_MESSAGE,
   PurchaseInProgressError,
   PurchaseOutcomePendingError,
@@ -207,6 +208,37 @@ export class WalletPurchaseSaga {
             .limit(1);
           if (priorPaid) {
             throw new Error('FIRST_PURCHASE_ALREADY_USED');
+          }
+        }
+
+        if (params.type === 'renew_config' && params.autoRenewGuard) {
+          const cooldownSince = new Date(
+            Date.now() - Math.max(0, params.autoRenewGuard.minCooldownMs)
+          );
+          const [existingRenewal] = await tx
+            .select({ id: purchaseIntents.id })
+            .from(purchaseIntents)
+            .where(
+              and(
+                eq(purchaseIntents.panelId, panelId),
+                eq(purchaseIntents.configUsername, params.configUsername),
+                eq(purchaseIntents.type, 'renew_config'),
+                or(
+                  inArray(purchaseIntents.status, [
+                    'pending',
+                    'reconciliation_required',
+                    'needs_manual_review',
+                  ]),
+                  and(
+                    eq(purchaseIntents.status, 'completed'),
+                    gte(purchaseIntents.createdAt, cooldownSince)
+                  )
+                )
+              )
+            )
+            .limit(1);
+          if (existingRenewal) {
+            throw new AutoRenewalAlreadySatisfiedError();
           }
         }
 
@@ -779,6 +811,60 @@ export class WalletPurchaseSaga {
               throw new Error(`Cannot renew configuration in ${existing.status} state`);
             }
 
+            if (params.autoRenewGuard) {
+              const guardNowMs = Date.now();
+              const cooldownSince = new Date(
+                guardNowMs - Math.max(0, params.autoRenewGuard.minCooldownMs)
+              );
+              const [concurrentRenewal] = await db
+                .select({ id: purchaseIntents.id })
+                .from(purchaseIntents)
+                .where(
+                  and(
+                    eq(purchaseIntents.panelId, panelId),
+                    eq(purchaseIntents.configUsername, params.configUsername),
+                    eq(purchaseIntents.type, 'renew_config'),
+                    ne(purchaseIntents.id, intentId),
+                    or(
+                      inArray(purchaseIntents.status, [
+                        'pending',
+                        'reconciliation_required',
+                        'needs_manual_review',
+                      ]),
+                      and(
+                        eq(purchaseIntents.status, 'completed'),
+                        gte(purchaseIntents.createdAt, cooldownSince)
+                      )
+                    )
+                  )
+                )
+                .limit(1);
+              if (concurrentRenewal) {
+                throw new AutoRenewalAlreadySatisfiedError();
+              }
+
+              if (params.autoRenewGuard.requireExpiredOrExhausted) {
+                const guardNowSec = Math.floor(guardNowMs / 1000);
+                const liveLimit = normalizeDataLimit(existing.data_limit) ?? null;
+                const liveUsed =
+                  typeof existing.used_traffic === 'number' &&
+                  Number.isFinite(existing.used_traffic)
+                    ? existing.used_traffic
+                    : 0;
+                const isLiveExpired =
+                  existing.status === 'expired' ||
+                  (typeof existing.expire === 'number' &&
+                    existing.expire > 0 &&
+                    existing.expire <= guardNowSec);
+                const isLiveLimited =
+                  existing.status === 'limited' ||
+                  (liveLimit !== null && liveLimit > 0 && liveUsed >= liveLimit);
+                if (!isLiveExpired && !isLiveLimited) {
+                  throw new AutoRenewalAlreadySatisfiedError();
+                }
+              }
+            }
+
             renewalBefore = {
               dataLimit: existing.data_limit,
               expire: existing.expire,
@@ -966,6 +1052,11 @@ export class WalletPurchaseSaga {
             };
           }
           throw new Error('Transaction is no longer active.', { cause: err });
+        }
+
+        if (err instanceof AutoRenewalAlreadySatisfiedError) {
+          await releaseReservation('Auto-renewal already satisfied by another renewal');
+          throw err;
         }
 
         logger.error(

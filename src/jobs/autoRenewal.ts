@@ -4,7 +4,7 @@
  */
 import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
-import { and, asc, desc, eq, gt, gte, isNull, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, ne, or } from 'drizzle-orm';
 import { getDb } from '../infra/db.js';
 import { purchaseIntents, userConfigs, users } from '../infra/schema.js';
 import { logger } from '../infra/logger.js';
@@ -18,14 +18,14 @@ import {
 } from '../domain/services/RebeccaPanelRegistry.js';
 import type { RebeccaService } from '../domain/services/RebeccaService.js';
 import {
+  AutoRenewalAlreadySatisfiedError,
   PurchaseInProgressError,
   PurchaseOutcomePendingError,
-  type WalletService,
-} from '../domain/services/WalletService.js';
+} from '../domain/services/WalletContracts.js';
+import type { WalletService } from '../domain/services/WalletService.js';
 import { InventoryUnavailableError } from '../domain/services/InventoryService.js';
 import type { PricingService } from '../domain/services/PricingService.js';
 import type { CatalogDiscountService } from '../domain/services/CatalogDiscountService.js';
-import { safeListActiveDiscounts } from '../domain/services/CatalogDiscountService.js';
 import {
   safeGetEffectiveUserPolicy,
   type UserGroupService,
@@ -179,32 +179,42 @@ export class PostgresAutoRenewalCandidateStore implements AutoRenewalCandidateSt
       return false;
     }
 
-    if (options.requireRecentRenewalCooldown) {
-      const effectiveCooldownMs =
-        typeof options.packageDurationSeconds === 'number' && options.packageDurationSeconds > 0
-          ? Math.min(
-              AUTO_RENEWAL_RECENT_COOLDOWN_MS,
-              Math.max(5 * 60 * 1000, Math.floor(options.packageDurationSeconds * 400))
-            )
-          : AUTO_RENEWAL_RECENT_COOLDOWN_MS;
-      const cooldownSince = new Date(options.now.getTime() - effectiveCooldownMs);
-      const [recentRenewal] = await db
-        .select({ id: purchaseIntents.id })
-        .from(purchaseIntents)
-        .where(
-          and(
-            eq(purchaseIntents.panelId, candidate.panelId),
-            eq(purchaseIntents.configUsername, candidate.configUsername),
-            eq(purchaseIntents.type, 'renew_config'),
-            eq(purchaseIntents.status, 'completed'),
-            gte(purchaseIntents.createdAt, cooldownSince)
+    const effectiveCooldownMs =
+      typeof options.packageDurationSeconds === 'number' && options.packageDurationSeconds > 0
+        ? Math.min(
+            AUTO_RENEWAL_RECENT_COOLDOWN_MS,
+            Math.max(5 * 60 * 1000, Math.floor(options.packageDurationSeconds * 400))
           )
+        : AUTO_RENEWAL_RECENT_COOLDOWN_MS;
+    const cooldownSince = new Date(options.now.getTime() - effectiveCooldownMs);
+    const activeRenewalStatuses = [
+      'pending',
+      'reconciliation_required',
+      'needs_manual_review',
+    ] as const;
+    const [recentOrActiveRenewal] = await db
+      .select({ id: purchaseIntents.id })
+      .from(purchaseIntents)
+      .where(
+        and(
+          eq(purchaseIntents.panelId, candidate.panelId),
+          eq(purchaseIntents.configUsername, candidate.configUsername),
+          eq(purchaseIntents.type, 'renew_config'),
+          options.requireRecentRenewalCooldown
+            ? or(
+                inArray(purchaseIntents.status, activeRenewalStatuses),
+                and(
+                  eq(purchaseIntents.status, 'completed'),
+                  gte(purchaseIntents.createdAt, cooldownSince)
+                )
+              )
+            : inArray(purchaseIntents.status, activeRenewalStatuses)
         )
-        .orderBy(desc(purchaseIntents.createdAt))
-        .limit(1);
-      if (recentRenewal) {
-        return false;
-      }
+      )
+      .orderBy(desc(purchaseIntents.createdAt))
+      .limit(1);
+    if (recentOrActiveRenewal) {
+      return false;
     }
 
     return true;
@@ -299,9 +309,19 @@ export async function runAutoRenewalSweep(
   policyDeps?: AutoRenewalPolicyDeps,
   signal?: AbortSignal
 ): Promise<AutoRenewalSweepSummary> {
-  const activeCatalogDiscounts = policyDeps?.catalogDiscountService
-    ? await safeListActiveDiscounts(policyDeps.catalogDiscountService, now)
-    : [];
+  const summary: AutoRenewalSweepSummary = { checked: 0, renewed: 0, skipped: 0 };
+  let activeCatalogDiscounts: Awaited<ReturnType<CatalogDiscountService['listActiveDiscounts']>> =
+    [];
+  if (policyDeps?.catalogDiscountService) {
+    try {
+      activeCatalogDiscounts = await policyDeps.catalogDiscountService.listActiveDiscounts(now);
+    } catch (err) {
+      // Fail closed on transient DB error instead of falling back to [] and
+      // permanently disabling auto-renewal for subscribers under active catalog discounts.
+      logger.warn({ err }, 'Auto-renewal sweep deferred: failed to load active catalog discounts');
+      return summary;
+    }
+  }
   const liveUsdRate =
     typeof pricingService.hasCurrencyPricedPackages === 'function' &&
     pricingService.hasCurrencyPricedPackages() &&
@@ -314,7 +334,6 @@ export async function runAutoRenewalSweep(
   const expiryWarningDays = positiveFinite(
     translationService.getSettingNum('expiry_warning_days', 3)
   );
-  const summary: AutoRenewalSweepSummary = { checked: 0, renewed: 0, skipped: 0 };
   const downPanels = new Set<string>();
 
   const snapshotLoader = new PanelBulkSnapshotLoader(panels, downPanels);
@@ -733,15 +752,20 @@ export async function runAutoRenewalSweep(
           continue;
         }
 
+        const pkgDurationSec =
+          typeof (selectedPackage as { durationHours?: number }).durationHours === 'number' &&
+          (selectedPackage as { durationHours?: number }).durationHours! > 0
+            ? (selectedPackage as { durationHours?: number }).durationHours! * 3_600
+            : Math.max(1, selectedPackage.durationDays) * 86_400;
+        const effectiveCooldownMs = Math.min(
+          AUTO_RENEWAL_RECENT_COOLDOWN_MS,
+          Math.max(5 * 60 * 1000, Math.floor(pkgDurationSec * 400))
+        );
+
         if (candidateStore.verifyStillEligible) {
-          const pkgDurationSec =
-            typeof (selectedPackage as { durationHours?: number }).durationHours === 'number' &&
-            (selectedPackage as { durationHours?: number }).durationHours! > 0
-              ? (selectedPackage as { durationHours?: number }).durationHours! * 3_600
-              : Math.max(1, selectedPackage.durationDays) * 86_400;
           const stillEligible = await candidateStore.verifyStillEligible(config, {
             now,
-            requireRecentRenewalCooldown: !isExpiredOrExhausted,
+            requireRecentRenewalCooldown: true,
             packageDurationSeconds: pkgDurationSec,
           });
           if (!stillEligible) {
@@ -778,9 +802,19 @@ export async function runAutoRenewalSweep(
             ...(selectedPackage.dataLimitResetStrategy !== undefined
               ? { dataLimitResetStrategy: selectedPackage.dataLimitResetStrategy }
               : {}),
+            autoRenewGuard: {
+              minCooldownMs: effectiveCooldownMs,
+              requireExpiredOrExhausted:
+                isExpiredOrExhausted && !effectiveLowTraffic && !assessment.nearExpiry,
+            },
           });
         } catch (err) {
-          if (
+          if (err instanceof AutoRenewalAlreadySatisfiedError) {
+            logger.info(
+              { configUsername: config.configUsername },
+              'Auto-renewal skipped: renewal already satisfied concurrently'
+            );
+          } else if (
             err instanceof PurchaseOutcomePendingError ||
             err instanceof PurchaseInProgressError
           ) {

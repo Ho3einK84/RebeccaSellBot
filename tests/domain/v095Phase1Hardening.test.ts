@@ -257,6 +257,7 @@ describe('v0.9.5 Phase 1 — Stability, Bugfixes & Bottleneck Regression Suite',
         ],
         [], // no recent renewal in cooldown window
       ],
+      returningResults: [[{ id: 'cfg_wh_1' }]],
     });
     hoistedDb.getDb.mockReturnValue(mockDb.db);
     const poolQuery = vi
@@ -344,6 +345,7 @@ describe('v0.9.5 Phase 1 — Stability, Bugfixes & Bottleneck Regression Suite',
           },
         ],
       ],
+      returningResults: [[{ id: 'cfg_wh_1' }]],
     });
     hoistedDb.getDb.mockReturnValue(secondDb.db);
     const secondInstance = new RebeccaWebhookService({

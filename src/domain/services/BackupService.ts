@@ -568,6 +568,12 @@ export class BackupService {
       messageThreadId?: number;
     } = {}
   ): Promise<BackupSendResult> {
+    if (this.isBackingUp) {
+      return {
+        success: false,
+        error: 'BACKUP_ALREADY_IN_PROGRESS: A backup operation is already running',
+      };
+    }
     const attemptNow = options.now ?? new Date();
     let bundle: BackupBundleResult | undefined;
     try {
@@ -608,7 +614,7 @@ export class BackupService {
         const errMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
         const isThreadMissing =
           Boolean(options.messageThreadId) &&
-          /message thread not found|topic_deleted|topic_closed|thread_not_found|topic not found/iu.test(
+          /message thread not found|topic_deleted|topic_closed|thread_not_found|topic not found|not a forum|forum_not_enabled|topics are not enabled/iu.test(
             errMsg
           );
         if (isThreadMissing) {
@@ -668,9 +674,15 @@ export class BackupService {
         ...(bundle.encrypted ? { encrypted: true } : {}),
       };
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      if (errorMessage.includes('BACKUP_ALREADY_IN_PROGRESS')) {
+        return {
+          success: false,
+          error: errorMessage,
+        };
+      }
       this.consecutiveFailures += 1;
       this.lastFailedAttemptAtMs = attemptNow.getTime();
-      const errorMessage = err instanceof Error ? err.message : String(err);
       await this.translationService
         .updateSetting('backup_last_status', `error: ${errorMessage.slice(0, 200)}`)
         .catch((statusErr) => {
@@ -913,8 +925,13 @@ export class BackupService {
     restart: unless-stopped
     environment:
       POSTGRES_USER: \${DB_USER:-rsbot_user}
-      POSTGRES_PASSWORD: \${DB_PASSWORD:-rsbot_pass}
+      POSTGRES_PASSWORD: \${DB_PASSWORD:?DB_PASSWORD must be set}
       POSTGRES_DB: \${DB_NAME:-rsbot_db}
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -941,11 +958,20 @@ export class BackupService {
     container_name: \${INSTANCE_NAME:-rsbot}_bot
     restart: unless-stopped
     stop_grace_period: 45s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
     environment:
       NODE_ENV: production
       BOT_TOKEN: \${BOT_TOKEN}
       ADMIN_IDS: \${ADMIN_IDS}
-      DATABASE_URL: postgres://\${DB_USER:-rsbot_user}:\${DB_PASSWORD:-rsbot_pass}@db:5432/\${DB_NAME:-rsbot_db}
+      DATABASE_URL: postgres://\${DB_USER:-rsbot_user}:\${DB_PASSWORD:?DB_PASSWORD must be set}@db:5432/\${DB_NAME:-rsbot_db}
       DATABASE_POOL_SIZE: \${DATABASE_POOL_SIZE:-20}
       PANEL_CREDENTIALS_KEY: \${PANEL_CREDENTIALS_KEY-}
       REBECCA_API_URL: \${REBECCA_API_URL-}
@@ -978,6 +1004,9 @@ export class BackupService {
       WEBAPP_HOST: \${WEBAPP_HOST:-0.0.0.0}
       WEBAPP_BIND_HOST: \${WEBAPP_BIND_HOST:-127.0.0.1}
       WEBAPP_HOST_PORT: \${WEBAPP_HOST_PORT:-3002}
+      WEBAPP_TARGET_URL: \${WEBAPP_TARGET_URL-}
+      SERVER_PUBLIC_IP: \${SERVER_PUBLIC_IP-}
+      HOST_IP: \${HOST_IP-}
       ADMIN_SESSION_SECRET: \${ADMIN_SESSION_SECRET-}
       BACKUP_ENCRYPTION_PASSPHRASE: \${BACKUP_ENCRYPTION_PASSPHRASE-}
       TRUST_PROXY: \${TRUST_PROXY-}

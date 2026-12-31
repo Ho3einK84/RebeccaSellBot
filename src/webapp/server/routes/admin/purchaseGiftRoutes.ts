@@ -101,18 +101,20 @@ export function registerAdminPurchaseGiftAndFraudRoutes(
         active: b.active ?? true,
       };
       const created = await svc.createGift(payload);
-      await services.userService.recordAdminAction({
-        actorTelegramId: request.userSession!.telegramId,
-        action: 'admin_create_purchase_gift',
-        entityType: 'purchase_gift',
-        entityId: created.id,
-        metadata: {
-          title: created.title,
-          triggerType: created.triggerType,
-          rewardType: created.rewardType,
-          rewardValue: created.rewardValue,
-        },
-      });
+      await services.userService
+        .recordAdminAction({
+          actorTelegramId: request.userSession!.telegramId,
+          action: 'admin_create_purchase_gift',
+          entityType: 'purchase_gift',
+          entityId: created.id,
+          metadata: {
+            title: created.title,
+            triggerType: created.triggerType,
+            rewardType: created.rewardType,
+            rewardValue: created.rewardValue,
+          },
+        })
+        .catch(() => undefined);
       return reply.code(201).send({
         gift: {
           ...created,
@@ -170,12 +172,14 @@ export function registerAdminPurchaseGiftAndFraudRoutes(
       if (!updated) {
         return reply.code(404).send({ error: 'Purchase gift not found' });
       }
-      await services.userService.recordAdminAction({
-        actorTelegramId: request.userSession!.telegramId,
-        action: 'admin_update_purchase_gift',
-        entityType: 'purchase_gift',
-        entityId: updated.id,
-      });
+      await services.userService
+        .recordAdminAction({
+          actorTelegramId: request.userSession!.telegramId,
+          action: 'admin_update_purchase_gift',
+          entityType: 'purchase_gift',
+          entityId: updated.id,
+        })
+        .catch(() => undefined);
       return reply.code(200).send({
         gift: {
           ...updated,

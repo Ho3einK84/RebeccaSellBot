@@ -170,7 +170,12 @@ export function registerAdminReportGroupAndTutorialRoutes(
         source: 'webapp',
       },
     });
-    return reply.code(res.ok ? 200 : 400).send(res);
+    const createdCount = Object.keys(res.created).length;
+    const statusCode = res.ok || createdCount > 0 ? 200 : 400;
+    return reply.code(statusCode).send({
+      ...res,
+      ...(statusCode >= 400 && res.error ? { code: res.error } : {}),
+    });
   });
 
   adminScope.post<{
@@ -181,18 +186,24 @@ export function registerAdminReportGroupAndTutorialRoutes(
       return reply.code(503).send({ error: 'Report group service unavailable' });
     }
     const rawTopic = request.body?.topic;
+    const locale =
+      request.body?.locale === 'en' ? 'en' : request.body?.locale === 'fa' ? 'fa' : undefined;
     if (rawTopic === 'connection') {
-      const locale =
-        request.body?.locale === 'en' ? 'en' : request.body?.locale === 'fa' ? 'fa' : undefined;
       const res = await svc.testConnection(locale);
-      return reply.code(res.ok ? 200 : 400).send(res);
+      return reply.code(res.ok ? 200 : 400).send({
+        ...res,
+        ...(!res.ok && res.error ? { code: res.error } : {}),
+      });
     }
     const topic = (rawTopic ?? 'daily_report') as ReportTopicKey;
     if (!VALID_TOPICS.has(topic)) {
       return reply.code(400).send({ error: 'Invalid topic key', code: 'INVALID_TOPIC' });
     }
-    const res = await svc.testTopic(topic);
-    return reply.code(res.ok ? 200 : 400).send(res);
+    const res = await svc.testTopic(topic, locale);
+    return reply.code(res.ok ? 200 : 400).send({
+      ...res,
+      ...(!res.ok && res.error ? { code: res.error } : {}),
+    });
   });
 
   adminScope.post('/api/admin/report-group/send-daily-now', async (request, reply) => {

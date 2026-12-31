@@ -40,6 +40,14 @@ import { useHaptic } from '@/shared/hooks/useHaptic.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useCopy } from '@/shared/hooks/useCopy.js';
 import { api, ApiClientError } from '@/shared/lib/api.js';
+import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
+
+class CheckoutPriceChangedAbort extends Error {
+  constructor() {
+    super('CHECKOUT_PRICE_CHANGED_ABORT');
+    this.name = 'CheckoutPriceChangedAbort';
+  }
+}
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { normalizeInputDigits } from '@/shared/lib/formatters.js';
 import { openTelegramLinkAndMinimize } from '@/shared/lib/telegramNavigation.js';
@@ -548,7 +556,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         if (refreshed.price !== checkout.price) {
           triggerHaptic('warning');
           notify(t('user.shop.checkoutPriceChanged'), 'warning');
-          return;
+          throw new CheckoutPriceChangedAbort();
         }
         dispatch({ type: 'CONFIRM_START' });
       }
@@ -593,6 +601,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         }
       }
     } catch (err: unknown) {
+      if (err instanceof CheckoutPriceChangedAbort) {
+        throw err;
+      }
       if (err instanceof ApiClientError) {
         const fjPayload = extractForcedJoinPayload(err);
         if (fjPayload) {
@@ -674,13 +685,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
         dispatch({
           type: 'CONFIRM_ERROR',
-          message: err.message || t('user.shop.checkoutErrorGeneric'),
+          message: mapApiErrorToMessage(err, t, 'user.shop.checkoutErrorGeneric'),
         });
         throw err;
       } else if (err instanceof Error) {
         dispatch({
           type: 'CONFIRM_ERROR',
-          message: err.message || t('user.shop.checkoutErrorGeneric'),
+          message: mapApiErrorToMessage(err, t, 'user.shop.checkoutErrorGeneric'),
         });
         throw err;
       } else {
@@ -1593,6 +1604,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             {/* Deliberate Slide-to-Pay Confirmation (WebGL2 GlassSlideToConfirm + RTL & accessible tap fallback) */}
             <div className="flex flex-col gap-2.5 mt-1">
               <LiquidSlideToConfirm
+                key={checkout.checkoutId}
                 size="md"
                 tone="brand"
                 label={t('user.shop.slideToPayAmount')

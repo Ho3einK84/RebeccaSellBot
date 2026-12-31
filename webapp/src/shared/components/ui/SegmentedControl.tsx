@@ -385,7 +385,12 @@ export function SegmentedControl<T extends string>({
                 </span>
                 {opt.count !== undefined && opt.count !== null ? (
                   <bdi
-                    dir="ltr"
+                    dir={
+                      typeof opt.count === 'string' &&
+                      /[\u0621-\u064A\u067E\u0686\u0698\u06A9\u06AF\u06CC]/u.test(opt.count)
+                        ? 'rtl'
+                        : 'ltr'
+                    }
                     className={`relative z-20 tnum inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold leading-none shrink-0 ${
                       active ? activeBadgeToneClasses[tone] : 'bg-surface-3 text-ink-muted'
                     }`}

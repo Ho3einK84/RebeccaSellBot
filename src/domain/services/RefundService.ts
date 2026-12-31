@@ -34,7 +34,10 @@ import {
   remoteFingerprint,
   remoteMatchesOwnershipMarker,
 } from './RebeccaOwnership.js';
-import { clawbackPurchaseGiftsInTx } from './PurchaseGiftService.js';
+import {
+  clawbackPurchaseGiftsInTx,
+  RefundClawbackReservedConflictError,
+} from './PurchaseGiftService.js';
 import {
   ConfigIncarnationMismatchError,
   ConfigIncarnationUnverifiedError,
@@ -341,7 +344,7 @@ export class RefundService {
       if (acquired.status !== 'acquired') {
         return { eligible: false, reason: acquired.reason };
       }
-      const { refundId, authoritativeQuote } = acquired;
+      const { refundId, authoritativeQuote, suspendedPromoCodes } = acquired;
 
       // Usage can change between rendering the confirmation button and the user
       // pressing it. Re-check immediately before the destructive call so a
@@ -362,14 +365,22 @@ export class RefundService {
           .where(eq(userConfigs.id, authoritativeQuote.configId))
           .limit(1);
         if (!localConfig || localConfig.telegramId !== telegramId) {
-          await this.failIntent(refundId, 'Refund rejected: local config binding disappeared');
+          await this.failIntent(
+            refundId,
+            'Refund rejected: local config binding disappeared',
+            suspendedPromoCodes
+          );
           return { eligible: false, reason: 'config_not_found' };
         }
         if (
           localConfig.disabledReason === 'void_receipt' ||
           localConfig.disabledReason === 'admin'
         ) {
-          await this.failIntent(refundId, 'Refund rejected: service is suspended');
+          await this.failIntent(
+            refundId,
+            'Refund rejected: service is suspended',
+            suspendedPromoCodes
+          );
           return { eligible: false, reason: 'service_suspended' };
         }
         verifiedConfigId = localConfig.id;
@@ -383,15 +394,27 @@ export class RefundService {
           resolvedRemoteUserId = latest.id;
         }
         if (latest.status === 'disabled') {
-          await this.failIntent(refundId, 'Refund rejected: remote service is disabled');
+          await this.failIntent(
+            refundId,
+            'Refund rejected: remote service is disabled',
+            suspendedPromoCodes
+          );
           return { eligible: false, reason: 'service_suspended' };
         }
         if (latest.status === 'expired') {
-          await this.failIntent(refundId, 'Refund rejected: remote service is expired');
+          await this.failIntent(
+            refundId,
+            'Refund rejected: remote service is expired',
+            suspendedPromoCodes
+          );
           return { eligible: false, reason: 'service_expired' };
         }
         if (latest.used_traffic > 0 || latest.lifetime_used_traffic > 0) {
-          await this.failIntent(refundId, 'Refund rejected: traffic appeared before deletion');
+          await this.failIntent(
+            refundId,
+            'Refund rejected: traffic appeared before deletion',
+            suspendedPromoCodes
+          );
           return { eligible: false, reason: 'already_used' };
         }
         if (
@@ -401,7 +424,11 @@ export class RefundService {
             purchaseOwnershipMarker(authoritativeQuote.purchaseIntentId)
           )
         ) {
-          await this.failIntent(refundId, 'Refund rejected: remote ownership marker mismatch');
+          await this.failIntent(
+            refundId,
+            'Refund rejected: remote ownership marker mismatch',
+            suspendedPromoCodes
+          );
           return { eligible: false, reason: 'ownership_mismatch' };
         }
         try {
@@ -411,7 +438,11 @@ export class RefundService {
             err instanceof ConfigIncarnationMismatchError ||
             err instanceof ConfigIncarnationUnverifiedError
           ) {
-            await this.failIntent(refundId, 'Refund rejected: remote config identity mismatch');
+            await this.failIntent(
+              refundId,
+              'Refund rejected: remote config identity mismatch',
+              suspendedPromoCodes
+            );
             return { eligible: false, reason: 'ownership_mismatch' };
           }
           throw err;
@@ -421,7 +452,11 @@ export class RefundService {
         if (err instanceof RebeccaApiError && err.status === 404) {
           deleteRequired = false;
         } else {
-          await this.failIntent(refundId, `Pre-delete verification failed: ${errorMessage(err)}`);
+          await this.failIntent(
+            refundId,
+            `Pre-delete verification failed: ${errorMessage(err)}`,
+            suspendedPromoCodes
+          );
           throw err;
         }
       }
@@ -448,7 +483,7 @@ export class RefundService {
           await this.markForReconciliation(refundId, 'Remote delete outcome is unknown');
           throw new RefundOutcomePendingError(refundId, { cause: err });
         } else {
-          await this.failIntent(refundId, errorMessage(err));
+          await this.failIntent(refundId, errorMessage(err), suspendedPromoCodes);
           throw err;
         }
       }
@@ -479,6 +514,7 @@ export class RefundService {
         status: 'acquired';
         refundId: string;
         authoritativeQuote: Extract<RefundQuote, { eligible: true }>;
+        suspendedPromoCodes: string[];
       }
     | { status: 'rejected'; reason: RefundIneligibilityReason }
   > {
@@ -649,15 +685,20 @@ export class RefundService {
         refundAmount,
       };
 
-      const suspendGiftPromos = async (): Promise<void> => {
-        if (attachedPromoCodes.length > 0) {
-          await tx
-            .update(promoCodes)
-            .set({ active: false })
-            .where(
-              and(inArray(promoCodes.code, attachedPromoCodes), eq(promoCodes.currentUses, 0))
-            );
-        }
+      const suspendGiftPromos = async (): Promise<string[]> => {
+        if (attachedPromoCodes.length === 0) return [];
+        const deactivated = await tx
+          .update(promoCodes)
+          .set({ active: false })
+          .where(
+            and(
+              inArray(promoCodes.code, attachedPromoCodes),
+              eq(promoCodes.currentUses, 0),
+              eq(promoCodes.active, true)
+            )
+          )
+          .returning({ code: promoCodes.code });
+        return deactivated.map((row) => row.code);
       };
 
       const [inserted] = await tx
@@ -678,8 +719,13 @@ export class RefundService {
         .onConflictDoNothing()
         .returning({ id: refundIntents.id });
       if (inserted?.id) {
-        await suspendGiftPromos();
-        return { status: 'acquired' as const, refundId: inserted.id, authoritativeQuote };
+        const suspendedPromoCodes = await suspendGiftPromos();
+        return {
+          status: 'acquired' as const,
+          refundId: inserted.id,
+          authoritativeQuote,
+          suspendedPromoCodes,
+        };
       }
 
       // A known remote failure is retryable. Re-arm the same durable intent
@@ -704,8 +750,13 @@ export class RefundService {
         )
         .returning({ id: refundIntents.id });
       if (retried?.id) {
-        await suspendGiftPromos();
-        return { status: 'acquired' as const, refundId: retried.id, authoritativeQuote };
+        const suspendedPromoCodes = await suspendGiftPromos();
+        return {
+          status: 'acquired' as const,
+          refundId: retried.id,
+          authoritativeQuote,
+          suspendedPromoCodes,
+        };
       }
       return { status: 'rejected' as const, reason: 'refund_in_progress' as const };
     });
@@ -779,6 +830,14 @@ export class RefundService {
         if (err instanceof ConfigMutationBusyError) {
           await this.releaseRefundLease(intent.id).catch(() => undefined);
           logger.debug({ refundId: intent.id }, 'Refund reconciliation deferred: config lock busy');
+          continue;
+        }
+        if (err instanceof RefundClawbackReservedConflictError) {
+          await this.releaseRefundLease(intent.id).catch(() => undefined);
+          logger.info(
+            { refundId: intent.id, grantId: err.grantId },
+            'Refund reconciliation deferred until concurrent wallet reservation settles'
+          );
           continue;
         }
         logger.error({ err, refundId: intent.id }, 'Refund reconciliation deferred');
@@ -888,7 +947,11 @@ export class RefundService {
     }
   }
 
-  private async failIntent(refundId: string, message: string): Promise<void> {
+  private async failIntent(
+    refundId: string,
+    message: string,
+    suspendedPromoCodes?: string[]
+  ): Promise<void> {
     await getDb().transaction(async (tx) => {
       const [failed] = await tx
         .update(refundIntents)
@@ -907,20 +970,26 @@ export class RefundService {
         .returning({ purchaseIntentId: refundIntents.purchaseIntentId });
       if (!failed?.purchaseIntentId) return;
 
-      // Restore any unused gift promo codes suspended during acquireRefundIntent.
-      const promoGrants = await tx
-        .select({ generatedPromoCode: purchaseGiftGrants.generatedPromoCode })
-        .from(purchaseGiftGrants)
-        .where(
-          and(
-            eq(purchaseGiftGrants.purchaseIntentId, failed.purchaseIntentId),
-            eq(purchaseGiftGrants.status, 'granted'),
-            eq(purchaseGiftGrants.rewardType, 'promo_code')
-          )
-        );
-      const codesToRestore = promoGrants
-        .map((g) => g.generatedPromoCode)
-        .filter((c): c is string => typeof c === 'string' && c.length > 0);
+      // Restore only unused gift promo codes that this refund attempt actually
+      // suspended (never resurrecting codes an admin previously deactivated).
+      let codesToRestore: string[];
+      if (suspendedPromoCodes !== undefined) {
+        codesToRestore = suspendedPromoCodes;
+      } else {
+        const promoGrants = await tx
+          .select({ generatedPromoCode: purchaseGiftGrants.generatedPromoCode })
+          .from(purchaseGiftGrants)
+          .where(
+            and(
+              eq(purchaseGiftGrants.purchaseIntentId, failed.purchaseIntentId),
+              eq(purchaseGiftGrants.status, 'granted'),
+              eq(purchaseGiftGrants.rewardType, 'promo_code')
+            )
+          );
+        codesToRestore = promoGrants
+          .map((g) => g.generatedPromoCode)
+          .filter((c): c is string => typeof c === 'string' && c.length > 0);
+      }
       if (codesToRestore.length > 0) {
         await tx
           .update(promoCodes)

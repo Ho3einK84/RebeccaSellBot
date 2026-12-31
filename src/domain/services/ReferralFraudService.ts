@@ -428,7 +428,12 @@ export class ReferralFraudService {
     flagId: string,
     adminTelegramId: number,
     options: { unsuspendReferrer?: boolean } = {}
-  ): Promise<{ approved: boolean; creditedAmount: number; flag: ReferralFraudFlagRow } | null> {
+  ): Promise<{
+    approved: boolean;
+    creditedAmount: number;
+    flag: ReferralFraudFlagRow;
+    deferredReason?: 'refund_in_progress';
+  } | null> {
     const now = new Date();
     const unsuspend = options.unsuspendReferrer !== false;
     const db = getDb();
@@ -490,7 +495,12 @@ export class ReferralFraudService {
       if (activeRefundStatus === 'pending' || activeRefundStatus === 'reconciliation_required') {
         // Leave the flag open while the refund is still resolving so if the refund
         // completes it voids the flag, and if it fails the admin may retry approval.
-        return { approved: false, creditedAmount: 0, flag };
+        return {
+          approved: false,
+          creditedAmount: 0,
+          flag,
+          deferredReason: 'refund_in_progress' as const,
+        };
       }
 
       // If the underlying purchase intent was refunded or is not completed,

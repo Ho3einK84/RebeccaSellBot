@@ -2403,7 +2403,7 @@ export const adminFa = {
     validationBackupInterval: 'بازه ارسال بکاپ خودکار باید عدد صحیح بین ۱ تا ۷۲۰ ساعت باشد.',
     chatIdLabel: 'شناسه گروه / کانال مقصد مشترک (Chat ID)',
     chatIdHint:
-      'یک بار شناسه سوپرگروه (-100...) یا کانال (@channel) را وارد کنید تا برای هر دو بخش گزارش و بکاپ استفاده شود. خالی = قطع اتصال.',
+      'یک بار شناسه سوپرگروه (\u2066-100...\u2069) یا کانال (\u2066@channel\u2069) را وارد کنید تا برای هر دو بخش گزارش و بکاپ استفاده شود. خالی = قطع اتصال.',
     chatIdPlaceholder: '-1001234567890 یا @backup_channel',
     fallbackHint:
       'یک گروه برای هر دو بخش: می‌توانید همین گروه را «فقط برای بکاپ» یا «گزارش کامل + بکاپ» استفاده کنید.',
@@ -2420,7 +2420,7 @@ export const adminFa = {
       'برای بازیابی سریع‌تر (DR) فایل .env و docker-compose.yml همراه دیتابیس بسته‌بندی می‌شوند.',
     backupStatusTitle: 'وضعیت و ارسال فوری بکاپ',
     backupTargetRouteLabel: 'مسیر تحویل فایل بکاپ',
-    backupTargetTopic: 'تاپیک بکاپ (#{threadId})',
+    backupTargetTopic: 'تاپیک بکاپ (\u2066#{threadId}\u2069)',
     backupTargetDirect: 'مستقیم در گروه / General',
     backupSecurityLabel: 'امنیت آرشیو',
     backupEncryptedBadge: 'رمزنگاری‌شده (AES-256-GCM)',

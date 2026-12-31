@@ -30,7 +30,10 @@ import {
   expiredCleanupWarnDays,
   type SettingReader,
 } from '../domain/services/FeatureSettings.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 import {
   RebeccaApiError,
   RebeccaOriginDownError,
@@ -607,6 +610,14 @@ export async function runExpiredConfigCleanupCycle(
       } catch (err) {
         if (err instanceof RebeccaApiError && err.status === 404) {
           remoteMissing = true;
+        } else if (err instanceof RebeccaPanelNotConfiguredError) {
+          downPanels.add(candidate.panelId);
+          summary.skippedErrors += 1;
+          logger.debug(
+            { panelId: candidate.panelId, configUsername: candidate.configUsername },
+            'Expired cleanup: panel disabled or unconfigured, skipping remaining configs for panel'
+          );
+          continue;
         } else if (err instanceof RebeccaOriginDownError) {
           downPanels.add(candidate.panelId);
           summary.skippedErrors += 1;

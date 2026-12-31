@@ -583,7 +583,8 @@ encrypt_backup_archive() {
     const fs = require("node:fs");
     const crypto = require("node:crypto");
     const magic = Buffer.from("RSBOTENC1", "ascii");
-    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    const passFile = process.argv[3] || "";
+    const pass = passFile ? fs.readFileSync(passFile, "utf8").replace(/\r?\n$/, "") : (process.env.RSBOT_CRYPTO_PASSPHRASE || "");
     if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
     const inPath = process.argv[1];
     const outPath = process.argv[2];
@@ -624,36 +625,21 @@ encrypt_backup_archive() {
       throw err;
     }
   '
-  local node_stdio_script='
-    const fs = require("node:fs");
-    const crypto = require("node:crypto");
-    const magic = Buffer.from("RSBOTENC1", "ascii");
-    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
-    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
-    const plaintext = fs.readFileSync(0);
-    const salt = crypto.randomBytes(16);
-    const iv = crypto.randomBytes(12);
-    const key = crypto.scryptSync(pass, salt, 32);
-    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-    fs.writeFileSync(1, Buffer.concat([magic, salt, iv, authTag, ciphertext]));
-  '
   umask 077
   if command -v node >/dev/null 2>&1; then
     RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
       die "Failed to encrypt backup archive '$input_file'."
   else
-    local crypto_work env_tmp
+    local crypto_work pass_tmp
     crypto_work="$(mktemp -d)"
     chmod 700 "$crypto_work"
-    env_tmp="$crypto_work/pass.env"
-    printf 'RSBOT_CRYPTO_PASSPHRASE=%s\n' "$passphrase" > "$env_tmp"
-    chmod 600 "$env_tmp"
+    pass_tmp="$crypto_work/pass.txt"
+    printf '%s' "$passphrase" > "$pass_tmp"
+    chmod 600 "$pass_tmp"
     cp "$input_file" "$crypto_work/input.tar.gz"
     chmod 600 "$crypto_work/input.tar.gz"
-    if ! dc run --rm --no-deps -T --env-file "$env_tmp" -v "$crypto_work:/work" bot \
-      node -e "$node_file_script" /work/input.tar.gz /work/output.enc; then
+    if ! dc run --rm --no-deps -T -u "$(id -u):$(id -g)" -v "$crypto_work:/work" bot \
+      node -e "$node_file_script" /work/input.tar.gz /work/output.enc /work/pass.txt; then
       rm -rf -- "$crypto_work"
       die "Node.js is required on the host or bot container to encrypt RSBOTENC1 backup archives."
     fi
@@ -670,7 +656,8 @@ decrypt_backup_archive() {
     const fs = require("node:fs");
     const crypto = require("node:crypto");
     const magic = Buffer.from("RSBOTENC1", "ascii");
-    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
+    const passFile = process.argv[3] || "";
+    const pass = passFile ? fs.readFileSync(passFile, "utf8").replace(/\r?\n$/, "") : (process.env.RSBOT_CRYPTO_PASSPHRASE || "");
     if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
     const inPath = process.argv[1];
     const outPath = process.argv[2];
@@ -728,48 +715,21 @@ decrypt_backup_archive() {
       process.exit(4);
     }
   '
-  local node_stdio_script='
-    const fs = require("node:fs");
-    const crypto = require("node:crypto");
-    const magic = Buffer.from("RSBOTENC1", "ascii");
-    const pass = process.env.RSBOT_CRYPTO_PASSPHRASE || "";
-    if (!pass) { process.stderr.write("Missing passphrase\n"); process.exit(2); }
-    const buf = fs.readFileSync(0);
-    const headerLen = magic.length + 16 + 12 + 16;
-    if (buf.length < headerLen || !buf.subarray(0, magic.length).equals(magic)) {
-      process.stderr.write("Invalid RSBOTENC1 backup envelope\n");
-      process.exit(3);
-    }
-    const salt = buf.subarray(9, 25);
-    const iv = buf.subarray(25, 37);
-    const tag = buf.subarray(37, 53);
-    const ct = buf.subarray(53);
-    const key = crypto.scryptSync(pass, salt, 32);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAuthTag(tag);
-    try {
-      const out = Buffer.concat([decipher.update(ct), decipher.final()]);
-      fs.writeFileSync(1, out);
-    } catch {
-      process.stderr.write("Decryption failed: wrong passphrase or corrupted archive\n");
-      process.exit(4);
-    }
-  '
   umask 077
   if command -v node >/dev/null 2>&1; then
     RSBOT_CRYPTO_PASSPHRASE="$passphrase" node -e "$node_file_script" "$input_file" "$output_file" ||
       die "Failed to decrypt '$input_file'. Verify BACKUP_ENCRYPTION_PASSPHRASE."
   else
-    local crypto_work env_tmp
+    local crypto_work pass_tmp
     crypto_work="$(mktemp -d)"
     chmod 700 "$crypto_work"
-    env_tmp="$crypto_work/pass.env"
-    printf 'RSBOT_CRYPTO_PASSPHRASE=%s\n' "$passphrase" > "$env_tmp"
-    chmod 600 "$env_tmp"
+    pass_tmp="$crypto_work/pass.txt"
+    printf '%s' "$passphrase" > "$pass_tmp"
+    chmod 600 "$pass_tmp"
     cp "$input_file" "$crypto_work/input.enc"
     chmod 600 "$crypto_work/input.enc"
-    if ! dc run --rm --no-deps -T --env-file "$env_tmp" -v "$crypto_work:/work" bot \
-      node -e "$node_file_script" /work/input.enc /work/output.tar.gz; then
+    if ! dc run --rm --no-deps -T -u "$(id -u):$(id -g)" -v "$crypto_work:/work" bot \
+      node -e "$node_file_script" /work/input.enc /work/output.tar.gz /work/pass.txt; then
       rm -rf -- "$crypto_work"
       die "Node.js is required on the host or bot container to decrypt RSBOTENC1 backup archives."
     fi

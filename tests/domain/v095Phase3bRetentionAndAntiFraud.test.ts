@@ -178,15 +178,17 @@ describe('v0.9.5 Phase 3B — Purchase Gifts, Referral Anti-Fraud & Card Payment
         selectResults: [
           [firstPurchaseWalletGift, firstPurchasePromoGift],
           [], // loadUserGiftUsageCounts
-          // Gift 1 (wallet_credit): lock intent -> check active refund -> lock user -> recheck maxUsesPerUser
-          [{ id: 'pi_first_1', status: 'completed', refundedAt: null }],
+          // Gift 1 (wallet_credit): lock intent -> check active refund -> lock user -> check prior paid -> recheck maxUsesPerUser
+          [{ id: 'pi_first_1', amount: 100_000, status: 'completed', refundedAt: null }],
           [], // no active refund
           [{ telegramId: 5001 }],
+          [], // no prior paid purchase intent
           [{ used: 0 }],
-          // Gift 2 (promo_code): lock intent -> check active refund -> lock user -> recheck maxUsesPerUser
-          [{ id: 'pi_first_1', status: 'completed', refundedAt: null }],
+          // Gift 2 (promo_code): lock intent -> check active refund -> lock user -> check prior paid -> recheck maxUsesPerUser
+          [{ id: 'pi_first_1', amount: 100_000, status: 'completed', refundedAt: null }],
           [], // no active refund
           [{ telegramId: 5001 }],
+          [], // no prior paid purchase intent
           [{ used: 0 }],
         ],
         returningResults: [[{ id: 'pgg_1' }], [{ balance: 125_000 }], [{ id: 'pgg_2' }]],

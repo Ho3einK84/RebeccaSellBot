@@ -336,6 +336,8 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   const activeOrderId = activeOrder?.id ?? null;
   const activeOrderProvider = activeOrder?.provider ?? null;
   const activeOrderStatus = activeOrder?.status ?? null;
+  const activeOrderIdRef = useRef<string | null>(activeOrderId);
+  activeOrderIdRef.current = activeOrderId;
   useEffect(() => {
     if (
       typeof window === 'undefined' ||
@@ -371,14 +373,19 @@ export const WalletTab: React.FC<WalletTabProps> = ({
         }
         if (!isMountedRef.current) return;
         const cbs = npRecoveryCallbacksRef.current;
+        const isStillSameOrder = activeOrderIdRef.current === activeOrderId;
         if (res.order.status === 'completed') {
-          setActiveOrder(null);
-          setShowManualFallbackOnOrder(false);
-          setAmountInput('');
-          cbs.onClearDeficit?.();
-          queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
-            prev ? { ...prev, activePaymentOrder: null } : prev
-          );
+          if (isStillSameOrder) {
+            setActiveOrder(null);
+            setShowManualFallbackOnOrder(false);
+            setAmountInput('');
+            cbs.onClearDeficit?.();
+            queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
+              prev && prev.activePaymentOrder?.id === activeOrderId
+                ? { ...prev, activePaymentOrder: null }
+                : prev
+            );
+          }
           await queryClient.invalidateQueries({ queryKey: queryKeys.user.profile });
           await queryClient.invalidateQueries({ queryKey: ['user', 'transactions'] });
           cbs.triggerHaptic('success');
@@ -392,7 +399,7 @@ export const WalletTab: React.FC<WalletTabProps> = ({
               .replace('{currency}', cbs.currency),
             'success'
           );
-        } else {
+        } else if (isStillSameOrder) {
           setActiveOrder(res.order);
           const nextCachedOrder =
             res.order.status === 'pending' ||
@@ -401,7 +408,9 @@ export const WalletTab: React.FC<WalletTabProps> = ({
               ? res.order
               : null;
           queryClient.setQueryData<UserProfileResponse>(queryKeys.user.profile, (prev) =>
-            prev ? { ...prev, activePaymentOrder: nextCachedOrder } : prev
+            prev && (!prev.activePaymentOrder || prev.activePaymentOrder.id === activeOrderId)
+              ? { ...prev, activePaymentOrder: nextCachedOrder }
+              : prev
           );
         }
       } catch {

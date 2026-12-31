@@ -101,10 +101,12 @@ function mapAutoCreateErrorText(code: string | undefined, isFa: boolean): string
         : 'The bot is not in this group/channel or cannot post messages.';
     case 'TRANSPORT_UNAVAILABLE':
       return isFa ? 'ارتباط تلگرام برای ساخت تاپیک در دسترس نیست.' : 'Telegram API unavailable.';
-    default:
+    default: {
+      const safeCode = escapeTelegramMarkdown(code ?? (isFa ? 'خطای ناشناخته' : 'unknown error'));
       return isFa
-        ? `ساخت خودکار تاپیک ناموفق بود (${code ?? 'خطای ناشناخته'}).`
-        : `Auto-create failed (${code ?? 'unknown error'}).`;
+        ? `ساخت خودکار تاپیک ناموفق بود (${safeCode}).`
+        : `Auto-create failed (${safeCode}).`;
+    }
   }
 }
 
@@ -458,7 +460,16 @@ export async function triggerUnifiedManualBackup(
         })
         .catch(() => {});
     }
-    if (!result.success && services.reportGroupService?.notifyBackupSummary) {
+    const isAlreadyInProgress =
+      !result.success && Boolean(result.error?.includes('BACKUP_ALREADY_IN_PROGRESS'));
+    const rgTopics = services.reportGroupService?.getConfig?.().topics;
+    const sharesErrorsThread = rgTopics !== undefined && rgTopics.backups === rgTopics.errors;
+    if (
+      !result.success &&
+      !isAlreadyInProgress &&
+      !sharesErrorsThread &&
+      services.reportGroupService?.notifyBackupSummary
+    ) {
       void services.reportGroupService
         .notifyBackupSummary({
           success: false,
@@ -469,12 +480,14 @@ export async function triggerUnifiedManualBackup(
         .catch(() => {});
     }
     const screen = buildReportGroupScreenPayload(renderCtx, {
-      tone: result.success ? 'success' : 'error',
+      tone: result.success ? 'success' : isAlreadyInProgress ? 'warning' : 'error',
       text: result.success
         ? t(renderCtx, 'admin_backup_send_success')
-        : t(renderCtx, 'admin_backup_send_failed', {
-            error: escapeTelegramMarkdown(result.error ?? 'Unknown error'),
-          }),
+        : isAlreadyInProgress
+          ? t(renderCtx, 'operation_in_progress')
+          : t(renderCtx, 'admin_backup_send_failed', {
+              error: escapeTelegramMarkdown(result.error ?? 'Unknown error'),
+            }),
     });
     await deliverDetachedScreen(api, chatId, messageId, screen.text, screen.kb, {
       expectedRevision,
@@ -519,6 +532,15 @@ export function registerReportGroupRoutes(): void {
     if (!svc || !ctx.services) return;
     const isFa = resolveContextLocale(ctx) === 'fa';
     const current = svc.getConfig();
+    if (!current.enabled && !current.chatId) {
+      await renderReportGroupScreen(ctx, {
+        tone: 'warning',
+        text: isFa
+          ? 'ابتدا شناسه گروه/کانال مقصد را تنظیم کنید.'
+          : 'Configure a destination group/channel Chat ID first.',
+      });
+      return;
+    }
     const updated = await svc.updateConfig({ enabled: !current.enabled });
     await ctx.services.userService
       .recordAdminAction({
@@ -555,6 +577,15 @@ export function registerReportGroupRoutes(): void {
     if (!svc || !ctx.services) return;
     const isFa = resolveContextLocale(ctx) === 'fa';
     const current = svc.getConfig();
+    if (!current.backup.enabled && !current.chatId) {
+      await renderReportGroupScreen(ctx, {
+        tone: 'warning',
+        text: isFa
+          ? 'ابتدا شناسه گروه/کانال مقصد را تنظیم کنید.'
+          : 'Configure a destination group/channel Chat ID first.',
+      });
+      return;
+    }
     const updated = await svc.updateConfig({ backup: { enabled: !current.backup.enabled } });
     await ctx.services.userService
       .recordAdminAction({
@@ -846,6 +877,7 @@ export function registerReportGroupRoutes(): void {
     const res = await svc.sendDailyReport({
       force: true,
       windowMode: 'rolling_24h',
+      timezone: process.env.TIMEZONE?.trim() || 'Asia/Tehran',
       fallbackAdminIds: ctx.services.adminIds,
     });
     await ctx.services.userService
@@ -893,10 +925,11 @@ export function registerReportGroupRoutes(): void {
     const isFreshSetup = !before.chatId && !before.enabled && !before.backup.enabled;
     const preserveBackupOnly = !isFreshSetup && !before.enabled && before.backup.enabled;
 
-    // Save the destination first, preserving current mode if switching an existing group.
+    // Save the destination first with live events paused on fresh setup so no
+    // live event leaks into a Backup-Only channel during `getChat()`.
     await svc.updateConfig({
       chatId: cleaned,
-      ...(preserveBackupOnly ? { enabled: false } : {}),
+      ...(isFreshSetup || preserveBackupOnly ? { enabled: false } : {}),
     });
 
     const chatInfo = await svc.inspectDestinationChat();
@@ -913,13 +946,19 @@ export function registerReportGroupRoutes(): void {
         });
         finalEnabled = updated.enabled;
         finalBackupEnabled = updated.backup.enabled;
-      } else {
+      } else if (chatInfo.ok && chatInfo.isForum === true) {
         const updated = await svc.updateConfig({ enabled: true });
         finalEnabled = updated.enabled;
         finalBackupEnabled = updated.backup.enabled;
-        if (svc.canAutoCreateTopics() && (!chatInfo.ok || chatInfo.isForum === true)) {
+        if (svc.canAutoCreateTopics()) {
           autoRes = await svc.autoCreateTopics({ locale });
         }
+      } else {
+        // Destination unreachable during fresh setup (e.g. bot not yet added); keep paused
+        // and surface diagnostic feedback instead of activating live spam on a broken chat.
+        const updated = await svc.updateConfig({ enabled: false });
+        finalEnabled = updated.enabled;
+        finalBackupEnabled = updated.backup.enabled;
       }
     } else if (before.enabled && svc.canAutoCreateTopics()) {
       autoRes = await svc.autoCreateTopics({ locale });

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, inArray, isNull, lte, or, sql, gte } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, lte, ne, or, sql, gte } from 'drizzle-orm';
 import { getDb, type DbTransaction } from '../../infra/db.js';
 import {
   promoCodes,
@@ -26,6 +26,20 @@ export type {
 };
 import { logger } from '../../infra/logger.js';
 import { dbIntegerToSafeNumber } from './DbNumber.js';
+import { computeReservedBalanceFloorInTx } from './WalletService.js';
+
+export class RefundClawbackReservedConflictError extends Error {
+  readonly code = 'REFUND_CLAWBACK_RESERVED_CONFLICT';
+  constructor(
+    public readonly purchaseIntentId: string,
+    public readonly grantId: string
+  ) {
+    super(
+      `REFUND_CLAWBACK_RESERVED_CONFLICT: cannot claw back gift ${grantId} while funds are reserved`
+    );
+    this.name = 'RefundClawbackReservedConflictError';
+  }
+}
 import { activeConfigCountSql, normalizeDataLimit } from './ConfigLifecycle.js';
 import { withConfigLock } from './ConfigLock.js';
 import { isRemoteOutcomeIndeterminate } from './WalletSupport.js';
@@ -532,6 +546,7 @@ export class PurchaseGiftService {
       const [lockedIntent] = await tx
         .select({
           id: purchaseIntents.id,
+          amount: purchaseIntents.amount,
           status: purchaseIntents.status,
           refundedAt: purchaseIntents.refundedAt,
         })
@@ -561,13 +576,36 @@ export class PurchaseGiftService {
         return false;
       }
 
-      // Serialize per-user maxUsesPerUser checks under the user row lock.
+      // Serialize per-user maxUsesPerUser and first-purchase checks under the user row lock.
       await tx
         .select({ telegramId: users.telegramId })
         .from(users)
         .where(eq(users.telegramId, params.telegramId))
         .for('update')
         .limit(1);
+
+      if (gift.triggerType === 'first_purchase') {
+        if (lockedIntent.amount <= 0) {
+          return false;
+        }
+        const [priorPaid] = await tx
+          .select({ id: purchaseIntents.id })
+          .from(purchaseIntents)
+          .where(
+            and(
+              eq(purchaseIntents.telegramId, params.telegramId),
+              ne(purchaseIntents.id, params.purchaseIntentId),
+              eq(purchaseIntents.status, 'completed'),
+              isNull(purchaseIntents.refundedAt),
+              inArray(purchaseIntents.type, ['new_config', 'renew_config']),
+              sql`${purchaseIntents.amount} > 0`
+            )
+          )
+          .limit(1);
+        if (priorPaid) {
+          return false;
+        }
+      }
 
       if (gift.maxUsesPerUser != null) {
         const [usageRow] = await tx
@@ -934,9 +972,12 @@ export async function clawbackPurchaseGiftsInTx(
 
   for (const grant of grants) {
     if (grant.rewardType === 'wallet_credit' && grant.rewardValue > 0) {
-      // Lock the user row and clamp clawback to unreserved available balance so a
-      // concurrent in-flight purchase reservation (`balance >= reserved_balance`) is
-      // never violated after remote config deletion.
+      // Lock the user row and recover the full wallet_credit reward.
+      // Negative balance (enforceable debt) is explicitly permitted by schema CHECK
+      // constraints when no purchase reservation is active; if a concurrent purchase
+      // reservation would breach its balance floor, throw a retryable conflict so
+      // refund reconciliation completes the full clawback after the reservation settles
+      // instead of silently forgiving the gift.
       const [lockedUser] = await tx
         .select({
           balance: users.balance,
@@ -948,53 +989,50 @@ export async function clawbackPurchaseGiftsInTx(
         .limit(1);
 
       if (lockedUser) {
-        const availableUnreserved = Math.max(
-          0,
-          lockedUser.balance - (lockedUser.reservedBalance ?? 0)
-        );
-        const debitAmount = Math.min(grant.rewardValue, availableUnreserved);
-        if (debitAmount < grant.rewardValue) {
-          logger.warn(
-            {
-              purchaseIntentId,
-              grantId: grant.id,
-              telegramId,
-              requestedClawback: grant.rewardValue,
-              actualClawback: debitAmount,
-              balance: lockedUser.balance,
-              reservedBalance: lockedUser.reservedBalance,
-            },
-            'Clamped purchase gift wallet clawback to preserve reservedBalance invariant'
-          );
-        }
-
-        if (debitAmount > 0) {
-          const [updatedUser] = await tx
-            .update(users)
-            .set({
-              balance: sql`${users.balance} - ${debitAmount}`,
-              updatedAt: now,
-            })
-            .where(
-              sql`${users.telegramId} = ${telegramId}
-                AND ${users.balance} - ${users.reservedBalance} >= ${debitAmount}`
-            )
-            .returning({ balance: users.balance });
-
-          if (updatedUser) {
-            await tx.insert(walletTransactions).values({
-              id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-              telegramId,
-              amount: -debitAmount,
-              balanceAfter: updatedUser.balance,
-              type: 'purchase_gift_clawback',
-              referenceId: `pgift_clawback_${grant.id}`,
-              description: `Purchase gift clawback on refund (${purchaseIntentId})`,
-              createdAt: now,
-            });
-            walletCreditReversed += debitAmount;
+        const reserved = Math.max(0, lockedUser.reservedBalance ?? 0);
+        if (reserved > 0) {
+          const reservedFloor = await computeReservedBalanceFloorInTx(tx, telegramId, reserved);
+          if (lockedUser.balance - grant.rewardValue < reservedFloor) {
+            logger.warn(
+              {
+                purchaseIntentId,
+                grantId: grant.id,
+                telegramId,
+                requestedClawback: grant.rewardValue,
+                balance: lockedUser.balance,
+                reservedBalance: reserved,
+                reservedFloor,
+              },
+              'Deferring purchase gift wallet clawback: active reservation would breach balance floor'
+            );
+            throw new RefundClawbackReservedConflictError(purchaseIntentId, grant.id);
           }
         }
+
+        const [updatedUser] = await tx
+          .update(users)
+          .set({
+            balance: sql`${users.balance} - ${grant.rewardValue}`,
+            updatedAt: now,
+          })
+          .where(eq(users.telegramId, telegramId))
+          .returning({ balance: users.balance });
+
+        if (!updatedUser) {
+          throw new Error('REFUND_USER_NOT_FOUND');
+        }
+
+        await tx.insert(walletTransactions).values({
+          id: `tx_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          telegramId,
+          amount: -grant.rewardValue,
+          balanceAfter: updatedUser.balance,
+          type: 'purchase_gift_clawback',
+          referenceId: `pgift_clawback_${grant.id}`,
+          description: `Purchase gift clawback on refund (${purchaseIntentId})`,
+          createdAt: now,
+        });
+        walletCreditReversed += grant.rewardValue;
       }
     }
 

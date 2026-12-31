@@ -77,7 +77,8 @@ export async function runBackupSweep(
   backupService: BackupService,
   telegramApi: Api,
   now = new Date(),
-  reportGroupService?: Pick<ReportGroupService, 'getBackupTarget' | 'notifyBackupSummary'>
+  reportGroupService?: Pick<ReportGroupService, 'getBackupTarget' | 'notifyBackupSummary'> &
+    Partial<Pick<ReportGroupService, 'getConfig'>>
 ): Promise<BackupSweepResult> {
   const target = reportGroupService?.getBackupTarget?.() ?? null;
   const result = target
@@ -86,7 +87,18 @@ export async function runBackupSweep(
   // On success, the backup archive + rich caption were already posted directly to the
   // unified destination (and its `backups` topic when configured); avoid posting a
   // redundant duplicate text summary right underneath the document.
-  if (result.ran && !result.success && reportGroupService?.notifyBackupSummary) {
+  // On failure, skip a duplicate `backups` post when `backups` and `errors` resolve to
+  // the same thread (e.g. non-forum chat) since `BackupService.onFailureHook` already
+  // alerts the `errors` channel.
+  const rgTopics = reportGroupService?.getConfig?.().topics;
+  const sharesErrorsThread = rgTopics !== undefined && rgTopics.backups === rgTopics.errors;
+  if (
+    result.ran &&
+    !result.success &&
+    !result.error?.includes('BACKUP_ALREADY_IN_PROGRESS') &&
+    !sharesErrorsThread &&
+    reportGroupService?.notifyBackupSummary
+  ) {
     void reportGroupService
       .notifyBackupSummary({
         success: false,

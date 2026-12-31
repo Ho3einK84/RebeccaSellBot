@@ -89,7 +89,7 @@ const NON_TERMINAL_RESERVATION_INTENT_STATUSES = [
  * so every active non-terminal purchase intent retains `balance + intent.creditLimit >= intent.amount`
  * both individually and across the total reserved amount.
  */
-async function computeReservedBalanceFloorInTx(
+export async function computeReservedBalanceFloorInTx(
   tx: Pick<DbTransaction, 'select'>,
   telegramId: number,
   reservedBalance: number

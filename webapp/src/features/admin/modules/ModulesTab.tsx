@@ -755,7 +755,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     },
   ];
 
-  // Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists — 6 deferred modules)
+  // Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists — 4 deferred modules)
   const comingSoonGroups: ComingSoonGroup[] = [
     {
       id: 'sales-growth',

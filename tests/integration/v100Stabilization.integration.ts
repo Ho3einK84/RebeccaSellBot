@@ -19,15 +19,21 @@ import { queryTopupsPage } from '../../src/domain/services/wallet/walletTopupQue
 import { runDataPruningSweep } from '../../src/jobs/dataPruning.js';
 import {
   PurchaseGiftService,
+  RefundClawbackReservedConflictError,
   clawbackPurchaseGiftsInTx,
   validatePurchaseGiftInput,
 } from '../../src/domain/services/PurchaseGiftService.js';
 import { PurchaseCheckoutService } from '../../src/domain/services/PurchaseCheckoutService.js';
 import { WalletPurchaseSaga } from '../../src/domain/services/WalletPurchaseSaga.js';
+import { AutoRenewalAlreadySatisfiedError } from '../../src/domain/services/WalletContracts.js';
 import { PromoService } from '../../src/domain/services/PromoService.js';
 import { ReferralService } from '../../src/domain/services/ReferralService.js';
+import { ReferralFraudService } from '../../src/domain/services/ReferralFraudService.js';
 import { RebeccaWebhookService } from '../../src/domain/services/RebeccaWebhookService.js';
 import { RefundService } from '../../src/domain/services/RefundService.js';
+import { paymentOrders, referralFraudFlags } from '../../src/infra/schema.js';
+import { NowPaymentsProcessor } from '../../src/domain/services/automatedPayment/nowPaymentsProcessor.js';
+import { computeNowPaymentsSignature } from '../../src/infra/NowPaymentsClient.js';
 import {
   ConfigService,
   ConfigSuspendedByAdminError,
@@ -451,7 +457,9 @@ describeIntegration('v1.0.0 Stabilization Regression Suite (Real PostgreSQL 19)'
     expect(promoActiveDuringDelete).toBe(false);
     expect(lateGiftGrantedDuringRefund).toBe(false);
 
-    // Verify clawbackPurchaseGiftsInTx NEVER violates PG CHECK (balance >= reserved_balance)
+    // Verify clawbackPurchaseGiftsInTx NEVER silently forgives wallet_credit gifts:
+    // 1) When reservedBalance > 0 and debiting would breach the reservation floor,
+    //    it throws retryable RefundClawbackReservedConflictError and rolls back cleanly.
     const user2 = 10_001_005;
     await seedIntegrationUser(user2, { balance: 60_000, reservedBalance: 50_000 });
     await db.insert(purchaseIntents).values({
@@ -476,14 +484,38 @@ describeIntegration('v1.0.0 Stabilization Regression Suite (Real PostgreSQL 19)'
       status: 'granted',
     });
 
+    await expect(
+      db.transaction((tx) => clawbackPurchaseGiftsInTx(tx, 'pi_v100_clawback_safe', user2))
+    ).rejects.toBeInstanceOf(RefundClawbackReservedConflictError);
+
+    // Grant remains 'granted' and balance untouched after rollback — zero forgiveness!
+    const [u2DuringReserve] = await db.select().from(users).where(eq(users.telegramId, user2));
+    expect(u2DuringReserve!.balance).toBe(60_000);
+    const [grantStillActive] = await db
+      .select()
+      .from(purchaseGiftGrants)
+      .where(eq(purchaseGiftGrants.id, 'pgg_cb_large'));
+    expect(grantStillActive!.status).toBe('granted');
+
+    // 2) Once the concurrent reservation settles (reservedBalance = 0), even if balance < rewardValue,
+    //    clawback recovers the FULL 40_000 into enforceable negative debt (10_000 - 40_000 = -30_000).
+    await db
+      .update(users)
+      .set({ balance: 10_000, reservedBalance: 0 })
+      .where(eq(users.telegramId, user2));
+
     const clawbackRes = await db.transaction((tx) =>
       clawbackPurchaseGiftsInTx(tx, 'pi_v100_clawback_safe', user2)
     );
-    // Only 10_000 is unreserved (60_000 - 50_000); clamping preserves balance >= reservedBalance!
-    expect(clawbackRes.walletCreditReversed).toBe(10_000);
-    const [u2] = await db.select().from(users).where(eq(users.telegramId, user2));
-    expect(u2!.balance).toBe(50_000);
-    expect(u2!.reservedBalance).toBe(50_000);
+    expect(clawbackRes.walletCreditReversed).toBe(40_000);
+    const [u2After] = await db.select().from(users).where(eq(users.telegramId, user2));
+    expect(u2After!.balance).toBe(-30_000);
+    expect(u2After!.reservedBalance).toBe(0);
+    const [grantClawed] = await db
+      .select()
+      .from(purchaseGiftGrants)
+      .where(eq(purchaseGiftGrants.id, 'pgg_cb_large'));
+    expect(grantClawed!.status).toBe('clawed_back');
     void promoGift;
     void refundIntents;
   });
@@ -800,6 +832,376 @@ describeIntegration('v1.0.0 Stabilization Regression Suite (Real PostgreSQL 19)'
 
     const summary = await runDataPruningSweep(new Date(), { bulkGiftsDays: 60, batchSize: 1000 });
     expect(summary.deletedByTable.bulk_gift_jobs).toBe(30);
+  });
+
+  it('GA-P0-2: WalletPurchaseSaga autoRenewGuard blocks double auto-renewal when already renewed or live-active', async () => {
+    const db = getDb();
+    const userId = 10_001_011;
+    await seedIntegrationUser(userId, { balance: 200_000 });
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    await db.insert(userConfigs).values({
+      id: 'uc_ar_guard_1',
+      telegramId: userId,
+      panelId: 'legacy',
+      serviceId: 1,
+      configUsername: 'ar_guard_user',
+      remoteUserId: 777,
+      remoteCreatedAt: 'created:2026-01-01T00:00:00.000Z',
+      panelStatus: 'expired',
+      panelDataLimit: 10 * 1024 ** 3,
+      panelExpire: nowSec - 60,
+    });
+
+    // Case 1: Live panel is already active -> requireExpiredOrExhausted rejects cleanly & releases reservation
+    const mockRebeccaActive = {
+      getUser: vi.fn(async () =>
+        remoteUser('ar_guard_user', {
+          id: 777,
+          created_at: '2026-01-01T00:00:00.000Z',
+          status: 'active',
+          used_traffic: 0,
+          data_limit: 20 * 1024 ** 3,
+          expire: nowSec + 30 * 86_400,
+        })
+      ),
+      getUserById: vi.fn(async () =>
+        remoteUser('ar_guard_user', {
+          id: 777,
+          created_at: '2026-01-01T00:00:00.000Z',
+          status: 'active',
+          used_traffic: 0,
+          data_limit: 20 * 1024 ** 3,
+          expire: nowSec + 30 * 86_400,
+        })
+      ),
+      updateUser: vi.fn(),
+      resetUserTraffic: vi.fn(),
+    } as unknown as RebeccaService;
+
+    const ts = makeTranslationStub();
+    const mockPanelsActive = {
+      resolveTarget: vi.fn(async () => ({
+        panelId: 'legacy',
+        serviceId: 1,
+        service: mockRebeccaActive,
+      })),
+    };
+    const saga = new WalletPurchaseSaga(
+      mockPanelsActive as never,
+      new ReferralService(ts),
+      new PromoService(),
+      ts
+    );
+
+    await expect(
+      saga.execute({
+        telegramId: userId,
+        amount: 50_000,
+        type: 'renew_config',
+        configUsername: 'ar_guard_user',
+        gbAmount: 20,
+        durationDays: 30,
+        panelId: 'legacy',
+        serviceId: 1,
+        autoRenewGuard: { minCooldownMs: 60_000, requireExpiredOrExhausted: true },
+      })
+    ).rejects.toBeInstanceOf(AutoRenewalAlreadySatisfiedError);
+
+    expect(mockRebeccaActive.updateUser).not.toHaveBeenCalled();
+    const [uAfterActive] = await db.select().from(users).where(eq(users.telegramId, userId));
+    expect(uAfterActive!.balance).toBe(200_000);
+    expect(uAfterActive!.reservedBalance).toBe(0);
+
+    // Case 2: A completed renewal already exists inside minCooldownMs -> rejected in Step 1 before any panel call
+    await db.insert(purchaseIntents).values({
+      id: 'pi_recent_renew_1',
+      telegramId: userId,
+      panelId: 'legacy',
+      serviceId: 1,
+      amount: 50_000,
+      type: 'renew_config',
+      status: 'completed',
+      configUsername: 'ar_guard_user',
+      gbAmount: 20,
+      durationDays: 30,
+    });
+    const getUserSpy = vi.fn();
+    const mockPanelsSpy = {
+      resolveTarget: vi.fn(async () => ({
+        panelId: 'legacy',
+        serviceId: 1,
+        service: { getUser: getUserSpy, getUserById: getUserSpy } as unknown as RebeccaService,
+      })),
+    };
+    const saga2 = new WalletPurchaseSaga(
+      mockPanelsSpy as never,
+      new ReferralService(ts),
+      new PromoService(),
+      ts
+    );
+    await expect(
+      saga2.execute({
+        telegramId: userId,
+        amount: 50_000,
+        type: 'renew_config',
+        configUsername: 'ar_guard_user',
+        gbAmount: 20,
+        durationDays: 30,
+        panelId: 'legacy',
+        serviceId: 1,
+        autoRenewGuard: { minCooldownMs: 10 * 60_000, requireExpiredOrExhausted: false },
+      })
+    ).rejects.toBeInstanceOf(AutoRenewalAlreadySatisfiedError);
+    expect(getUserSpy).not.toHaveBeenCalled();
+  });
+
+  it('GA-P2-7 & P2-9: RefundService.failIntent preserves admin-disabled promos & ReferralFraudService defers during in-flight refund', async () => {
+    const db = getDb();
+    const userId = 10_001_012;
+    const adminId = 10_001_013;
+    const referrerId = 10_001_014;
+    await seedIntegrationUser(userId, { balance: 100_000 });
+    await seedIntegrationUser(adminId, { balance: 0 });
+    await seedIntegrationUser(referrerId, { balance: 0 });
+
+    const piId = 'pi_fail_promo_restore';
+    await db.insert(purchaseIntents).values({
+      id: piId,
+      telegramId: userId,
+      panelId: 'legacy',
+      serviceId: 1,
+      amount: 50_000,
+      type: 'new_config',
+      status: 'completed',
+      configUsername: 'cfg_promo_keep',
+      gbAmount: 10,
+      durationDays: 30,
+    });
+    await db.insert(userConfigs).values({
+      id: 'uc_promo_keep',
+      telegramId: userId,
+      panelId: 'legacy',
+      serviceId: 1,
+      configUsername: 'cfg_promo_keep',
+      remoteUserId: 888,
+      panelStatus: 'active',
+      panelDataLimit: 10 * 1024 ** 3,
+      panelExpire: Math.floor(Date.now() / 1000) + 30 * 86_400,
+    });
+
+    const giftSvc = new PurchaseGiftService();
+    const gift = await giftSvc.createGift({
+      title: 'Promo Gift',
+      triggerType: 'first_purchase',
+      rewardType: 'promo_code',
+      rewardValue: 10,
+      promoDiscountType: 'discount_percent',
+    });
+
+    // Insert an admin-deactivated gift promo code (active: false BEFORE refund starts)
+    await db.insert(promoCodes).values({
+      id: crypto.randomUUID(),
+      code: 'GIFTADMINDIS',
+      type: 'discount_percent',
+      value: 10,
+      maxUses: 1,
+      currentUses: 0,
+      active: false,
+    });
+    await db.insert(purchaseGiftGrants).values({
+      id: 'pgg_admin_dis',
+      giftId: gift.id,
+      purchaseIntentId: piId,
+      telegramId: userId,
+      rewardType: 'promo_code',
+      rewardValue: 10,
+      generatedPromoCode: 'GIFTADMINDIS',
+      status: 'granted',
+    });
+
+    // Simulate refund acquiring and then failing because traffic appeared before delete
+    let getUserCalls = 0;
+    const mockRebecca = {
+      getUser: vi.fn(async () => {
+        getUserCalls += 1;
+        return remoteUser('cfg_promo_keep', {
+          id: 888,
+          status: 'active',
+          used_traffic: getUserCalls === 1 ? 0 : 1024,
+          lifetime_used_traffic: getUserCalls === 1 ? 0 : 1024,
+          note: `rsbot:${piId}`,
+        });
+      }),
+      getUserById: vi.fn(async () => {
+        getUserCalls += 1;
+        return remoteUser('cfg_promo_keep', {
+          id: 888,
+          status: 'active',
+          used_traffic: getUserCalls === 1 ? 0 : 1024,
+          lifetime_used_traffic: getUserCalls === 1 ? 0 : 1024,
+          note: `rsbot:${piId}`,
+        });
+      }),
+      deleteUser: vi.fn(),
+    } as unknown as RebeccaService;
+
+    const refundSvc = new RefundService(mockRebecca, makeTranslationStub());
+    const res = await refundSvc.executeDeleteWithRefund(userId, 'uc_promo_keep');
+    expect(res).toEqual({ eligible: false, reason: 'already_used' });
+
+    // Admin-deactivated promo code MUST stay active: false (not resurrected!)
+    const [promoAfter] = await db
+      .select()
+      .from(promoCodes)
+      .where(eq(promoCodes.code, 'GIFTADMINDIS'));
+    expect(promoAfter!.active).toBe(false);
+
+    // Now test ReferralFraudService.approveFlag returning deferredReason while a refund is pending
+    const piPendingRef = 'pi_rff_pending_refund';
+    await db.insert(purchaseIntents).values({
+      id: piPendingRef,
+      telegramId: userId,
+      panelId: 'legacy',
+      serviceId: 1,
+      amount: 50_000,
+      type: 'new_config',
+      status: 'completed',
+      configUsername: 'cfg_rff_ref',
+      gbAmount: 10,
+      durationDays: 30,
+    });
+    await db.insert(refundIntents).values({
+      id: 'ri_rff_pending',
+      purchaseIntentId: piPendingRef,
+      telegramId: userId,
+      panelId: 'legacy',
+      configUsername: 'cfg_rff_ref',
+      grossAmount: 50_000,
+      cashbackWithheld: 0,
+      refundAmount: 50_000,
+      status: 'pending',
+    });
+    await db.insert(referralFraudFlags).values({
+      id: 'rff_pending_1',
+      referrerTelegramId: referrerId,
+      referredTelegramId: userId,
+      reason: 'burst_signups',
+      heldAmount: 10_000,
+      heldIntentId: piPendingRef,
+      status: 'open',
+    });
+
+    const rffSvc = new ReferralFraudService(makeTranslationStub());
+    const deferred = await rffSvc.approveFlag('rff_pending_1', adminId);
+    expect(deferred).not.toBeNull();
+    expect(deferred!.approved).toBe(false);
+    expect(deferred!.deferredReason).toBe('refund_in_progress');
+    expect(deferred!.flag.status).toBe('open');
+  });
+
+  it('GA-P1-6: NowPaymentsProcessor ignores stale expired IPN from abandoned coin and allows coin-switch from failed', async () => {
+    const db = getDb();
+    const userId = 10_001_015;
+    await seedIntegrationUser(userId, { balance: 0 });
+    const orderId = 'po_np_coinswitch_1';
+
+    await db.insert(paymentOrders).values({
+      id: orderId,
+      telegramId: userId,
+      provider: 'nowpayments',
+      requestedAmount: 100_000,
+      payableAmount: 100_000,
+      fiatAmountUsd: '2.00',
+      externalInvoiceId: 'inv_100',
+      externalPaymentId: 'pay_usdt_active',
+      providerStatus: 'waiting',
+      status: 'pending',
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+
+    const processor = new NowPaymentsProcessor({
+      translationService: makeTranslationStub(),
+      walletService: {
+        creditAutomatedPaymentOrderInTransaction: vi.fn(async () => ({
+          balanceAfter: 100_000,
+          alreadyProcessed: false,
+        })),
+      } as never,
+      nowPaymentsClient: {
+        getPaymentStatus: vi.fn(async (paymentId: string) => ({
+          paymentId,
+          invoiceId: 'inv_100',
+          orderId,
+          paymentStatus:
+            paymentId === 'pay_btc_abandoned'
+              ? 'expired'
+              : paymentId === 'pay_trx_rebound'
+                ? 'finished'
+                : 'waiting',
+          priceAmount: 2,
+          priceCurrency: 'usd',
+          payAmount: 2,
+          actuallyPaid: paymentId === 'pay_trx_rebound' ? 2 : 0,
+          payCurrency:
+            paymentId === 'pay_btc_abandoned'
+              ? 'btc'
+              : paymentId === 'pay_trx_rebound'
+                ? 'trx'
+                : 'usdttrc20',
+          raw: {},
+        })),
+      } as never,
+      exchangeRateClient: {} as never,
+      decryptSetting: () => 'test-secret-key',
+      encryptSecret: (v) => v,
+      resolveBaseUrl: () => 'https://example.com',
+      getWebhookUrl: () => 'https://example.com/api/nowpayments-ipn',
+    });
+
+    const stalePayload = {
+      payment_id: 'pay_btc_abandoned',
+      invoice_id: 'inv_100',
+      order_id: orderId,
+      payment_status: 'expired',
+    };
+    const staleSig = computeNowPaymentsSignature(stalePayload, 'test-secret-key');
+
+    const res = await processor.processIpn({
+      payload: stalePayload,
+      signatureHeader: staleSig,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.outcome).toBe('in_progress');
+
+    // Active USDT payment binding and pending status MUST remain intact!
+    const [orderAfter] = await db.select().from(paymentOrders).where(eq(paymentOrders.id, orderId));
+    expect(orderAfter!.externalPaymentId).toBe('pay_usdt_active');
+    expect(orderAfter!.status).toBe('pending');
+
+    // Now simulate the prior coin failing, then user switching to TRX and finishing payment.
+    await db
+      .update(paymentOrders)
+      .set({ status: 'failed', providerStatus: 'failed' })
+      .where(eq(paymentOrders.id, orderId));
+
+    const reboundPayload = {
+      payment_id: 'pay_trx_rebound',
+      invoice_id: 'inv_100',
+      order_id: orderId,
+      payment_status: 'finished',
+    };
+    const reboundSig = computeNowPaymentsSignature(reboundPayload, 'test-secret-key');
+    const reboundRes = await processor.processIpn({
+      payload: reboundPayload,
+      signatureHeader: reboundSig,
+    });
+    expect(reboundRes.statusCode).toBe(200);
+    expect(reboundRes.outcome).toBe('completed');
+
+    const [orderPaid] = await db.select().from(paymentOrders).where(eq(paymentOrders.id, orderId));
+    expect(orderPaid!.externalPaymentId).toBe('pay_trx_rebound');
+    expect(orderPaid!.status).toBe('completed');
   });
 });
 

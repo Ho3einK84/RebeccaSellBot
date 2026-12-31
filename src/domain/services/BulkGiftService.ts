@@ -190,7 +190,7 @@ export function computeBulkGiftMutation(
     const limitDone =
       item.newDataLimit == null || (existingLimit !== null && existingLimit >= item.newDataLimit);
     const expireDone =
-      item.newExpire == null || (existingExpire !== null && existingExpire >= item.newExpire);
+      item.newExpire == null || (existingExpire !== null && existingExpire >= item.newExpire - 120);
     const onHoldDone =
       item.newOnHoldDuration == null ||
       (existingOnHold !== null && existingOnHold >= item.newOnHoldDuration) ||
@@ -704,6 +704,8 @@ export class BulkGiftService {
         item.attempts === 1 &&
         Boolean(local) &&
         !row?.isBanned &&
+        local!.disabledReason !== 'admin' &&
+        local!.disabledReason !== 'void_receipt' &&
         hasValidRemoteUserId(local?.remoteUserId) &&
         local!.panelStatus === 'active' &&
         (isDaysOnly
@@ -962,7 +964,6 @@ export class BulkGiftService {
           remaining.push(...chunk.map((e) => e.item));
           continue;
         }
-        const userIds = chunk.map((e) => e.remoteUserId);
         try {
           await acquireChunkLocks(chunk, 0, async () => {
             // Guard against concurrent cancellation before firing remote bulk action.
@@ -984,11 +985,91 @@ export class BulkGiftService {
               return;
             }
 
+            // Re-read config & user rows under config locks so concurrent bans,
+            // suspensions, deletions, or renewals cannot cause stale overwrites or gifting
+            // of newly banned/suspended users.
+            const lockedConfigIds = chunk.map((e) => e.item.configId);
+            const freshRows = await db
+              .select({
+                config: userConfigs,
+                isBanned: users.isBanned,
+              })
+              .from(userConfigs)
+              .innerJoin(users, eq(userConfigs.telegramId, users.telegramId))
+              .where(inArray(userConfigs.id, lockedConfigIds));
+            const freshById = new Map(freshRows.map((r) => [r.config.id, r]));
+
+            const activeChunk: typeof chunk = [];
+            for (const entry of chunk) {
+              const fresh = freshById.get(entry.item.configId);
+              const freshCfg = fresh?.config;
+              const stillBatchable =
+                Boolean(freshCfg) &&
+                !fresh?.isBanned &&
+                freshCfg!.disabledReason !== 'admin' &&
+                freshCfg!.disabledReason !== 'void_receipt' &&
+                hasValidRemoteUserId(freshCfg?.remoteUserId) &&
+                freshCfg!.panelStatus === 'active' &&
+                (isDaysOnly
+                  ? typeof freshCfg!.panelExpire === 'number' && freshCfg!.panelExpire > 0
+                  : typeof freshCfg!.panelDataLimit === 'number' && freshCfg!.panelDataLimit > 0);
+              if (!stillBatchable || !freshCfg || !hasValidRemoteUserId(freshCfg.remoteUserId)) {
+                remaining.push(entry.item);
+                continue;
+              }
+              activeChunk.push({
+                item: entry.item,
+                local: freshCfg,
+                remoteUserId: freshCfg.remoteUserId,
+              });
+            }
+
+            if (activeChunk.length < 2) {
+              remaining.push(...activeChunk.map((e) => e.item));
+              return;
+            }
+
+            // Persist planned mutation targets BEFORE firing the remote bulk action so
+            // crash-recovery (`requeueStaleClaims` -> `attempts >= 2`) always detects
+            // `ALREADY_APPLIED_ON_PANEL` even if PostgreSQL disconnects immediately after
+            // Rebecca applies the bulk delta.
+            const planNow = new Date();
+            const planNowSec = Math.floor(planNow.getTime() / 1000);
+            for (const entry of activeChunk) {
+              const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
+              const prevExpire = entry.local.panelExpire ?? null;
+              const plannedLimit =
+                isGbOnly && prevLimit !== null
+                  ? Math.min(Number.MAX_SAFE_INTEGER, prevLimit + job.giftGb * BYTES_PER_GB)
+                  : prevLimit;
+              const plannedExpire =
+                isDaysOnly && prevExpire !== null
+                  ? Math.max(prevExpire, planNowSec) + job.giftDays * SECONDS_PER_DAY
+                  : prevExpire;
+              await db
+                .update(bulkGiftItems)
+                .set({
+                  previousDataLimit: prevLimit,
+                  newDataLimit: plannedLimit,
+                  previousExpire: prevExpire,
+                  newExpire: plannedExpire,
+                  updatedAt: planNow,
+                })
+                .where(
+                  and(
+                    eq(bulkGiftItems.jobId, job.id),
+                    eq(bulkGiftItems.configId, entry.item.configId),
+                    eq(bulkGiftItems.status, 'processing')
+                  )
+                );
+            }
+
+            const activeUserIds = activeChunk.map((e) => e.remoteUserId);
             const actionPayload = isDaysOnly
-              ? { action: 'add_days', user_ids: userIds, days: job.giftDays }
+              ? { action: 'add_days', user_ids: activeUserIds, days: job.giftDays }
               : {
                   action: 'add_data_limit',
-                  user_ids: userIds,
+                  user_ids: activeUserIds,
                   data_limit_delta: job.giftGb * BYTES_PER_GB,
                 };
 
@@ -1000,16 +1081,16 @@ export class BulkGiftService {
               const nowSec = Math.floor(now.getTime() / 1000);
               if (isRemoteOutcomeIndeterminate(remoteErr)) {
                 logger.warn(
-                  { err: remoteErr, panelId, count: chunk.length },
+                  { err: remoteErr, panelId, count: activeChunk.length },
                   'BulkGiftService: /api/users/actions outcome indeterminate; verifying live state per entry'
                 );
-                await verifyChunkLiveState(chunk, now, nowSec);
+                await verifyChunkLiveState(activeChunk, now, nowSec);
               } else {
                 logger.debug(
-                  { err: remoteErr, panelId, count: chunk.length },
+                  { err: remoteErr, panelId, count: activeChunk.length },
                   'BulkGiftService: /api/users/actions definitively rejected; falling back to per-item updates'
                 );
-                remaining.push(...chunk.map((e) => e.item));
+                remaining.push(...activeChunk.map((e) => e.item));
               }
               return;
             }
@@ -1019,8 +1100,8 @@ export class BulkGiftService {
             const now = new Date();
             const nowSec = Math.floor(now.getTime() / 1000);
 
-            if (affected === userIds.length && failed === 0) {
-              for (const entry of chunk) {
+            if (affected === activeUserIds.length && failed === 0) {
+              for (const entry of activeChunk) {
                 const prevLimit = normalizeDataLimit(entry.local.panelDataLimit) ?? null;
                 const prevExpire = entry.local.panelExpire ?? null;
                 const newDataLimit =
@@ -1046,15 +1127,15 @@ export class BulkGiftService {
             // Partial application guard: if `affected > 0`, verify each entry's live panel
             // state so already-updated users are never double-gifted by per-item fallback.
             if (affected > 0) {
-              await verifyChunkLiveState(chunk, now, nowSec);
+              await verifyChunkLiveState(activeChunk, now, nowSec);
               return;
             }
 
-            remaining.push(...chunk.map((e) => e.item));
+            remaining.push(...activeChunk.map((e) => e.item));
           });
         } catch (lockErr) {
-          // Lock acquisition failure occurs strictly BEFORE runBulkUserAction is dispatched,
-          // so falling back to per-item applyGiftToItem (which handles busy-lock requeue) is safe.
+          // Lock acquisition or pre-dispatch DB error occurred strictly BEFORE
+          // runBulkUserAction was dispatched; safe to fall back to per-item processing.
           logger.debug(
             { err: lockErr, panelId, count: chunk.length },
             'BulkGiftService: chunk lock acquisition deferred; falling back to per-item updates'

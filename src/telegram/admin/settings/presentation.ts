@@ -1,5 +1,6 @@
 import { parsePackageOptionsJson } from '../../../domain/services/PricingService.js';
 import { parseBankCardsJson } from '../../../domain/services/PaymentService.js';
+import { unifiedOpsChatId } from '../../../domain/services/FeatureSettings.js';
 import type { ConversationContext } from '../../types.js';
 import { localizedNumber, t } from '../../locale.js';
 import { getSettingDefinition, isSecretSetting } from './catalog.js';
@@ -63,7 +64,7 @@ export function displayAdminSettingValue(ctx: ConversationContext, key: string):
     return value;
   }
   if (key === 'backup_target_chat_id') {
-    const value = ctx.services.translationService.getSetting(key)?.trim();
+    const value = unifiedOpsChatId(ctx.services.translationService);
     if (!value) return t(ctx, 'admin_setting_not_configured');
     return value;
   }

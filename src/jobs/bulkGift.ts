@@ -1,5 +1,6 @@
 import type { Api } from 'grammy';
 import type {
+  ApplyBulkGiftItemOutcome,
   BulkGiftItem,
   BulkGiftJob,
   BulkGiftService,
@@ -319,20 +320,30 @@ export async function processNextBulkGift(
     };
 
     let itemsToApplyIndividually = batch;
+    let bulkHandled: Array<{ item: BulkGiftItem; outcome: ApplyBulkGiftItemOutcome }> = [];
     if (typeof bulkGiftService.tryApplyBatchViaBulkAction === 'function') {
       try {
         const bulkResult = await bulkGiftService.tryApplyBatchViaBulkAction(current, batch);
         itemsToApplyIndividually = bulkResult.remaining;
-        for (const { item, outcome } of bulkResult.handled) {
-          pendingInBatch.delete(item.configId);
-          await notifyAppliedItem(item, outcome);
-        }
+        bulkHandled = bulkResult.handled;
       } catch (bulkErr) {
-        logger.warn(
+        // Never blindly re-apply the whole batch if an unexpected error escaped after
+        // chunks may already have been dispatched; leave items in `processing` for
+        // idempotent stale-claim recovery (`attempts >= 2`) unless none could have started.
+        logger.error(
           { err: bulkErr, jobId: current.id, batchSize: batch.length },
-          'Bulk gift batch action failed unexpectedly; falling back to per-item processing'
+          'Bulk gift batch action threw unexpectedly; deferring batch to stale-claim recovery to prevent double-gifting'
         );
-        itemsToApplyIndividually = batch;
+        itemsToApplyIndividually = [];
+      }
+      for (const { item, outcome } of bulkHandled) {
+        pendingInBatch.delete(item.configId);
+        await notifyAppliedItem(item, outcome).catch((notifyErr) => {
+          logger.warn(
+            { err: notifyErr, jobId: current.id, configId: item.configId },
+            'Bulk gift notification failed after bulk fast-path apply'
+          );
+        });
       }
     }
 

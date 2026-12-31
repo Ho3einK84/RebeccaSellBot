@@ -1152,13 +1152,30 @@ export function registerAdminUserRoutes(bot: Bot<MenuContext>): void {
           await ctx.answerCallbackQuery({ text: t(ctx, 'operation_failed'), show_alert: true });
           return;
         }
+        if (res.deferredReason === 'refund_in_progress') {
+          await ctx.answerCallbackQuery({
+            text: isFa
+              ? '⏳ بازگشت وجه این سفارش در حال بررسی است؛ پس از تعیین تکلیف دوباره تلاش کنید.'
+              : '⏳ A refund is in progress for this order; please retry after it settles.',
+            show_alert: true,
+          });
+          return;
+        }
         const statusText = res.approved
           ? t(ctx, 'admin_user_rff_approved')
           : t(ctx, 'admin_user_rff_already_resolved');
         await ctx.answerCallbackQuery({ text: statusText, show_alert: true });
-        await appendResolutionLine(
-          isFa ? `✅ *تأیید و رفع تعلیق توسط* ${actorTag}` : `✅ *Approved by* ${actorTag}`
-        );
+        if (res.approved || res.flag.status !== 'open') {
+          const resolutionLine =
+            res.approved || res.flag.status === 'approved'
+              ? isFa
+                ? `✅ *تأیید و رفع تعلیق توسط* ${actorTag}`
+                : `✅ *Approved by* ${actorTag}`
+              : isFa
+                ? `❌ *لغو/رد شد توسط* ${actorTag}`
+                : `❌ *Voided/Rejected by* ${actorTag}`;
+          await appendResolutionLine(resolutionLine);
+        }
       } else {
         const res = await rff.rejectFlag(flagId, ctx.from.id);
         if (!res) {

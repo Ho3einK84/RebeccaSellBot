@@ -11,7 +11,10 @@ import cron from 'node-cron';
 import { InlineKeyboard, type Api } from 'grammy';
 import { and, asc, eq, gt, gte, isNull, lte } from 'drizzle-orm';
 import { firstUseNudgeEnabled } from '../domain/services/FeatureSettings.js';
-import type { RebeccaPanelRegistry } from '../domain/services/RebeccaPanelRegistry.js';
+import {
+  RebeccaPanelNotConfiguredError,
+  type RebeccaPanelRegistry,
+} from '../domain/services/RebeccaPanelRegistry.js';
 import { RebeccaOriginDownError, type RebeccaService } from '../domain/services/RebeccaService.js';
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
 import { getDb } from '../infra/db.js';
@@ -303,6 +306,14 @@ export async function runFirstUseNudgeCycle(
         );
       } catch (err) {
         summary.skippedErrors += 1;
+        if (err instanceof RebeccaPanelNotConfiguredError) {
+          downPanels.add(candidate.panelId);
+          logger.debug(
+            { panelId: candidate.panelId, configUsername: candidate.configUsername },
+            'First-use nudge: panel disabled or unconfigured, skipping remaining configs for panel'
+          );
+          continue;
+        }
         if (err instanceof RebeccaOriginDownError) {
           downPanels.add(candidate.panelId);
           logger.warn(

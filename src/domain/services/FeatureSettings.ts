@@ -52,9 +52,9 @@ export function backupIntervalHours(settings: SettingReader, fallback = 24): num
  * `backup_target_chat_id` so existing backup-only installs upgrade seamlessly.
  */
 export function unifiedOpsChatId(settings: SettingReader): string {
-  const reportGroup = normalizeDigits(settings.getSetting('report_group_chat_id', '')).trim();
+  const reportGroup = normalizeChatIdString(settings.getSetting('report_group_chat_id', ''));
   if (reportGroup) return reportGroup;
-  return normalizeDigits(settings.getSetting('backup_target_chat_id', '')).trim();
+  return normalizeChatIdString(settings.getSetting('backup_target_chat_id', ''));
 }
 
 /**
@@ -62,9 +62,7 @@ export function unifiedOpsChatId(settings: SettingReader): string {
  * Shares the unified Report Group / Backup destination when set.
  */
 export function backupTargetChatId(settings: SettingReader): string {
-  const primary = settings.getSetting('report_group_chat_id', '').trim();
-  if (primary) return primary;
-  return settings.getSetting('backup_target_chat_id', '').trim();
+  return unifiedOpsChatId(settings);
 }
 
 /**
@@ -216,8 +214,14 @@ const DEFAULT_EXPIRED_CLEANUP_WARN_DAYS: ExpiredCleanupWarnDays = {
 
 function normalizeDigits(value: string): string {
   return value
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '')
+    .replace(/[−–]/gu, '-')
     .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
+function normalizeChatIdString(value: string): string {
+  return normalizeDigits(value).trim();
 }
 
 /**

@@ -138,6 +138,7 @@ export function checkoutReducer(state: CheckoutState, action: CheckoutAction): C
         ...state,
         step: 'review',
         checkout: action.checkout,
+        isProcessing: false,
       };
 
     case 'CREATE_INSUFFICIENT_BALANCE':
@@ -148,6 +149,7 @@ export function checkoutReducer(state: CheckoutState, action: CheckoutAction): C
         ...state,
         step: 'insufficient_balance',
         deficitAmount: action.deficit,
+        isProcessing: false,
       };
 
     case 'CREATE_PHONE_REQUIRED':
@@ -168,6 +170,7 @@ export function checkoutReducer(state: CheckoutState, action: CheckoutAction): C
         ...state,
         step: 'creation_error',
         errorMessage: action.message,
+        isProcessing: false,
       };
 
     case 'TICK_EXPIRY': {

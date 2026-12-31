@@ -227,6 +227,8 @@ export function normalizeUnifiedGroupChatId(raw: string): string | null {
 
 function normalizeReportDigits(raw: string): string {
   return raw
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '')
+    .replace(/[−–]/gu, '-')
     .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x0660));
 }
@@ -241,9 +243,21 @@ function parseOptionalThreadId(raw: string | undefined): number | null {
 
 function isTelegramThreadError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /message thread not found|topic_deleted|topic_closed|thread_not_found|topic not found/iu.test(
+  return /message thread not found|topic_deleted|topic_closed|thread_not_found|topic not found|not a forum|forum_not_enabled|topics are not enabled/iu.test(
     msg
   );
+}
+
+function classifySendErrorCode(err: unknown): string {
+  const classified = classifyForumTopicError(err);
+  if (
+    classified.code === 'REPORT_GROUP_NOT_FORUM' ||
+    classified.code === 'MISSING_MANAGE_TOPICS_PERMISSION' ||
+    classified.code === 'REPORT_GROUP_UNREACHABLE'
+  ) {
+    return classified.code;
+  }
+  return 'SEND_FAILED';
 }
 
 export function computePercentDelta(current: number, previous: number): number | null {
@@ -342,6 +356,7 @@ function escapeMd(raw: string): string {
 export class ReportGroupService {
   private transport: ReportGroupTransport | null = null;
   private botUsername: string | null = null;
+  private autoCreateInFlight: Promise<AutoCreateTopicsResult> | null = null;
 
   constructor(private readonly translationService: TranslationService) {}
 
@@ -439,6 +454,21 @@ export class ReportGroupService {
   }
 
   async autoCreateTopics(
+    options: { forceRecreate?: boolean; locale?: 'fa' | 'en' } = {}
+  ): Promise<AutoCreateTopicsResult> {
+    if (this.autoCreateInFlight) {
+      return this.autoCreateInFlight;
+    }
+    const task = this.runAutoCreateTopics(options).finally(() => {
+      if (this.autoCreateInFlight === task) {
+        this.autoCreateInFlight = null;
+      }
+    });
+    this.autoCreateInFlight = task;
+    return task;
+  }
+
+  private async runAutoCreateTopics(
     options: { forceRecreate?: boolean; locale?: 'fa' | 'en' } = {}
   ): Promise<AutoCreateTopicsResult> {
     const cfg = this.getConfig();
@@ -606,6 +636,9 @@ export class ReportGroupService {
       rawReportChat === '' && rawLegacyBackupChat !== '' && rawReportEnabled === '';
 
     const updates: Record<string, string> = {};
+    let clearedDestination = false;
+    let switchedDestination = false;
+    let effectiveChatId = before.chatId;
 
     if (typeof patch.enabled === 'boolean') {
       updates.report_group_enabled = patch.enabled ? 'true' : 'false';
@@ -616,23 +649,41 @@ export class ReportGroupService {
       if (cleaned === null) {
         throw new Error('INVALID_REPORT_GROUP_CHAT_ID');
       }
+      effectiveChatId = cleaned;
       updates.report_group_chat_id = cleaned;
       updates.backup_target_chat_id = cleaned;
 
       if (cleaned === '') {
-        if (patch.enabled === undefined) {
-          updates.report_group_enabled = 'false';
-        }
-      } else if (patch.enabled === undefined && hadLegacyBackupOnly) {
-        // Preserve legacy backup-only behavior instead of silently activating live event spam.
+        clearedDestination = true;
         updates.report_group_enabled = 'false';
-      }
-
-      // When switching to a different destination group, drop stale topic IDs from the old group
-      // unless the caller explicitly supplied new topic thread IDs in the same update.
-      if (before.chatId && before.chatId !== cleaned && patch.topics === undefined) {
+        updates.backup_enabled = 'false';
         for (const key of REPORT_TOPIC_KEYS) {
           updates[TOPIC_SETTING_KEYS[key]] = '';
+        }
+      } else {
+        if (patch.enabled === undefined && hadLegacyBackupOnly) {
+          // Preserve legacy backup-only behavior instead of silently activating live event spam.
+          updates.report_group_enabled = 'false';
+        }
+
+        // When switching to a different destination group, drop stale topic IDs from the old
+        // group unless the caller supplied genuinely new topic thread IDs (different from the
+        // previous group's topics) in the same update.
+        if (before.chatId && before.chatId !== cleaned) {
+          switchedDestination = true;
+          const topicsMatchPreviousVerbatim =
+            patch.topics !== undefined &&
+            REPORT_TOPIC_KEYS.every((key) => {
+              const incoming = patch.topics![key];
+              const normalizedIncoming =
+                incoming === undefined || incoming === null || incoming === 0 ? null : incoming;
+              return normalizedIncoming === before.topics[key];
+            });
+          if (patch.topics === undefined || topicsMatchPreviousVerbatim) {
+            for (const key of REPORT_TOPIC_KEYS) {
+              updates[TOPIC_SETTING_KEYS[key]] = '';
+            }
+          }
         }
       }
     } else if (hadLegacyBackupOnly && (patch.backup !== undefined || patch.enabled !== undefined)) {
@@ -643,16 +694,26 @@ export class ReportGroupService {
       }
     }
 
-    if (patch.topics) {
-      for (const key of Object.keys(TOPIC_SETTING_KEYS) as ReportTopicKey[]) {
-        if (!(key in patch.topics)) continue;
-        const val = patch.topics[key];
-        if (val === null || val === undefined || val === 0) {
-          updates[TOPIC_SETTING_KEYS[key]] = '';
-        } else if (!Number.isSafeInteger(val) || val < 1 || val > 2_147_483_647) {
-          throw new Error(`INVALID_REPORT_TOPIC_ID:${key}`);
-        } else {
-          updates[TOPIC_SETTING_KEYS[key]] = String(val);
+    if (patch.topics && !clearedDestination) {
+      const skipStaleEcho =
+        switchedDestination &&
+        REPORT_TOPIC_KEYS.every((key) => {
+          const incoming = patch.topics![key];
+          const normalizedIncoming =
+            incoming === undefined || incoming === null || incoming === 0 ? null : incoming;
+          return normalizedIncoming === before.topics[key];
+        });
+      if (!skipStaleEcho) {
+        for (const key of Object.keys(TOPIC_SETTING_KEYS) as ReportTopicKey[]) {
+          if (!(key in patch.topics)) continue;
+          const val = patch.topics[key];
+          if (val === null || val === undefined || val === 0) {
+            updates[TOPIC_SETTING_KEYS[key]] = '';
+          } else if (!Number.isSafeInteger(val) || val < 1 || val > 2_147_483_647) {
+            throw new Error(`INVALID_REPORT_TOPIC_ID:${key}`);
+          } else {
+            updates[TOPIC_SETTING_KEYS[key]] = String(val);
+          }
         }
       }
     }
@@ -671,7 +732,8 @@ export class ReportGroupService {
 
     if (patch.backup) {
       if (typeof patch.backup.enabled === 'boolean') {
-        updates.backup_enabled = patch.backup.enabled ? 'true' : 'false';
+        updates.backup_enabled =
+          patch.backup.enabled && effectiveChatId.length > 0 ? 'true' : 'false';
       }
       if (patch.backup.intervalHours !== undefined) {
         const hours = Number(patch.backup.intervalHours);
@@ -682,6 +744,16 @@ export class ReportGroupService {
       }
       if (typeof patch.backup.includeEnv === 'boolean') {
         updates.backup_include_env = patch.backup.includeEnv ? 'true' : 'false';
+      }
+    }
+
+    // Never leave live reporting or scheduled backups turned ON without a destination chat.
+    if (!effectiveChatId) {
+      if (updates.report_group_enabled === 'true') {
+        updates.report_group_enabled = 'false';
+      }
+      if (updates.backup_enabled === 'true') {
+        updates.backup_enabled = 'false';
       }
     }
 
@@ -790,15 +862,18 @@ export class ReportGroupService {
         } catch (fallbackErr) {
           return {
             ok: false,
-            error: fallbackErr instanceof Error ? fallbackErr.message : 'SEND_FAILED',
+            error: classifySendErrorCode(fallbackErr),
           };
         }
       }
-      return { ok: false, error: err instanceof Error ? err.message : 'SEND_FAILED' };
+      return { ok: false, error: classifySendErrorCode(err) };
     }
   }
 
-  async testTopic(topic: ReportTopicKey): Promise<{ ok: boolean; error?: string }> {
+  async testTopic(
+    topic: ReportTopicKey,
+    locale?: 'fa' | 'en'
+  ): Promise<{ ok: boolean; error?: string }> {
     const cfg = this.getConfig();
     if (!cfg.chatId) {
       return { ok: false, error: 'REPORT_GROUP_NOT_CONFIGURED' };
@@ -806,19 +881,25 @@ export class ReportGroupService {
     if (!this.transport) {
       return { ok: false, error: 'TRANSPORT_UNAVAILABLE' };
     }
+    const resolvedLocale: 'fa' | 'en' =
+      locale ??
+      (typeof this.translationService.getDefaultLocale === 'function' &&
+      this.translationService.getDefaultLocale() === 'en'
+        ? 'en'
+        : 'fa');
     const threadId = cfg.topics[topic] ?? undefined;
+    const text =
+      resolvedLocale === 'en'
+        ? `✅ *Report Group Connection Test*\n\n• Topic: \`${topic}\`\n• Thread ID: \`${threadId ?? 'General'}\``
+        : `✅ *تست اتصال گروه گزارش*\n\n• تاپیک: \`${topic}\`\n• Thread ID: \`${threadId ?? 'General'}\``;
     try {
-      await this.transport.sendMessage(
-        cfg.chatId,
-        `✅ *تست اتصال گروه گزارش*\n\n• تاپیک: \`${topic}\`\n• Thread ID: \`${threadId ?? 'General'}\``,
-        {
-          parse_mode: 'Markdown',
-          ...(threadId ? { message_thread_id: threadId } : {}),
-        }
-      );
+      await this.transport.sendMessage(cfg.chatId, text, {
+        parse_mode: 'Markdown',
+        ...(threadId ? { message_thread_id: threadId } : {}),
+      });
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'SEND_FAILED' };
+      return { ok: false, error: classifySendErrorCode(err) };
     }
   }
 

@@ -303,9 +303,16 @@ export class PanelBulkSnapshotLoader {
         }
       }
     }
-    return rebeccaGetUser(getRebeccaService(this.panels, candidate.panelId), {
-      username: candidate.configUsername,
-      remoteUserId: candidate.remoteUserId,
-    });
+    try {
+      return await rebeccaGetUser(getRebeccaService(this.panels, candidate.panelId), {
+        username: candidate.configUsername,
+        remoteUserId: candidate.remoteUserId,
+      });
+    } catch (err) {
+      if (err instanceof RebeccaPanelNotConfiguredError || err instanceof RebeccaOriginDownError) {
+        this.downPanels.add(candidate.panelId);
+      }
+      throw err;
+    }
   }
 }

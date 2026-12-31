@@ -47,6 +47,15 @@ export interface PurchaseSagaParams {
   useNextPlan?: boolean;
   /** When true on `new_config`, enforces single-use first-purchase eligibility atomically inside the saga transaction. */
   firstPurchaseApplied?: boolean;
+  /**
+   * Atomic double-charge protection for automated renewals (webhook & cron).
+   * Enforces recent/in-flight renewal checks inside the reservation tx AND under
+   * `withConfigLock` against live Rebecca state before charging or mutating.
+   */
+  autoRenewGuard?: {
+    minCooldownMs: number;
+    requireExpiredOrExhausted?: boolean;
+  };
 }
 
 export class PendingTopupReceiptError extends Error {
@@ -204,6 +213,14 @@ export interface WalletTransferParams {
   description?: string;
   /** Optional stable operation key used to make transfer attempts idempotent. */
   referenceId?: string;
+}
+
+export class AutoRenewalAlreadySatisfiedError extends Error {
+  readonly code = 'AUTO_RENEWAL_ALREADY_SATISFIED';
+  constructor(message = 'AUTO_RENEWAL_ALREADY_SATISFIED') {
+    super(message);
+    this.name = 'AutoRenewalAlreadySatisfiedError';
+  }
 }
 
 export interface WalletTransferResult {

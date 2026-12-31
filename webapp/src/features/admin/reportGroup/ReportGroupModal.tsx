@@ -14,6 +14,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
+import { useSubmitGuard } from '@/shared/hooks/useSubmitGuard.js';
 import { api } from '@/shared/lib/api.js';
 import { mapApiErrorToMessage } from '@/shared/lib/errorMessages.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
@@ -105,9 +106,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   const [chatIdTouched, setChatIdTouched] = useState(false);
   const [intervalTouched, setIntervalTouched] = useState(false);
   const isDirtyRef = useRef(false);
+  const topicsEditedSinceChatChangeRef = useRef(false);
   const initializedTabRef = useRef(false);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   const intervalInputRef = useRef<HTMLInputElement | null>(null);
+  const { runGuarded } = useSubmitGuard();
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.reportGroup,
@@ -136,6 +139,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       isDirtyRef.current = false;
+      topicsEditedSinceChatChangeRef.current = false;
       initializedTabRef.current = false;
       setFormError(null);
       setChatIdTouched(false);
@@ -177,7 +181,12 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
     mutationFn: api.updateAdminReportGroup,
     onSuccess: (res) => {
       isDirtyRef.current = false;
+      topicsEditedSinceChatChangeRef.current = false;
       setFormError(null);
+      queryClient.setQueryData(queryKeys.reportGroup, (prev: typeof data) => ({
+        ...prev,
+        config: res.config,
+      }));
       applyConfigToForm(res.config);
       invalidate();
       if (res.autoCreate) {
@@ -239,9 +248,28 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       return api.autoCreateAdminReportGroupTopics({ locale });
     },
     onSuccess: (res) => {
-      isDirtyRef.current = false;
       setFormError(null);
-      applyConfigToForm(res.config);
+      queryClient.setQueryData(queryKeys.reportGroup, (prev: typeof data) => ({
+        ...prev,
+        config: res.config,
+      }));
+      if (hasUnsavedChatChange) {
+        isDirtyRef.current = false;
+        topicsEditedSinceChatChangeRef.current = false;
+        applyConfigToForm(res.config);
+      } else {
+        // Preserve any unsaved edits to switches/schedule/daily settings while syncing created topic IDs.
+        setTopics({
+          purchases: res.config.topics.purchases ? String(res.config.topics.purchases) : '',
+          renewals: res.config.topics.renewals ? String(res.config.topics.renewals) : '',
+          receipts: res.config.topics.receipts ? String(res.config.topics.receipts) : '',
+          errors: res.config.topics.errors ? String(res.config.topics.errors) : '',
+          backups: res.config.topics.backups ? String(res.config.topics.backups) : '',
+          daily_report: res.config.topics.daily_report
+            ? String(res.config.topics.daily_report)
+            : '',
+        });
+      }
       invalidate();
       const createdCount = Object.keys(res.created).length;
       const failedCount = res.failed.length;
@@ -318,7 +346,13 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
           'success'
         );
       } else {
-        onNotify(res.error || t('admin.reportGroup.backupSendFailed'), 'error');
+        const errCode = res.error ?? '';
+        onNotify(
+          errCode.includes('BACKUP_ALREADY_IN_PROGRESS')
+            ? t('admin.reportGroup.backupAlreadyRunning')
+            : t('admin.reportGroup.backupSendFailed'),
+          'error'
+        );
       }
     },
     onError: (err: unknown) =>
@@ -351,7 +385,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
   );
 
   const activePreset: ModePreset | null =
-    !enabled && backupEnabled && !dailyEnabled
+    !enabled && backupEnabled
       ? 'backup_only'
       : enabled && backupEnabled
         ? 'full'
@@ -409,6 +443,12 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       return;
     }
 
+    if (!cleanedChatId && (enabled || backupEnabled)) {
+      setFormError(t('admin.reportGroup.errorNotConfigured'));
+      chatInputRef.current?.focus();
+      return;
+    }
+
     if (
       !/^\d+$/u.test(cleanedInterval) ||
       !Number.isSafeInteger(parsedIntervalNum) ||
@@ -421,19 +461,27 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       return;
     }
 
+    const shouldSendTopics =
+      cleanedChatId === '' || !hasUnsavedChatChange || topicsEditedSinceChatChangeRef.current;
     const parsedTopics: Partial<Record<AdminReportTopicKey, number | null>> = {};
-    for (const key of TOPIC_KEYS) {
-      const raw = normalizeInputDigits(topics[key]).trim();
-      if (!raw) {
+    if (cleanedChatId === '') {
+      for (const key of TOPIC_KEYS) {
         parsedTopics[key] = null;
-      } else {
-        const parsed = Number(raw);
-        if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-          setSectionTab('reports');
-          setFormError(t('admin.reportGroup.validationTopicId'));
-          return;
+      }
+    } else if (shouldSendTopics) {
+      for (const key of TOPIC_KEYS) {
+        const raw = normalizeInputDigits(topics[key]).trim();
+        if (!raw) {
+          parsedTopics[key] = null;
+        } else {
+          const parsed = Number(raw);
+          if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+            setSectionTab('reports');
+            setFormError(t('admin.reportGroup.validationTopicId'));
+            return;
+          }
+          parsedTopics[key] = parsed;
         }
-        parsedTopics[key] = parsed;
       }
     }
 
@@ -444,19 +492,21 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       return;
     }
 
-    saveMutation.mutate({
-      enabled: cleanedChatId ? enabled : false,
-      chatId: cleanedChatId,
-      topics: parsedTopics,
-      dailyReportEnabled: dailyEnabled,
-      dailyReportTime: cleanedTime,
-      backup: {
-        enabled: cleanedChatId ? backupEnabled : false,
-        intervalHours: parsedIntervalNum,
-        includeEnv: backupIncludeEnv,
-      },
-      locale,
-    });
+    void runGuarded(() =>
+      saveMutation.mutateAsync({
+        enabled: cleanedChatId ? enabled : false,
+        chatId: cleanedChatId,
+        ...(shouldSendTopics ? { topics: parsedTopics } : {}),
+        dailyReportEnabled: dailyEnabled,
+        dailyReportTime: cleanedTime,
+        backup: {
+          enabled: cleanedChatId ? backupEnabled : false,
+          intervalHours: parsedIntervalNum,
+          includeEnv: backupIncludeEnv,
+        },
+        locale,
+      })
+    ).catch(() => undefined);
   };
 
   const handleAutoCreateTopics = () => {
@@ -472,7 +522,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       chatInputRef.current?.focus();
       return;
     }
-    autoCreateMutation.mutate();
+    void runGuarded(() => autoCreateMutation.mutateAsync()).catch(() => undefined);
   };
 
   const isBusy =
@@ -531,7 +581,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       maxWidth="lg"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+          <Button type="button" variant="secondary" size="sm" disabled={isBusy} onClick={onClose}>
             {t('common.close')}
           </Button>
           <Button
@@ -596,9 +646,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                 spellCheck={false}
                 aria-describedby="rg-chat-id-hint"
                 aria-invalid={isChatIdInvalid ? 'true' : undefined}
+                disabled={isBusy}
                 value={chatId}
                 onChange={(e) => {
                   isDirtyRef.current = true;
+                  topicsEditedSinceChatChangeRef.current = false;
                   setChatId(e.target.value);
                   if (formError) setFormError(null);
                 }}
@@ -685,13 +737,15 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                 icon: HardDrive,
                 tone: backupEnabled ? 'ok' : undefined,
                 count: backupEnabled
-                  ? t('admin.reportGroup.backupPresetHours', {
-                      hours: formatNumber(
-                        Number.isSafeInteger(parsedIntervalNum) && parsedIntervalNum > 0
-                          ? parsedIntervalNum
-                          : 24
-                      ),
-                    })
+                  ? parsedIntervalNum === 168
+                    ? t('admin.reportGroup.backupPresetWeek')
+                    : t('admin.reportGroup.backupPresetHours', {
+                        hours: formatNumber(
+                          Number.isSafeInteger(parsedIntervalNum) && parsedIntervalNum > 0
+                            ? parsedIntervalNum
+                            : 24
+                        ),
+                      })
                   : null,
               },
               {
@@ -779,6 +833,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                       spellCheck={false}
                       aria-describedby="rg-backup-interval-hint"
                       aria-invalid={isIntervalInvalid ? 'true' : undefined}
+                      disabled={isBusy}
                       value={backupIntervalHours}
                       onChange={(e) => {
                         isDirtyRef.current = true;
@@ -872,9 +927,19 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                           {t('admin.reportGroup.backupStatusOk')}
                         </Badge>
                       ) : (
-                        <Badge variant="error" size="xs" dot>
-                          {lastBackupErrorText}
-                        </Badge>
+                        <div className="space-y-1 min-w-0">
+                          <Badge variant="error" size="xs" dot>
+                            {t('admin.reportGroup.backupSendFailed')}
+                          </Badge>
+                          {lastBackupErrorText && (
+                            <p
+                              dir="auto"
+                              className="text-[11px] text-danger-fg break-words leading-snug m-0"
+                            >
+                              {lastBackupErrorText}
+                            </p>
+                          )}
+                        </div>
                       )}
                     </dd>
                   </div>
@@ -892,7 +957,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                   variant="tonal"
                   loading={sendBackupNowMutation.isPending}
                   disabled={isBusy || !savedChatId || hasUnsavedChatChange || !canSendBackupNow}
-                  onClick={() => sendBackupNowMutation.mutate()}
+                  onClick={() =>
+                    void runGuarded(() => sendBackupNowMutation.mutateAsync()).catch(
+                      () => undefined
+                    )
+                  }
                   block
                   className="min-h-11 sm:min-h-10"
                 >
@@ -976,9 +1045,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                             autoCorrect="off"
                             autoCapitalize="none"
                             spellCheck={false}
+                            disabled={isBusy}
                             value={topics[key]}
                             onChange={(e) => {
                               isDirtyRef.current = true;
+                              topicsEditedSinceChatChangeRef.current = true;
                               setTopics((prev) => ({ ...prev, [key]: e.target.value }));
                             }}
                             placeholder={t('admin.reportGroup.topicThreadPlaceholder')}
@@ -988,7 +1059,16 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                             type="button"
                             size="xs"
                             variant="secondary"
-                            disabled={!savedChatId || testingTopic !== null || isBusy}
+                            disabled={
+                              !savedChatId ||
+                              hasUnsavedChatChange ||
+                              normalizeInputDigits(topics[key]).trim() !==
+                                (data?.config?.topics?.[key]
+                                  ? String(data.config.topics[key])
+                                  : '') ||
+                              testingTopic !== null ||
+                              isBusy
+                            }
                             loading={testingTopic === key}
                             onClick={() => testTopicMutation.mutate(key)}
                             className="h-11 sm:h-10 shrink-0 px-2.5"
@@ -1046,6 +1126,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                       autoCorrect="off"
                       spellCheck={false}
                       aria-describedby="rg-daily-time-hint"
+                      disabled={isBusy}
                       value={dailyTime}
                       onChange={(e) => {
                         isDirtyRef.current = true;
@@ -1074,7 +1155,11 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
                       variant="tonal"
                       loading={sendDailyNowMutation.isPending}
                       disabled={isBusy}
-                      onClick={() => sendDailyNowMutation.mutate()}
+                      onClick={() =>
+                        void runGuarded(() => sendDailyNowMutation.mutateAsync()).catch(
+                          () => undefined
+                        )
+                      }
                       block
                       className="min-h-11 sm:min-h-10"
                     >

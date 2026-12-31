@@ -75,7 +75,17 @@ export function mapApiErrorToMessage(
       case 'GIFT_REWARD_USED':
         return t('user.services.refundReasonGiftUsed');
       case 'PRICE_MISMATCH':
+      case 'PURCHASE_QUOTE_CHANGED':
+      case 'FIRST_PURCHASE_ALREADY_USED':
         return t('user.shop.priceChangedRetry');
+      case 'CONFIG_DISABLED_CANNOT_RENEW':
+        return t('user.services.addonUnavailableDisabled');
+      case 'CONFIG_EXPIRED_CANNOT_TRANSFER':
+        return t('user.services.addonUnavailableExpired');
+      case 'CONFIG_SUSPENDED_CANNOT_TRANSFER':
+        return t('user.services.addonUnavailableDisabled');
+      case 'CONFIG_TRANSFER_ACTIVE_OPERATION':
+        return t('user.services.configHasActiveIntentsError');
       case 'INVALID_ADDON_BOUNDS':
         return t('common.invalidAddonBounds');
       case 'INVALID_REPORT_GROUP_CHAT_ID':

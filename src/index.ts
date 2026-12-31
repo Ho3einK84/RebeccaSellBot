@@ -113,7 +113,8 @@ let activeWebAppHandle: WebAppServerHandle | null = null;
 let activeRunnerHandle: PollingRunnerHandle | null = null;
 let activeBot: ReturnType<typeof setupBot> | null = null;
 let activeTranslationService: TranslationService | null = null;
-let shuttingDown = false;
+let shutdownPromise: Promise<void> | null = null;
+let shutdownExitCode = 0;
 
 export interface RebeccaWebhookTarget {
   handleWebhook(
@@ -333,64 +334,72 @@ async function shutdown(
   signal: string,
   options: { exitCode?: number; preserveFailedHealth?: boolean } = {}
 ): Promise<void> {
-  if (shuttingDown) return;
-  shuttingDown = true;
+  if (typeof options.exitCode === 'number' && options.exitCode > shutdownExitCode) {
+    shutdownExitCode = options.exitCode;
+  }
+  if (shutdownPromise) {
+    return shutdownPromise;
+  }
   if (!options.preserveFailedHealth) {
     markHealthStopping();
   }
   logger.info({ signal }, 'Shutting down gracefully...');
-  let exitCode = options.exitCode ?? 0;
-  stopScheduledWorkers();
-  jobRunner.abortAll();
 
-  if (activeWebAppHandle) {
-    await activeWebAppHandle.close().catch((err) => {
-      exitCode = 1;
-      logger.error({ err }, 'Failed to close Web App server during shutdown');
-    });
-    activeWebAppHandle = null;
-  }
+  shutdownPromise = (async () => {
+    stopScheduledWorkers();
+    jobRunner.abortAll();
 
-  if (activeWebhookHandle) {
-    await activeWebhookHandle.close().catch((err) => {
-      exitCode = 1;
-      logger.error({ err }, 'Failed to close webhook server during shutdown');
-    });
-    activeWebhookHandle = null;
-  }
+    if (activeWebAppHandle) {
+      await activeWebAppHandle.close().catch((err) => {
+        shutdownExitCode = 1;
+        logger.error({ err }, 'Failed to close Web App server during shutdown');
+      });
+      activeWebAppHandle = null;
+    }
 
-  if (activeRunnerHandle?.isRunning()) {
-    await activeRunnerHandle.stop().catch((err) => {
-      exitCode = 1;
-      logger.error({ err }, 'Failed to stop Telegram polling runner during shutdown');
+    if (activeWebhookHandle) {
+      await activeWebhookHandle.close().catch((err) => {
+        shutdownExitCode = 1;
+        logger.error({ err }, 'Failed to close webhook server during shutdown');
+      });
+      activeWebhookHandle = null;
+    }
+
+    if (activeRunnerHandle?.isRunning()) {
+      await activeRunnerHandle.stop().catch((err) => {
+        shutdownExitCode = 1;
+        logger.error({ err }, 'Failed to stop Telegram polling runner during shutdown');
+      });
+      activeRunnerHandle = null;
+    } else if (activeBot?.isRunning()) {
+      await activeBot.stop().catch((err) => {
+        shutdownExitCode = 1;
+        logger.error({ err }, 'Failed to stop Telegram polling during shutdown');
+      });
+    }
+    await drainWorkers().catch((err) => {
+      shutdownExitCode = 1;
+      logger.error({ err }, 'Failed to drain background workers during shutdown');
     });
-    activeRunnerHandle = null;
-  } else if (activeBot?.isRunning()) {
-    await activeBot.stop().catch((err) => {
-      exitCode = 1;
-      logger.error({ err }, 'Failed to stop Telegram polling during shutdown');
+    if (activeTranslationService) {
+      await activeTranslationService.stopAutoRefresh().catch((err) => {
+        logger.warn({ err }, 'Failed to stop translation cache auto-refresh during shutdown');
+      });
+      activeTranslationService = null;
+    }
+    await flushFunnelEvents().catch(() => undefined);
+    await stopHealthCheckServer().catch((err) => {
+      shutdownExitCode = 1;
+      logger.error({ err }, 'Failed to close health check server during shutdown');
     });
-  }
-  await drainWorkers().catch((err) => {
-    exitCode = 1;
-    logger.error({ err }, 'Failed to drain background workers during shutdown');
-  });
-  if (activeTranslationService) {
-    await activeTranslationService.stopAutoRefresh().catch((err) => {
-      logger.warn({ err }, 'Failed to stop translation cache auto-refresh during shutdown');
+    await closeDatabase().catch((err) => {
+      shutdownExitCode = 1;
+      logger.error({ err }, 'Failed to close database during shutdown');
     });
-    activeTranslationService = null;
-  }
-  await flushFunnelEvents().catch(() => undefined);
-  await stopHealthCheckServer().catch((err) => {
-    exitCode = 1;
-    logger.error({ err }, 'Failed to close health check server during shutdown');
-  });
-  await closeDatabase().catch((err) => {
-    exitCode = 1;
-    logger.error({ err }, 'Failed to close database during shutdown');
-  });
-  process.exit(exitCode);
+    process.exit(shutdownExitCode);
+  })();
+
+  return shutdownPromise;
 }
 
 async function main() {
@@ -1156,45 +1165,19 @@ if (!process.env.VITEST) {
     void shutdown('uncaughtException', {
       exitCode: 1,
       preserveFailedHealth: true,
-    }).finally(() => {
-      process.exit(1);
     });
   });
 
-  main().catch(async (err) => {
+  main().catch((err) => {
     markHealthFailed(err);
     logger.fatal({ err }, 'Fatal error on application startup or delivery lifecycle');
-    stopScheduledWorkers();
-    jobRunner.abortAll();
-    if (activeWebAppHandle) {
-      await activeWebAppHandle.close().catch((closeErr) => {
-        logger.error({ err: closeErr }, 'Failed to close Web App server after fatal error');
-      });
-    }
-    if (activeWebhookHandle) {
-      await activeWebhookHandle.close().catch((closeErr) => {
-        logger.error({ err: closeErr }, 'Failed to close webhook server after fatal error');
-      });
-    }
-    if (activeRunnerHandle?.isRunning()) {
-      await activeRunnerHandle.stop().catch((stopErr) => {
-        logger.error({ err: stopErr }, 'Failed to stop Telegram polling runner after fatal error');
-      });
-      activeRunnerHandle = null;
-    } else if (activeBot?.isRunning()) {
-      await activeBot.stop().catch((stopErr) => {
-        logger.error({ err: stopErr }, 'Failed to stop Telegram bot after fatal error');
-      });
-    }
-    await drainWorkers().catch((drainErr) => {
-      logger.error({ err: drainErr }, 'Failed to drain workers after fatal error');
+    const forceExit = setTimeout(() => {
+      process.exit(1);
+    }, 35_000);
+    forceExit.unref();
+    void shutdown('startupFatal', {
+      exitCode: 1,
+      preserveFailedHealth: true,
     });
-    await stopHealthCheckServer().catch((healthErr) => {
-      logger.error({ err: healthErr }, 'Failed to close health server after fatal error');
-    });
-    await closeDatabase().catch((closeErr) => {
-      logger.error({ err: closeErr }, 'Failed to close database after fatal error');
-    });
-    process.exit(1);
   });
 }

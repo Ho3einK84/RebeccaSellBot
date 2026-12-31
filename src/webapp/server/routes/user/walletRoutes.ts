@@ -255,9 +255,9 @@ export function registerUserWalletRoutes(
 
       const locale = await resolveUserLocale(telegramId, options);
       let cardId = '';
-      let cardNumber: string;
-      let cardHolder: string;
-      let bankName: string;
+      let cardNumber = '';
+      let cardHolder = '';
+      let bankName = '';
 
       if (options.paymentService) {
         const selected =
@@ -276,11 +276,25 @@ export function registerUserWalletRoutes(
               : null;
 
         if (!selected) {
+          const userGroupId =
+            (await safeGetEffectiveUserPolicy(options.userGroupService, telegramId)).groupId ??
+            null;
           const activeCards =
             typeof options.paymentService.getActiveBankCards === 'function'
               ? options.paymentService.getActiveBankCards()
               : [];
-          if (activeCards.length > 0) {
+          const vipScopedActive = userGroupId
+            ? activeCards.filter(
+                (c) => Array.isArray(c.allowedGroupIds) && c.allowedGroupIds.includes(userGroupId)
+              )
+            : [];
+          const scopedActive =
+            vipScopedActive.length > 0
+              ? vipScopedActive
+              : activeCards.filter(
+                  (c) => !Array.isArray(c.allowedGroupIds) || c.allowedGroupIds.length === 0
+                );
+          if (scopedActive.length > 0) {
             return reply.code(503).send({
               error: 'All bank cards have reached their daily deposit cap',
               code: 'ALL_CARDS_CAP_REACHED',
@@ -319,7 +333,7 @@ export function registerUserWalletRoutes(
           cardNumber = picked.cardNumber;
           cardHolder = picked.cardHolder;
           bankName = picked.bankName || detectIranianBankName(cardNumber, locale) || '';
-        } else {
+        } else if (allEnabled.length === 0) {
           cardNumber = normalizeCardNumber(ts.getSetting('card_number', ''));
           cardHolder = ts.getSetting('card_holder', '').trim();
           bankName = cardNumber ? (detectIranianBankName(cardNumber, locale) ?? '') : '';
