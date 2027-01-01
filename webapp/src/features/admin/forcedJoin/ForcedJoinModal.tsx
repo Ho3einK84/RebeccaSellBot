@@ -312,7 +312,11 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
             {t('common.networkError')}
           </AlertBanner>
         ) : editing !== null ? (
-          <form id="admin-forced-join-form" onSubmit={handleSaveChannel} className="space-y-3.5">
+          <form
+            id="admin-forced-join-form"
+            onSubmit={handleSaveChannel}
+            className="flex flex-col gap-3.5"
+          >
             <h3 className="m-0 text-sm font-semibold text-ink">
               {editing === 'new'
                 ? t('admin.forcedJoin.addChannelTitle')
@@ -321,7 +325,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
 
             {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium text-ink-soft block">
                 {t('admin.forcedJoin.channelIdLabel')}
               </label>
@@ -332,7 +336,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
                   value={channelId}
                   onChange={(e) => setChannelId(e.target.value)}
                   placeholder="@mychannel or -1001234567890"
-                  className="flex-1 h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink font-mono rs-focus"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink font-mono rs-focus"
                 />
                 <Button
                   type="button"
@@ -383,7 +387,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium text-ink-soft block">
                 {t('admin.forcedJoin.inviteLinkLabel')}
               </label>
@@ -405,7 +409,7 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
             {/* Scope Selector Card */}
             <Card padding="md" className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="space-y-0.5">
+                <div className="flex flex-col gap-0.5">
                   <div className="text-xs font-semibold text-ink">
                     {t('admin.forcedJoin.scopeTitle')}
                   </div>

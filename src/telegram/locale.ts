@@ -128,7 +128,9 @@ export const EMOJI_PREFIX_REGEX =
   /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\uE0020-\uE007F])*\s*)+/u;
 
 export function stripLeadingEmoji(text: string): string {
-  return text.replace(EMOJI_PREFIX_REGEX, '').trimStart();
+  const withoutBidi = text.replace(/^[\u200e\u200f\u2066-\u2069]+/u, '');
+  const stripped = withoutBidi.replace(EMOJI_PREFIX_REGEX, '').trimStart();
+  return stripped === withoutBidi ? text : stripped;
 }
 
 /**

@@ -479,7 +479,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                       }}
                       className="px-2 py-0.5 rounded-full border border-line bg-surface-2 hover:bg-surface-3 text-[11px] font-medium text-ink-soft cursor-pointer"
                     >
-                      {preset === 0 ? '0' : `+${formatNumber(preset)} GB`}
+                      {preset === 0 ? '0' : <bdi dir="ltr">+{formatNumber(preset)} GB</bdi>}
                     </button>
                   ))}
                 </div>

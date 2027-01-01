@@ -7,6 +7,7 @@ import {
   ensureEnglishLineDirection,
   formatPersianScreen,
   joinRtlSegments,
+  stripLeadingEmoji,
   t,
 } from './locale.js';
 import { escapeTelegramMarkdown } from './rendering.js';
@@ -78,7 +79,7 @@ export type AdminScreenDefinition = {
   direction?: 'rtl' | 'ltr' | 'auto';
 };
 
-export { EMOJI_PREFIX_REGEX };
+export { EMOJI_PREFIX_REGEX, stripLeadingEmoji };
 
 /**
  * Render a visual progress bar with emojis.
@@ -124,13 +125,6 @@ export function renderSleekProgressBar(
     return joinRtlSegments([bidiRtl(percentText), bidiRtl(bar)]);
   }
   return `${bar} · ${percentText}`;
-}
-
-/**
- * Strips leading emoji characters and following whitespace from a string.
- */
-export function stripLeadingEmoji(text: string): string {
-  return text.replace(EMOJI_PREFIX_REGEX, '').trimStart();
 }
 
 function resolveHeadingParts(

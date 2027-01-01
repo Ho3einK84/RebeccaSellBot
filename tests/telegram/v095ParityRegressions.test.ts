@@ -251,7 +251,11 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
     );
     expect(tutorialAdminRender).toBeTruthy();
     expect(tutorialAdminRender).not.toMatch(/[🤖🍎🪟💻]/u);
+    expect(tutorialAdminRender).toContain('— ۴/۴');
+    expect(tutorialAdminRender).not.toContain('· ۴/۴');
     expect(allButtonLabels.some((lbl) => /[🤖🍎🪟💻]/u.test(lbl))).toBe(false);
+    expect(allButtonLabels).toContain('اندروید: 🟢');
+    expect(allButtonLabels).toContain('ویندوز: 🟢');
 
     // Telegram Global Audit Log renders admin_delete_panel_service cleanly without raw escaped underscores
     const auditRender = renderedTexts.find((txt) => txt.includes('لاگ ممیزی سراسری'));

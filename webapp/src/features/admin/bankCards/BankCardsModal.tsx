@@ -421,7 +421,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
           </div>
 
           {userGroups.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label className="text-xs font-semibold text-ink block">
                 {t('admin.bankCards.allowedGroupsLabel')}
               </label>

@@ -359,7 +359,11 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
             <span>{t('common.loading')}</span>
           </div>
         ) : editing !== null ? (
-          <form id="admin-user-group-form" onSubmit={handleSubmitForm} className="space-y-4">
+          <form
+            id="admin-user-group-form"
+            onSubmit={handleSubmitForm}
+            className="flex flex-col gap-4"
+          >
             <h3 className="m-0 text-sm font-semibold text-ink">
               {editing === 'new'
                 ? t('admin.userGroups.createTitle')
@@ -844,7 +848,7 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
 
                       {/* Delete Confirmation with Safe Member Transfer */}
                       {isDeletingThis ? (
-                        <div className="pt-2.5 border-t border-danger/25 space-y-2.5 rounded-tile bg-danger-soft/50 p-3">
+                        <div className="pt-2.5 border-t border-danger/25 flex flex-col gap-2.5 rounded-tile bg-danger-soft/50 p-3">
                           <div className="text-xs font-semibold text-danger-fg">
                             {t('admin.userGroups.deleteTitle', { name: group.name })}
                           </div>

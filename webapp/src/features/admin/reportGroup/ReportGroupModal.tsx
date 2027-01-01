@@ -630,7 +630,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
           )}
 
           {/* 1. Shared Destination Group (Configured Once) */}
-          <Card padding="md" className="space-y-3">
+          <Card padding="md" className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <label htmlFor="rg-chat-id" className="block text-xs font-semibold text-ink">
                 {t('admin.reportGroup.chatIdLabel')}
@@ -883,7 +883,7 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
               </Card>
 
               {/* Backup Telemetry & Instant Manual Backup */}
-              <Card subCard padding="md" className="space-y-3">
+              <Card subCard padding="md" className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h3 className="text-xs font-bold text-ink m-0">
                     {t('admin.reportGroup.backupStatusTitle')}
@@ -1005,9 +1005,9 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
               </Card>
 
               {/* 6 Forum Topics */}
-              <Card padding="md" className="space-y-3">
+              <Card padding="md" className="flex flex-col gap-3">
                 <div className="flex items-start justify-between gap-2 flex-wrap">
-                  <div className="space-y-0.5 min-w-0 flex-1">
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                     <h3 className="text-xs font-bold text-ink m-0">
                       {t('admin.reportGroup.topicsTitle')}
                     </h3>

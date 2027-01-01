@@ -495,7 +495,7 @@ export const ForAppSettingsTab: React.FC<ForAppSettingsTabProps> = ({
             <ChevronDown className="w-4 h-4 text-ink-muted shrink-0 transition-transform duration-200 group-open:rotate-180" />
           </summary>
 
-          <div className="space-y-3 pt-3">
+          <div className="flex flex-col gap-3 pt-3">
             <p className="text-xs text-ink-soft m-0 leading-relaxed">
               {t('admin.paymentGateways.forappAboutDesc')}
             </p>

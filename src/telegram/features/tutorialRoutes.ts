@@ -8,7 +8,6 @@ import {
 import { formatWebAppLaunchUrl } from '../../infra/appBasePath.js';
 import {
   bidiAuto,
-  bidiLtr,
   bidiRtl,
   joinRtlSegments,
   localizedNumber,
@@ -145,7 +144,7 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
   const recommendedLabel = stripLeadingEmoji(t(ctx, 'tutorial_recommended_badge')).trim();
   const appLines = items.map((app) => {
     const safeName = escapeTelegramHtml(app.appName);
-    const nameHtml = isFa ? `<b>${bidiLtr(safeName)}</b>` : `<b>${safeName}</b>`;
+    const nameHtml = isFa ? `<b>${bidiAuto(safeName)}</b>` : `<b>${safeName}</b>`;
     if (!app.recommended || !recommendedLabel) return `• ${nameHtml}`;
     const badgeHtml = escapeTelegramHtml(recommendedLabel);
     return isFa
@@ -174,7 +173,7 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
     const buttonLabel =
       app.recommended && recommendedLabel
         ? isFa
-          ? `\u200f${bidiLtr(app.appName)} — ${recommendedLabel}`
+          ? `\u200f${bidiAuto(app.appName)} — ${recommendedLabel}`
           : `${app.appName} — ${recommendedLabel}`
         : app.appName;
     kb.text(buttonLabel, `tut:app:${app.id}`).row();
@@ -209,25 +208,36 @@ async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise
 
   const kb = new InlineKeyboard();
   if (app.installUrl) {
-    kb.url(t(ctx, 'tutorial_install_button'), app.installUrl).row();
+    kb.url(stripLeadingEmoji(t(ctx, 'tutorial_install_button')), app.installUrl).row();
   }
   if (hasSmartConnect && ctx.services?.webAppUrl) {
     const baseLaunchUrl = formatWebAppLaunchUrl(ctx.services.webAppUrl);
     const servicesUrl = baseLaunchUrl.includes('?')
       ? `${baseLaunchUrl}&tab=services`
       : `${baseLaunchUrl}?tab=services`;
-    kb.webApp(t(ctx, 'tutorial_smart_connect_button'), servicesUrl).row();
+    kb.webApp(stripLeadingEmoji(t(ctx, 'tutorial_smart_connect_button')), servicesUrl).row();
   }
   kb.text(t(ctx, 'tutorial_back_os'), `tut:os:${app.os}`)
     .text(t(ctx, 'tutorial_back_menu'), 'tut:menu')
     .row()
     .text(t(ctx, 'menu_back_main'), 'nav:main');
 
+  const detailSubtitle =
+    app.recommended && recommendedLabel
+      ? isFa
+        ? recommendedLabel === 'پیشنهادی'
+          ? 'اپلیکیشن پیشنهادی'
+          : recommendedLabel
+        : recommendedLabel.toLowerCase() === 'recommended'
+          ? 'Recommended App'
+          : recommendedLabel
+      : undefined;
+
   const html = buildRichHtmlScreen({
     emoji: '',
     title: app.appName,
     breadcrumb: `${menuTitle} › ${cleanOsTitle}`,
-    subtitle: app.recommended && recommendedLabel ? recommendedLabel : undefined,
+    subtitle: detailSubtitle,
     direction: isFa ? 'rtl' : 'ltr',
     sections: [
       {

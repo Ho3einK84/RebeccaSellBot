@@ -36,6 +36,19 @@ function osDisplayLabel(os: TutorialOs, isFa: boolean): string {
   }
 }
 
+function osButtonLabel(os: TutorialOs, isFa: boolean): string {
+  switch (os) {
+    case 'android':
+      return isFa ? 'اندروید' : 'Android';
+    case 'ios':
+      return isFa ? 'آیفون' : 'iOS';
+    case 'windows':
+      return isFa ? 'ویندوز' : 'Windows';
+    case 'macos':
+      return isFa ? 'مک' : 'macOS';
+  }
+}
+
 export async function renderTutorialAdminScreen(
   ctx: MenuContext,
   notice?: AdminScreenNotice
@@ -54,7 +67,7 @@ export async function renderTutorialAdminScreen(
     const isOsOn = !disabledOs.has(os);
     return {
       label: osDisplayLabel(os, isFa),
-      value: `${buildStatusBadge(ctx, isOsOn ? 'active' : 'inactive')} · ${localizedNumber(activeItems, ctx)}/${localizedNumber(items.length, ctx)}`,
+      value: `${buildStatusBadge(ctx, isOsOn ? 'active' : 'inactive')} — ${localizedNumber(activeItems, ctx)}/${localizedNumber(items.length, ctx)}`,
     };
   });
 
@@ -95,7 +108,7 @@ export async function renderTutorialAdminScreen(
 
   for (const os of TUTORIAL_OS_LIST) {
     const isOsOn = !disabledOs.has(os);
-    kb.text(`${osDisplayLabel(os, isFa)}: ${isOsOn ? '🟢' : '⚪'}`, `adm:tut:os:${os}`)
+    kb.text(`${osButtonLabel(os, isFa)}: ${isOsOn ? '🟢' : '⚪'}`, `adm:tut:os:${os}`)
       .text(isFa ? 'اپلیکیشن‌ها' : 'Apps', `adm:tut:ls:${os}`)
       .row();
   }

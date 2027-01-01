@@ -625,6 +625,7 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
                 type="button"
                 size="sm"
                 variant="secondary"
+                disabled={updateMutation.isPending}
                 onClick={() => setEditingPromo(null)}
               >
                 <ArrowRight className="w-3.5 h-3.5 ltr:rotate-180" />

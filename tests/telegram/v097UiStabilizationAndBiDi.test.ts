@@ -326,6 +326,7 @@ describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Renderi
     expect(appReply.text).toContain('<blockquote>');
     expect(appReply.text).toContain('<b>Happ</b>');
     expect(appReply.text).toContain('آموزش اتصال › اندروید (Android)');
+    expect(appReply.text).toContain('اپلیکیشن پیشنهادی');
     expect(appReply.text).toContain('مراحل نصب و اتصال');
     expect(appReply.text).not.toMatch(disallowedTutorialEmojis);
     const appButtons = extractButtonTexts(appReply.markup);
@@ -354,7 +355,43 @@ describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Renderi
       true
     );
 
-    // 5. Empty tutorials state renders valid minimal HTML without emojis
+    // 5. Legacy DB overrides containing OS/action emojis (even with leading BiDi marks) are still stripped cleanly
+    const legacyEmojiTs = {
+      ...realTs,
+      get: (k: string, loc?: string, params?: Record<string, string | number>) => {
+        if (k === 'tutorial_os_android') return '\u200f🤖 2nd اندروید';
+        if (k === 'tutorial_install_button') return '⬇️ دانلود و نصب اپلیکیشن';
+        if (k === 'tutorial_smart_connect_button') return '⚡ اتصال هوشمند در مینی‌اپ';
+        return realTs.get(k, loc, params);
+      },
+      resolveLocale: (loc?: string | null) => realTs.resolveLocale(loc),
+      getSetting: (k: string, fb = '') => realTs.getSetting(k, fb),
+      getSettingBool: (k: string, fb = false) => realTs.getSettingBool(k, fb),
+    } as unknown as TranslationService;
+    const legacyCtx = {
+      ...makeCtx('fa'),
+      services: {
+        translationService: legacyEmojiTs,
+        tutorialService: new TutorialService(legacyEmojiTs),
+        webAppUrl: 'https://rs.example.com',
+      },
+    } as unknown as MenuContext;
+    await renderTutorialsMenu(legacyCtx);
+    const legacyMenuReply = replies[5]!;
+    expect(legacyMenuReply.text).not.toMatch(disallowedTutorialEmojis);
+    expect(
+      extractButtonTexts(legacyMenuReply.markup).every((b) => !disallowedTutorialEmojis.test(b))
+    ).toBe(true);
+    await appHandler!.fn({
+      ...legacyCtx,
+      match: 'tut:app:android_happ'.match(appHandler!.pattern as RegExp)!,
+    } as unknown as MenuContext);
+    const legacyDetailReply = replies[6]!;
+    expect(
+      extractButtonTexts(legacyDetailReply.markup).every((b) => !disallowedTutorialEmojis.test(b))
+    ).toBe(true);
+
+    // 6. Empty tutorials state renders valid minimal HTML without emojis
     const disabledTs = {
       ...realTs,
       get: (k: string, loc?: string, params?: Record<string, string | number>) =>
@@ -371,7 +408,7 @@ describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Renderi
       },
     } as unknown as MenuContext;
     await renderTutorialsMenu(emptyCtx);
-    const emptyReply = replies[5]!;
+    const emptyReply = replies[7]!;
     expect(validateTelegramHtml(emptyReply.text).valid).toBe(true);
     expect(emptyReply.text).toContain('<blockquote>');
     expect(emptyReply.text).not.toMatch(disallowedTutorialEmojis);

@@ -347,7 +347,13 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
           /* Create / Edit Campaign Form */
           <form id="admin-discount-form" onSubmit={handleSubmit} className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
-              <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(null)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isSaving}
+                onClick={() => setEditing(null)}
+              >
                 <ArrowRight className="w-3.5 h-3.5 ltr:rotate-180" />
                 <span>{t('common.back')}</span>
               </Button>
