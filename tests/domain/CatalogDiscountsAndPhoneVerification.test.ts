@@ -66,7 +66,7 @@ function makeDiscount(overrides: Partial<CatalogDiscountRule> = {}): CatalogDisc
     value: 20,
     maxDiscountAmount: null,
     startsAt: new Date('2026-01-01T00:00:00Z'),
-    expiresAt: new Date('2026-12-31T23:59:59Z'),
+    expiresAt: new Date(Date.now() + 365 * 86_400_000),
     active: true,
     ...overrides,
   };
@@ -886,7 +886,8 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
     await harness.sendCallback('adm:dsc:add:ty:percent', { userId: 1 });
     await harness.sendText('۲۰', { userId: 1 });
     await harness.sendText('۵۰۰۰۰', { userId: 1 });
-    await harness.sendText('2026-12-31', { userId: 1 });
+    const futureExpiryDate = new Date(Date.now() + 365 * 86_400_000).toISOString().slice(0, 10);
+    await harness.sendText(futureExpiryDate, { userId: 1 });
     await harness.sendCallback('adm:dsc:tg:disc_admin1', { userId: 1 });
     await harness.sendCallback('adm:dsc:bc_ok:disc_admin1', { userId: 1 });
     await harness.sendCallback('adm:dsc:del_ok:disc_admin1', { userId: 1 });
@@ -913,7 +914,7 @@ describe('Telegram conversations, storefront checkout, and phone gates', () => {
 
 describe('WebApp /api/user/packages, /api/user/quote & phone gate', () => {
   let app: FastifyInstance;
-  const expiresAt = new Date('2026-12-31T23:59:59.000Z');
+  const expiresAt = new Date(Date.now() + 365 * 86_400_000);
   const activeDiscounts: CatalogDiscountRow[] = [
     {
       id: 'disc_web_all',

@@ -767,6 +767,94 @@ describe('ConfigService, ConfigLock & ConfigTransferService', () => {
       );
     });
 
+    it('skips manually created Rebecca panel usernames in counter modes and resyncs on contiguous collisions', async () => {
+      // Case 1: Admin manually created moj_177 directly on Rebecca panel after startup sync.
+      const singleSkipGetUser = vi.fn(async (username: string) => {
+        if (username === 'moj_177') {
+          return { username: 'moj_177', status: 'active' };
+        }
+        throw new RebeccaApiError(404, `/api/user/${username}`, 'not_found', 'Not found');
+      });
+      const singleSkipCounters = vi.fn().mockResolvedValue({
+        prefix_number: 176,
+        telegramid_number: 0,
+        custom: 0,
+      });
+      const singlePanels = {
+        getEnabledPanelIds: vi.fn(() => ['legacy']),
+        resolveTarget: vi.fn(),
+        getService: vi.fn(() => ({
+          getHighestCounters: singleSkipCounters,
+          getUser: singleSkipGetUser,
+        })),
+      } as unknown as RebeccaPanelRegistry;
+      const singleDb = createMockDb({
+        returningResults: [[{ currentCount: 177 }], [{ currentCount: 178 }]],
+      });
+      getDbMock.mockReturnValue(singleDb.db as never);
+      const singleSvc = new ConfigService(singlePanels, {
+        getSetting: vi.fn((k: string, fb?: string) => {
+          if (k === 'naming_mode') return 'prefix_number';
+          if (k === 'naming_prefix') return 'moj';
+          return fb ?? '';
+        }),
+      } as unknown as TranslationService);
+
+      await singleSvc.syncCounters('legacy');
+      expect(singleSkipCounters).toHaveBeenCalledTimes(1);
+
+      await expect(singleSvc.generateConfigName(7085922830, 'legacy')).resolves.toBe('moj_178');
+      expect(singleSkipGetUser).toHaveBeenCalledWith('moj_177');
+      expect(singleSkipGetUser).toHaveBeenCalledWith('moj_178');
+      // Single collision skips directly without needing a full panel rescan
+      expect(singleSkipCounters).toHaveBeenCalledTimes(1);
+
+      // Case 2: Large contiguous block of manually created panel users (moj_177..moj_220)
+      // triggers one live syncCounters(panelId) jump past the block.
+      const blockGetUser = vi.fn(async (username: string) => {
+        const match = /^moj_(\d+)$/u.exec(username);
+        const num = match ? Number(match[1]) : 0;
+        if (num >= 177 && num <= 220) {
+          return { username, status: 'active' };
+        }
+        throw new RebeccaApiError(404, `/api/user/${username}`, 'not_found', 'Not found');
+      });
+      const blockCounters = vi
+        .fn()
+        .mockResolvedValueOnce({ prefix_number: 176, telegramid_number: 0, custom: 0 })
+        .mockResolvedValueOnce({ prefix_number: 220, telegramid_number: 0, custom: 0 });
+      const blockPanels = {
+        getEnabledPanelIds: vi.fn(() => ['legacy']),
+        resolveTarget: vi.fn(),
+        getService: vi.fn(() => ({
+          getHighestCounters: blockCounters,
+          getUser: blockGetUser,
+        })),
+      } as unknown as RebeccaPanelRegistry;
+      const blockDb = createMockDb({
+        returningResults: [
+          [{ currentCount: 177 }],
+          [{ currentCount: 178 }],
+          [{ currentCount: 179 }],
+          [{ currentCount: 180 }],
+          [{ currentCount: 221 }],
+        ],
+      });
+      getDbMock.mockReturnValue(blockDb.db as never);
+      const blockSvc = new ConfigService(blockPanels, {
+        getSetting: vi.fn((k: string, fb?: string) => {
+          if (k === 'naming_mode') return 'prefix_number';
+          if (k === 'naming_prefix') return 'moj';
+          return fb ?? '';
+        }),
+      } as unknown as TranslationService);
+
+      await blockSvc.syncCounters('legacy');
+      await expect(blockSvc.generateConfigName(7085922830, 'legacy')).resolves.toBe('moj_221');
+      expect(blockCounters).toHaveBeenCalledTimes(2);
+      expect(blockGetUser).toHaveBeenCalledWith('moj_221');
+    });
+
     it('enforces self-transfer rejection (even with allowAdminOverride), advisory lock, and incarnation verification', async () => {
       const mockPanels = {
         getService: vi.fn(() => rebeccaService as unknown as RebeccaService),

@@ -447,18 +447,21 @@ export class ConfigService {
     }
 
     if (mode === 'prefix_number') {
-      const counter = await this.incrementCounter(mode);
-      return toRebeccaUsername(`${prefix}_${counter}`, counter);
+      return this.generateUniqueCounterName(mode, panelId, (counter) =>
+        toRebeccaUsername(`${prefix}_${counter}`, counter)
+      );
     }
 
     if (mode === 'telegramid_number') {
-      const counter = await this.incrementCounter(mode);
-      return toRebeccaUsername(`${telegramId}_${counter}`, counter);
+      return this.generateUniqueCounterName(mode, panelId, (counter) =>
+        toRebeccaUsername(`${telegramId}_${counter}`, counter)
+      );
     }
 
     if (mode === 'prefix_telegramid_number') {
-      const counter = await this.incrementCounter('custom');
-      return toRebeccaUsername(`${prefix}_${telegramId}_${counter}`, counter);
+      return this.generateUniqueCounterName('custom', panelId, (counter) =>
+        toRebeccaUsername(`${prefix}_${telegramId}_${counter}`, counter)
+      );
     }
 
     if (mode === 'prefix_random') {
@@ -477,12 +480,13 @@ export class ConfigService {
     }
 
     if (mode === 'prefix_date_counter') {
-      const counter = await this.incrementCounter('custom');
       const now = new Date();
       const yy = String(now.getFullYear()).slice(-2);
       const mm = String(now.getMonth() + 1).padStart(2, '0');
       const dateStr = `${yy}${mm}`;
-      return toRebeccaUsername(`${prefix}_${dateStr}_${counter}`, counter);
+      return this.generateUniqueCounterName('custom', panelId, (counter) =>
+        toRebeccaUsername(`${prefix}_${dateStr}_${counter}`, counter)
+      );
     }
 
     // Default 'custom' template mode
@@ -518,24 +522,68 @@ export class ConfigService {
       });
     }
 
-    const counter = await this.incrementCounter('custom');
-    const random4 = crypto.randomBytes(2).toString('hex');
-    const random6 = crypto.randomBytes(3).toString('hex');
-    const random8 = crypto.randomBytes(4).toString('hex');
-    const rendered = renderNamingTemplate(template, {
-      prefix,
-      telegramId,
-      counter,
-      random4,
-      random6,
-      random8,
-      dateTokens,
-    });
+    return this.generateUniqueCounterName('custom', panelId, (counter) => {
+      const random4 = crypto.randomBytes(2).toString('hex');
+      const random6 = crypto.randomBytes(3).toString('hex');
+      const random8 = crypto.randomBytes(4).toString('hex');
+      const rendered = renderNamingTemplate(template, {
+        prefix,
+        telegramId,
+        counter,
+        random4,
+        random6,
+        random8,
+        dateTokens,
+      });
 
-    // Templates without a counter or random token get a trailing counter so
-    // generated usernames remain collision-resistant.
-    const name = template.includes('{counter}') ? rendered : `${rendered}_${counter}`;
-    return toRebeccaUsername(name, counter);
+      // Templates without a counter or random token get a trailing counter so
+      // generated usernames remain collision-resistant.
+      const name = template.includes('{counter}') ? rendered : `${rendered}_${counter}`;
+      return toRebeccaUsername(name, counter);
+    });
+  }
+
+  /**
+   * Allocate a counter-based username that does not collide with local
+   * bindings, pending purchase/trial intents, or pre-existing Rebecca panel
+   * users (e.g. accounts created manually on the panel after startup counter
+   * sync). If multiple consecutive counters collide, triggers a live
+   * `syncCounters(panelId)` resync once so large contiguous blocks of manual
+   * panel usernames are skipped in one step instead of failing purchases with
+   * HTTP 409 conflicts.
+   */
+  private async generateUniqueCounterName(
+    counterMode: string,
+    panelId: string | undefined,
+    buildCandidate: (counter: number) => string
+  ): Promise<string> {
+    const INITIAL_ATTEMPTS = 4;
+    const POST_RESYNC_ATTEMPTS = 4;
+
+    for (let attempt = 0; attempt < INITIAL_ATTEMPTS; attempt += 1) {
+      const counter = await this.incrementCounter(counterMode);
+      const candidate = buildCandidate(counter);
+      if (await this.isGeneratedNameAvailable(candidate, panelId)) {
+        return candidate;
+      }
+    }
+
+    if (panelId) {
+      logger.info(
+        { panelId, counterMode },
+        'Counter-based config name collided repeatedly; resyncing panel counters'
+      );
+      await this.syncCounters(panelId);
+      for (let attempt = 0; attempt < POST_RESYNC_ATTEMPTS; attempt += 1) {
+        const counter = await this.incrementCounter(counterMode);
+        const candidate = buildCandidate(counter);
+        if (await this.isGeneratedNameAvailable(candidate, panelId)) {
+          return candidate;
+        }
+      }
+    }
+
+    throw new Error('GENERATED_CONFIG_NAME_UNAVAILABLE');
   }
 
   /**
