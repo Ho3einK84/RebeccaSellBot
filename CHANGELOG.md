@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
+Focused **WebApp Settings & More UI overhaul, minimal Telegram tutorial typography, and counter-based username collision hardening** patch release — zero database migrations and 100% drop-in compatible with `v1.0.0`.
+
+### Changed
+
+- **WebApp Settings & More UI Overhaul (`ModulesTab.tsx`, `SettingsRow.tsx`, `moduleStatus.ts`, `AdminHeader.tsx`, `VersionBadge.tsx`, `admin-fa.ts`, `admin-en.ts`):**
+  - Rebuilt the Admin **Settings & More** hub into a clean inset-grouped settings layout (`Card plain` groups with unified `SettingsRow` rows and single high-signal trailing statuses from `resolveModuleStatuses()`), removing the bloated hero card and redundant tool/module counters while preserving all 17 live WebApp tools and 4 Coming Soon bot-only modules with 1-tap Telegram deep-links.
+  - Restored the 4-tile `AdminVersionCard` with non-wrapping mobile header alignment and clearly differentiated the active **Settings & More** button from **User View** in `AdminHeader`.
+  - Standardized modal headers and symmetrical 2-button sticky form footers (`button[type="submit"][form="..."]`) across Settings & More modals (`PromosModal`, `DiscountsModal`, `ForcedJoinModal`, `UserGroupsModal`, `BulkGiftModal`, `TutorialsModal`, `ReportGroupModal`, `BroadcastModal`, `ChannelsModal`, `ReferralFraudModal`, `BotTextsModal`, `CleanupModal`, `BankCardsModal`, `ReceiptSettingsModal`, `AuditLogsModal`), removing lonely redundant close-only footers.
+- **Minimal Telegram Connection Tutorials Copy (`tutorialRoutes.ts`, `tutorialAdminRoutes.ts`, `TranslationCatalog.{fa,en}.ts`):** Removed playful OS and action emojis from user-facing and admin tutorial screens (`tutorial_os_*`, `tutorial_install_button`, `tutorial_smart_connect_button`) in favor of dignified, minimal typography with BiDi-isolated app names (`bidiAuto`) and concise 2-column mobile admin buttons.
+
+### Fixed
+
+- **Counter-Based Config Naming Collision Avoidance (`ConfigService.ts`):** Added `generateUniqueCounterName` across all counter-based naming modes (`prefix_number`, `telegramid_number`, `prefix_telegramid_number`, `prefix_date_counter`, and `{counter}` custom templates) to verify local DB and live Rebecca panel availability before returning a generated username, automatically skipping manually created panel accounts and triggering a live `syncCounters(panelId)` resync on contiguous collision blocks so new-config purchases never fail with HTTP `409 username_exists` and 5-minute pending reconciliation locks.
+- **Tailwind v4 Spacing, Mobile Overflow & BiDi Polish (`ModulesTab.tsx`, `ForcedJoinModal.tsx`, `UserGroupsModal.tsx`, `ReportGroupModal.tsx`, `BankCardsModal.tsx`, `ForAppSettingsTab.tsx`, `BulkGiftModal.tsx`, `DiscountsModal.tsx`, `PromosModal.tsx`, `locale.ts`, `designSystem.ts`):**
+  - Replaced `space-y-*` wrappers whose `:where(...)` specificity collapsed to `0px` against child `.m-0` headings with explicit `flex flex-col gap-*` layouts across Settings & More and its sub-modals.
+  - Fixed `-7px` mobile button clipping on `ForcedJoinModal` channel ID input (`min-w-0`), disabled top form Back buttons during pending mutations in `DiscountsModal`/`PromosModal`, wrapped `+GB` preset chips in `<bdi dir="ltr">` in `BulkGiftModal`, fixed clipped 4-tab `SegmentedControl` mobile labels and RTL pagination alignment, replaced Persian middle-dot `·` before tutorial counts (which visually merged as `۴۰`/`۵۰`) with RLM-anchored em-dashes, and updated `stripLeadingEmoji` to skip leading BiDi marks (`LRM`/`RLM`/`FSI`/`PDI`) so legacy DB overrides never leak emojis.
+- **Unit Test Stability (`CatalogDiscountsAndPhoneVerification.test.ts`):** Replaced hardcoded `2026-12-31` expiry timestamps with dynamic future dates so full verification stays green across calendar year rollovers.
+
 ## [1.0.0] - 2026-12-31
 
 First stable **v1.0.0 General Availability (GA)** release of **RebeccaSellBot** — consolidating the `v1.0.0-rc.1` & `v1.0.0-rc.2` stabilization milestones plus all final pre-GA audit fixes across financial integrity, security, Telegram/WebApp parity, unified operations, workers, and disaster-recovery tooling.
