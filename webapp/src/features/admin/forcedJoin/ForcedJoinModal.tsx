@@ -248,10 +248,13 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
     }
   };
 
+  const isFormSubmitting = createMutation.isPending || updateMutation.isPending;
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isFormSubmitting}
       maxWidth="lg"
       title={t('admin.forcedJoin.title')}
       subtitle={t('admin.forcedJoin.subtitle')}
@@ -259,6 +262,36 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
         <IconTile tone="brand" size="sm">
           <Megaphone />
         </IconTile>
+      }
+      footer={
+        !isLoading && !(isError && !data) && editing !== null ? (
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              disabled={isFormSubmitting}
+              onClick={() => {
+                setEditing(null);
+                setFormError(null);
+                setFormTestResult(null);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="admin-forced-join-form"
+              variant="primary"
+              className="flex-1"
+              loading={isFormSubmitting}
+              disabled={isFormSubmitting}
+              icon={<Save className="w-3.5 h-3.5 shrink-0" />}
+            >
+              <span>{t('common.save')}</span>
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       <div className="space-y-4 text-start">
@@ -279,26 +312,12 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
             {t('common.networkError')}
           </AlertBanner>
         ) : editing !== null ? (
-          <form onSubmit={handleSaveChannel} className="space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="m-0 text-sm font-semibold text-ink">
-                {editing === 'new'
-                  ? t('admin.forcedJoin.addChannelTitle')
-                  : t('admin.forcedJoin.editChannelTitle')}
-              </h3>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setEditing(null);
-                  setFormError(null);
-                  setFormTestResult(null);
-                }}
-              >
-                {t('common.cancel')}
-              </Button>
-            </div>
+          <form id="admin-forced-join-form" onSubmit={handleSaveChannel} className="space-y-3.5">
+            <h3 className="m-0 text-sm font-semibold text-ink">
+              {editing === 'new'
+                ? t('admin.forcedJoin.addChannelTitle')
+                : t('admin.forcedJoin.editChannelTitle')}
+            </h3>
 
             {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
 
@@ -379,31 +398,6 @@ export const ForcedJoinModal: React.FC<ForcedJoinModalProps> = ({ isOpen, onClos
               <p className="text-[11px] text-ink-muted m-0">
                 {t('admin.forcedJoin.inviteLinkHint')}
               </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setEditing(null);
-                  setFormError(null);
-                  setFormTestResult(null);
-                }}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={createMutation.isPending || updateMutation.isPending}
-                disabled={createMutation.isPending || updateMutation.isPending}
-                icon={<Save className="w-3.5 h-3.5 shrink-0" />}
-              >
-                <span>{t('common.save')}</span>
-              </Button>
             </div>
           </form>
         ) : (

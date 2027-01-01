@@ -313,6 +313,7 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
       isOpen={isOpen}
       onClose={handleCloseModal}
       maxWidth="lg"
+      busy={isBusy}
       closeOnBackdrop={!isBusy}
       title={t('admin.userGroups.title')}
       subtitle={t('admin.userGroups.subtitle')}
@@ -320,6 +321,35 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
         <IconTile tone="accent" size="sm">
           <Tags />
         </IconTile>
+      }
+      footer={
+        !isLoading && editing !== null ? (
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              disabled={isBusy}
+              onClick={() => {
+                setEditing(null);
+                setFormError(null);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="admin-user-group-form"
+              variant="primary"
+              className="flex-1"
+              loading={createMutation.isPending || updateMutation.isPending}
+              disabled={isBusy}
+              icon={<Save className="w-3.5 h-3.5 shrink-0" />}
+            >
+              <span>{t('common.save')}</span>
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       <div className="space-y-4 text-start">
@@ -329,26 +359,12 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
             <span>{t('common.loading')}</span>
           </div>
         ) : editing !== null ? (
-          <form onSubmit={handleSubmitForm} className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="m-0 text-sm font-semibold text-ink">
-                {editing === 'new'
-                  ? t('admin.userGroups.createTitle')
-                  : t('admin.userGroups.editTitle')}
-              </h3>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={isBusy}
-                onClick={() => {
-                  setEditing(null);
-                  setFormError(null);
-                }}
-              >
-                {t('common.cancel')}
-              </Button>
-            </div>
+          <form id="admin-user-group-form" onSubmit={handleSubmitForm} className="space-y-4">
+            <h3 className="m-0 text-sm font-semibold text-ink">
+              {editing === 'new'
+                ? t('admin.userGroups.createTitle')
+                : t('admin.userGroups.editTitle')}
+            </h3>
 
             {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
 
@@ -604,31 +620,6 @@ export const UserGroupsModal: React.FC<UserGroupsModalProps> = ({ isOpen, onClos
                 ))}
               </div>
             </Card>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={isBusy}
-                onClick={() => {
-                  setEditing(null);
-                  setFormError(null);
-                }}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={createMutation.isPending || updateMutation.isPending}
-                disabled={isBusy}
-                icon={<Save className="w-3.5 h-3.5 shrink-0" />}
-              >
-                <span>{t('common.save')}</span>
-              </Button>
-            </div>
           </form>
         ) : (
           <>

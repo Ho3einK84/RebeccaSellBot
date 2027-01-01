@@ -26,13 +26,13 @@ function resolveTutorialService(ctx: MenuContext): TutorialService | null {
 function osDisplayLabel(os: TutorialOs, isFa: boolean): string {
   switch (os) {
     case 'android':
-      return isFa ? '🤖 اندروید' : '🤖 Android';
+      return isFa ? 'اندروید (Android)' : 'Android';
     case 'ios':
-      return isFa ? '🍎 آیفون (iOS)' : '🍎 iOS';
+      return isFa ? 'آیفون (iOS)' : 'iOS';
     case 'windows':
-      return isFa ? '🪟 ویندوز' : '🪟 Windows';
+      return isFa ? 'ویندوز (Windows)' : 'Windows';
     case 'macos':
-      return isFa ? '💻 مک (macOS)' : '💻 macOS';
+      return isFa ? 'مک (macOS)' : 'macOS';
   }
 }
 
@@ -75,7 +75,6 @@ export async function renderTutorialAdminScreen(
     },
     sections: [
       {
-        emoji: '📱',
         title: isFa ? 'سیستم‌عامل‌ها و اپلیکیشن‌ها' : 'Platforms & Apps',
         fields: osFields,
       },
@@ -97,7 +96,7 @@ export async function renderTutorialAdminScreen(
   for (const os of TUTORIAL_OS_LIST) {
     const isOsOn = !disabledOs.has(os);
     kb.text(`${osDisplayLabel(os, isFa)}: ${isOsOn ? '🟢' : '⚪'}`, `adm:tut:os:${os}`)
-      .text(isFa ? '📋 اپلیکیشن‌ها' : '📋 Apps', `adm:tut:ls:${os}`)
+      .text(isFa ? 'اپلیکیشن‌ها' : 'Apps', `adm:tut:ls:${os}`)
       .row();
   }
 
@@ -137,7 +136,9 @@ export async function renderTutorialOsAppsScreen(
         fields:
           items.length > 0
             ? items.map((item) => ({
-                label: `${item.enabled ? '🟢' : '⚪'} ${escapeTelegramMarkdown(item.appName)}${item.recommended ? ' ⭐' : ''}`,
+                label: `${item.enabled ? '🟢' : '⚪'} ${escapeTelegramMarkdown(item.appName)}${
+                  item.recommended ? (isFa ? ' — پیشنهادی' : ' — Recommended') : ''
+                }`,
                 value: item.installUrl
                   ? isFa
                     ? 'لینک دانلود فعال'
@@ -161,10 +162,7 @@ export async function renderTutorialOsAppsScreen(
 
   const kb = new InlineKeyboard();
   items.forEach((item, idx) => {
-    kb.text(
-      `${item.enabled ? '🟢' : '⚪'} ${item.appName}${item.recommended ? ' ⭐' : ''}`,
-      `adm:tut:at:${os}:${idx}`
-    );
+    kb.text(`${item.enabled ? '🟢' : '⚪'} ${item.appName}`, `adm:tut:at:${os}:${idx}`);
     if (idx % 2 === 1 || idx === items.length - 1) kb.row();
   });
 

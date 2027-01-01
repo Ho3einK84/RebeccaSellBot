@@ -385,7 +385,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   const canDeepLink = Boolean(cleanBotUsername);
 
   return (
-    <div className="space-y-6 pb-6">
+    <div className="flex flex-col gap-7 pt-1 pb-6">
       {isSummaryError && (
         <AlertBanner
           tone="danger"
@@ -408,15 +408,17 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       <section
         aria-label={`${t('admin.modules.sectionActiveTitle')} (${formatNumber(totalActiveTools)})`}
       >
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-5 gap-y-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-5 gap-y-7 items-start">
           {activeToolGroups.map((group) => {
             const isTwoUpDesktop = Boolean(group.spanFullDesktop && group.items.length === 2);
             return (
               <div
                 key={group.id}
-                className={`space-y-2.5 ${group.spanFullDesktop ? 'lg:col-span-2' : ''}`}
+                className={`flex flex-col gap-3 ${group.spanFullDesktop ? 'lg:col-span-2' : ''}`}
               >
-                <h3 className="m-0 px-2.5 text-xs font-semibold text-ink-soft">{group.label}</h3>
+                <h3 className="m-0 px-3 text-xs font-semibold text-ink-soft leading-snug">
+                  {group.label}
+                </h3>
 
                 <Card
                   plain
@@ -457,11 +459,11 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
 
       {/* Zone 2: Coming Soon in WebApp (Live in Bot via 1-tap deep-link) */}
       <section
-        className="space-y-2.5"
+        className="flex flex-col gap-3"
         aria-label={`${t('admin.modules.sectionComingSoonTitle')} (${formatNumber(totalBotModules)})`}
       >
-        <div className="flex items-center justify-between gap-2 px-2.5">
-          <h3 className="m-0 text-xs font-semibold text-ink-soft">
+        <div className="flex items-center justify-between gap-2 px-3">
+          <h3 className="m-0 text-xs font-semibold text-ink-soft leading-snug">
             {t('admin.modules.sectionComingSoonTitle')}
           </h3>
           <span className="text-[11px] text-ink-muted">{t('admin.modules.corePlanned')}</span>

@@ -64,7 +64,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
   className = '',
 }) => {
   const dividerClass = insetDivider
-    ? "before:content-[''] before:pointer-events-none before:absolute before:top-0 before:start-[3.625rem] sm:before:start-[3.75rem] before:end-0 before:h-px before:bg-line"
+    ? "before:content-[''] before:pointer-events-none before:absolute before:top-0 before:start-[3.625rem] sm:before:start-[3.75rem] before:end-0 before:h-px before:bg-line/85"
     : '';
 
   const renderStatus = () => {
@@ -78,7 +78,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
             title={status.detail}
             className="shrink-0 tnum"
           >
-            {status.label}
+            <bdi>{status.label}</bdi>
           </Badge>
         );
       }
@@ -92,7 +92,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
               aria-hidden="true"
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColorClass[status.tone]}`}
             />
-            <span>{status.label}</span>
+            <bdi>{status.label}</bdi>
           </span>
         );
       }
@@ -101,7 +101,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
           title={status.detail}
           className="text-[11px] text-ink-muted/85 shrink-0 whitespace-nowrap tnum"
         >
-          {status.label}
+          <bdi>{status.label}</bdi>
         </span>
       );
     }
@@ -121,7 +121,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
         <Icon />
       </IconTile>
 
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-[13px] sm:text-[13.5px] font-semibold text-ink leading-snug truncate">
@@ -154,7 +154,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
         onClick={onClick}
         aria-label={ariaLabel}
         title={resolvedTitle}
-        className={`group relative w-full min-h-[58px] px-3.5 py-2.5 sm:px-4 sm:py-3 flex items-center gap-3 text-start transition-colors hover:bg-surface-2/70 active:bg-surface-2 rs-focus cursor-pointer ${dividerClass} ${className}`}
+        className={`group relative w-full min-h-[60px] px-3.5 py-3 sm:px-4 sm:py-3 flex items-center gap-3 text-start transition-colors hover:bg-surface-2/70 active:bg-surface-2 rs-focus cursor-pointer ${dividerClass} ${className}`}
       >
         {content}
       </button>
@@ -164,7 +164,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
   return (
     <div
       title={resolvedTitle}
-      className={`relative w-full min-h-[58px] px-3.5 py-2.5 sm:px-4 sm:py-3 flex items-center gap-3 text-start ${dividerClass} ${className}`}
+      className={`relative w-full min-h-[60px] px-3.5 py-3 sm:px-4 sm:py-3 flex items-center gap-3 text-start ${dividerClass} ${className}`}
     >
       {content}
     </div>

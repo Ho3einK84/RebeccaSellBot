@@ -7,7 +7,9 @@ import {
 } from '../../domain/services/TutorialService.js';
 import { formatWebAppLaunchUrl } from '../../infra/appBasePath.js';
 import {
+  bidiAuto,
   bidiLtr,
+  bidiRtl,
   joinRtlSegments,
   localizedNumber,
   resolveContextLocale,
@@ -22,13 +24,6 @@ const OS_LABEL_KEYS: Record<TutorialOs, string> = {
   ios: 'tutorial_os_ios',
   windows: 'tutorial_os_windows',
   macos: 'tutorial_os_macos',
-};
-
-const OS_EMOJIS: Record<TutorialOs, string> = {
-  android: '🤖',
-  ios: '🍎',
-  windows: '🪟',
-  macos: '💻',
 };
 
 function resolveTutorialService(ctx: MenuContext): TutorialService | null {
@@ -52,7 +47,7 @@ export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
 
   if (activeOsList.length === 0) {
     const html = buildRichHtmlScreen({
-      emoji: '📘',
+      emoji: '',
       title: menuTitle,
       direction: isFa ? 'rtl' : 'ltr',
       sections: [
@@ -76,22 +71,25 @@ export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
       ? `${localizedNumber(appsCount, ctx)} اپلیکیشن`
       : `${localizedNumber(appsCount, ctx)} ${appsCount === 1 ? 'app' : 'apps'}`;
     if (isFa) {
-      return joinRtlSegments([
-        `${OS_EMOJIS[os]} <b>${escapeTelegramHtml(cleanName)}</b>`,
-        escapeTelegramHtml(countText),
-      ]);
+      // Use RLM-anchored em-dash instead of middle dot `·` so Persian digits never visually merge into `۴۰` / `۵۰`.
+      return `• ${joinRtlSegments(
+        [
+          `<b>${bidiAuto(escapeTelegramHtml(cleanName))}</b>`,
+          bidiRtl(escapeTelegramHtml(countText)),
+        ],
+        ' — '
+      )}`;
     }
-    return `${OS_EMOJIS[os]} <b>${escapeTelegramHtml(cleanName)}</b> · ${escapeTelegramHtml(countText)}`;
+    return `• <b>${escapeTelegramHtml(cleanName)}</b> — ${escapeTelegramHtml(countText)}`;
   });
 
   const html = buildRichHtmlScreen({
-    emoji: '📘',
+    emoji: '',
     title: menuTitle,
     subtitle: t(ctx, 'tutorial_menu_subtitle'),
     direction: isFa ? 'rtl' : 'ltr',
     sections: [
       {
-        emoji: '📱',
         title: isFa ? 'سیستم‌عامل‌های پشتیبانی‌شده' : 'Supported Platforms',
         bodyHtml: platformLines.join('\n'),
       },
@@ -100,7 +98,7 @@ export async function renderTutorialsMenu(ctx: MenuContext): Promise<void> {
 
   const kb = new InlineKeyboard();
   activeOsList.forEach((os, idx) => {
-    kb.text(t(ctx, OS_LABEL_KEYS[os]), `tut:os:${os}`);
+    kb.text(stripLeadingEmoji(t(ctx, OS_LABEL_KEYS[os])), `tut:os:${os}`);
     if (idx % 2 === 1 || idx === activeOsList.length - 1) kb.row();
   });
   kb.text(t(ctx, 'menu_back_main'), 'nav:main');
@@ -122,7 +120,7 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
 
   if (items.length === 0) {
     const html = buildRichHtmlScreen({
-      emoji: OS_EMOJIS[os],
+      emoji: '',
       title: cleanOsTitle,
       breadcrumb,
       direction: isFa ? 'rtl' : 'ltr',
@@ -144,23 +142,25 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
     return;
   }
 
+  const recommendedLabel = stripLeadingEmoji(t(ctx, 'tutorial_recommended_badge')).trim();
   const appLines = items.map((app) => {
     const safeName = escapeTelegramHtml(app.appName);
-    const nameHtml = isFa ? bidiLtr(`<b>${safeName}</b>`) : `<b>${safeName}</b>`;
-    if (!app.recommended) return `• ${nameHtml}`;
-    const badge = `⭐ ${escapeTelegramHtml(t(ctx, 'tutorial_recommended_badge'))}`;
-    return isFa ? `• ${joinRtlSegments([nameHtml, badge])}` : `• ${nameHtml} · ${badge}`;
+    const nameHtml = isFa ? `<b>${bidiLtr(safeName)}</b>` : `<b>${safeName}</b>`;
+    if (!app.recommended || !recommendedLabel) return `• ${nameHtml}`;
+    const badgeHtml = escapeTelegramHtml(recommendedLabel);
+    return isFa
+      ? `• ${joinRtlSegments([nameHtml, bidiRtl(badgeHtml)], ' — ')}`
+      : `• ${nameHtml} — ${badgeHtml}`;
   });
 
   const html = buildRichHtmlScreen({
-    emoji: OS_EMOJIS[os],
+    emoji: '',
     title: cleanOsTitle,
     breadcrumb,
     subtitle: t(ctx, 'tutorial_os_subtitle'),
     direction: isFa ? 'rtl' : 'ltr',
     sections: [
       {
-        emoji: '📲',
         title: isFa
           ? `اپلیکیشن‌های آماده اتصال (${localizedNumber(items.length, ctx)})`
           : `Available Apps (${localizedNumber(items.length, ctx)})`,
@@ -171,8 +171,13 @@ async function renderOsTutorials(ctx: MenuContext, os: TutorialOs): Promise<void
 
   const kb = new InlineKeyboard();
   for (const app of items) {
-    const badge = app.recommended ? ' ⭐' : '';
-    kb.text(`${app.appName}${badge}`, `tut:app:${app.id}`).row();
+    const buttonLabel =
+      app.recommended && recommendedLabel
+        ? isFa
+          ? `\u200f${bidiLtr(app.appName)} — ${recommendedLabel}`
+          : `${app.appName} — ${recommendedLabel}`
+        : app.appName;
+    kb.text(buttonLabel, `tut:app:${app.id}`).row();
   }
   kb.text(t(ctx, 'tutorial_back_menu'), 'tut:menu').text(t(ctx, 'menu_back_main'), 'nav:main');
 
@@ -191,6 +196,7 @@ async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise
   const isFa = locale === 'fa';
   const menuTitle = stripLeadingEmoji(t(ctx, 'tutorial_menu_title'));
   const cleanOsTitle = stripLeadingEmoji(t(ctx, OS_LABEL_KEYS[app.os]));
+  const recommendedLabel = stripLeadingEmoji(t(ctx, 'tutorial_recommended_badge')).trim();
   const steps = locale === 'en' ? app.stepsEn : app.stepsFa;
   const formattedStepsHtml = steps
     .map(
@@ -218,22 +224,21 @@ async function renderAppTutorialDetail(ctx: MenuContext, appId: string): Promise
     .text(t(ctx, 'menu_back_main'), 'nav:main');
 
   const html = buildRichHtmlScreen({
-    emoji: OS_EMOJIS[app.os],
+    emoji: '',
     title: app.appName,
     breadcrumb: `${menuTitle} › ${cleanOsTitle}`,
-    subtitle: app.recommended ? `⭐ ${t(ctx, 'tutorial_recommended_badge')}` : undefined,
+    subtitle: app.recommended && recommendedLabel ? recommendedLabel : undefined,
     direction: isFa ? 'rtl' : 'ltr',
     sections: [
       {
-        emoji: '📋',
         title: isFa ? 'مراحل نصب و اتصال' : 'Setup Steps',
         bodyHtml: formattedStepsHtml,
       },
     ],
     footer: hasSmartConnect
       ? isFa
-        ? '💡 برای افزودن خودکار اشتراک بدون کپی لینک، از «اتصال هوشمند در مینی‌اپ» زیر استفاده کنید.'
-        : '💡 Tap Smart Connect below to import your subscription automatically without copying links.'
+        ? 'برای افزودن خودکار اشتراک بدون کپی لینک، از گزینهٔ «اتصال هوشمند در مینی‌اپ» زیر استفاده کنید.'
+        : 'Use Smart Connect below to import your subscription automatically without copying links.'
       : undefined,
   });
 

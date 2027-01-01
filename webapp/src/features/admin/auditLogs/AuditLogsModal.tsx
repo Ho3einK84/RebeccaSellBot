@@ -555,7 +555,7 @@ export const AuditLogsModal: React.FC<AuditLogsModalProps> = ({
         ) : isLoading && items.length === 0 ? (
           <SkeletonList count={5} />
         ) : items.length === 0 ? (
-          <div className="py-10 text-center space-y-2 rounded-tile border border-dashed border-line bg-surface-2/50">
+          <div className="py-10 text-center flex flex-col items-center gap-2 rounded-tile border border-dashed border-line bg-surface-2/50">
             <p className="m-0 text-xs text-ink-muted">{t('admin.auditLogs.empty')}</p>
             {hasAnyFilters && (
               <Button type="button" size="xs" variant="secondary" onClick={handleReset}>

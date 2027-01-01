@@ -287,10 +287,13 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
     { id: 'package', label: t('admin.discounts.scopePackage'), icon: Package },
   ];
 
+  const isSaving = createMutation.isPending || updateMutation.isPending;
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isSaving}
       maxWidth="2xl"
       title={t('admin.discounts.title')}
       subtitle={t('admin.discounts.subtitle')}
@@ -298,6 +301,34 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
         <IconTile tone="warn" size="sm">
           <Flame />
         </IconTile>
+      }
+      footer={
+        !(isError && !data) && editing ? (
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              disabled={isSaving}
+              onClick={() => setEditing(null)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="admin-discount-form"
+              variant="primary"
+              className="flex-1"
+              loading={isSaving}
+              disabled={isSaving}
+              icon={<Save className="w-3.5 h-3.5" />}
+            >
+              <span>
+                {editing === 'new' ? t('admin.discounts.createBtn') : t('admin.discounts.saveBtn')}
+              </span>
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       <div className="space-y-4">
@@ -314,7 +345,7 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
           </AlertBanner>
         ) : editing ? (
           /* Create / Edit Campaign Form */
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form id="admin-discount-form" onSubmit={handleSubmit} className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(null)}>
                 <ArrowRight className="w-3.5 h-3.5 ltr:rotate-180" />
@@ -529,25 +560,6 @@ export const DiscountsModal: React.FC<DiscountsModalProps> = ({ isOpen, onClose,
               </span>
               <Switch checked={active} onChange={setActive} />
             </Card>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
-              <Button type="button" variant="secondary" size="sm" onClick={() => setEditing(null)}>
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={createMutation.isPending || updateMutation.isPending}
-                icon={<Save className="w-3.5 h-3.5" />}
-              >
-                <span>
-                  {editing === 'new'
-                    ? t('admin.discounts.createBtn')
-                    : t('admin.discounts.saveBtn')}
-                </span>
-              </Button>
-            </div>
           </form>
         ) : (
           /* Campaign List View */

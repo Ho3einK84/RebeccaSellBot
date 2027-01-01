@@ -482,7 +482,7 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
           {/* Card List or Empty Fallback */}
           {cards.length === 0 ? (
             <Card subCard padding="md" className="space-y-3">
-              <div className="space-y-1">
+              <div className="flex flex-col gap-1">
                 <h4 className="text-xs font-semibold text-ink m-0">
                   {t('admin.bankCards.emptyTitle')}
                 </h4>

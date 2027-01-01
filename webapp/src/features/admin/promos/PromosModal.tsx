@@ -468,11 +468,70 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
   ];
 
   const isPurchasePromo = promoType !== 'gift_credit';
+  const isPromoFormBusy = updateMutation.isPending || createMutation.isPending;
+
+  const modalFooter =
+    !redemptionsPromo && editingPromo ? (
+      <div className="flex items-center gap-2.5">
+        <Button
+          type="button"
+          variant="secondary"
+          className="flex-1"
+          disabled={updateMutation.isPending}
+          onClick={() => setEditingPromo(null)}
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          type="submit"
+          form="admin-promo-edit-form"
+          variant="primary"
+          className="flex-1"
+          loading={updateMutation.isPending}
+          disabled={updateMutation.isPending}
+          icon={<Save className="w-3.5 h-3.5" />}
+        >
+          <span>{t('admin.promos.saveEditBtn')}</span>
+        </Button>
+      </div>
+    ) : !redemptionsPromo && activeTab !== 'list' ? (
+      <div className="flex items-center gap-2.5">
+        <Button
+          type="button"
+          variant="secondary"
+          className="flex-1"
+          disabled={createMutation.isPending}
+          onClick={() => setActiveTab('list')}
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          type="submit"
+          form="admin-promo-create-form"
+          variant="primary"
+          className="flex-1"
+          loading={createMutation.isPending}
+          disabled={createMutation.isPending}
+        >
+          {activeTab === 'bulk' ? (
+            <Layers className="w-3.5 h-3.5" />
+          ) : (
+            <Plus className="w-3.5 h-3.5" />
+          )}
+          <span>
+            {activeTab === 'bulk'
+              ? t('admin.promos.createBulkBtn')
+              : t('admin.promos.createSingleBtn')}
+          </span>
+        </Button>
+      </div>
+    ) : undefined;
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={isPromoFormBusy}
       maxWidth="2xl"
       title={t('admin.promos.title')}
       subtitle={t('admin.promos.subtitle')}
@@ -481,6 +540,7 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
           <Ticket />
         </IconTile>
       }
+      footer={modalFooter}
     >
       <div className="space-y-4">
         {/* Sub-view 1: Redemptions Viewer */}
@@ -559,7 +619,7 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
           </div>
         ) : editingPromo ? (
           /* Sub-view 2: Edit Limits & Expiry */
-          <form onSubmit={handleSaveEdit} className="space-y-3.5">
+          <form id="admin-promo-edit-form" onSubmit={handleSaveEdit} className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <Button
                 type="button"
@@ -679,26 +739,6 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
                 <Switch checked={editFirstPurchaseOnly} onChange={setEditFirstPurchaseOnly} />
               </Card>
             )}
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setEditingPromo(null)}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={updateMutation.isPending}
-                icon={<Save className="w-3.5 h-3.5" />}
-              >
-                <span>{t('admin.promos.saveEditBtn')}</span>
-              </Button>
-            </div>
           </form>
         ) : (
           /* Main View: KPI + Mode Switch + List / Create Forms */
@@ -1039,7 +1079,11 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
               </div>
             ) : (
               /* Single Create or Bulk Generate Form */
-              <form onSubmit={handleCreateSubmit} className="space-y-3.5">
+              <form
+                id="admin-promo-create-form"
+                onSubmit={handleCreateSubmit}
+                className="space-y-3.5"
+              >
                 {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
 
                 {activeTab === 'bulk' && generatedBulkCodes.length > 0 && (
@@ -1249,34 +1293,6 @@ export const PromosModal: React.FC<PromosModalProps> = ({ isOpen, onClose, onNot
                     <Switch checked={firstPurchaseOnly} onChange={setFirstPurchaseOnly} />
                   </Card>
                 )}
-
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setActiveTab('list')}
-                  >
-                    {t('common.cancel')}
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    loading={createMutation.isPending}
-                  >
-                    {activeTab === 'bulk' ? (
-                      <Layers className="w-3.5 h-3.5" />
-                    ) : (
-                      <Plus className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {activeTab === 'bulk'
-                        ? t('admin.promos.createBulkBtn')
-                        : t('admin.promos.createSingleBtn')}
-                    </span>
-                  </Button>
-                </div>
               </form>
             )}
           </>

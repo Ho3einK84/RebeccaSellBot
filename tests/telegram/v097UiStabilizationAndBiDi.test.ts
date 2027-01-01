@@ -240,16 +240,16 @@ describe('v0.9.7 Fix #1: USDT Pricing Controls Moved to Packages Menu with Clear
 });
 
 describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Rendering', () => {
-  it('renders menu, OS list, and app detail in valid Rich HTML with <blockquote> and zero duplicate OS emojis', async () => {
+  it('renders menu, OS list, and app detail in valid minimal Rich HTML with <blockquote>, clean BiDi em-dash counts, and zero OS/clutter emojis', async () => {
     const realTs = new TranslationService();
     const tutorialService = new TutorialService(realTs);
     const replies: Array<{ text: string; parseMode?: string; markup?: unknown }> = [];
 
-    const makeCtx = (match?: RegExpMatchArray) =>
+    const makeCtx = (locale: 'fa' | 'en', match?: RegExpMatchArray) =>
       ({
-        from: { id: 42, language_code: 'fa' },
+        from: { id: 42, language_code: locale },
         chat: { id: 42, type: 'private' },
-        userLocale: 'fa',
+        userLocale: locale,
         session: {},
         match,
         answerCallbackQuery: vi.fn(async () => true),
@@ -266,14 +266,26 @@ describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Renderi
         },
       }) as unknown as MenuContext;
 
-    // 1. Tutorials Menu
-    await renderTutorialsMenu(makeCtx());
-    expect(replies[0]?.parseMode).toBe('HTML');
-    expect(validateTelegramHtml(replies[0]!.text).valid).toBe(true);
-    expect(replies[0]!.text).toContain('<blockquote>');
-    expect(replies[0]!.text).toContain('<b>آموزش اتصال</b>');
+    const disallowedTutorialEmojis = /(?:🤖|🍎|🪟|💻|📘|📱|📲|⭐|📋|💡|⬇️|⚡)/u;
 
-    // 2. OS & App Detail via registered routes
+    // 1. Tutorials Menu (FA)
+    await renderTutorialsMenu(makeCtx('fa'));
+    const menuReply = replies[0]!;
+    expect(menuReply.parseMode).toBe('HTML');
+    expect(validateTelegramHtml(menuReply.text).valid).toBe(true);
+    expect(menuReply.text).toContain('<blockquote>');
+    expect(menuReply.text).toContain('<b>آموزش اتصال</b>');
+    // Uses RLM-anchored em-dash instead of middle dot `·` so Persian digits never merge into `۴۰` / `۵۰`
+    expect(menuReply.text).toContain('\u200f — \u200f\u2067۴ اپلیکیشن\u2069');
+    expect(menuReply.text).not.toMatch(disallowedTutorialEmojis);
+    const menuButtons = extractButtonTexts(menuReply.markup);
+    expect(menuButtons).toContain('اندروید (Android)');
+    expect(menuButtons).toContain('آیفون (iOS)');
+    expect(menuButtons).toContain('ویندوز (Windows)');
+    expect(menuButtons).toContain('مک (macOS)');
+    expect(menuButtons.every((b) => !disallowedTutorialEmojis.test(b))).toBe(true);
+
+    // 2. OS & App Detail via registered routes (FA)
     const handlers: Array<{
       pattern: string | RegExp;
       fn: (ctx: MenuContext) => Promise<void>;
@@ -294,14 +306,20 @@ describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Renderi
     expect(osHandler).toBeTruthy();
     expect(appHandler).toBeTruthy();
 
-    await osHandler!.fn(makeCtx('tut:os:android'.match(osHandler!.pattern as RegExp)!));
+    await osHandler!.fn(makeCtx('fa', 'tut:os:android'.match(osHandler!.pattern as RegExp)!));
     const osReply = replies[1]!;
     expect(osReply.parseMode).toBe('HTML');
     expect(validateTelegramHtml(osReply.text).valid).toBe(true);
     expect(osReply.text).toContain('<blockquote>');
     expect(osReply.text).toContain('آموزش اتصال › اندروید (Android)');
+    expect(osReply.text).not.toMatch(disallowedTutorialEmojis);
+    expect(extractButtonTexts(osReply.markup).every((b) => !disallowedTutorialEmojis.test(b))).toBe(
+      true
+    );
 
-    await appHandler!.fn(makeCtx('tut:app:android_happ'.match(appHandler!.pattern as RegExp)!));
+    await appHandler!.fn(
+      makeCtx('fa', 'tut:app:android_happ'.match(appHandler!.pattern as RegExp)!)
+    );
     const appReply = replies[2]!;
     expect(appReply.parseMode).toBe('HTML');
     expect(validateTelegramHtml(appReply.text).valid).toBe(true);
@@ -309,9 +327,54 @@ describe('v0.9.7 Fix #2: Connection Tutorials Full Richtext / Blockquote Renderi
     expect(appReply.text).toContain('<b>Happ</b>');
     expect(appReply.text).toContain('آموزش اتصال › اندروید (Android)');
     expect(appReply.text).toContain('مراحل نصب و اتصال');
-    // Must NOT repeat 🤖 emoji on both header and platform subtitle
-    const robotCount = (appReply.text.match(/🤖/gu) ?? []).length;
-    expect(robotCount).toBe(1);
+    expect(appReply.text).not.toMatch(disallowedTutorialEmojis);
+    const appButtons = extractButtonTexts(appReply.markup);
+    expect(appButtons).toContain('دانلود و نصب اپلیکیشن');
+    expect(appButtons).toContain('اتصال هوشمند در مینی‌اپ');
+    expect(appButtons.every((b) => !disallowedTutorialEmojis.test(b))).toBe(true);
+
+    // 3. Non-recommended app (iOS V2Box) omits recommended subtitle cleanly
+    await appHandler!.fn(makeCtx('fa', 'tut:app:ios_v2box'.match(appHandler!.pattern as RegExp)!));
+    const v2boxReply = replies[3]!;
+    expect(validateTelegramHtml(v2boxReply.text).valid).toBe(true);
+    expect(v2boxReply.text).toContain('<b>V2Box</b>');
+    expect(v2boxReply.text).not.toContain('پیشنهادی');
+    expect(v2boxReply.text).not.toMatch(disallowedTutorialEmojis);
+
+    // 4. English locale also stays minimal and emoji-free across menu, OS, and detail
+    await renderTutorialsMenu(makeCtx('en'));
+    const enMenu = replies[4]!;
+    expect(validateTelegramHtml(enMenu.text).valid).toBe(true);
+    expect(enMenu.text).toContain('• <b>Android</b> — 4 apps');
+    expect(enMenu.text).not.toMatch(disallowedTutorialEmojis);
+    expect(extractButtonTexts(enMenu.markup)).toEqual(
+      expect.arrayContaining(['Android', 'iOS', 'Windows', 'macOS'])
+    );
+    expect(extractButtonTexts(enMenu.markup).every((b) => !disallowedTutorialEmojis.test(b))).toBe(
+      true
+    );
+
+    // 5. Empty tutorials state renders valid minimal HTML without emojis
+    const disabledTs = {
+      ...realTs,
+      get: (k: string, loc?: string, params?: Record<string, string | number>) =>
+        realTs.get(k, loc, params),
+      resolveLocale: (loc?: string | null) => realTs.resolveLocale(loc),
+      getSetting: (k: string, fb = '') => (k === 'device_tutorials_enabled' ? 'false' : fb),
+      getSettingBool: (k: string, fb = false) => (k === 'device_tutorials_enabled' ? false : fb),
+    } as unknown as TranslationService;
+    const emptyCtx = {
+      ...makeCtx('fa'),
+      services: {
+        translationService: disabledTs,
+        tutorialService: new TutorialService(disabledTs),
+      },
+    } as unknown as MenuContext;
+    await renderTutorialsMenu(emptyCtx);
+    const emptyReply = replies[5]!;
+    expect(validateTelegramHtml(emptyReply.text).valid).toBe(true);
+    expect(emptyReply.text).toContain('<blockquote>');
+    expect(emptyReply.text).not.toMatch(disallowedTutorialEmojis);
   });
 });
 

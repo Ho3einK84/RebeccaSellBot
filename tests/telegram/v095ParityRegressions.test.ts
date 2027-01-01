@@ -239,13 +239,19 @@ describe('v0.9.5 Telegram ↔ WebApp parity & regressions', () => {
       expect(handled).toBe(true);
     }
 
-    // No "Aurora" string leaks into Telegram tutorials buttons/screens
+    // No "Aurora" string leaks or OS emojis into Telegram tutorials buttons/screens
     const allButtonLabels = renderedMarkups.flatMap((m) => {
       const kb = m as { inline_keyboard?: Array<Array<{ text?: string }>> } | undefined;
       return (kb?.inline_keyboard ?? []).flat().map((b) => b.text ?? '');
     });
     expect(allButtonLabels.some((lbl) => /aurora/i.test(lbl))).toBe(false);
     expect(renderedTexts.some((txt) => /aurora/i.test(txt))).toBe(false);
+    const tutorialAdminRender = renderedTexts.find((txt) =>
+      txt.includes('مدیریت آموزش اتصال دستگاه‌ها')
+    );
+    expect(tutorialAdminRender).toBeTruthy();
+    expect(tutorialAdminRender).not.toMatch(/[🤖🍎🪟💻]/u);
+    expect(allButtonLabels.some((lbl) => /[🤖🍎🪟💻]/u.test(lbl))).toBe(false);
 
     // Telegram Global Audit Log renders admin_delete_panel_service cleanly without raw escaped underscores
     const auditRender = renderedTexts.find((txt) => txt.includes('لاگ ممیزی سراسری'));

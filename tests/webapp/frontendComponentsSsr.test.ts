@@ -962,6 +962,9 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     expect(modulesFaHtml).toContain('به‌زودی');
     expect(modulesFaHtml).not.toContain('۱۷ ابزار فعال');
     expect(modulesFaHtml).not.toContain('۴ بخش در ربات');
+    // Regression guard: ModulesTab uses flex gap (not Tailwind v4 `:where(.space-y-*)`) so `h3.m-0` never collapses header-to-card spacing
+    expect(modulesFaHtml).toContain('flex flex-col gap-3');
+    expect(modulesFaHtml).not.toMatch(/class="[^"]*space-y-[^"]*"><h3[^>]*\bm-0\b/);
 
     // Unified single-signal module status priority (alert > active > muted)
     const statusMap = resolveModuleStatuses(

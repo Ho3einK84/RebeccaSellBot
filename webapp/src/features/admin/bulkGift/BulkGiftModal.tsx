@@ -367,6 +367,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
     <Modal
       isOpen={isOpen}
       onClose={onClose}
+      busy={createMutation.isPending}
       maxWidth="lg"
       title={t('admin.bulkGift.title')}
       subtitle={t('admin.bulkGift.subtitle')}
@@ -374,6 +375,55 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
         <IconTile tone="accent" size="sm">
           <Gift />
         </IconTile>
+      }
+      footer={
+        tab === 'create' ? (
+          confirmLaunch ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="rounded-ctl border border-warn/30 bg-warn-soft/75 px-3 py-2 flex flex-col gap-0.5 text-start">
+                <div className="text-xs font-semibold text-ink">
+                  {t('admin.bulkGift.confirmTitle', {
+                    reward: formatReward(parsedGb ?? 0, parsedDays ?? 0),
+                    configs: formatNumber(preview?.configCount ?? 0),
+                  })}
+                </div>
+                <p className="text-[11px] text-ink-soft m-0">{t('admin.bulkGift.confirmHint')}</p>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="flex-1"
+                  disabled={createMutation.isPending}
+                  onClick={() => setConfirmLaunch(false)}
+                >
+                  {t('common.cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="flex-1"
+                  loading={createMutation.isPending}
+                  onClick={handleLaunch}
+                  icon={<Rocket className="w-3.5 h-3.5 shrink-0" />}
+                >
+                  <span>{t('admin.bulkGift.launchBtn')}</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="primary"
+              block
+              disabled={!canLaunch}
+              onClick={() => setConfirmLaunch(true)}
+              icon={<Rocket className="w-4 h-4 shrink-0" />}
+            >
+              <span>{t('admin.bulkGift.reviewAndLaunchBtn')}</span>
+            </Button>
+          )
+        ) : undefined
       }
     >
       <div className="space-y-4 text-start">
@@ -513,7 +563,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                         setPanelId(e.target.value);
                         setServiceId('');
                       }}
-                      className="w-full h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-xs text-ink rs-focus"
+                      className="w-full h-10 sm:h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink rs-focus"
                     >
                       <option value="">{t('admin.bulkGift.allPanels')}</option>
                       {panels.map((p) => (
@@ -535,7 +585,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                           setConfirmLaunch(false);
                           setServiceId(e.target.value);
                         }}
-                        className="w-full h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-xs text-ink rs-focus"
+                        className="w-full h-10 sm:h-9 px-2.5 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink rs-focus"
                       >
                         <option value="">{t('admin.bulkGift.allServices')}</option>
                         {selectedPanel.services.map((svc) => (
@@ -615,7 +665,7 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
                 value={notifyMessage}
                 onChange={(e) => setNotifyMessage(e.target.value)}
                 placeholder={t('admin.bulkGift.notifyPlaceholder')}
-                className="w-full p-3 rounded-ctl border border-line bg-surface-2 text-xs text-ink leading-relaxed rs-focus resize-y"
+                className="w-full p-3 rounded-ctl border border-line bg-surface-2 text-base sm:text-xs text-ink leading-relaxed rs-focus resize-y"
               />
             </div>
 
@@ -623,52 +673,6 @@ export const BulkGiftModal: React.FC<BulkGiftModalProps> = ({ isOpen, onClose, o
               <p className="text-[11px] text-ink-muted m-0">
                 {t('admin.bulkGift.amountRequiredHint')}
               </p>
-            )}
-
-            {confirmLaunch ? (
-              <AlertBanner tone="warn">
-                <div className="space-y-2.5">
-                  <div className="text-xs font-semibold">
-                    {t('admin.bulkGift.confirmTitle', {
-                      reward: formatReward(parsedGb ?? 0, parsedDays ?? 0),
-                      configs: formatNumber(preview?.configCount ?? 0),
-                    })}
-                  </div>
-                  <p className="text-[11px] m-0 opacity-90">{t('admin.bulkGift.confirmHint')}</p>
-                  <div className="flex items-center justify-end gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setConfirmLaunch(false)}
-                    >
-                      {t('common.cancel')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="primary"
-                      loading={createMutation.isPending}
-                      onClick={handleLaunch}
-                      icon={<Rocket className="w-3.5 h-3.5 shrink-0" />}
-                    >
-                      <span>{t('admin.bulkGift.launchBtn')}</span>
-                    </Button>
-                  </div>
-                </div>
-              </AlertBanner>
-            ) : (
-              <Button
-                type="button"
-                variant="primary"
-                size="md"
-                block
-                disabled={!canLaunch}
-                onClick={() => setConfirmLaunch(true)}
-              >
-                <Rocket className="w-4 h-4 shrink-0" />
-                <span>{t('admin.bulkGift.reviewAndLaunchBtn')}</span>
-              </Button>
             )}
           </div>
         ) : (
