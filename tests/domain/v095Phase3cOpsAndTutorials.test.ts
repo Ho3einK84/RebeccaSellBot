@@ -127,9 +127,11 @@ describe('v0.9.5 Phase 3C — Telegram Report Group, Daily Report & Device Tutor
       expect(okPurchase).toBe(true);
       expect(sendMessage).toHaveBeenCalledWith(
         '-100999888777',
-        expect.stringContaining('u\\_demo\\_1'),
+        expect.stringContaining('`u_demo_1`'),
         expect.objectContaining({ message_thread_id: 101 })
       );
+      const purchaseText = String((sendMessage.mock.calls[0] as unknown[])[1]);
+      expect(purchaseText).not.toContain('u\\_demo\\_1');
 
       const okAddon = await svc.notifyRenewalOrAddon({
         telegramId: 555001,

@@ -85,7 +85,9 @@ export function registerAdminReportGroupAndTutorialRoutes(
         | undefined;
 
       const hasExplicitTopicIds =
+        body.topics !== null &&
         body.topics !== undefined &&
+        typeof body.topics === 'object' &&
         Object.values(body.topics).some((v) => typeof v === 'number' && v > 0);
       const hasAnyTopicConfigured = Object.values(updated.topics).some((v) => v !== null);
       const chatChangedToNewGroup = Boolean(updated.chatId) && updated.chatId !== before.chatId;

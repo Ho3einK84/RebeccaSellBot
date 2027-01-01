@@ -612,18 +612,20 @@ function firstDefined(
 
 function interpolate(value: string, params?: Record<string, string | number>): string {
   if (!params) return value;
-  let rendered = value;
-  for (const [key, param] of Object.entries(params)) {
-    const replacement = String(param);
-    // Older persisted copy placed subscription URLs in inline-code markers.
-    // A Markdown link must not be wrapped in code, otherwise Telegram renders
-    // the literal text instead of a tappable full URL.
-    if (key === 'sub_url' && replacement.startsWith('[https://')) {
-      rendered = rendered.replaceAll('`{' + key + '}`', replacement);
+  return value.replace(/`\{sub_url\}`|\{([a-z0-9_]+)\}/giu, (match, key?: string) => {
+    if (match === '`{sub_url}`') {
+      if (!Object.prototype.hasOwnProperty.call(params, 'sub_url')) return match;
+      const replacement = String(params.sub_url);
+      // Older persisted copy placed subscription URLs in inline-code markers.
+      // A Markdown link must not be wrapped in code, otherwise Telegram renders
+      // the literal text instead of a tappable full URL.
+      return replacement.startsWith('[https://') ? replacement : `\`${replacement}\``;
     }
-    rendered = rendered.replaceAll(`{${key}}`, replacement);
-  }
-  return rendered;
+    if (key && Object.prototype.hasOwnProperty.call(params, key)) {
+      return String(params[key]);
+    }
+    return match;
+  });
 }
 
 export function templatePlaceholders(value: string): string[] {

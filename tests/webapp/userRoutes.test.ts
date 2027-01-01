@@ -344,7 +344,7 @@ describe('WebApp User Routes (/api/user/*)', () => {
       expect(res.statusCode).toBe(201);
       const body = res.json();
       expect(body.checkoutId).toBe('co_test_123');
-      expect(body.name).toBe('10 GB (30 days)');
+      expect(body.name).toBe('۱۰ گیگابایت · ۳۰ روز');
       expect(body.gb).toBe(10);
       expect(body.days).toBe(30);
       expect(body.price).toBe(50_000);

@@ -1918,7 +1918,7 @@ export const FA_TEXTS: Record<string, string> = {
     'ForApp یک برنامهٔ رایگان و متن‌باز اندروید (erfjab/forapp) است که روی گوشی دارای سیم‌کارت پیامک بانکی نصب می‌شود. برای هر فاکتور کارت‌به‌کارت یک مبلغ یکتا ساخته می‌شود و به‌محض دریافت پیامک واریز، کیف پول کاربر بدون نیاز به ارسال عکس رسید به‌صورت خودکار شارژ می‌گردد.',
   admin_forapp_guide_steps_title: 'مراحل سادهٔ راه‌اندازی',
   admin_forapp_guide_steps_body:
-    '۱. *نصب اپ:* نسخهٔ اندروید ForApp را از مخزن گیت‌هاب نصب کرده و دسترسی خواندن پیامک را بدهید.\n۲. *ساخت مقصد:* یک «مقصد تازه» از نوع *وبهوک (Webhook)* بسازید و آدرس Webhook پایین را وارد کنید.\n۳. *کلید API:* از صفحهٔ قبل کلید `X-API-Key` بسازید و در فیلد «کلید API» برنامه قرار دهید (متد `POST`، بدنهٔ `JSON` و هدرهای پیش‌فرض را تغییر ندهید).\n۴. *تست و فعال‌سازی:* بانک‌های مورد نظر را انتخاب و تست اتصال بزنید، سپس ForApp را در ربات فعال کنید.',
+    '۱. *نصب اپ:* نسخهٔ اندروید ForApp را از مخزن گیت‌هاب نصب کرده و دسترسی خواندن پیامک را بدهید.\n۲. *ساخت مقصد:* یک «مقصد تازه» از نوع *وبهوک (Webhook)* بسازید و آدرس Webhook پایین را وارد کنید.\n۳. *کلید \u2068API\u2069:*\u200f از صفحهٔ قبل کلید `X-API-Key` بسازید و در فیلد «کلید API» برنامه قرار دهید (متد `POST`، بدنهٔ `JSON` و هدرهای پیش‌فرض را تغییر ندهید).\n۴. *تست و فعال‌سازی:* بانک‌های مورد نظر را انتخاب و تست اتصال بزنید، سپس ForApp را در ربات فعال کنید.',
   admin_forapp_webhook_url_label: 'آدرس Webhook',
   admin_forapp_api_key_label: 'کلید X-API-Key',
   admin_forapp_expiry_label: 'مهلت انقضای فاکتور',
@@ -1952,7 +1952,7 @@ export const FA_TEXTS: Record<string, string> = {
   admin_forapp_open_unmatched_button: '🔎 بررسی و جزئیات',
   admin_forapp_key_rotated_title: 'کلید جدید ForApp ساخته شد',
   admin_forapp_key_rotated_body:
-    'این کلید را در تنظیمات اپلیکیشن ForApp (هدر `X-API-Key`) وارد کنید:\n\n🔑 کلید:\n`{api_key}`\n\n🌐 آدرس Webhook:\n`{webhook_url}`',
+    'این کلید را در تنظیمات اپلیکیشن ForApp (هدر `X-API-Key`) وارد کنید:\n\n🔑 کلید:\n`{api_key}`\n\n🌐 آدرس \u2068Webhook\u2069:\u200f\n`{webhook_url}`',
   admin_forapp_expiry_prompt: 'مهلت اعتبار فاکتورهای ForApp را به دقیقه وارد کنید (بین ۵ تا ۱۲۰):',
   admin_forapp_expiry_invalid: '⚠️ لطفاً عددی بین ۵ تا ۱۲۰ دقیقه وارد کنید.',
   admin_forapp_webhook_missing_hint: 'ابتدا دامنهٔ HTTPS مینی‌اپ را تنظیم کنید',
@@ -2037,7 +2037,7 @@ export const FA_TEXTS: Record<string, string> = {
   admin_nowpayments_expiry_prompt:
     'مهلت انقضای فاکتور NOWPayments را به دقیقه وارد کنید (۱۰ تا ۱۴۴۰):',
   admin_nowpayments_test_ok: 'اتصال NOWPayments برقرار است · نرخ دلار: {rate}',
-  admin_nowpayments_test_failed: 'خطا در اتصال NOWPayments: {reason}',
+  admin_nowpayments_test_failed: 'خطا در اتصال \u2068NOWPayments\u2069:\u200f {reason}',
   admin_nowpayments_rejected_title: 'هشدار امنیتی IPN درگاه NOWPayments',
   admin_nowpayments_rejected_amount:
     'مبلغ دریافت‌شده با فاکتور سفارش مطابقت نداشت و تسویه رد شد (نیاز به بررسی دستی).',
@@ -2141,7 +2141,7 @@ export const FA_TEXTS: Record<string, string> = {
   admin_gift_notify_none: 'بدون پیام (اعمال بی‌صدا)',
   admin_gift_builder_hint:
     'هر سرویس در یک کمپین حداکثر یک‌بار هدیه می‌گیرد؛ سرویس‌های در انتظار اتصال از طریق مدت شروع تنظیم می‌شوند.',
-  admin_gift_set_gb_button: '📦 تنظیم حجم (+GB)',
+  admin_gift_set_gb_button: '📦 تنظیم حجم (+گیگ)',
   admin_gift_set_days_button: '⏳ تنظیم زمان (+روز)',
   admin_gift_filter_button: '🖥 فیلتر پنل/سرویس',
   admin_gift_notify_button: '✉️ پیام اطلاع‌رسانی',
@@ -2164,7 +2164,7 @@ export const FA_TEXTS: Record<string, string> = {
   admin_gift_prompt_message:
     'متن پیام اطلاع‌رسانی برای صاحب سرویس را ارسال کنید (برای ارسال بدون پیام، `-` بفرستید):',
   admin_gift_amount_required:
-    '⚠️ حداقل یکی از مقادیر حجم (+GB) یا زمان (+روز) باید بزرگ‌تر از صفر باشد.',
+    '⚠️ حداقل یکی از مقادیر حجم (+گیگ) یا زمان (+روز) باید بزرگ‌تر از صفر باشد.',
   admin_gift_empty_audience: '⚠️ هیچ سرویسی مطابق با فیلتر انتخاب‌شده یافت نشد.',
   admin_gift_confirm_title: 'تأیید نهایی کمپین هدیه',
   admin_gift_confirm_footer:

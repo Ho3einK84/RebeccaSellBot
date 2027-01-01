@@ -803,14 +803,19 @@ export function registerUserShopRoutes(
               code: 'CONFIG_UNLIMITED_CANNOT_ADD_GB',
             });
           }
-        } else if (
-          renewConfig!.panelStatus !== 'on_hold' &&
-          (!renewConfig!.panelExpire || renewConfig!.panelExpire <= 0)
-        ) {
-          return reply.code(409).send({
-            error: 'Never-expiring config cannot add extra days',
-            code: 'CONFIG_NEVER_EXPIRES_CANNOT_ADD_DAYS',
-          });
+        } else {
+          const hasFiniteOnHold =
+            renewConfig!.panelStatus === 'on_hold' &&
+            typeof renewConfig!.panelOnHoldExpireDuration === 'number' &&
+            renewConfig!.panelOnHoldExpireDuration > 0;
+          const hasFiniteExpire =
+            typeof renewConfig!.panelExpire === 'number' && renewConfig!.panelExpire > 0;
+          if (!hasFiniteOnHold && !hasFiniteExpire) {
+            return reply.code(409).send({
+              error: 'Never-expiring config cannot add extra days',
+              code: 'CONFIG_NEVER_EXPIRES_CANNOT_ADD_DAYS',
+            });
+          }
         }
         let addonQuote;
         try {

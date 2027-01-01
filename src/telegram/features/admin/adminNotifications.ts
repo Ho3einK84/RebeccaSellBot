@@ -24,7 +24,10 @@ import {
   tForLocale,
   tmForLocale,
 } from '../../locale.js';
-import { formatTelegramConfigRef } from '../../../domain/services/TelegramFormatting.js';
+import {
+  formatTelegramConfigRef,
+  resolveBilingualLabel,
+} from '../../../domain/services/TelegramFormatting.js';
 
 export interface AdminNotificationServices {
   userService: UserService;
@@ -1265,7 +1268,7 @@ export async function sendAdminConfigRenewNotification(
             gb: localizedNumberForLocale(params.gbAmount, locale),
             days: localizedNumberForLocale(params.durationDays, locale),
           })
-        : params.packageName;
+        : resolveBilingualLabel(params.packageName, locale);
     const serviceRef = formatTelegramConfigRef(params.configUsername, params.userLabel);
     const fields: Array<{ label: string; value: string }> = [
       {
@@ -1290,10 +1293,16 @@ export async function sendAdminConfigRenewNotification(
     const text = buildUserScreen({
       emoji: '🔄',
       title: tForLocale(ts, locale, 'admin_renew_user_notice_title'),
-      subtitle: tmForLocale(ts, locale, 'admin_renew_user_notice_body', {
-        service: serviceRef,
-        package: escapeTelegramMarkdown(resolvedPackageName),
-      }),
+      subtitle: tmForLocale(
+        ts,
+        locale,
+        'admin_renew_user_notice_body',
+        {
+          service: serviceRef,
+          package: resolvedPackageName,
+        },
+        ['service']
+      ),
       sections: [{ fields }],
       direction: locale === 'fa' ? 'rtl' : 'ltr',
     });

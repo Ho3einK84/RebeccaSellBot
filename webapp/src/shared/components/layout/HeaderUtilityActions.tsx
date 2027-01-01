@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useContext } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { Sun, Moon, Globe, RefreshCw } from 'lucide-react';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useTheme } from '@/shared/theme/ThemeContext.js';
@@ -25,11 +26,13 @@ export const HeaderUtilityActions: React.FC<HeaderUtilityActionsProps> = ({
   const { t, locale, languageSelectionEnabled, setLocale } = useLanguage();
   const { isDark, toggleTheme } = useTheme();
   const { notify } = useToast();
+  const queryClient = useContext(QueryClientContext);
 
   const handleToggleLanguage = async () => {
     const next = locale === 'fa' ? 'en' : 'fa';
     const ok = await setLocale(next);
     if (ok) {
+      void queryClient?.invalidateQueries({ queryKey: ['user'] });
       notify(t('common.langChangeSuccess', undefined, next), 'success');
     } else {
       notify(t('common.langChangeFailed'), 'error');

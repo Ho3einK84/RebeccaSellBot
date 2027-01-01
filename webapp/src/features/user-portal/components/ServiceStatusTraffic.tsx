@@ -236,7 +236,7 @@ export function getServiceExpiryInfo(
     };
   }
 
-  if (panelExpire === null || panelExpire === undefined) {
+  if (panelExpire === null || panelExpire === undefined || panelExpire <= 0) {
     return {
       isExpired: false,
       remainingText: '—',

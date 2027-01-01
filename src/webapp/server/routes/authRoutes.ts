@@ -250,7 +250,7 @@ export function registerAuthRoutes(
             validated.user.first_name ?? null,
             validated.user.last_name ?? null,
             referralCode,
-            resolveObservedLocale(validated.user.language_code, defaultLocale),
+            observedLocale,
             referralCode ? 'webapp_referral' : 'webapp'
           );
         } catch {
@@ -274,7 +274,7 @@ export function registerAuthRoutes(
       });
 
       const userLocale = await options.userService.getLocale(telegramId);
-      const locale = userLocale ?? defaultLocale;
+      const locale = languageSelectionEnabled ? (userLocale ?? defaultLocale) : defaultLocale;
 
       const appVersion = getAppVersionInfo();
       const isSilentRefresh =

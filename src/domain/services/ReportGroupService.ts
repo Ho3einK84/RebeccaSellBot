@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, isNull, lt, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { getDb } from '../../infra/db.js';
 import {
   forappDeposits,
@@ -22,6 +22,15 @@ import {
   unifiedOpsChatId,
 } from './FeatureSettings.js';
 import type { TranslationService } from './TranslationService.js';
+import {
+  bidiAuto,
+  bidiLtr,
+  escapeTelegramMarkdown,
+  formatPersianLines,
+  joinRtlSegments,
+  resolveBilingualLabel,
+  sanitizeTelegramInlineCode,
+} from './TelegramFormatting.js';
 
 export type ReportTopicKey =
   'purchases' | 'renewals' | 'receipts' | 'errors' | 'backups' | 'daily_report';
@@ -349,8 +358,31 @@ export function resolveDailyReportWindow(
   return { dateLabel: dateStr, windowStart, windowEnd, prevStart, prevEnd };
 }
 
-function escapeMd(raw: string): string {
-  return raw.replace(/([_*`[\]])/gu, '\\$1');
+function formatPersianReportPackageName(raw: string): string {
+  const resolved = resolveBilingualLabel(raw, 'fa');
+  const nf = new Intl.NumberFormat('fa-IR');
+  const addonGb = /^\+\s*(\d+(?:\.\d+)?)\s*GB$/iu.exec(resolved);
+  if (addonGb) {
+    return escapeTelegramMarkdown(`+${nf.format(Number(addonGb[1]))} گیگابایت`);
+  }
+  const addonDays = /^\+\s*(\d+)\s*Days?$/iu.exec(resolved);
+  if (addonDays) {
+    return escapeTelegramMarkdown(`+${nf.format(Number(addonDays[1]))} روز`);
+  }
+  const customPlan = /^(\d+(?:\.\d+)?)\s*GB\s*\((\d+)\s*days?\)$/iu.exec(resolved);
+  if (customPlan) {
+    return escapeTelegramMarkdown(
+      joinRtlSegments([
+        `${nf.format(Number(customPlan[1]))} گیگابایت`,
+        `${nf.format(Number(customPlan[2]))} روز`,
+      ])
+    );
+  }
+  return escapeTelegramMarkdown(resolved);
+}
+
+function isolateMaskedCards(raw: string): string {
+  return raw.replace(/(••••\s*\d{4})/gu, '\u2066$1\u2069');
 }
 
 export class ReportGroupService {
@@ -844,10 +876,14 @@ export class ReportGroupService {
             paused: 'متوقف',
             unconfigured: 'تنظیم‌نشده',
           }[cfg.mode];
+    const safeChatId = sanitizeTelegramInlineCode(cfg.chatId);
+    const safeModeLabel = escapeTelegramMarkdown(modeLabel);
     const message =
       resolvedLocale === 'en'
-        ? `✅ *Report Group & Backup Connection OK*\n\n• Destination: \`${cfg.chatId}\`\n• Mode: *${modeLabel}*`
-        : `✅ *تست اتصال گروه گزارش و بکاپ موفق بود*\n\n• مقصد: \`${cfg.chatId}\`\n• حالت فعلی: *${modeLabel}*`;
+        ? `✅ *Report Group & Backup Connection OK*\n\n• Destination: \`${safeChatId}\`\n• Mode: *${safeModeLabel}*`
+        : formatPersianLines(
+            `✅ *تست اتصال گروه گزارش و بکاپ موفق بود*\n\n• مقصد: \`${safeChatId}\`\n• حالت فعلی: *${safeModeLabel}*`
+          );
     try {
       await this.transport.sendMessage(cfg.chatId, message, {
         parse_mode: 'Markdown',
@@ -888,10 +924,14 @@ export class ReportGroupService {
         ? 'en'
         : 'fa');
     const threadId = cfg.topics[topic] ?? undefined;
+    const safeTopic = sanitizeTelegramInlineCode(topic);
+    const safeThread = sanitizeTelegramInlineCode(threadId ?? 'General');
     const text =
       resolvedLocale === 'en'
-        ? `✅ *Report Group Connection Test*\n\n• Topic: \`${topic}\`\n• Thread ID: \`${threadId ?? 'General'}\``
-        : `✅ *تست اتصال گروه گزارش*\n\n• تاپیک: \`${topic}\`\n• Thread ID: \`${threadId ?? 'General'}\``;
+        ? `✅ *Report Group Connection Test*\n\n• Topic: \`${safeTopic}\`\n• Thread ID: \`${safeThread}\``
+        : formatPersianLines(
+            `✅ *تست اتصال گروه گزارش*\n\n• تاپیک: \`${safeTopic}\`\n• شناسهٔ تاپیک: \`${safeThread}\``
+          );
     try {
       await this.transport.sendMessage(cfg.chatId, text, {
         parse_mode: 'Markdown',
@@ -914,17 +954,21 @@ export class ReportGroupService {
     source: 'telegram' | 'webapp';
   }): Promise<boolean> {
     if (!this.isConfigured()) return false;
+    const nf = new Intl.NumberFormat('fa-IR');
     const durationText =
       event.durationHours && event.durationHours > 0
-        ? `${event.durationHours} ساعت`
-        : `${event.durationDays} روز`;
-    const text =
+        ? `${nf.format(event.durationHours)} ساعت`
+        : `${nf.format(event.durationDays)} روز`;
+    const volumeText = `${nf.format(event.gbAmount)} گیگابایت`;
+    const specSummary = joinRtlSegments([volumeText, durationText]);
+    const text = formatPersianLines(
       `🛍️ *خرید سرویس جدید*\n\n` +
-      `• کاربر: \`${event.telegramId}\`\n` +
-      `• سرویس: \`${escapeMd(event.configUsername)}\`\n` +
-      `• بسته: *${escapeMd(event.packageName)}* (${event.gbAmount} GB · ${durationText})\n` +
-      `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
-      `• کانال: \`${event.source}\``;
+        `• کاربر: \`${event.telegramId}\`\n` +
+        `• سرویس: \`${sanitizeTelegramInlineCode(event.configUsername)}\`\n` +
+        `• بسته: *${formatPersianReportPackageName(event.packageName)}* (${specSummary})\n` +
+        `• مبلغ: *${nf.format(event.amount)} تومان*\n` +
+        `• کانال: \`${sanitizeTelegramInlineCode(event.source)}\``
+    );
     const adminDmBtn = this.privateAdminLinkButton('🤖 مدیریت در پی‌وی ربات');
     return this.sendToTopic('purchases', text, adminDmBtn ? [[adminDmBtn]] : undefined);
   }
@@ -954,13 +998,14 @@ export class ReportGroupService {
       event.kind === 'renew_config' && event.durationHours
         ? `\n• مدت: *${event.durationHours.toLocaleString('fa-IR')} ساعت*`
         : '';
-    const text =
+    const text = formatPersianLines(
       `${heading}\n\n` +
-      `• کاربر: \`${event.telegramId}\`\n` +
-      `• سرویس: \`${escapeMd(event.configUsername)}\`\n` +
-      `• بسته/افزونه: *${escapeMd(event.packageName)}*${durationLine}\n` +
-      `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
-      `• کانال: \`${event.source}\``;
+        `• کاربر: \`${event.telegramId}\`\n` +
+        `• سرویس: \`${sanitizeTelegramInlineCode(event.configUsername)}\`\n` +
+        `• بسته/افزونه: *${formatPersianReportPackageName(event.packageName)}*${durationLine}\n` +
+        `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
+        `• کانال: \`${sanitizeTelegramInlineCode(event.source)}\``
+    );
     const adminDmBtn = this.privateAdminLinkButton('🤖 مدیریت در پی‌وی ربات');
     return this.sendToTopic('renewals', text, adminDmBtn ? [[adminDmBtn]] : undefined);
   }
@@ -979,13 +1024,16 @@ export class ReportGroupService {
     const cfg = this.getConfig();
     const threadId = cfg.topics.receipts ?? undefined;
     const dupLine = event.duplicateOfReceiptId
-      ? `\n⚠️ *احتمال رسید تکراری* (مشابه \`${event.duplicateOfReceiptId}\`)`
+      ? `\n⚠️ *احتمال رسید تکراری* (مشابه \`${sanitizeTelegramInlineCode(event.duplicateOfReceiptId)}\`)`
       : '';
-    const cardLine = event.cardSummary ? `\n• کارت مقصد: ${escapeMd(event.cardSummary)}` : '';
-    const caption =
-      `🧾 *رسید واریز جدید* (\`#${escapeMd(event.shortId)}\`)\n\n` +
-      `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
-      `• کاربر: \`${event.telegramId}\`${cardLine}${dupLine}`;
+    const cardLine = event.cardSummary
+      ? `\n• کارت مقصد: ${escapeTelegramMarkdown(isolateMaskedCards(event.cardSummary))}`
+      : '';
+    const caption = formatPersianLines(
+      `🧾 *رسید واریز جدید* (\`#${sanitizeTelegramInlineCode(event.shortId)}\`)\n\n` +
+        `• مبلغ: *${event.amount.toLocaleString('fa-IR')} تومان*\n` +
+        `• کاربر: \`${event.telegramId}\`${cardLine}${dupLine}`
+    );
 
     const buttons: ReportInlineButton[][] = [
       [
@@ -1050,7 +1098,7 @@ export class ReportGroupService {
     actionButtons?: ReportInlineButton[][];
   }): Promise<boolean> {
     if (!this.isConfigured()) return false;
-    const text = `🚨 *${escapeMd(event.title)}*\n\n${event.body}`;
+    const text = formatPersianLines(`🚨 *${escapeTelegramMarkdown(event.title)}*\n\n${event.body}`);
     const adminDmBtn = this.privateAdminLinkButton('🛠️ بررسی دستی در پی‌وی');
     const buttons: ReportInlineButton[][] | undefined =
       event.actionButtons ?? (adminDmBtn ? [[adminDmBtn]] : undefined);
@@ -1064,10 +1112,14 @@ export class ReportGroupService {
     error?: string;
   }): Promise<boolean> {
     if (!this.isConfigured()) return false;
-    const sizeMb = event.sizeBytes ? `${(event.sizeBytes / (1024 * 1024)).toFixed(2)} MB` : '—';
-    const text = event.success
-      ? `💾 *بکاپ دیتابیس تکمیل شد*\n\n• فایل: \`${escapeMd(event.fileName ?? 'backup')}\`\n• حجم: *${sizeMb}*`
-      : `🚨 *خطا در بکاپ خودکار*\n\n• جزئیات: \`${escapeMd((event.error ?? 'Unknown').slice(0, 180))}\``;
+    const sizeMb = event.sizeBytes
+      ? bidiLtr(`${(event.sizeBytes / (1024 * 1024)).toFixed(2)} MB`)
+      : '—';
+    const text = formatPersianLines(
+      event.success
+        ? `💾 *بکاپ دیتابیس تکمیل شد*\n\n• فایل: \`${sanitizeTelegramInlineCode(event.fileName ?? 'backup')}\`\n• حجم: *${sizeMb}*`
+        : `🚨 *خطا در بکاپ خودکار*\n\n• جزئیات: \`${sanitizeTelegramInlineCode((event.error ?? 'Unknown').slice(0, 180))}\``
+    );
     return this.sendToTopic('backups', text);
   }
 
@@ -1201,7 +1253,7 @@ export class ReportGroupService {
         .from(trialClaims)
         .where(
           and(
-            eq(trialClaims.status, 'completed'),
+            inArray(trialClaims.status, ['completed', 'converted']),
             gte(trialClaims.createdAt, windowStart),
             lt(trialClaims.createdAt, windowEnd)
           )
@@ -1302,7 +1354,8 @@ export class ReportGroupService {
       const pct = computePercentDelta(curr, prev);
       if (pct === null) return '';
       const sign = pct > 0 ? '+' : '';
-      return ` (${sign}${pct}%)`;
+      const token = `${sign}${pct}%`;
+      return locale === 'fa' ? ` (${bidiLtr(token)})` : ` (${token})`;
     };
 
     if (locale === 'en') {
@@ -1311,7 +1364,7 @@ export class ReportGroupService {
           ? metrics.topPackages
               .map(
                 (p, i) =>
-                  `${i + 1}. ${escapeMd(p.packageName)} — *${fmt(p.count)}* (${fmt(p.revenue)} Toman)`
+                  `${i + 1}. ${escapeTelegramMarkdown(resolveBilingualLabel(p.packageName, 'en'))} — *${fmt(p.count)}* (${fmt(p.revenue)} Toman)`
               )
               .join('\n')
           : '—';
@@ -1336,23 +1389,34 @@ export class ReportGroupService {
         ? metrics.topPackages
             .map(
               (p, i) =>
-                `${fmt(i + 1)}. ${escapeMd(p.packageName)} — *${fmt(p.count)}* (${fmt(p.revenue)} تومان)`
+                `${fmt(i + 1)}. ${bidiAuto(formatPersianReportPackageName(p.packageName))} — *${fmt(p.count)}* (${fmt(p.revenue)} تومان)`
             )
             .join('\n')
         : '—';
-    return (
-      `📊 *گزارش روزانهٔ فروش و عملیات — ${metrics.dateLabel}*\n\n` +
-      `💰 *ورودی نقدی کل:* *${fmt(metrics.inflows.total)} تومان*${fmtDelta(metrics.inflows.total, metrics.inflows.prevTotal)}\n` +
-      `• رسید کارت‌به‌کارت: ${fmt(metrics.inflows.manualReceipts)} تومان${fmtDelta(metrics.inflows.manualReceipts, metrics.inflows.prevManualReceipts)}\n` +
-      `• واریز خودکار ForApp: ${fmt(metrics.inflows.forapp)} تومان${fmtDelta(metrics.inflows.forapp, metrics.inflows.prevForapp)}\n` +
-      `• درگاه کریپتو NOWPayments: ${fmt(metrics.inflows.nowpayments)} تومان${fmtDelta(metrics.inflows.nowpayments, metrics.inflows.prevNowpayments)}\n\n` +
-      `🛒 *سفارش‌ها:*\n` +
-      `• خرید جدید: *${fmt(metrics.orders.newCount)}* (${fmt(metrics.orders.newRevenue)} تومان)\n` +
-      `• تمدید: *${fmt(metrics.orders.renewCount)}* (${fmt(metrics.orders.renewRevenue)} تومان)\n` +
-      `• حجم/زمان اضافه: *${fmt(metrics.orders.addonCount)}* (${fmt(metrics.orders.addonRevenue)} تومان)\n\n` +
-      `🏆 *پرفروش‌ترین بسته‌ها:*\n${topLines}\n\n` +
-      `👥 *کاربران و سرویس‌ها:* کاربران جدید: *${fmt(metrics.growth.newUsers)}* · تست رایگان: *${fmt(metrics.growth.trialsClaimed)}* · سرویس فعال: *${fmt(metrics.growth.activeServices)}*\n` +
-      `⏳ *صف‌های منتظر اقدام:* رسید: *${fmt(metrics.pendingQueues.pendingReceipts)}* · بررسی دستی: *${fmt(metrics.pendingQueues.manualReviewIntents)}* · ForApp تطبیق‌نخورده: *${fmt(metrics.pendingQueues.unmatchedForappDeposits)}* · ضدتقلب رفرال: *${fmt(metrics.pendingQueues.openReferralFraudFlags)}*`
+    const growthSummary = joinRtlSegments([
+      `کاربران جدید: *${fmt(metrics.growth.newUsers)}*`,
+      `تست رایگان: *${fmt(metrics.growth.trialsClaimed)}*`,
+      `سرویس فعال: *${fmt(metrics.growth.activeServices)}*`,
+    ]);
+    const queueSummary = joinRtlSegments([
+      `رسید: *${fmt(metrics.pendingQueues.pendingReceipts)}*`,
+      `بررسی دستی: *${fmt(metrics.pendingQueues.manualReviewIntents)}*`,
+      `${bidiAuto('ForApp')} تطبیق‌نخورده: *${fmt(metrics.pendingQueues.unmatchedForappDeposits)}*`,
+      `ضدتقلب رفرال: *${fmt(metrics.pendingQueues.openReferralFraudFlags)}*`,
+    ]);
+    return formatPersianLines(
+      `📊 *گزارش روزانهٔ فروش و عملیات — ${bidiLtr(metrics.dateLabel)}*\n\n` +
+        `💰 *ورودی نقدی کل:* *${fmt(metrics.inflows.total)} تومان*${fmtDelta(metrics.inflows.total, metrics.inflows.prevTotal)}\n` +
+        `• رسید کارت‌به‌کارت: ${fmt(metrics.inflows.manualReceipts)} تومان${fmtDelta(metrics.inflows.manualReceipts, metrics.inflows.prevManualReceipts)}\n` +
+        `• واریز خودکار ${bidiAuto('ForApp')}:\u200f ${fmt(metrics.inflows.forapp)} تومان${fmtDelta(metrics.inflows.forapp, metrics.inflows.prevForapp)}\n` +
+        `• درگاه کریپتو ${bidiAuto('NOWPayments')}:\u200f ${fmt(metrics.inflows.nowpayments)} تومان${fmtDelta(metrics.inflows.nowpayments, metrics.inflows.prevNowpayments)}\n\n` +
+        `🛒 *سفارش‌ها:*\n` +
+        `• خرید جدید: *${fmt(metrics.orders.newCount)}* (${fmt(metrics.orders.newRevenue)} تومان)\n` +
+        `• تمدید: *${fmt(metrics.orders.renewCount)}* (${fmt(metrics.orders.renewRevenue)} تومان)\n` +
+        `• حجم/زمان اضافه: *${fmt(metrics.orders.addonCount)}* (${fmt(metrics.orders.addonRevenue)} تومان)\n\n` +
+        `🏆 *پرفروش‌ترین بسته‌ها:*\n${topLines}\n\n` +
+        `👥 *کاربران و سرویس‌ها:* ${growthSummary}\n` +
+        `⏳ *صف‌های منتظر اقدام:* ${queueSummary}`
     );
   }
 

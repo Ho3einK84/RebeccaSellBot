@@ -18,7 +18,13 @@ import {
   backupLastStatus,
   backupTargetChatId,
 } from './FeatureSettings.js';
-import { escapeTelegramMarkdown, sanitizeTelegramInlineCode } from './TelegramFormatting.js';
+import {
+  bidiLtr,
+  escapeTelegramMarkdown,
+  formatPersianLines,
+  resolveSafeTimezone,
+  sanitizeTelegramInlineCode,
+} from './TelegramFormatting.js';
 
 export interface BackupTelegramClient {
   sendDocument(
@@ -597,10 +603,14 @@ export class BackupService {
         }
       }
 
-      const baseCaption = options.customCaption ?? this.buildDefaultCaption(bundle, options.locale);
-      const caption = sizeWarning
-        ? `${baseCaption}\n⚠️ ${formatBytes(bundle.sizeBytes)} / 50 MB`
-        : baseCaption;
+      const effectiveLocale = options.locale ?? 'fa';
+      const baseCaption =
+        options.customCaption ?? this.buildDefaultCaption(bundle, effectiveLocale);
+      const sizeWarningSuffix =
+        effectiveLocale === 'fa'
+          ? `\u200f⚠️ ${bidiLtr(`${formatBytes(bundle.sizeBytes)} / 50 MB`)}`
+          : `⚠️ ${formatBytes(bundle.sizeBytes)} / 50 MB`;
+      const caption = sizeWarning ? `${baseCaption}\n${sizeWarningSuffix}` : baseCaption;
       const inputFile = this.createDocumentInput(bundle.archivePath, bundle.fileName);
 
       let sent;
@@ -745,8 +755,14 @@ export class BackupService {
     }
 
     logger.info({ targetChatId: target, messageThreadId }, 'Running scheduled automated backup...');
+    const defaultLocale =
+      typeof this.translationService.getDefaultLocale === 'function' &&
+      this.translationService.getDefaultLocale() === 'en'
+        ? 'en'
+        : 'fa';
     const result = await this.sendBackupToChat(telegramApi, target, {
       label: 'auto_backup',
+      locale: defaultLocale,
       now,
       ...(messageThreadId ? { messageThreadId } : {}),
     });
@@ -1062,16 +1078,25 @@ networks:
   }
 
   private buildDefaultCaption(bundle: BackupBundleResult, locale = 'fa'): string {
+    const isFa = locale === 'fa';
     const formattedSize = formatBytes(bundle.sizeBytes);
-    const dateFormatted = new Date().toLocaleString(locale === 'fa' ? 'fa-IR' : 'en-US', {
-      timeZone: 'UTC',
+    const timeZone = resolveSafeTimezone();
+    const now = new Date();
+    const localeTag = isFa ? 'fa-IR' : 'en-US';
+    const datePart = now.toLocaleDateString(localeTag, {
+      timeZone,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
+    });
+    const timePart = now.toLocaleTimeString(localeTag, {
+      timeZone,
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
+      hour12: !isFa,
     });
+    const dateFormatted = `${datePart} ${timePart}`;
 
     const header = this.translationService.get('admin_backup_caption_header', locale);
     const instance = this.translationService.get('admin_backup_caption_instance', locale, {
@@ -1081,7 +1106,9 @@ networks:
       date: escapeTelegramMarkdown(dateFormatted),
     });
     const size = this.translationService.get('admin_backup_caption_size', locale, {
-      size: escapeTelegramMarkdown(formattedSize),
+      size: isFa
+        ? bidiLtr(escapeTelegramMarkdown(formattedSize))
+        : escapeTelegramMarkdown(formattedSize),
     });
     const version = this.translationService.get('admin_backup_caption_version', locale, {
       version: sanitizeTelegramInlineCode(bundle.manifest.format_version),
@@ -1089,11 +1116,10 @@ networks:
 
     const lines = [`*${escapeTelegramMarkdown(header)}*`, instance, date, size, version];
     if (bundle.encrypted) {
-      lines.push(
-        locale === 'fa' ? '🔐 رمزنگاری‌شده (`AES-256-GCM`)' : '🔐 Encrypted (`AES-256-GCM`)'
-      );
+      lines.push(isFa ? '🔐 رمزنگاری‌شده (`AES-256-GCM`)' : '🔐 Encrypted (`AES-256-GCM`)');
     }
-    return lines.join('\n');
+    const joined = lines.join('\n');
+    return isFa ? formatPersianLines(joined) : joined;
   }
 }
 

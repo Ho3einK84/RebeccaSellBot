@@ -11,10 +11,65 @@ export function escapeTelegramMarkdown(value: string | number): string {
   return String(value).replace(/([\\_*[\x60<>])/gu, '\\$1');
 }
 
-/** Strip backticks and trailing backslashes from values embedded inside Telegram Markdown inline-code spans. */
+/** Strip backticks, newlines, and trailing backslashes from values embedded inside Telegram Markdown inline-code spans. */
 export function sanitizeTelegramInlineCode(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
-  return String(value).replace(/`/gu, '').replace(/\\+$/u, '');
+  return String(value)
+    .replace(/[\r\n]+/gu, ' ')
+    .replace(/`/gu, '')
+    .replace(/\\+$/u, '');
+}
+
+/** Isolate a Left-to-Right span (units, dates, +/-%, codes) inside an RTL Telegram line. */
+export function bidiLtr(value: string): string {
+  return value ? `\u2066${value}\u2069` : '';
+}
+
+/** Isolate a label whose script may be Latin or mixed inside an RTL Telegram line. */
+export function bidiAuto(value: string): string {
+  return value ? `\u2068${value}\u2069` : '';
+}
+
+/** Join inline segments inside a Persian RTL line with RLM-anchored separators. */
+export function joinRtlSegments(parts: readonly string[], separator = ' · '): string {
+  const clean = parts.filter((part) => part.length > 0);
+  if (clean.length <= 1) return clean[0] ?? '';
+  return clean.join(`\u200f${separator}\u200f`);
+}
+
+/** Prepend RLM to every non-empty line of a standalone Persian Telegram message. */
+export function formatPersianLines(content: string): string {
+  if (!content) return content;
+  const rlm = '\u200f';
+  const lrm = '\u200e';
+  return content
+    .split('\n')
+    .map((line) => {
+      if (!line || line.startsWith(rlm) || line.startsWith(lrm)) return line;
+      return `${rlm}${line}`;
+    })
+    .join('\n');
+}
+
+/** Resolve a bilingual "FA | EN" label into the requested locale. */
+export function resolveBilingualLabel(raw: string, locale: 'fa' | 'en'): string {
+  const trimmed = raw.trim();
+  if (!trimmed.includes('|')) return trimmed;
+  const parts = trimmed.split('|').map((s) => s.trim());
+  const faPart = parts[0] || '';
+  const enPart = parts[1] || faPart;
+  return locale === 'fa' ? faPart || enPart : enPart || faPart;
+}
+
+/** Resolve a validated IANA timezone (defaults to TIMEZONE env or Asia/Tehran). */
+export function resolveSafeTimezone(preferred?: string): string {
+  const candidate = (preferred ?? process.env.TIMEZONE ?? 'Asia/Tehran').trim() || 'Asia/Tehran';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return 'UTC';
+  }
 }
 
 /**

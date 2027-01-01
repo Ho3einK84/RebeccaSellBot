@@ -33,7 +33,7 @@ import {
 import type { SupportedLocale, TranslationService } from '../domain/services/TranslationService.js';
 import type { ReportGroupService } from '../domain/services/ReportGroupService.js';
 import { buildUserScreen } from '../telegram/designSystem.js';
-import { tForLocale } from '../telegram/locale.js';
+import { APPLICATION_TIMEZONE, tForLocale } from '../telegram/locale.js';
 import { escapeTelegramMarkdown } from '../telegram/rendering.js';
 import { registerDurablePushMessage, withUiMessageRole } from '../telegram/ui.js';
 import { formatTelegramConfigRef } from '../domain/services/TelegramFormatting.js';
@@ -876,8 +876,11 @@ export async function runAutoRenewalSweep(
                 day: 'numeric',
                 hour: '2-digit',
                 minute: '2-digit',
+                timeZone: APPLICATION_TIMEZONE,
               })
-            : expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US');
+            : expireAt.toLocaleDateString(locale === 'fa' ? 'fa-IR' : 'en-US', {
+                timeZone: APPLICATION_TIMEZONE,
+              });
           const sent = await withUiMessageRole('notification', () =>
             telegramApi.sendMessage(
               config.telegramId,

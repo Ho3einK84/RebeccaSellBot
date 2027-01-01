@@ -10,6 +10,12 @@
  */
 import { logger } from '../../infra/logger.js';
 import { metrics } from '../../infra/metrics.js';
+import {
+  bidiAuto,
+  bidiLtr,
+  formatPersianLines,
+  sanitizeTelegramInlineCode,
+} from './TelegramFormatting.js';
 
 export type AdminAlertKind =
   | 'panel_auth_failed'
@@ -48,12 +54,7 @@ export function registerAdminAlertDeliveryWrapper(wrapper: AdminAlertDeliveryWra
 }
 
 function sanitizeInlineCode(value: string, maxLength = 160): string {
-  return (
-    value
-      .replace(/[`\r\n]+/gu, ' ')
-      .trim()
-      .slice(0, maxLength) || '—'
-  );
+  return sanitizeTelegramInlineCode(value).trim().slice(0, maxLength) || '—';
 }
 
 export interface AdminAlertServiceOptions {
@@ -172,12 +173,13 @@ export class AdminAlertService {
       await this.notify({
         kind: 'worker_repeated_failure',
         dedupeKey: `worker:${event.name}`,
-        messageFa:
+        messageFa: formatPersianLines(
           `⚠️ *خطای تکراری در تسک پس‌زمینه*\n\n` +
-          `• تسک: \`${safeName}\`\n` +
-          `• خطاهای متوالی: *${failures}*\n` +
-          `• نوع خطا: \`${errSummary}\`\n\n` +
-          `لطفاً لاگ سرور را بررسی کنید.`,
+            `• تسک: \`${safeName}\`\n` +
+            `• خطاهای متوالی: *${failures}*\n` +
+            `• نوع خطا: \`${errSummary}\`\n\n` +
+            `لطفاً لاگ سرور را بررسی کنید.`
+        ),
         messageEn:
           `⚠️ *Repeated Background Worker Failure*\n\n` +
           `• Job: \`${safeName}\`\n` +
@@ -189,14 +191,15 @@ export class AdminAlertService {
   }
 
   async notifyBackupFailure(errorMessage: string): Promise<boolean> {
-    const safeMsg = errorMessage.replace(/[`*_[\]]/gu, '').slice(0, 180);
+    const safeMsg = sanitizeInlineCode(errorMessage, 180);
     return this.notify({
       kind: 'backup_failed',
       dedupeKey: 'backup_failed',
-      messageFa:
+      messageFa: formatPersianLines(
         `🚨 *خطا در تهیه یا ارسال بکاپ خودکار*\n\n` +
-        `جزئیات: \`${safeMsg}\`\n\n` +
-        `بکاپ خودکار با تاخیر نمایی مجدداً تلاش خواهد شد.`,
+          `جزئیات: \`${safeMsg}\`\n\n` +
+          `بکاپ خودکار با تاخیر نمایی مجدداً تلاش خواهد شد.`
+      ),
       messageEn:
         `🚨 *Automated Backup Failed*\n\n` +
         `Details: \`${safeMsg}\`\n\n` +
@@ -210,10 +213,11 @@ export class AdminAlertService {
     return this.notify({
       kind: 'backup_size_warning',
       dedupeKey: 'backup_size_warning',
-      messageFa:
+      messageFa: formatPersianLines(
         `📦 *هشدار حجم بکاپ تلگرام*\n\n` +
-        `حجم فایل بکاپ فعلی *${sizeMb} MB* شده و به سقف *${limitMb} MB* تلگرام نزدیک است.\n` +
-        `توصیه می‌شود وضعیت پاک‌سازی دوره‌ای دیتابیس یا بکاپ CLI را بررسی کنید.`,
+          `حجم فایل بکاپ فعلی *${bidiLtr(`${sizeMb} MB`)}* شده و به سقف *${bidiLtr(`${limitMb} MB`)}* تلگرام نزدیک است.\n` +
+          `توصیه می‌شود وضعیت پاک‌سازی دوره‌ای دیتابیس یا بکاپ CLI را بررسی کنید.`
+      ),
       messageEn:
         `📦 *Telegram Backup Size Warning*\n\n` +
         `The latest backup archive is *${sizeMb} MB*, approaching Telegram's *${limitMb} MB* document limit.\n` +
@@ -229,20 +233,21 @@ export class AdminAlertService {
     attempts: number;
     reason: string;
   }): Promise<boolean> {
-    const safeReason = alert.reason.replace(/[`*_[\]]/gu, '').slice(0, 160);
+    const safeReason = sanitizeInlineCode(alert.reason, 160);
     const safeIntentId = sanitizeInlineCode(alert.intentId, 80);
     const safeConfigUsername = sanitizeInlineCode(alert.configUsername, 80);
     const isBonus = alert.kind === 'deferred_bonus';
     return this.notify({
       kind: 'manual_review_required',
       dedupeKey: `manual_review:${alert.kind}:${alert.intentId}`,
-      messageFa:
+      messageFa: formatPersianLines(
         `🛑 *نیاز به بررسی دستی (${isBonus ? 'پاداش/کش‌بک' : 'خرید/تمدید'})*\n\n` +
-        `• شناسه Intent: \`${safeIntentId}\`\n` +
-        `• کاربر: \`${alert.telegramId}\`\n` +
-        `• سرویس: \`${safeConfigUsername}\`\n` +
-        `• تعداد تلاش: *${alert.attempts}*\n` +
-        `• دلیل: \`${safeReason}\``,
+          `• شناسه ${bidiAuto('Intent')}:\u200f \`${safeIntentId}\`\n` +
+          `• کاربر: \`${alert.telegramId}\`\n` +
+          `• سرویس: \`${safeConfigUsername}\`\n` +
+          `• تعداد تلاش: *${alert.attempts}*\n` +
+          `• دلیل: \`${safeReason}\``
+      ),
       messageEn:
         `🛑 *Manual Review Required (${isBonus ? 'Deferred Bonus' : 'Purchase Intent'})*\n\n` +
         `• Intent ID: \`${safeIntentId}\`\n` +

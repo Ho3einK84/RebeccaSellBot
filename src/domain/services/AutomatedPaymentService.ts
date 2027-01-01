@@ -457,7 +457,13 @@ export class AutomatedPaymentService {
         .set({ status: 'expired', updatedAt: now })
         .where(and(eq(paymentOrders.id, existing.id), eq(paymentOrders.status, 'pending')))
         .returning();
-      return { order: expired ?? { ...existing, status: 'expired' }, newlyCompleted: false };
+      if (expired) {
+        return { order: expired, newlyCompleted: false };
+      }
+      // Another worker/webhook transitioned this order concurrently (e.g. completed or cancelled);
+      // re-read the persisted row instead of fabricating an expired state.
+      const latest = await this.getOrderByIdForUser(existing.id, params.telegramId);
+      return { order: latest ?? { ...existing, status: 'expired' }, newlyCompleted: false };
     }
 
     return { order: existing, newlyCompleted: false };

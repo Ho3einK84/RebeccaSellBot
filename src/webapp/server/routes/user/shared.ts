@@ -176,9 +176,25 @@ export function localizePackageName(
     return isFa ? faPart : enPart;
   }
 
-  // 2. Custom package IDs when no human-formatted label was already supplied
+  // 2. Synthetic add-on IDs (`addon_gb_10`, `addon_days_15`)
+  const addonGbMatch = /^addon_gb_(\d+(?:\.\d+)?)$/iu.exec(packageId);
+  if (addonGbMatch) {
+    const qty = Number(addonGbMatch[1]).toLocaleString(isFa ? 'fa-IR' : 'en-US');
+    return isFa ? `+${qty} گیگابایت` : `+${qty} GB`;
+  }
+  const addonDaysMatch = /^addon_days_(\d+)$/iu.exec(packageId);
+  if (addonDaysMatch) {
+    const qty = Number(addonDaysMatch[1]).toLocaleString(isFa ? 'fa-IR' : 'en-US');
+    return isFa ? `+${qty} روز` : `+${qty} Days`;
+  }
+
+  // 2b. Custom package IDs when no distinct human label was supplied
   const customMatch = /^custom_(\d+)gb(?:_(\d+)d)?$/iu.exec(packageId);
-  if (customMatch && (!trimmedFallback || trimmedFallback === packageId)) {
+  const isSyntheticCustomFallback =
+    !trimmedFallback ||
+    trimmedFallback === packageId ||
+    /^\d+\s*GB(?:\s*\(\d+\s*days?\))?$/iu.test(trimmedFallback);
+  if (customMatch && isSyntheticCustomFallback) {
     const gb = Number(customMatch[1]);
     const days = customMatch[2] ? Number(customMatch[2]) : undefined;
     const numLocale = isFa ? 'fa-IR' : 'en-US';

@@ -173,7 +173,16 @@ async function buildUserProfilePayload(
       : Promise.resolve({ allowed: true as const, policy: null }),
   ]);
 
-  const currency = ts?.getSetting('currency', 'تومان') || 'تومان';
+  const customCurrency = ts?.getSetting('currency', '').trim();
+  const translatedCurrency = ts?.get('currency_toman', locale);
+  const localizedDefaultCurrency =
+    translatedCurrency && translatedCurrency !== 'currency_toman'
+      ? translatedCurrency
+      : locale === 'en'
+        ? 'Toman'
+        : 'تومان';
+  const currency =
+    customCurrency && customCurrency !== 'تومان' ? customCurrency : localizedDefaultCurrency;
   let cardNumber = '';
   let cardHolder = '';
   let bankName = '';

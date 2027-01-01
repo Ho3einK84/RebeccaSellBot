@@ -65,6 +65,12 @@ import { InputFile, InlineKeyboard } from 'grammy';
 import type { BotServices } from './telegram/types.js';
 import { startWebAppServer, type WebAppServerHandle } from './webapp/server/server.js';
 import type http from 'node:http';
+import {
+  bidiLtr,
+  escapeTelegramMarkdown,
+  formatPersianLines,
+  sanitizeTelegramInlineCode,
+} from './domain/services/TelegramFormatting.js';
 import { RebeccaWebhookService } from './domain/services/RebeccaWebhookService.js';
 import {
   getHealthSnapshot,
@@ -855,15 +861,15 @@ async function main() {
       attempts: alert.retryCount,
       reason: alert.reason,
     });
-    const safeReason = alert.reason.slice(0, 300).replace(/([_*`[\]])/gu, '\\$1');
+    const safeReason = escapeTelegramMarkdown(alert.reason.slice(0, 300));
     void reportGroupService
       .notifyErrorOrManualReview({
         title: 'نیاز به بررسی دستی تراکنش',
         body:
-          `• نوع: \`${alert.kind}\`\n` +
-          `• شناسه: \`${alert.intentId}\`\n` +
+          `• نوع: \`${sanitizeTelegramInlineCode(alert.kind)}\`\n` +
+          `• شناسه: \`${sanitizeTelegramInlineCode(alert.intentId)}\`\n` +
           `• کاربر: \`${alert.telegramId}\`\n` +
-          `• سرویس: \`${alert.configUsername ?? '—'}\`\n` +
+          `• سرویس: \`${sanitizeTelegramInlineCode(alert.configUsername ?? '—')}\`\n` +
           `• دلیل: ${safeReason}`,
         telegramId: alert.telegramId,
       })
@@ -873,7 +879,7 @@ async function main() {
   backupService.registerAlertHooks({
     onFailure: async (errMsg) => {
       await adminAlertService.notifyBackupFailure(errMsg);
-      const safeErr = errMsg.slice(0, 220).replace(/`/gu, "'");
+      const safeErr = sanitizeTelegramInlineCode(errMsg.slice(0, 220)) || '—';
       void reportGroupService
         .notifyErrorOrManualReview({
           title: 'خطا در بکاپ خودکار',
@@ -898,18 +904,20 @@ async function main() {
       );
     const reasonLabel =
       alert.reason === 'burst_signups'
-        ? 'ثبت‌نام انبوه در بازهٔ کوتاه (Burst)'
-        : 'زیرمجموعه‌های غیرفعال بدون خرید (Idle)';
+        ? `ثبت‌نام انبوه در بازهٔ کوتاه (${bidiLtr('Burst')})`
+        : `زیرمجموعه‌های غیرفعال بدون خرید (${bidiLtr('Idle')})`;
     const heldLine =
       alert.heldAmount > 0
         ? `\n💰 پاداش معلق‌شده: *${alert.heldAmount.toLocaleString('fa-IR')} تومان*`
         : '';
-    const msg =
+    const safeFlagId = sanitizeTelegramInlineCode(alert.flagId);
+    const msg = formatPersianLines(
       `🚨 *هشدار ضدتقلب رفرال*\n\n` +
-      `👤 معرف: \`${alert.referrerTelegramId}\`\n` +
-      `🔍 الگو: ${reasonLabel}${heldLine}\n` +
-      `🆔 شناسهٔ گزارش: \`${alert.flagId}\`\n\n` +
-      `پاداش‌های رفرال این کاربر تا زمان بررسی ادمین به‌صورت خودکار معلق شد.`;
+        `👤 معرف: \`${alert.referrerTelegramId}\`\n` +
+        `🔍 الگو: ${reasonLabel}${heldLine}\n` +
+        `🆔 شناسهٔ گزارش: \`${safeFlagId}\`\n\n` +
+        `پاداش‌های رفرال این کاربر تا زمان بررسی ادمین به‌صورت خودکار معلق شد.`
+    );
     for (const adminId of adminService.adminIds) {
       await bot.api
         .sendMessage(adminId, msg, { parse_mode: 'Markdown', reply_markup: kb })
@@ -921,7 +929,7 @@ async function main() {
         body:
           `• معرف: \`${alert.referrerTelegramId}\`\n` +
           `• الگو: ${reasonLabel}${heldLine}\n` +
-          `• شناسهٔ گزارش: \`${alert.flagId}\``,
+          `• شناسهٔ گزارش: \`${safeFlagId}\``,
         telegramId: alert.referrerTelegramId,
         actionButtons: [
           [
