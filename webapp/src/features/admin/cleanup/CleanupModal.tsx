@@ -345,7 +345,7 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       onClose={onClose}
       maxWidth="2xl"
       icon={
-        <IconTile tone="warn" size="md">
+        <IconTile tone="warn" size="sm">
           <Sparkles />
         </IconTile>
       }

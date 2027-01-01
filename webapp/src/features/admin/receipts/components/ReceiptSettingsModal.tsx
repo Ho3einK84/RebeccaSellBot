@@ -100,7 +100,9 @@ export const ReceiptSettingsModal: React.FC<ReceiptSettingsModalProps> = ({
       isOpen={isOpen}
       onClose={isUpdating ? () => undefined : onClose}
       closeOnBackdrop={!isUpdating}
+      busy={isUpdating}
       title={t('admin.receipts.settingsModalTitle')}
+      subtitle={t('admin.modules.receiptNotifySub')}
       icon={
         <IconTile tone="brand" size="sm">
           <Bell />

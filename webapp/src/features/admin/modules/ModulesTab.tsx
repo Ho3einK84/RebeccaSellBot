@@ -1,12 +1,10 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Radio,
   Ticket,
   CreditCard,
   Compass,
-  Settings2,
   Timer,
-  ChevronLeft,
   Bell,
   Flame,
   Sliders,
@@ -20,8 +18,6 @@ import {
   Megaphone,
   Gift,
   Tags,
-  Users,
-  Wrench,
   History,
   BellRing,
   BookOpen,
@@ -30,11 +26,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
-import { ListRow } from '@/shared/components/ui/ListRow.js';
-import { IconTile, type TileTone } from '@/shared/components/ui/IconTile.js';
-import { Badge, type BadgeVariant } from '@/shared/components/ui/Badge.js';
-import { SectionHeader } from '@/shared/components/ui/SectionHeader.js';
+import { Badge } from '@/shared/components/ui/Badge.js';
 import { AdminVersionCard } from '@/shared/components/ui/VersionBadge.js';
+import type { TileTone } from '@/shared/components/ui/IconTile.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
 import { useFormatters } from '@/shared/hooks/useFormatters.js';
 import { useHaptic } from '@/shared/hooks/useHaptic.js';
@@ -42,6 +36,8 @@ import { api } from '@/shared/lib/api.js';
 import { queryKeys } from '@/shared/lib/queryKeys.js';
 import { openTelegramLinkAndMinimize } from '@/shared/lib/telegramNavigation.js';
 import type { AppVersionInfo } from '@/shared/types/api.js';
+import { resolveModuleStatuses } from './moduleStatus.js';
+import { SettingsRow } from './SettingsRow.js';
 
 interface ModulesTabProps {
   botUsername?: string;
@@ -65,27 +61,20 @@ interface ModulesTabProps {
   onOpenBotTexts?: () => void;
 }
 
-interface StatusPill {
-  label: string;
-  variant: BadgeVariant;
-  dot?: boolean;
-}
-
 interface ActiveToolItem {
   id: string;
   icon: React.ComponentType<{ className?: string }>;
   tone: TileTone;
   title: string;
   desc: string;
-  pills: StatusPill[];
+  hasLiveStatus?: boolean;
   onOpen?: () => void;
 }
 
 interface ActiveToolGroup {
   id: string;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  tone: TileTone;
+  spanFullDesktop?: boolean;
   items: ActiveToolItem[];
 }
 
@@ -101,20 +90,8 @@ interface ComingSoonModuleItem {
 interface ComingSoonGroup {
   id: string;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  tone: TileTone;
   items: ComingSoonModuleItem[];
 }
-
-const groupHeaderIconTone: Record<TileTone, string> = {
-  brand: 'text-brand-fg',
-  accent: 'text-accent-fg',
-  ok: 'text-ok-fg',
-  warn: 'text-warn-fg',
-  danger: 'text-danger-fg',
-  info: 'text-info-fg',
-  neutral: 'text-ink-muted',
-};
 
 export const ModulesTab: React.FC<ModulesTabProps> = ({
   botUsername,
@@ -146,6 +123,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   // Single aggregated summary query replaces 9 concurrent requests on ModulesTab mount.
   const {
     data: summary,
+    isLoading: isSummaryLoading,
     isError: isSummaryError,
     refetch: refetchSummary,
   } = useQuery({
@@ -160,411 +138,16 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     openTelegramLinkAndMinimize(`https://t.me/${cleanBotUsername}?start=${payload}`);
   };
 
-  const bankCardPills: StatusPill[] = [];
-  if (summary?.bankCards) {
-    if (summary.bankCards.totalCount > 0) {
-      bankCardPills.push({
-        label: t('admin.modules.statusActiveCards', {
-          count: formatNumber(summary.bankCards.activeCount),
-        }),
-        variant: summary.bankCards.activeCount > 0 ? 'success' : 'warning',
-        dot: true,
-      });
-    } else {
-      bankCardPills.push({
-        label: t('admin.modules.statusSingleCard'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-    if (summary.bankCards.uniqueTopupAmountEnabled) {
-      bankCardPills.push({
-        label: t('admin.modules.statusUniqueAmount'),
-        variant: 'info',
-      });
-    }
-  }
-
-  const gatewayPills: StatusPill[] = [];
-  if (summary?.gateways) {
-    gatewayPills.push({
-      label: 'ForApp',
-      variant: summary.gateways.forappEnabled ? 'success' : 'neutral',
-      dot: true,
-    });
-    gatewayPills.push({
-      label: 'NOWPayments',
-      variant: summary.gateways.nowpaymentsEnabled ? 'success' : 'neutral',
-      dot: true,
-    });
-    if (summary.gateways.forappUnmatchedCount > 0) {
-      gatewayPills.push({
-        label: t('admin.modules.statusUnmatchedCount', {
-          count: formatNumber(summary.gateways.forappUnmatchedCount),
-        }),
-        variant: 'warning',
-      });
-    }
-  }
-
-  const receiptPills: StatusPill[] = [];
-  if (summary?.receiptSettings) {
-    receiptPills.push({
-      label: summary.receiptSettings.enabled
-        ? t('admin.modules.statusAlertsOn')
-        : t('admin.modules.statusAlertsOff'),
-      variant: summary.receiptSettings.enabled ? 'success' : 'neutral',
-      dot: true,
-    });
-    receiptPills.push({
-      label:
-        summary.receiptSettings.duplicatePolicy === 'block'
-          ? t('admin.modules.statusDupBlock')
-          : t('admin.modules.statusDupWarn'),
-      variant: summary.receiptSettings.duplicatePolicy === 'block' ? 'warning' : 'info',
-    });
-  }
-
-  const forcedJoinPills: StatusPill[] = [];
-  if (summary?.forcedJoin) {
-    const scopeLabel =
-      summary.forcedJoin.scope === 'all'
-        ? t('admin.modules.statusScopeAll')
-        : summary.forcedJoin.scope === 'trial_only'
-          ? t('admin.modules.statusScopeTrial')
-          : summary.forcedJoin.scope === 'purchase_and_trial'
-            ? t('admin.modules.statusScopePurchaseTrial')
-            : t('admin.modules.statusScopeOff');
-    forcedJoinPills.push({
-      label: scopeLabel,
-      variant: summary.forcedJoin.scope === 'off' ? 'neutral' : 'success',
-      dot: true,
-    });
-    if (summary.forcedJoin.activeCount > 0) {
-      forcedJoinPills.push({
-        label: t('admin.modules.statusActiveChannels', {
-          count: formatNumber(summary.forcedJoin.activeCount),
-        }),
-        variant: 'info',
-      });
-    }
-  }
-
-  const bulkGiftPills: StatusPill[] = [];
-  if (summary?.bulkGift) {
-    if (summary.bulkGift.activeCount > 0) {
-      bulkGiftPills.push({
-        label: t('admin.modules.statusActiveCampaigns', {
-          count: formatNumber(summary.bulkGift.activeCount),
-        }),
-        variant: 'warning',
-        dot: true,
-      });
-    } else {
-      bulkGiftPills.push({
-        label: t('admin.modules.statusIdle'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-  }
-
-  const userGroupsPills: StatusPill[] = [];
-  if (summary?.userGroups) {
-    if (summary.userGroups.totalCount > 0) {
-      userGroupsPills.push({
-        label: t('admin.modules.statusGroupsCount', {
-          count: formatNumber(summary.userGroups.totalCount),
-        }),
-        variant: 'success',
-        dot: true,
-      });
-      if (summary.userGroups.defaultGroupName) {
-        userGroupsPills.push({
-          label: t('admin.modules.statusDefaultGroup', {
-            name: summary.userGroups.defaultGroupName,
-          }),
-          variant: 'info',
-        });
-      }
-      if (summary.userGroups.creditVipCount > 0) {
-        userGroupsPills.push({
-          label: t('admin.modules.statusCreditVipGroups', {
-            count: formatNumber(summary.userGroups.creditVipCount),
-          }),
-          variant: 'warning',
-        });
-      }
-    } else {
-      userGroupsPills.push({
-        label: t('admin.modules.statusNoGroups'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-  }
-
-  const broadcastPills: StatusPill[] = [];
-  if (summary?.broadcasts) {
-    const activeBroadcasts = summary.broadcasts.inProgressCount ?? summary.broadcasts.runningCount;
-    if (activeBroadcasts > 0) {
-      broadcastPills.push({
-        label: t('admin.modules.statusBroadcastRunning', {
-          count: formatNumber(activeBroadcasts),
-        }),
-        variant: 'info',
-        dot: true,
-      });
-    } else if (summary.broadcasts.scheduledCount === 0) {
-      broadcastPills.push({
-        label: t('admin.modules.statusIdle'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-    if (summary.broadcasts.scheduledCount > 0) {
-      broadcastPills.push({
-        label: t('admin.modules.statusBroadcastScheduled', {
-          count: formatNumber(summary.broadcasts.scheduledCount),
-        }),
-        variant: 'warning',
-        dot: activeBroadcasts === 0,
-      });
-    }
-  }
-
-  const managedChannelPills: StatusPill[] = [];
-  if (summary?.channels) {
-    const total = summary.channels.totalCount;
-    const ready = summary.channels.readyCount;
-    if (total > 0) {
-      managedChannelPills.push({
-        label: t('admin.modules.statusManagedChannels', { count: formatNumber(total) }),
-        variant: ready > 0 ? 'success' : 'warning',
-        dot: true,
-      });
-      if (ready > 0) {
-        managedChannelPills.push({
-          label: t('admin.modules.statusCanPostChannels', { count: formatNumber(ready) }),
-          variant: 'info',
-        });
-      }
-    } else {
-      managedChannelPills.push({
-        label: t('admin.modules.statusNoManagedChannels'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-  }
-
-  const cleanupPills: StatusPill[] = [];
-  if (summary?.cleanup) {
-    const pendingReview = summary.cleanup.manualReviewPendingCount;
-    const openOrphans = summary.cleanup.openOrphansCount ?? 0;
-    if (pendingReview > 0) {
-      cleanupPills.push({
-        label: t('admin.modules.statusManualReviewPending', {
-          count: formatNumber(pendingReview),
-        }),
-        variant: 'error',
-        dot: true,
-      });
-    }
-    if (openOrphans > 0) {
-      cleanupPills.push({
-        label: t('admin.modules.statusOpenOrphans', {
-          count: formatNumber(openOrphans),
-        }),
-        variant: 'warning',
-        dot: pendingReview === 0,
-      });
-    }
-    if (pendingReview === 0 && openOrphans === 0) {
-      cleanupPills.push({
-        label: t('admin.modules.statusHealthyClean'),
-        variant: 'success',
-        dot: true,
-      });
-    }
-  }
-
-  const promoPills: StatusPill[] = [];
-  if (summary?.promos) {
-    if (summary.promos.activeCount > 0) {
-      promoPills.push({
-        label: t('admin.modules.statusActivePromos', {
-          count: formatNumber(summary.promos.activeCount),
-        }),
-        variant: 'success',
-        dot: true,
-      });
-    } else {
-      promoPills.push({
-        label: t('admin.modules.statusNoPromos'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-    if (summary.promos.totalRedemptions > 0) {
-      promoPills.push({
-        label: t('admin.modules.statusPromoRedemptions', {
-          count: formatNumber(summary.promos.totalRedemptions),
-        }),
-        variant: 'info',
-      });
-    }
-  }
-
-  const discountPills: StatusPill[] = [];
-  if (summary?.discounts) {
-    if (summary.discounts.activeCount > 0) {
-      discountPills.push({
-        label: t('admin.modules.statusActiveDiscounts', {
-          count: formatNumber(summary.discounts.activeCount),
-        }),
-        variant: 'success',
-        dot: true,
-      });
-    } else if (summary.discounts.scheduledCount === 0) {
-      discountPills.push({
-        label: t('admin.modules.statusNoDiscounts'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-    if (summary.discounts.scheduledCount > 0) {
-      discountPills.push({
-        label: t('admin.modules.statusScheduledDiscounts', {
-          count: formatNumber(summary.discounts.scheduledCount),
-        }),
-        variant: 'info',
-        dot: summary.discounts.activeCount === 0,
-      });
-    }
-  }
-
-  const purchaseGiftPills: StatusPill[] = [];
-  if (summary?.purchaseGifts) {
-    if (summary.purchaseGifts.activeCount > 0) {
-      purchaseGiftPills.push({
-        label: t('admin.modules.statusActivePurchaseGifts', {
-          count: formatNumber(summary.purchaseGifts.activeCount),
-        }),
-        variant: 'success',
-        dot: true,
-      });
-    } else {
-      purchaseGiftPills.push({
-        label: t('admin.modules.statusIdle'),
-        variant: 'neutral',
-        dot: true,
-      });
-    }
-  }
-
-  const referralFraudPills: StatusPill[] = [];
-  if (summary?.referralFraud) {
-    if (summary.referralFraud.openCount > 0) {
-      referralFraudPills.push({
-        label: t('admin.modules.statusFraudOpenFlags', {
-          count: formatNumber(summary.referralFraud.openCount),
-        }),
-        variant: 'error',
-        dot: true,
-      });
-    } else {
-      referralFraudPills.push({
-        label: summary.referralFraud.enabled
-          ? t('admin.modules.statusHealthyClean')
-          : t('admin.modules.statusScopeOff'),
-        variant: summary.referralFraud.enabled ? 'success' : 'neutral',
-        dot: true,
-      });
-    }
-  }
-
-  const reportGroupPills: StatusPill[] = [];
-  if (summary?.reportGroup) {
-    const rg = summary.reportGroup;
-    const mode =
-      rg.mode ??
-      (!rg.configured
-        ? 'unconfigured'
-        : rg.enabled !== false && rg.backupEnabled
-          ? 'full'
-          : rg.backupEnabled
-            ? 'backup_only'
-            : rg.enabled !== false
-              ? 'reports_only'
-              : rg.dailyReportEnabled
-                ? 'daily_only'
-                : 'paused');
-
-    const modeBadgeMap: Record<typeof mode, { label: string; variant: BadgeVariant }> = {
-      full: { label: t('admin.modules.statusReportGroupActive'), variant: 'success' },
-      backup_only: { label: t('admin.modules.statusReportGroupBackupOnly'), variant: 'info' },
-      reports_only: { label: t('admin.modules.statusReportGroupReportsOnly'), variant: 'success' },
-      daily_only: { label: t('admin.modules.statusReportGroupDailyOnly'), variant: 'info' },
-      paused: { label: t('admin.modules.statusReportGroupPaused'), variant: 'warning' },
-      unconfigured: { label: t('admin.modules.statusReportGroupOff'), variant: 'neutral' },
-    };
-    const primaryPill = modeBadgeMap[mode];
-    reportGroupPills.push({
-      label: primaryPill.label,
-      variant: primaryPill.variant,
-      dot: true,
-    });
-    if (rg.configured && rg.backupEnabled && rg.backupIntervalHours) {
-      reportGroupPills.push({
-        label: t('admin.modules.statusBackupEveryHours', {
-          hours: formatNumber(rg.backupIntervalHours),
-        }),
-        variant: 'success',
-      });
-    }
-    if (rg.dailyReportEnabled) {
-      reportGroupPills.push({
-        label: t('admin.modules.statusDailyReportOn'),
-        variant: 'info',
-      });
-    }
-  }
-
-  const tutorialsPills: StatusPill[] = [];
-  if (summary?.tutorials) {
-    const tutActive = summary.tutorials.enabled !== false && summary.tutorials.enabledCount > 0;
-    tutorialsPills.push({
-      label: tutActive
-        ? t('admin.modules.statusTutorialsActive', {
-            count: formatNumber(summary.tutorials.enabledCount),
-          })
-        : t('admin.modules.statusTutorialsOff'),
-      variant: tutActive ? 'success' : 'neutral',
-      dot: true,
-    });
-  }
-
-  const botTextsPills: StatusPill[] = [];
-  if (summary?.botTexts) {
-    const editedCount = summary.botTexts.customizedTotalCount;
-    botTextsPills.push({
-      label:
-        editedCount > 0
-          ? t('admin.modules.statusBotTextsEdited', { count: formatNumber(editedCount) })
-          : t('admin.modules.statusBotTextsDefault'),
-      variant: editedCount > 0 ? 'warning' : 'neutral',
-      dot: true,
-    });
-  }
+  const statusById = useMemo(
+    () => resolveModuleStatuses(summary, t, formatNumber),
+    [summary, t, formatNumber]
+  );
 
   // Zone 1: Categorized Live WebApp Settings (Apple Settings Inset Grouped Style)
   const activeToolGroups: ActiveToolGroup[] = [
     {
       id: 'sales-campaigns',
       label: t('admin.modules.groupSalesCampaigns'),
-      icon: Flame,
-      tone: 'warn',
       items: [
         {
           id: 'promo',
@@ -572,7 +155,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'accent',
           title: t('admin.modules.promo'),
           desc: t('admin.modules.promoSub'),
-          pills: promoPills,
+          hasLiveStatus: true,
           onOpen: onOpenPromos,
         },
         {
@@ -581,7 +164,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'warn',
           title: t('admin.modules.discounts'),
           desc: t('admin.modules.discountsSub'),
-          pills: discountPills,
+          hasLiveStatus: true,
           onOpen: onOpenDiscounts,
         },
         {
@@ -590,7 +173,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'accent',
           title: t('admin.modules.purchaseGifts'),
           desc: t('admin.modules.purchaseGiftsSub'),
-          pills: purchaseGiftPills,
+          hasLiveStatus: true,
           onOpen: onOpenPurchaseGifts,
         },
       ],
@@ -598,8 +181,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     {
       id: 'payments-billing',
       label: t('admin.modules.groupPayments'),
-      icon: CreditCard,
-      tone: 'warn',
       items: [
         {
           id: 'gateways',
@@ -607,7 +188,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'warn',
           title: t('admin.modules.gateways'),
           desc: t('admin.modules.gatewaysSub'),
-          pills: bankCardPills,
+          hasLiveStatus: true,
           onOpen: onOpenBankCards,
         },
         {
@@ -616,7 +197,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'ok',
           title: t('admin.modules.autoGateways'),
           desc: t('admin.modules.autoGatewaysSub'),
-          pills: gatewayPills,
+          hasLiveStatus: true,
           onOpen: onOpenPaymentGateways,
         },
         {
@@ -625,7 +206,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'brand',
           title: t('admin.modules.receiptNotify'),
           desc: t('admin.modules.receiptNotifySub'),
-          pills: receiptPills,
+          hasLiveStatus: true,
           onOpen: onOpenReceiptSettings,
         },
       ],
@@ -633,8 +214,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     {
       id: 'users-growth',
       label: t('admin.modules.groupUsersGrowth'),
-      icon: Users,
-      tone: 'accent',
       items: [
         {
           id: 'user-groups',
@@ -642,7 +221,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'accent',
           title: t('admin.modules.userGroups'),
           desc: t('admin.modules.userGroupsSub'),
-          pills: userGroupsPills,
+          hasLiveStatus: true,
           onOpen: onOpenUserGroups,
         },
         {
@@ -651,7 +230,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'brand',
           title: t('admin.modules.forcedJoin'),
           desc: t('admin.modules.forcedJoinSub'),
-          pills: forcedJoinPills,
+          hasLiveStatus: true,
           onOpen: onOpenForcedJoin,
         },
         {
@@ -660,7 +239,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'accent',
           title: t('admin.modules.bulkGift'),
           desc: t('admin.modules.bulkGiftSub'),
-          pills: bulkGiftPills,
+          hasLiveStatus: true,
           onOpen: onOpenBulkGift,
         },
         {
@@ -669,7 +248,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'danger',
           title: t('admin.modules.referralFraud'),
           desc: t('admin.modules.referralFraudSub'),
-          pills: referralFraudPills,
+          hasLiveStatus: true,
           onOpen: onOpenReferralFraud,
         },
       ],
@@ -677,8 +256,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     {
       id: 'messaging-channels',
       label: t('admin.modules.groupMessagingChannels'),
-      icon: Radio,
-      tone: 'info',
       items: [
         {
           id: 'broadcast-v2',
@@ -686,7 +263,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'info',
           title: t('admin.modules.broadcastV2'),
           desc: t('admin.modules.broadcastV2Sub'),
-          pills: broadcastPills,
+          hasLiveStatus: true,
           onOpen: onOpenBroadcast,
         },
         {
@@ -695,7 +272,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'brand',
           title: t('admin.modules.managedChannels'),
           desc: t('admin.modules.managedChannelsSub'),
-          pills: managedChannelPills,
+          hasLiveStatus: true,
           onOpen: onOpenChannels,
         },
         {
@@ -704,7 +281,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'brand',
           title: t('admin.modules.reportGroup'),
           desc: t('admin.modules.reportGroupSub'),
-          pills: reportGroupPills,
+          hasLiveStatus: true,
           onOpen: onOpenReportGroup,
         },
         {
@@ -713,7 +290,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'info',
           title: t('admin.modules.deviceTutorials'),
           desc: t('admin.modules.deviceTutorialsSub'),
-          pills: tutorialsPills,
+          hasLiveStatus: true,
           onOpen: onOpenTutorials,
         },
         {
@@ -722,7 +299,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'accent',
           title: t('admin.modules.botTexts'),
           desc: t('admin.modules.botTextsSub'),
-          pills: botTextsPills,
+          hasLiveStatus: true,
           onOpen: onOpenBotTexts,
         },
       ],
@@ -730,8 +307,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     {
       id: 'maintenance-cleanup',
       label: t('admin.modules.groupMaintenance'),
-      icon: Wrench,
-      tone: 'ok',
+      spanFullDesktop: true,
       items: [
         {
           id: 'cleanup-center',
@@ -739,7 +315,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'warn',
           title: t('admin.modules.cleanupCenter'),
           desc: t('admin.modules.cleanupCenterSub'),
-          pills: cleanupPills,
+          hasLiveStatus: true,
           onOpen: onOpenCleanup,
         },
         {
@@ -748,20 +324,18 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
           tone: 'info',
           title: t('admin.modules.auditExplorer'),
           desc: t('admin.modules.auditExplorerSub'),
-          pills: [],
+          hasLiveStatus: false,
           onOpen: onOpenAuditLogs,
         },
       ],
     },
   ];
 
-  // Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists — 4 deferred modules)
+  // Zone 2: Deferred Bot-Only Modules ("Coming Soon" in WebApp, live via 1-tap Telegram deep-link)
   const comingSoonGroups: ComingSoonGroup[] = [
     {
       id: 'sales-growth',
       label: t('admin.modules.groupSalesGrowth'),
-      icon: Flame,
-      tone: 'warn',
       items: [
         {
           id: 'trial',
@@ -784,8 +358,6 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
     {
       id: 'system',
       label: t('admin.modules.groupSystem'),
-      icon: Sliders,
-      tone: 'brand',
       items: [
         {
           id: 'general-settings',
@@ -808,33 +380,29 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   ];
 
   const totalActiveTools = activeToolGroups.reduce((sum, group) => sum + group.items.length, 0);
-  const totalBotModules = comingSoonGroups.reduce((sum, group) => sum + group.items.length, 0);
+  const comingSoonItems = comingSoonGroups.flatMap((group) => group.items);
+  const totalBotModules = comingSoonItems.length;
+  const canDeepLink = Boolean(cleanBotUsername);
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* Liquid Glass Overview Header Card */}
-      <Card padding="md" className="space-y-3">
-        <div className="flex items-start gap-3">
-          <IconTile tone="brand" size="md">
-            <Settings2 />
-          </IconTile>
-          <div className="min-w-0 flex-1 space-y-1">
-            <h2 className="text-[15px] font-bold text-ink m-0 leading-snug">
-              {t('admin.modules.title')}
-            </h2>
-            <p className="text-xs m-0 text-ink-muted leading-relaxed">{t('admin.modules.desc')}</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap pt-2.5 border-t border-line/70">
-          <Badge variant="success" size="xs" dot>
+    <div className="space-y-5 pb-6">
+      {/* Compact Frameless Page Header (aligned with PanelsTab / PackagesTab rhythm) */}
+      <div className="px-1 space-y-0.5">
+        <h2 className="m-0 text-[15px] sm:text-base font-bold text-ink leading-snug">
+          {t('admin.modules.title')}
+        </h2>
+        <p className="m-0 flex items-center gap-1.5 flex-wrap text-[11.5px] text-ink-muted tnum">
+          <span>
             {t('admin.modules.summaryActiveTools', { count: formatNumber(totalActiveTools) })}
-          </Badge>
-          <Badge variant="neutral" size="xs" dot>
+          </span>
+          <span className="opacity-40" aria-hidden="true">
+            ·
+          </span>
+          <span>
             {t('admin.modules.summaryBotModules', { count: formatNumber(totalBotModules) })}
-          </Badge>
-        </div>
-      </Card>
+          </span>
+        </p>
+      </div>
 
       {isSummaryError && (
         <AlertBanner
@@ -854,92 +422,50 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
         </AlertBanner>
       )}
 
-      {/* Zone 1: Live WebApp Tools — Categorized Apple Settings Inset Groups */}
-      <section className="space-y-3.5" aria-label={t('admin.modules.sectionActiveTitle')}>
-        <SectionHeader
-          icon={<Sparkles className="text-ok-fg" />}
-          title={t('admin.modules.sectionActiveTitle')}
-          count={formatNumber(totalActiveTools)}
-        />
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      {/* Zone 1: Live WebApp Settings — Clean Apple Settings Inset Groups */}
+      <section aria-label={t('admin.modules.sectionActiveTitle')}>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-5 gap-y-5 items-start">
           {activeToolGroups.map((group) => {
-            const GroupIcon = group.icon;
+            const isTwoUpDesktop = Boolean(group.spanFullDesktop && group.items.length === 2);
             return (
-              <div key={group.id} className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 px-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-soft">
-                    <GroupIcon
-                      className={`w-3.5 h-3.5 shrink-0 ${groupHeaderIconTone[group.tone]}`}
-                      aria-hidden="true"
+              <div
+                key={group.id}
+                className={`space-y-1.5 ${group.spanFullDesktop ? 'lg:col-span-2' : ''}`}
+              >
+                <h3 className="m-0 px-2 text-[11.5px] font-semibold text-ink-muted">
+                  {group.label}
+                </h3>
+
+                <Card
+                  plain
+                  padding="none"
+                  className={`overflow-hidden ${isTwoUpDesktop ? 'lg:grid lg:grid-cols-2' : ''}`}
+                >
+                  {group.items.map((tool, index) => (
+                    <SettingsRow
+                      key={tool.id}
+                      icon={tool.icon}
+                      tone={tool.tone}
+                      title={tool.title}
+                      description={tool.desc}
+                      status={statusById[tool.id]}
+                      statusLoading={Boolean(tool.hasLiveStatus && isSummaryLoading && !summary)}
+                      insetDivider={index > 0}
+                      className={
+                        isTwoUpDesktop && index === 1
+                          ? 'lg:before:hidden lg:border-s lg:border-line'
+                          : ''
+                      }
+                      onClick={
+                        tool.onOpen
+                          ? () => {
+                              triggerHaptic('selection');
+                              tool.onOpen?.();
+                            }
+                          : undefined
+                      }
                     />
-                    <span>{group.label}</span>
-                  </span>
-                  <span className="tnum inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-surface-2/85 border border-line px-1.5 text-[10px] font-semibold text-ink-muted">
-                    {formatNumber(group.items.length)}
-                  </span>
-                </div>
-
-                <Card padding="none" className="overflow-hidden divide-y divide-line">
-                  {group.items.map((tool) => {
-                    const Icon = tool.icon;
-                    const rowInner = (
-                      <>
-                        <IconTile tone={tool.tone} size="md">
-                          <Icon />
-                        </IconTile>
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-[13.5px] font-semibold text-ink leading-snug truncate">
-                            {tool.title}
-                          </div>
-                          <p className="text-[11.5px] text-ink-muted m-0 leading-relaxed line-clamp-2">
-                            {tool.desc}
-                          </p>
-                          {tool.pills.length > 0 ? (
-                            <div className="pt-1 flex items-center gap-1.5 flex-wrap">
-                              {tool.pills.map((pill) => (
-                                <Badge
-                                  key={pill.label}
-                                  variant={pill.variant}
-                                  size="xs"
-                                  dot={pill.dot}
-                                >
-                                  {pill.label}
-                                </Badge>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <ChevronLeft
-                          className="w-4 h-4 text-ink-muted/80 ltr:rotate-180 shrink-0 transition-all duration-200 group-hover:text-brand-fg group-hover:-translate-x-0.5 ltr:group-hover:translate-x-0.5"
-                          aria-hidden="true"
-                        />
-                      </>
-                    );
-
-                    return tool.onOpen ? (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic('selection');
-                          tool.onOpen?.();
-                        }}
-                        className="group w-full flex items-center gap-3 px-3.5 py-3.5 text-start transition-colors hover:bg-surface-2/75 active:bg-surface-2/95 rs-focus cursor-pointer"
-                      >
-                        {rowInner}
-                      </button>
-                    ) : (
-                      <div
-                        key={tool.id}
-                        className="w-full flex items-center gap-3 px-3.5 py-3.5 text-start"
-                      >
-                        {rowInner}
-                      </div>
-                    );
-                  })}
+                  ))}
                 </Card>
               </div>
             );
@@ -947,81 +473,61 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
         </div>
       </section>
 
-      {/* Zone 2: Bot Deep-Link Modules (Grouped Native Settings Lists) */}
-      <section
-        className="space-y-3.5 pt-2 border-t border-line/70"
-        aria-label={t('admin.modules.sectionComingSoonTitle')}
-      >
-        <SectionHeader
-          icon={<Send className="text-brand-fg" />}
-          title={t('admin.modules.sectionComingSoonTitle')}
-          count={formatNumber(totalBotModules)}
-        />
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {comingSoonGroups.map((group) => {
-            const GroupIcon = group.icon;
-            return (
-              <div key={group.id} className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 px-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-soft">
-                    <GroupIcon
-                      className={`w-3.5 h-3.5 shrink-0 ${groupHeaderIconTone[group.tone]}`}
-                      aria-hidden="true"
-                    />
-                    <span>{group.label}</span>
-                  </span>
-                  <span className="tnum inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-surface-2/85 border border-line px-1.5 text-[10px] font-semibold text-ink-muted">
-                    {formatNumber(group.items.length)}
-                  </span>
-                </div>
-
-                <Card padding="none" className="overflow-hidden divide-y divide-line">
-                  {group.items.map((mod) => {
-                    const Icon = mod.icon;
-                    const canDeepLink = Boolean(cleanBotUsername);
-                    return (
-                      <ListRow
-                        key={mod.id}
-                        icon={
-                          <IconTile tone={mod.tone} size="sm">
-                            <Icon />
-                          </IconTile>
-                        }
-                        title={mod.title}
-                        subtitle={mod.desc}
-                        showChevron={false}
-                        tooltip={canDeepLink ? t('admin.modules.openInBot') : undefined}
-                        ariaLabel={
-                          canDeepLink ? `${mod.title} — ${t('admin.modules.openInBot')}` : undefined
-                        }
-                        onClick={canDeepLink ? () => openBotDeepLink(mod.deepLink) : undefined}
-                        trailing={
-                          canDeepLink ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-surface-2/80 border border-line shadow-[var(--rs-specular-top)] px-2.5 h-6 text-[11px] font-medium text-brand-fg shrink-0 group-hover:border-brand/40 group-hover:bg-brand-soft transition-colors">
-                              <span className="sm:hidden">{t('admin.modules.botBadge')}</span>
-                              <span className="hidden sm:inline">
-                                {t('admin.modules.openInBot')}
-                              </span>
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                            </span>
-                          ) : (
-                            <Badge variant="neutral" size="xs" className="shrink-0">
-                              {t('admin.modules.tagComingSoon')}
-                            </Badge>
-                          )
-                        }
-                      />
-                    );
-                  })}
-                </Card>
-              </div>
-            );
-          })}
+      {/* Zone 2: Coming Soon in WebApp (Live in Bot via 1-tap deep-link) */}
+      <section className="space-y-1.5 pt-1" aria-label={t('admin.modules.sectionComingSoonTitle')}>
+        <div className="flex items-center justify-between gap-2 px-2">
+          <h3 className="m-0 text-[11.5px] font-semibold text-ink-muted">
+            {t('admin.modules.sectionComingSoonTitle')}
+          </h3>
+          <span className="text-[11px] text-ink-muted/75">{t('admin.modules.corePlanned')}</span>
         </div>
+
+        <Card plain padding="none" className="overflow-hidden lg:grid lg:grid-cols-2">
+          {comingSoonItems.map((mod, index) => (
+            <SettingsRow
+              key={mod.id}
+              icon={mod.icon}
+              tone={mod.tone}
+              title={mod.title}
+              description={mod.desc}
+              muted
+              titleBadge={
+                <Badge
+                  variant="neutral"
+                  size="xs"
+                  className="!h-4.5 !px-1.5 !text-[10px] font-medium text-ink-muted shrink-0"
+                >
+                  {t('admin.modules.tagComingSoon')}
+                </Badge>
+              }
+              insetDivider={index > 0}
+              className={
+                index === 1
+                  ? 'lg:before:hidden lg:border-s lg:border-line'
+                  : index === 2
+                    ? 'lg:before:hidden lg:border-t lg:border-line'
+                    : index === 3
+                      ? 'lg:before:hidden lg:border-t lg:border-s lg:border-line'
+                      : ''
+              }
+              tooltip={canDeepLink ? t('admin.modules.openInBot') : undefined}
+              ariaLabel={canDeepLink ? `${mod.title} — ${t('admin.modules.openInBot')}` : undefined}
+              onClick={canDeepLink ? () => openBotDeepLink(mod.deepLink) : undefined}
+              trailing={
+                canDeepLink ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2/85 px-2.5 h-6 text-[11px] font-medium text-brand-fg shrink-0 transition-colors group-hover:border-brand/35 group-hover:bg-brand-soft">
+                    <span className="sm:hidden">{t('admin.modules.botBadge')}</span>
+                    <span className="hidden sm:inline">{t('admin.modules.openInBot')}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </span>
+                ) : undefined
+              }
+            />
+          ))}
+        </Card>
       </section>
 
-      {/* Zone 3: Release Version & Build Metadata */}
+      {/* Zone 3: Compact System Version & Build Metadata */}
       <AdminVersionCard version={appVersion} />
     </div>
   );

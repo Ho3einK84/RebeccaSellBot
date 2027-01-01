@@ -557,7 +557,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
       onClose={onClose}
       maxWidth="2xl"
       icon={
-        <IconTile tone="info" size="md">
+        <IconTile tone="info" size="sm">
           <Radio />
         </IconTile>
       }

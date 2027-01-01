@@ -541,8 +541,8 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
       onClose={onClose}
       maxWidth="2xl"
       icon={
-        <IconTile tone="brand" size="md">
-          <Megaphone />
+        <IconTile tone="brand" size="sm">
+          <Send />
         </IconTile>
       }
       title={t('admin.channels.managedChannelsPosts')}

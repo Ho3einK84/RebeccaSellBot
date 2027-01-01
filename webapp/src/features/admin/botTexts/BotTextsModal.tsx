@@ -38,6 +38,7 @@ import { Modal } from '@/shared/components/ui/Modal.js';
 import { Button } from '@/shared/components/ui/Button.js';
 import { Card } from '@/shared/components/ui/Card.js';
 import { Badge } from '@/shared/components/ui/Badge.js';
+import { IconTile } from '@/shared/components/ui/IconTile.js';
 import { AlertBanner } from '@/shared/components/ui/AlertBanner.js';
 import { SegmentedControl } from '@/shared/components/ui/SegmentedControl.js';
 
@@ -617,13 +618,18 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       {localeSwitcher}
     </div>
   ) : (
-    <div className="flex items-center justify-between gap-2 min-w-0">
-      <div className="min-w-0 flex-1">
-        <h3 className="m-0 font-semibold text-[15px] sm:text-base text-ink leading-[1.35] truncate">
-          {t('admin.botTexts.title')}
-        </h3>
-        <div className="mt-0.5 text-[11px] text-ink-muted truncate">
-          {t('admin.botTexts.subtitle')}
+    <div className="flex items-center justify-between gap-2.5 min-w-0">
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <IconTile tone="accent" size="sm">
+          <FileText />
+        </IconTile>
+        <div className="min-w-0 flex-1">
+          <h3 className="m-0 font-semibold text-[15px] sm:text-base text-ink leading-[1.35] truncate">
+            {t('admin.botTexts.title')}
+          </h3>
+          <div className="mt-0.5 text-[11.5px] text-ink-muted leading-snug truncate">
+            {t('admin.botTexts.subtitle')}
+          </div>
         </div>
       </div>
       {localeSwitcher}

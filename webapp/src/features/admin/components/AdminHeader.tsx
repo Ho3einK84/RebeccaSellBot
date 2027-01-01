@@ -70,9 +70,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
               }}
               title={t('admin.switchToUserPortal')}
               aria-label={t('admin.switchToUserPortal')}
-              className="hidden md:inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-3 text-xs font-medium text-brand-fg hover:bg-brand/20 rs-focus press cursor-pointer shrink-0 transition-colors"
+              className="hidden md:inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-line bg-surface-2/85 px-3 text-xs font-medium text-ink-soft hover:border-line-strong hover:text-ink rs-focus press cursor-pointer shrink-0 transition-colors"
             >
-              <Eye className="h-3.5 w-3.5 shrink-0" />
+              <Eye className="h-3.5 w-3.5 shrink-0 text-brand-fg" />
               <span>{t('admin.switchToUserPortal')}</span>
             </button>
           ) : null}
@@ -96,10 +96,10 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                   onOpenMore();
                 }}
                 aria-pressed={isMoreActive}
-                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-medium rs-focus press cursor-pointer transition-all truncate ${
+                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-full border px-3 text-xs rs-focus press cursor-pointer transition-all truncate ${
                   isMoreActive
-                    ? 'border-brand/35 bg-brand-soft text-brand-fg font-semibold'
-                    : 'border-line bg-surface-2/80 text-ink-soft hover:border-line-strong hover:text-ink'
+                    ? 'border-brand bg-brand text-brand-ink font-semibold shadow-[var(--shadow-xs)]'
+                    : 'border-line bg-surface-2/85 text-ink-soft font-medium hover:border-line-strong hover:text-ink'
                 }`}
               >
                 <Settings2 className="h-3.5 w-3.5 shrink-0" />
@@ -114,9 +114,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                   triggerHaptic('medium');
                   onSwitchToUserPortal();
                 }}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-3 text-xs font-medium text-brand-fg hover:bg-brand/20 rs-focus press cursor-pointer transition-colors truncate"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-line bg-surface-2/85 px-3 text-xs font-medium text-ink-soft hover:border-line-strong hover:text-ink rs-focus press cursor-pointer transition-colors truncate"
               >
-                <Eye className="h-3.5 w-3.5 shrink-0" />
+                <Eye className="h-3.5 w-3.5 shrink-0 text-brand-fg" />
                 <span className="truncate">{t('admin.switchToUserPortal')}</span>
               </button>
             ) : null}

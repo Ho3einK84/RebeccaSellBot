@@ -61,7 +61,7 @@ export const PaymentGatewaysModal: React.FC<PaymentGatewaysModalProps> = ({
       title={t('admin.paymentGateways.title')}
       subtitle={t('admin.paymentGateways.subtitle')}
       icon={
-        <IconTile tone="brand" size="sm">
+        <IconTile tone="ok" size="sm">
           <Zap />
         </IconTile>
       }

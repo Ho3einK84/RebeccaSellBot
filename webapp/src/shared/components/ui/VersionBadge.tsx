@@ -1,8 +1,7 @@
 import React from 'react';
-import { Check, Copy, GitBranch, GitCommitHorizontal, Tag } from 'lucide-react';
+import { Check, Copy, GitCommitHorizontal } from 'lucide-react';
 import { Badge, type BadgeVariant } from './Badge.js';
 import { Card } from './Card.js';
-import { IconTile } from './IconTile.js';
 import { useToast } from './Toast.js';
 import { useCopy } from '@/shared/hooks/useCopy.js';
 import { useLanguage } from '@/shared/i18n/LanguageContext.js';
@@ -189,91 +188,68 @@ export const AdminVersionCard: React.FC<AdminVersionCardProps> = ({ version }) =
   };
 
   return (
-    <Card padding="md" className="space-y-3">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3 min-w-0">
-          <IconTile
-            tone={info.channel === 'dev' ? 'warn' : info.channel === 'prerelease' ? 'info' : 'ok'}
-            size="md"
-          >
-            {info.channel === 'stable' ? <Tag /> : <GitBranch />}
-          </IconTile>
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-[13.5px] font-bold text-ink m-0 leading-snug">
-                {t('version.title')}
-              </h3>
-              <Badge variant={channelBadgeVariant(info.channel)} size="xs" dot>
-                {channelLabel}
-              </Badge>
+    <Card plain padding="none" className="px-3.5 py-2.5 sm:px-4 sm:py-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            aria-hidden="true"
+            className={`w-2 h-2 rounded-full shrink-0 ${channelDotClass(info.channel)}`}
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-semibold text-ink">{t('version.title')}</span>
+              <bdi dir="ltr" className="font-mono tnum text-xs font-semibold text-ink-soft">
+                {info.displayVersion}
+              </bdi>
+              {info.channel !== 'stable' ? (
+                <Badge variant={channelBadgeVariant(info.channel)} size="xs">
+                  {channelLabel}
+                </Badge>
+              ) : null}
             </div>
-            <p className="text-[11px] text-ink-muted m-0 leading-relaxed">
-              {t('version.subtitle')}
-            </p>
+            <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-ink-muted">
+              <bdi dir="ltr" className="font-mono">
+                {branchLabel}
+              </bdi>
+              {info.commit ? (
+                <>
+                  <span className="opacity-40" aria-hidden="true">
+                    ·
+                  </span>
+                  <bdi dir="ltr" className="font-mono tnum">
+                    {info.commit}
+                  </bdi>
+                </>
+              ) : null}
+              {info.dirty ? (
+                <span className="text-[10.5px] text-warn-fg">({t('version.dirtyTag')})</span>
+              ) : null}
+              {formattedBuiltAt ? (
+                <>
+                  <span className="hidden sm:inline opacity-40" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline tnum">{formattedBuiltAt}</span>
+                </>
+              ) : null}
+            </div>
           </div>
         </div>
 
         <button
           type="button"
           onClick={() => void handleCopyVersion()}
-          className="press rs-focus inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 shadow-[var(--rs-specular-top)] px-3 text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer transition-colors shrink-0"
+          title={t('version.copyBuildId')}
+          aria-label={t('version.copyBuildId')}
+          className="press rs-focus inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface-2/85 px-2.5 sm:px-3 text-[11px] font-medium text-ink-soft hover:border-line-strong hover:text-ink cursor-pointer transition-colors shrink-0"
         >
           {isCopied('admin-version-card') ? (
             <Check className="w-3.5 h-3.5 text-ok-fg shrink-0" />
           ) : (
             <Copy className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span>{t('version.copyBuildId')}</span>
+          <span className="hidden sm:inline">{t('version.copyBuildId')}</span>
         </button>
-      </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2.5 border-t border-line/70">
-        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
-          <div className="text-[10.5px] text-ink-muted">{t('version.label')}</div>
-          <div className="text-xs font-semibold text-ink truncate">
-            <bdi dir="ltr" className="font-mono tnum">
-              {info.displayVersion}
-            </bdi>
-          </div>
-        </div>
-
-        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
-          <div className="text-[10.5px] text-ink-muted">{t('version.branch')}</div>
-          <div className="text-xs font-semibold text-ink truncate">
-            <bdi dir="ltr" className="font-mono">
-              {branchLabel}
-            </bdi>
-          </div>
-        </div>
-
-        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
-          <div className="text-[10.5px] text-ink-muted">{t('version.commit')}</div>
-          <div className="text-xs font-semibold text-ink truncate flex items-center gap-1">
-            <bdi dir="ltr" className="font-mono tnum">
-              {info.commit || '—'}
-            </bdi>
-            {info.dirty ? (
-              <span className="text-[10px] font-normal text-warn-fg">
-                ({t('version.dirtyTag')})
-              </span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="rounded-tile border border-line/80 rs-glass-subcard px-2.5 py-2 space-y-0.5">
-          <div className="text-[10.5px] text-ink-muted">
-            {formattedBuiltAt ? t('version.builtAt') : t('version.buildId')}
-          </div>
-          <div className="text-xs font-semibold text-ink truncate">
-            {formattedBuiltAt ? (
-              <span className="tnum">{formattedBuiltAt}</span>
-            ) : (
-              <bdi dir="ltr" className="font-mono tnum">
-                {fullBuildId}
-              </bdi>
-            )}
-          </div>
-        </div>
       </div>
     </Card>
   );

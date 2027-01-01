@@ -30,6 +30,7 @@ import { AdminHeader } from '../../webapp/src/features/admin/components/AdminHea
 import { OverviewAnalytics } from '../../webapp/src/features/admin/overview/components/OverviewAnalytics.js';
 import { HealthBanner } from '../../webapp/src/features/admin/overview/components/HealthBanner.js';
 import { ModulesTab } from '../../webapp/src/features/admin/modules/ModulesTab.js';
+import { resolveModuleStatuses } from '../../webapp/src/features/admin/modules/moduleStatus.js';
 import { UserSearchBar } from '../../webapp/src/features/admin/users/components/UserSearchBar.js';
 import { ReceiptCard } from '../../webapp/src/features/admin/receipts/components/ReceiptCard.js';
 import { PanelCard } from '../../webapp/src/features/admin/panels/components/PanelCard.js';
@@ -960,6 +961,33 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     expect(modulesFaHtml).toContain('گروه گزارش و بکاپ خودکار');
     expect(modulesFaHtml).toContain('۱۷ ابزار فعال');
     expect(modulesFaHtml).toContain('۴ بخش در ربات');
+    expect(modulesFaHtml).toContain('به‌زودی');
+
+    // Unified single-signal module status priority (alert > active > muted)
+    const statusMap = resolveModuleStatuses(
+      {
+        promos: { totalCount: 2, activeCount: 1, totalRedemptions: 8 },
+        discounts: { totalCount: 0, activeCount: 0, scheduledCount: 0 },
+        bankCards: { totalCount: 2, activeCount: 2, uniqueTopupAmountEnabled: true },
+        gateways: { forappEnabled: true, forappUnmatchedCount: 2, nowpaymentsEnabled: true },
+        receiptSettings: { enabled: true, duplicatePolicy: 'warn' },
+        userGroups: { totalCount: 0, defaultGroupName: null, creditVipCount: 0 },
+        forcedJoin: { scope: 'off', activeCount: 0 },
+        bulkGift: { activeCount: 0 },
+        broadcasts: { runningCount: 0, scheduledCount: 0 },
+        channels: { totalCount: 1, readyCount: 1 },
+        cleanup: { manualReviewPendingCount: 0, openOrphansCount: 0 },
+        referralFraud: { enabled: true, openCount: 3 },
+      },
+      (key, vars) => (vars ? `${key}:${JSON.stringify(vars)}` : key),
+      (n) => String(n)
+    );
+    expect(statusMap['auto-gateways']?.emphasis).toBe('alert');
+    expect(statusMap['referral-fraud']?.emphasis).toBe('alert');
+    expect(statusMap['referral-fraud']?.tone).toBe('danger');
+    expect(statusMap.promo?.emphasis).toBe('active');
+    expect(statusMap.discounts?.emphasis).toBe('muted');
+    expect(statusMap['audit-explorer']).toBeUndefined();
 
     // 3. Modern Web Guidance & v0.8.0 invariants on Modal, CSS, deferred glass, and CleanupModal
     const modalSrc = fs.readFileSync(
