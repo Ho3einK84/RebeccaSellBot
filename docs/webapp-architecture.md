@@ -1,6 +1,6 @@
 # RebeccaSellBot — Telegram Mini App Architecture
 
-> **Last synced with version:** `v1.0.1`
+> **Last synced with version:** `v1.0.2`
 
 Unified User & Admin **Telegram Mini App** built with **Fastify 5** + **React 19** / **Tailwind CSS v4** / **@ui-sdk/react** Liquid Glass / **TanStack Query**, providing feature parity with the Telegram bot.
 

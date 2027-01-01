@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2027-01-01
+
+Focused **Telegram formatting/escaping, Persian RTL BiDi, and runtime stability** patch release — zero database migrations and 100% drop-in compatible with `v1.0.0` / `v1.0.1`.
+
+### Fixed
+
+- **Telegram Inline-Code Escaping & Report Group Messages (`ReportGroupService.ts`, `TelegramFormatting.ts`, `AdminAlertService.ts`, `src/index.ts`):**
+  - Replaced local `escapeMd` inside Markdown backtick spans (`notifyPurchase`, `notifyRenewalOrAddon`, `notifyReceipt`, `notifyBackupSummary`) with `sanitizeTelegramInlineCode`, fixing literal visible backslashes (`h\_1158042172\_225d`, `auto\_backup\_...`) in Telegram Report Group notifications.
+  - Hardened `sanitizeTelegramInlineCode` in the domain layer to collapse `\r`/`\n` before stripping backticks and trailing backslashes so multiline error details never break `<code>` parsing; upgraded `ReportGroupService` and alert hooks in `src/index.ts` to full `escapeTelegramMarkdown` (blocking raw `<`/`>` HTML tag smuggling) and preserved underscore characters in `AdminAlertService` error codes.
+  - Fixed Persian RTL BiDi rendering across Report Group messages (`notifyPurchase` localized `گیگابایت · روز` with RLM-anchored separators instead of scrambled `(50 30 · GB روز)`), daily digest deltas/dates/Latin labels (`ForApp`, `NOWPayments`), masked card numbers, backup size badges (`MB`/`KB`), and `testTopic` Persian thread-ID label; resolved bilingual `FA | EN` and synthetic add-on package labels cleanly.
+- **Admin Renewal DM Double-Escape Fix (`adminNotifications.ts`):** Fixed `sendAdminConfigRenewNotification` passing pre-formatted `formatTelegramConfigRef(...)` and pre-escaped `packageName` into `tmForLocale` without trusting `service`, which previously escaped backticks and double-escaped underscores in user renewal notices.
+- **Backup Caption Timezone & BiDi (`BackupService.ts`):** Fixed backup captions rendering `حجم: KB 119.6` backwards in RTL (`bidiLtr`), switched backup caption timestamps from hardcoded unlabeled `UTC` to `TIMEZONE` (`Asia/Tehran`), added line-wise RLM for Persian captions, and honored default locale on scheduled backup sweeps.
+- **Template Interpolation & Runtime Stability (`TranslationService.ts`, `ReportGroupService.ts`, `AutomatedPaymentService.ts`, `autoRenewal.ts`):**
+  - Converted `TranslationService.interpolate` to single-pass replacement to prevent cross-placeholder expansion when parameter values contain `{key}` tokens.
+  - Fixed `ReportGroupService.buildDailyReportMetrics` omitting same-day converted trials (`inArray(['completed', 'converted'])`).
+  - Fixed a race condition in `AutomatedPaymentService.checkOrderStatusForUser` where a concurrently settled/cancelled order could be misreported as `expired` instead of re-reading the persisted row.
+  - Passed `APPLICATION_TIMEZONE` when formatting auto-renewal expiry dates/times in `src/jobs/autoRenewal.ts`.
+  - Fixed Persian BiDi colon/unit spacing in `TranslationCatalog.fa.ts` (`API:`, `Webhook:`, `NOWPayments:`, `+گیگ`).
+- **WebApp Localization, Guardrails & UI Polish (`authRoutes.ts`, `profileRoutes.ts`, `user/shared.ts`, `shopRoutes.ts`, `reportGroupAndTutorialRoutes.ts`, `ServiceStatusTraffic.tsx`, `HeaderUtilityActions.tsx`):**
+  - Enforced `language_selection_enabled=false` consistently during WebApp auth so users are never trapped in English when language switching is disabled.
+  - Localized WebApp default currency (`Toman` in EN vs `تومان` in FA), synthetic custom/add-on package names, and refreshed `['user']` React Query cache after toggling language.
+  - Matched `extra_days` checkout validation for never-expiring `on_hold` configs to the saga guard, guarded `PUT /api/admin/report-group` against `topics: null`, and fixed `ServiceStatusTraffic` displaying `panelExpire === 0` as expired (`1/1/1970`).
+
 ## [1.0.1] - 2027-01-01
 
 Focused **WebApp Settings & More UI overhaul, minimal Telegram tutorial typography, and counter-based username collision hardening** patch release — zero database migrations and 100% drop-in compatible with `v1.0.0`.
