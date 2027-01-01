@@ -2362,7 +2362,7 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
   referralFraud: {
     title: 'Referral Anti-Fraud Queue',
     subtitle: 'Detect suspicious Burst/Idle referral patterns and review held payouts',
-    tabOpen: 'Open Flags',
+    tabOpen: 'Open',
     tabApproved: 'Approved',
     tabRejected: 'Rejected',
     tabSettings: 'Thresholds',
@@ -2562,7 +2562,7 @@ export const adminEn: DeepPartial<TranslationSchema['admin']> = {
     charsCount: '{current} / {max} chars',
     missingPhLive: 'Missing required placeholder(s): {list}',
     extraPhLive: 'Unsupported placeholder(s): {list}',
-    paginationInfo: 'Page {page} of {totalPages} · {total} items',
+    paginationInfo: 'Page {page} of {totalPages} ({total} items)',
     errorNotFound: 'Translation key was not found.',
     errorEmpty: 'Text cannot be empty.',
     errorTooLong: 'Text exceeds maximum allowed length.',

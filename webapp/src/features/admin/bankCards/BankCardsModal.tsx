@@ -309,25 +309,23 @@ export const BankCardsModal: React.FC<BankCardsModalProps> = ({ isOpen, onClose,
               <span>{t('admin.bankCards.saveBtn')}</span>
             </Button>
           </div>
-        ) : (
+        ) : cards.length < maxCards ? (
           <div className="flex items-center gap-2.5">
             <Button type="button" variant="secondary" className="flex-1" onClick={onClose}>
               {t('common.close')}
             </Button>
-            {cards.length < maxCards && (
-              <Button
-                type="button"
-                variant="primary"
-                className="flex-1"
-                onClick={openAddForm}
-                disabled={isBusy}
-              >
-                <Plus className="w-4 h-4" />
-                <span>{t('admin.bankCards.addCard')}</span>
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="primary"
+              className="flex-1"
+              onClick={openAddForm}
+              disabled={isBusy}
+              icon={<Plus className="w-4 h-4" />}
+            >
+              <span>{t('admin.bankCards.addCard')}</span>
+            </Button>
           </div>
-        )
+        ) : undefined
       }
     >
       {isLoading ? (

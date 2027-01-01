@@ -351,13 +351,6 @@ export const CleanupModal: React.FC<CleanupModalProps> = ({ isOpen, onClose, onN
       }
       title={t('admin.cleanup.cleanupMaintenanceCenter')}
       subtitle={t('admin.cleanup.liveVerifiedExpiredCleanupAdvanced')}
-      footer={
-        <div className="flex items-center justify-end">
-          <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-            {t('common.close')}
-          </Button>
-        </div>
-      }
     >
       <div className="space-y-4">
         <SegmentedControl

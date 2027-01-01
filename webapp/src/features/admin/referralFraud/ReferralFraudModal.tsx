@@ -144,9 +144,29 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
       }
       maxWidth="lg"
       footer={
-        <Button type="button" variant="secondary" block onClick={onClose}>
-          {t('common.close')}
-        </Button>
+        statusFilter === 'settings' && !isLoading ? (
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              disabled={isBusy}
+              onClick={onClose}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="referral-fraud-settings-form"
+              variant="primary"
+              className="flex-1"
+              loading={settingsMutation.isPending}
+              disabled={isBusy}
+            >
+              {t('common.save')}
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       {isLoading ? (
@@ -200,7 +220,11 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
           />
 
           {statusFilter === 'settings' ? (
-            <form onSubmit={handleSaveThresholds} className="space-y-3">
+            <form
+              id="referral-fraud-settings-form"
+              onSubmit={handleSaveThresholds}
+              className="space-y-3"
+            >
               {thresholdError && <AlertBanner tone="danger">{thresholdError}</AlertBanner>}
 
               <Card subCard padding="md" className="flex items-center justify-between gap-3">
@@ -273,17 +297,6 @@ export const ReferralFraudModal: React.FC<ReferralFraudModalProps> = ({
                   />
                 </div>
               </div>
-
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={settingsMutation.isPending}
-                disabled={isBusy}
-                block
-              >
-                {t('common.save')}
-              </Button>
             </form>
           ) : items.length === 0 ? (
             <Card subCard padding="md" className="text-center py-6">

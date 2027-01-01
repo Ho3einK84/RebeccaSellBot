@@ -580,22 +580,30 @@ export const ReportGroupModal: React.FC<ReportGroupModalProps> = ({
       }
       maxWidth="lg"
       footer={
-        <div className="flex items-center justify-end gap-2">
-          <Button type="button" variant="secondary" size="sm" disabled={isBusy} onClick={onClose}>
-            {t('common.close')}
-          </Button>
-          <Button
-            type="submit"
-            form="report-group-config-form"
-            variant="primary"
-            size="sm"
-            loading={saveMutation.isPending}
-            disabled={isBusy}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>{t('admin.reportGroup.saveBtn')}</span>
-          </Button>
-        </div>
+        !isLoading && !isError ? (
+          <div className="flex items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              className="flex-1"
+              disabled={isBusy}
+              onClick={onClose}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form="report-group-config-form"
+              variant="primary"
+              className="flex-1"
+              loading={saveMutation.isPending}
+              disabled={isBusy}
+              icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+            >
+              <span>{t('admin.reportGroup.saveBtn')}</span>
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       {isLoading ? (

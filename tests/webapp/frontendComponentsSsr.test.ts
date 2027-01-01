@@ -959,9 +959,9 @@ describe('Webapp Unified Design System & Portal SSR Smoke Tests', () => {
     );
     expect(modulesFaHtml).toContain('فروش و کمپین‌ها');
     expect(modulesFaHtml).toContain('گروه گزارش و بکاپ خودکار');
-    expect(modulesFaHtml).toContain('۱۷ ابزار فعال');
-    expect(modulesFaHtml).toContain('۴ بخش در ربات');
     expect(modulesFaHtml).toContain('به‌زودی');
+    expect(modulesFaHtml).not.toContain('۱۷ ابزار فعال');
+    expect(modulesFaHtml).not.toContain('۴ بخش در ربات');
 
     // Unified single-signal module status priority (alert > active > muted)
     const statusMap = resolveModuleStatuses(

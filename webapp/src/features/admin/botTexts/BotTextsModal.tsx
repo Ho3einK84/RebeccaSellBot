@@ -553,7 +553,7 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
     <div
       role="tablist"
       aria-label="Edit language"
-      className="inline-flex items-center rounded-xl bg-surface-muted/90 p-0.5 border border-line/70 shrink-0"
+      className="inline-flex items-center rounded-full bg-surface-2/90 p-0.5 border border-line shrink-0"
     >
       <button
         type="button"
@@ -561,8 +561,10 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
         aria-selected={editLocale === 'fa'}
         disabled={switchingLocale || isBusy}
         onClick={() => handleLocaleSwitch('fa')}
-        className={`px-2 py-1 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer ${
-          editLocale === 'fa' ? 'bg-brand text-white shadow-xs' : 'text-ink-muted hover:text-ink'
+        className={`px-2.5 py-1 text-[11px] font-semibold rounded-full transition-colors cursor-pointer ${
+          editLocale === 'fa'
+            ? 'bg-brand text-brand-ink shadow-xs'
+            : 'text-ink-muted hover:text-ink'
         }`}
       >
         FA
@@ -573,8 +575,10 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
         aria-selected={editLocale === 'en'}
         disabled={switchingLocale || isBusy}
         onClick={() => handleLocaleSwitch('en')}
-        className={`px-2 py-1 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer ${
-          editLocale === 'en' ? 'bg-brand text-white shadow-xs' : 'text-ink-muted hover:text-ink'
+        className={`px-2.5 py-1 text-[11px] font-semibold rounded-full transition-colors cursor-pointer ${
+          editLocale === 'en'
+            ? 'bg-brand text-brand-ink shadow-xs'
+            : 'text-ink-muted hover:text-ink'
         }`}
       >
         EN
@@ -637,87 +641,75 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
   );
 
   const modalFooter = editingItem ? (
-    <div className="flex items-center justify-between gap-2 flex-wrap">
-      <div className="flex items-center gap-1.5">
-        {editingItem.isCustomized ? (
-          confirmReset ? (
-            <>
-              <Button
-                type="button"
-                variant="danger"
-                size="sm"
-                disabled={isBusy}
-                onClick={() => resetMutation.mutate({ key: editingItem.key, locale: editLocale })}
-              >
-                {resetMutation.isPending ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RotateCcw className="w-3.5 h-3.5" />
-                )}
-                <span>{t('common.confirm')}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={isBusy}
-                onClick={() => setConfirmReset(false)}
-              >
-                {t('common.cancel')}
-              </Button>
-            </>
-          ) : (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={isBusy}
-              onClick={() => setConfirmReset(true)}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>{t('admin.botTexts.resetBtn')}</span>
-            </Button>
-          )
-        ) : isDirty ? (
-          <span className="text-[11px] font-medium text-warn-fg">
-            {t('admin.botTexts.unsavedHint')}
-          </span>
-        ) : null}
+    confirmReset && editingItem.isCustomized ? (
+      <div className="flex items-center gap-2.5">
+        <Button
+          type="button"
+          variant="secondary"
+          className="flex-1"
+          disabled={isBusy}
+          onClick={() => setConfirmReset(false)}
+        >
+          {t('common.cancel')}
+        </Button>
+        <Button
+          type="button"
+          variant="danger"
+          className="flex-1"
+          loading={resetMutation.isPending}
+          disabled={isBusy}
+          onClick={() => resetMutation.mutate({ key: editingItem.key, locale: editLocale })}
+          icon={<RotateCcw className="w-3.5 h-3.5" />}
+        >
+          <span>{t('common.confirm')}</span>
+        </Button>
       </div>
+    ) : (
+      <div className="flex items-center gap-2.5">
+        {editingItem.isCustomized ? (
+          <Button
+            type="button"
+            variant="secondary"
+            className="flex-1"
+            disabled={isBusy}
+            onClick={() => setConfirmReset(true)}
+            icon={<RotateCcw className="w-3.5 h-3.5" />}
+          >
+            <span>{t('admin.botTexts.resetBtn')}</span>
+          </Button>
+        ) : null}
 
-      <Button
-        type="button"
-        variant="primary"
-        size="sm"
-        disabled={isBusy || !liveValidation.valid || !isDirty}
-        onClick={() =>
-          saveMutation.mutate({
-            key: editingItem.key,
-            locale: editLocale,
-            value: draftValue,
-          })
-        }
-      >
-        {saveMutation.isPending ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        ) : (
-          <Check className="w-3.5 h-3.5" />
-        )}
-        <span>{t('admin.botTexts.saveBtn')}</span>
-      </Button>
-    </div>
+        <Button
+          type="button"
+          variant="primary"
+          className="flex-1"
+          loading={saveMutation.isPending}
+          disabled={isBusy || !liveValidation.valid || !isDirty}
+          onClick={() =>
+            saveMutation.mutate({
+              key: editingItem.key,
+              locale: editLocale,
+              value: draftValue,
+            })
+          }
+          icon={<Check className="w-3.5 h-3.5" />}
+        >
+          <span>{t('admin.botTexts.saveBtn')}</span>
+        </Button>
+      </div>
+    )
   ) : pagination.totalPages > 1 ? (
     <div className="flex items-center justify-between gap-2">
       <Button
         type="button"
-        size="xs"
+        size="sm"
         variant="secondary"
         disabled={pagination.page <= 1}
         onClick={() => setPage((p) => Math.max(1, p - 1))}
       >
-        <PrevIcon className="w-3.5 h-3.5" />
+        <PrevIcon className="w-4 h-4" />
       </Button>
-      <span className="text-[11px] text-ink-muted tnum">
+      <span className="text-xs text-ink-muted tnum">
         {t('admin.botTexts.paginationInfo', {
           page: formatNumber(pagination.page),
           totalPages: formatNumber(pagination.totalPages),
@@ -726,12 +718,12 @@ export const BotTextsModal: React.FC<BotTextsModalProps> = ({ isOpen, onClose, o
       </span>
       <Button
         type="button"
-        size="xs"
+        size="sm"
         variant="secondary"
         disabled={pagination.page >= pagination.totalPages}
         onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
       >
-        <NextIcon className="w-3.5 h-3.5" />
+        <NextIcon className="w-4 h-4" />
       </Button>
     </div>
   ) : undefined;

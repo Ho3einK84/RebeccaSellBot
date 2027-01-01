@@ -498,11 +498,11 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
                 })}
           </AlertBanner>
         )}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2.5">
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            className="flex-1"
             disabled={!canSendTest || testMutation.isPending}
             loading={testMutation.isPending}
             onClick={() => testMutation.mutate()}
@@ -510,45 +510,35 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({ isOpen, onClose,
           >
             <span>{t('admin.broadcast.sendTest')}</span>
           </Button>
-          <div className="flex items-center gap-2 ms-auto">
-            <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-              {t('common.close')}
+          {!confirmLaunch && (
+            <Button
+              type="button"
+              variant="primary"
+              className="flex-1"
+              disabled={!canLaunch || createMutation.isPending}
+              onClick={() => setConfirmLaunch(true)}
+              icon={<Send className="w-4 h-4" />}
+            >
+              <span>
+                {scheduledLocal
+                  ? t('admin.broadcast.schedule')
+                  : t('admin.broadcast.queueBroadcast')}
+              </span>
             </Button>
-            {!confirmLaunch && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                disabled={!canLaunch || createMutation.isPending}
-                onClick={() => setConfirmLaunch(true)}
-              >
-                <Send className="w-4 h-4" />
-                <span>
-                  {scheduledLocal
-                    ? t('admin.broadcast.schedule')
-                    : t('admin.broadcast.queueBroadcast')}
-                </span>
-              </Button>
-            )}
-          </div>
+          )}
         </div>
       </div>
     ) : (
-      <div className="flex items-center justify-between gap-2">
-        <Button
-          type="button"
-          variant="tonal"
-          size="sm"
-          loading={jobsFetching}
-          onClick={() => void refetchJobs()}
-          icon={<RefreshCw className="w-3.5 h-3.5" />}
-        >
-          <span>{t('admin.broadcast.refreshQueue')}</span>
-        </Button>
-        <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-          {t('common.close')}
-        </Button>
-      </div>
+      <Button
+        type="button"
+        variant="secondary"
+        block
+        loading={jobsFetching}
+        onClick={() => void refetchJobs()}
+        icon={<RefreshCw className="w-3.5 h-3.5" />}
+      >
+        <span>{t('admin.broadcast.refreshQueue')}</span>
+      </Button>
     );
 
   return (

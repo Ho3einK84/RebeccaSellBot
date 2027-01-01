@@ -385,25 +385,7 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
   const canDeepLink = Boolean(cleanBotUsername);
 
   return (
-    <div className="space-y-5 pb-6">
-      {/* Compact Frameless Page Header (aligned with PanelsTab / PackagesTab rhythm) */}
-      <div className="px-1 space-y-0.5">
-        <h2 className="m-0 text-[15px] sm:text-base font-bold text-ink leading-snug">
-          {t('admin.modules.title')}
-        </h2>
-        <p className="m-0 flex items-center gap-1.5 flex-wrap text-[11.5px] text-ink-muted tnum">
-          <span>
-            {t('admin.modules.summaryActiveTools', { count: formatNumber(totalActiveTools) })}
-          </span>
-          <span className="opacity-40" aria-hidden="true">
-            ·
-          </span>
-          <span>
-            {t('admin.modules.summaryBotModules', { count: formatNumber(totalBotModules) })}
-          </span>
-        </p>
-      </div>
-
+    <div className="space-y-6 pb-6">
       {isSummaryError && (
         <AlertBanner
           tone="danger"
@@ -423,18 +405,18 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       )}
 
       {/* Zone 1: Live WebApp Settings — Clean Apple Settings Inset Groups */}
-      <section aria-label={t('admin.modules.sectionActiveTitle')}>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-5 gap-y-5 items-start">
+      <section
+        aria-label={`${t('admin.modules.sectionActiveTitle')} (${formatNumber(totalActiveTools)})`}
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-5 gap-y-6 items-start">
           {activeToolGroups.map((group) => {
             const isTwoUpDesktop = Boolean(group.spanFullDesktop && group.items.length === 2);
             return (
               <div
                 key={group.id}
-                className={`space-y-1.5 ${group.spanFullDesktop ? 'lg:col-span-2' : ''}`}
+                className={`space-y-2.5 ${group.spanFullDesktop ? 'lg:col-span-2' : ''}`}
               >
-                <h3 className="m-0 px-2 text-[11.5px] font-semibold text-ink-muted">
-                  {group.label}
-                </h3>
+                <h3 className="m-0 px-2.5 text-xs font-semibold text-ink-soft">{group.label}</h3>
 
                 <Card
                   plain
@@ -474,12 +456,15 @@ export const ModulesTab: React.FC<ModulesTabProps> = ({
       </section>
 
       {/* Zone 2: Coming Soon in WebApp (Live in Bot via 1-tap deep-link) */}
-      <section className="space-y-1.5 pt-1" aria-label={t('admin.modules.sectionComingSoonTitle')}>
-        <div className="flex items-center justify-between gap-2 px-2">
-          <h3 className="m-0 text-[11.5px] font-semibold text-ink-muted">
+      <section
+        className="space-y-2.5"
+        aria-label={`${t('admin.modules.sectionComingSoonTitle')} (${formatNumber(totalBotModules)})`}
+      >
+        <div className="flex items-center justify-between gap-2 px-2.5">
+          <h3 className="m-0 text-xs font-semibold text-ink-soft">
             {t('admin.modules.sectionComingSoonTitle')}
           </h3>
-          <span className="text-[11px] text-ink-muted/75">{t('admin.modules.corePlanned')}</span>
+          <span className="text-[11px] text-ink-muted">{t('admin.modules.corePlanned')}</span>
         </div>
 
         <Card plain padding="none" className="overflow-hidden lg:grid lg:grid-cols-2">

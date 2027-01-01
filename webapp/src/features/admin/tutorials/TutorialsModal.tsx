@@ -203,58 +203,55 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
       }
       maxWidth="xl"
       footer={
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div>
-            {confirmReset ? (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="danger"
-                  loading={resetMutation.isPending}
-                  onClick={() => resetMutation.mutate()}
-                >
-                  {t('common.confirm')}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="secondary"
-                  onClick={() => setConfirmReset(false)}
-                >
-                  {t('common.cancel')}
-                </Button>
-              </div>
-            ) : (
+        !isLoading && !isError ? (
+          confirmReset ? (
+            <div className="flex items-center gap-2.5">
               <Button
                 type="button"
-                size="sm"
                 variant="secondary"
+                className="flex-1"
+                disabled={isBusy}
+                onClick={() => setConfirmReset(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                className="flex-1"
+                loading={resetMutation.isPending}
+                onClick={() => resetMutation.mutate()}
+                icon={<RotateCcw className="w-3.5 h-3.5" />}
+              >
+                <span>{t('common.confirm')}</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2.5">
+              <Button
+                type="button"
+                variant="secondary"
+                className="flex-1"
                 disabled={isBusy}
                 onClick={() => setConfirmReset(true)}
+                icon={<RotateCcw className="w-3.5 h-3.5" />}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
                 <span>{t('admin.tutorials.resetBtn')}</span>
               </Button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-              {t('common.close')}
-            </Button>
-            <Button
-              type="submit"
-              form="admin-tutorials-form"
-              variant="primary"
-              size="sm"
-              loading={saveMutation.isPending}
-              disabled={isBusy}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>{t('admin.tutorials.saveAllBtn')}</span>
-            </Button>
-          </div>
-        </div>
+              <Button
+                type="submit"
+                form="admin-tutorials-form"
+                variant="primary"
+                className="flex-1"
+                loading={saveMutation.isPending}
+                disabled={isBusy}
+                icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+              >
+                <span>{t('admin.tutorials.saveAllBtn')}</span>
+              </Button>
+            </div>
+          )
+        ) : undefined
       }
     >
       {isLoading ? (
@@ -301,11 +298,12 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
             <AlertBanner tone="warn">{t('admin.tutorials.globalDisabledNotice')}</AlertBanner>
           )}
 
-          <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
             <SegmentedControl
               ariaLabel={t('admin.tutorials.osLabel')}
               value={selectedOs}
               onChange={(val) => setSelectedOs(val as DeviceTutorialOs)}
+              className="sm:flex-1"
               options={OS_LIST.map((os) => ({
                 id: os,
                 label: osLabels[os],
@@ -314,7 +312,13 @@ export const TutorialsModal: React.FC<TutorialsModalProps> = ({ isOpen, onClose,
                   : drafts.filter((item) => item.os === os && item.enabled).length,
               }))}
             />
-            <Button type="button" size="sm" variant="tonal" onClick={handleAdd}>
+            <Button
+              type="button"
+              size="sm"
+              variant="tonal"
+              onClick={handleAdd}
+              className="w-full sm:w-auto shrink-0"
+            >
               <Plus className="w-3.5 h-3.5" />
               <span>{t('admin.tutorials.addBtn')}</span>
             </Button>

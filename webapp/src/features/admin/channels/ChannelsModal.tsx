@@ -469,15 +469,38 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
 
   const modalFooter =
     tab === 'posts' ? (
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-          {t('common.close')}
-        </Button>
-        <div className="flex items-center gap-2 ms-auto flex-wrap">
+      confirmPublishNow ? (
+        <div className="flex items-center gap-2.5">
           <Button
             type="button"
             variant="secondary"
-            size="sm"
+            className="flex-1"
+            disabled={createPostMutation.isPending}
+            onClick={() => setConfirmPublishNow(false)}
+          >
+            {t('common.cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            className="flex-1"
+            disabled={!canPublishNow || createPostMutation.isPending}
+            loading={createPostMutation.isPending && createPostMutation.variables === true}
+            onClick={() => {
+              setConfirmPublishNow(false);
+              createPostMutation.mutate(true);
+            }}
+            icon={<Send className="w-3.5 h-3.5" />}
+          >
+            <span>{t('common.confirm')}</span>
+          </Button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2.5">
+          <Button
+            type="button"
+            variant="secondary"
+            className="flex-1"
             disabled={!canSaveOrSchedule || createPostMutation.isPending}
             loading={createPostMutation.isPending && createPostMutation.variables === false}
             onClick={() => createPostMutation.mutate(false)}
@@ -487,53 +510,19 @@ export const ChannelsModal: React.FC<ChannelsModalProps> = ({ isOpen, onClose, o
               {scheduledLocal ? t('admin.channels.schedule') : t('admin.channels.saveDraft')}
             </span>
           </Button>
-          {confirmPublishNow ? (
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={createPostMutation.isPending}
-                onClick={() => setConfirmPublishNow(false)}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                disabled={!canPublishNow || createPostMutation.isPending}
-                loading={createPostMutation.isPending && createPostMutation.variables === true}
-                onClick={() => {
-                  setConfirmPublishNow(false);
-                  createPostMutation.mutate(true);
-                }}
-                icon={<Send className="w-3.5 h-3.5" />}
-              >
-                <span>{t('common.confirm')}</span>
-              </Button>
-            </div>
-          ) : (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              disabled={!canPublishNow || createPostMutation.isPending}
-              onClick={() => setConfirmPublishNow(true)}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{t('admin.channels.publishNow')}</span>
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="primary"
+            className="flex-1"
+            disabled={!canPublishNow || createPostMutation.isPending}
+            onClick={() => setConfirmPublishNow(true)}
+            icon={<Send className="w-3.5 h-3.5" />}
+          >
+            <span>{t('admin.channels.publishNow')}</span>
+          </Button>
         </div>
-      </div>
-    ) : (
-      <div className="flex items-center justify-end">
-        <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-          {t('common.close')}
-        </Button>
-      </div>
-    );
+      )
+    ) : undefined;
 
   return (
     <Modal
