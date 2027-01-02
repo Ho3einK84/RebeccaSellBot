@@ -69,7 +69,7 @@
     "drizzle-orm": "0.45.4",
     "fastify": "5.12.10",
     "grammy": "1.48.1",
-    "node-cron": "4.6.2",
+    "node-cron": "4.7.0",
     "pg": "8.23.1",
     "pino": "10.4.0",
     "qrcode": "1.5.4",
